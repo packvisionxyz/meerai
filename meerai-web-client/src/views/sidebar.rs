@@ -22,8 +22,6 @@ struct SidebarSnapshot {
     skills_count: usize,
     hooks_count: usize,
     mcp_servers: Vec<McpServerInfoDto>,
-    enabled_tools: Vec<String>,
-    tools_expanded: bool,
     changes: Vec<FileChangeDto>,
     backend: Option<BackendKind>,
     metrics: TurnMetricsDto,
@@ -86,8 +84,6 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                 skills_count: s.host_info.skills.len(),
                 hooks_count: s.host_info.hooks_count,
                 mcp_servers: s.host_info.mcp_servers.clone(),
-                enabled_tools: s.host_info.enabled_tools.clone(),
-                tools_expanded: s.sidebar_tools_expanded,
                 changes: s.file_changes.clone(),
                 backend: s.active_session().map(|x| x.backend.clone()),
                 metrics,
@@ -110,8 +106,6 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                 skills_count,
                 hooks_count,
                 mcp_servers,
-                enabled_tools,
-                tools_expanded,
                 changes,
                 backend,
                 metrics,
@@ -130,7 +124,6 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                 Some(BackendKind::Native) => "Native".to_owned(),
                 None => "—".to_owned(),
             };
-            let tool_count = enabled_tools.len();
             let ctx_pct = context.as_ref().map(|c| {
                 if c.context_window_tokens == 0 {
                     0.0
@@ -323,24 +316,17 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                     </section>
                     <section class="side-section">
                         <div class="side-head">
-                            <h3>"Tools & MCP"</h3>
+                            <h3>"MCP servers"</h3>
                             <div class="side-head-actions">
                                 <button
                                     class="btn tiny subtle"
                                     title="Manage MCP servers (/mcp)"
                                     on:click=move |_| store.update(|s| s.modal = Some(ActiveModal::McpServers { selected: 0 }))
                                 >"Manage"</button>
-                                <button
-                                    class="btn tiny subtle"
-                                    on:click=move |_| store.update(|s| s.sidebar_tools_expanded = !s.sidebar_tools_expanded)
-                                >
-                                    {if tools_expanded { "Hide" } else { "Show" }}
-                                </button>
                             </div>
                         </div>
-                        <div class="side-meta">{format!("{tool_count} built-in tools · {} MCP server(s)", mcp_servers.len())}</div>
                         {if mcp_servers.is_empty() {
-                            view! { <span></span> }.into_any()
+                            view! { <div class="side-empty">"No servers configured"</div> }.into_any()
                         } else {
                             AnyView::from(Fragment::new(
                                 mcp_servers
@@ -382,16 +368,6 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                                     .collect(),
                             ))
                         }}
-                        <Show when=move || tools_expanded>
-                            <div class="side-tools-list">
-                                {AnyView::from(Fragment::new(
-                                    enabled_tools
-                                        .iter()
-                                        .map(|t| view! { <code class="tool-chip">{t.clone()}</code> }.into_any())
-                                        .collect(),
-                                ))}
-                            </div>
-                        </Show>
                     </section>
                     <section class="side-section">
                         <div class="side-head">

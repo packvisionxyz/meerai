@@ -39,11 +39,11 @@ composer, and a one-row statusline.
 ┌─────────────────────────────────────────────────┬──────────────────────────┐
 │ Conversation & tool stream                      │ Sidebar (ctrl+b)         │
 │                                                 │  session / provider /    │
-│ ▌ 14:32 Refactor the agent loop                  │  model / auth / dir      │
-│   ▸ 1 command · 2 reads · 1 edit                │  MCP / agents / tools    │
+│   14:32                                         │  model / auth / dir      │
+│ ▌ Refactor the agent loop                       │  MCP / agents / tools    │
+│   ▸ 1 command · 2 reads · 1 edit                │  ─────────────────────── │
+│   14:33                                         │  DIAGNOSE [hide]         │
 │   Done. The loop now retries once.              │  ─────────────────────── │
-│   14:33                                        │  DIAGNOSE [hide]         │
-│                                                 │  ─────────────────────── │
 │                                                 │  File changes [hide]     │
 │                                                 │  src/loop.rs  +18 -9     │
 ├─────────────────────────────────────────────────┴──────────────────────────┤
@@ -63,7 +63,9 @@ composer, and a one-row statusline.
   transcript, running ones first, each with its status badge and step
   count. The block is display-only: rows have no click action. Use the
   statusline `N agents` counter to inspect a running agent. Extra
-  subagents collapse into `… N more`.
+  subagents collapse into `… N more`. The `TOOLS` rows list only tool calls
+  from the transcript: the built-in toolset is never enumerated in either
+  client, because it is harness surface and not workspace state.
   A live `subagent-run` or `acp-run` tool item and its `SubagentRun` item
   render as one row: the tool item is replaced when the subagent item
   starts, so delegation never appears in the `TOOLS` list.
@@ -97,9 +99,10 @@ composer, and a one-row statusline.
   a number paints that turn's band.
 - The transcript header is one line (`meerai provider/model [auth]`); an
   ACP tab shows `agy (acp)` plus the external-engine warning instead.
-- Each user message carries a clock time on its first line, drawn after the
-  `▌` gutter. The last agent message of each turn carries a clock tail on its
-  own faint line. The format is `HH:MM` for today and `Mon D HH:MM` otherwise.
+- Each user message carries a clock time on its own faint line above the
+  message, indented to the text column. The last agent message of each turn
+  carries a clock line above the reply, so a clock never shares a row with the
+  message text. The format is `HH:MM` for today and `Mon D HH:MM` otherwise.
   The time comes from the persisted event log (`LoggedEvent::ts_ms`), so it is
   stable across replay, resume, fork, and rewind. It is never relative, because
   the transcript cache only rebuilds when its fingerprint changes.

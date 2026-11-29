@@ -51,7 +51,7 @@ INDEX_HTML = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#090b0f">
+<meta name="theme-color" content="#14171a">
 <title>meerai</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.ico" sizes="any">
@@ -60,14 +60,14 @@ INDEX_HTML = f"""<!doctype html>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="stylesheet" href="styles.css">
 <style>
-html,body{{margin:0;width:100%;height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,sans-serif;background:#090b0f;color:#eef1f6}}
+html,body{{margin:0;width:100%;height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,sans-serif;background:#14171a;color:#e6e9ed}}
 #app{{width:100%;height:100%}}
 #status{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100%;padding:24px;text-align:center;box-sizing:border-box}}
-.logo{{display:inline-flex;align-items:center;gap:9px;font-size:17px;font-weight:650;letter-spacing:-0.02em;color:#eef1f6}}
-.logo svg{{color:#2dd4bf}}
-.spinner{{width:18px;height:18px;border-radius:50%;border:2px solid #222834;border-top-color:#2dd4bf;animation:spin .8s linear infinite}}
-.hint{{max-width:520px;font-size:13px;line-height:1.5;color:#939dad}}
-.error{{max-width:560px;font-size:14px;line-height:1.55;color:#f07178}}
+.logo{{display:inline-flex;align-items:center;gap:9px;font-size:17px;font-weight:650;letter-spacing:-0.02em;color:#e6e9ed}}
+.logo svg{{color:#6aa9a0}}
+.spinner{{width:18px;height:18px;border-radius:50%;border:2px solid #2a2f35;border-top-color:#6aa9a0;animation:spin .8s linear infinite}}
+.hint{{max-width:520px;font-size:13px;line-height:1.5;color:#98a1ab}}
+.error{{max-width:560px;font-size:14px;line-height:1.55;color:#d97b83}}
 @keyframes spin{{to{{transform:rotate(360deg)}}}}
 @media (prefers-color-scheme:light){{html,body{{background:#f7f8fa;color:#11161f}}.logo{{color:#11161f}}.logo svg{{color:#0d746b}}.hint{{color:#525d6d}}.spinner{{border-color:#dce2ea;border-top-color:#0d746b}}}}
 </style>

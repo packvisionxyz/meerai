@@ -973,9 +973,10 @@ counts toward `context.max_session_tokens`.
 
 ### Theme
 
-The TUI uses the opencode dark palette by default: near-black background,
+The TUI uses a neutral charcoal dark palette by default: a dark background,
 raised surfaces for the sidebar, composer, and the user band, muted borders only
-on dialogs, a teal accent, and a cool blue interactive color. Responses keep
+on dialogs, a desaturated sage accent, and a soft steel-blue interactive color.
+Responses keep
 the model's line breaks, paragraphs get a blank row, and composer rows are
 spaced so long sessions stay readable. Active tool
 rows keep the raised band; finished rows fade to muted text and recede into the
@@ -985,23 +986,23 @@ settings (export, edit `theme`, import) or in
 
 ```yaml
 theme:
-  background: "#0a0a0a"
-  surface: "#141414"
-  surface_high: "#1e1e1e"
-  text: "#eeeeee"
-  muted: "#808080"
-  faint: "#4c4c4c"
-  accent: "#2dd4bf"
-  interactive: "#7abaff"
-  border: "#484848"
-  error: "#e06c75"
-  warning: "#ff9e64"
-  success: "#7fd88f"
-  info: "#56b6c2"
-  diff_added: "#4fd6be"
-  diff_removed: "#c53b53"
+  background: "#14171a"
+  surface: "#1a1e22"
+  surface_high: "#22272c"
+  text: "#e6e9ed"
+  muted: "#98a1ab"
+  faint: "#6b747e"
+  accent: "#6aa9a0"
+  interactive: "#7aa7d4"
+  border: "#2a2f35"
+  error: "#d97b83"
+  warning: "#d9a05b"
+  success: "#7fb88f"
+  info: "#6c9fb5"
+  diff_added: "#6fae94"
+  diff_removed: "#c46a72"
   diff_context: "#7d8590"
-  code_function: "#c678dd"
+  code_function: "#b08cc4"
 ```
 
 Values accept `#rgb`, `#rrggbb`, or a terminal color name (`black`, `darkgray`,

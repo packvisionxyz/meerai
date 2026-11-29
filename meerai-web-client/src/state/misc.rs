@@ -26,7 +26,6 @@ impl Default for AppState {
             saved_draft_before_history: String::new(),
             completion: CompletionState::default(),
             sidebar_open: true,
-            sidebar_tools_expanded: false,
             sidebar_diagnose_open: true,
             sidebar_changes_open: true,
             modal: None,

@@ -49,6 +49,17 @@ pub(super) fn user_mention_chip_style(kind: MentionKind) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+fn clock_line(at_ms: u64) -> Option<Line<'static>> {
+    let clock = clock_label(at_ms);
+    if clock.is_empty() {
+        return None;
+    }
+    Some(Line::from(Span::styled(
+        format!("  {clock}"),
+        Style::default().fg(theme::p().faint),
+    )))
+}
+
 pub(super) fn render_entry_lines(
     app: &AppState,
     memo: &mut TranscriptBuildMemo,
@@ -60,15 +71,11 @@ pub(super) fn render_entry_lines(
 ) {
     match entry {
         TranscriptEntry::User { text, at_ms } => {
-            let clock = clock_label(*at_ms);
-            for (line_no, line) in text.split('\n').enumerate() {
+            if let Some(line) = clock_line(*at_ms) {
+                lines.push(tagged_line(line, Some(idx), 2));
+            }
+            for line in text.split('\n') {
                 let mut spans = vec![Span::styled("▌ ", Style::default().fg(theme::p().accent))];
-                if line_no == 0 && !clock.is_empty() {
-                    spans.push(Span::styled(
-                        format!("{clock} "),
-                        Style::default().fg(theme::p().faint),
-                    ));
-                }
                 push_user_mention_spans(&mut spans, line, &app.agents, &app.skills);
                 lines.push(with_hang(
                     banded_line(Line::from(spans), Some(idx), 2),
@@ -77,6 +84,9 @@ pub(super) fn render_entry_lines(
             }
         }
         TranscriptEntry::Assistant { text, at_ms, .. } => {
+            if show_turn_final_clock && let Some(line) = clock_line(*at_ms) {
+                lines.push(tagged_line(line, None, 2));
+            }
             if !text.is_empty() {
                 let mut in_code_block = false;
                 let rendered = memo.markdown(idx, width, text);
@@ -99,24 +109,6 @@ pub(super) fn render_entry_lines(
                 if in_code_block {
                     lines.push(code_line(tagged_line(Line::default(), None, 4)));
                 }
-            }
-            let clock = if show_turn_final_clock {
-                clock_label(*at_ms)
-            } else {
-                String::new()
-            };
-            if !clock.is_empty() {
-                lines.push(with_hang(
-                    tagged_line(
-                        Line::from(vec![Span::styled(
-                            format!("  {clock}"),
-                            Style::default().fg(theme::p().faint),
-                        )]),
-                        None,
-                        2,
-                    ),
-                    "  ".to_string(),
-                ));
             }
         }
         TranscriptEntry::ToolCall(tc) => {

@@ -3954,24 +3954,45 @@ fn user_and_turn_final_agent_render_clock_times() {
         at_ms: 1_700_000_180_000,
     });
 
-    let rendered = render_to_string(&mut app);
+    let rows = render_rows_with_size(&mut app, 120, 40);
     let first = clock_label(1_700_000_000_000);
     let first_answer = clock_label(1_700_000_060_000);
     let second = clock_label(1_700_000_120_000);
     let second_answer = clock_label(1_700_000_180_000);
     assert!(!first.is_empty());
-    assert!(rendered.contains(&first), "user clock missing: {rendered}");
+    let row_of = |needle: &str| rows.iter().position(|row| row.contains(needle));
+    let area = app.transcript_inner_area;
+    let trimmed = |row: usize| {
+        rows[row]
+            .chars()
+            .skip(area.x as usize)
+            .take(area.width as usize)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+
+    let user_row = row_of("▌ first question").expect("first user row");
     assert!(
-        rendered.contains(&second),
-        "second user clock missing: {rendered}"
+        !rows[user_row].contains(&first),
+        "the user clock must not share the message row: {rows:#?}"
     );
+    assert_eq!(trimmed(user_row - 1), first, "rows: {rows:#?}");
+
+    let answer_row = row_of("first answer").expect("first answer row");
     assert!(
-        rendered.contains(&first_answer),
-        "first turn agent clock missing: {rendered}"
+        !rows[answer_row].contains(&first_answer),
+        "the agent clock must not share the reply row: {rows:#?}"
     );
-    assert!(
-        rendered.contains(&second_answer),
-        "second turn agent clock missing: {rendered}"
+    assert_eq!(trimmed(answer_row - 1), first_answer, "rows: {rows:#?}");
+
+    let second_user_row = row_of("▌ second question").expect("second user row");
+    assert_eq!(trimmed(second_user_row - 1), second, "rows: {rows:#?}");
+
+    let second_answer_row = row_of("second answer").expect("second answer row");
+    assert_eq!(
+        trimmed(second_answer_row - 1),
+        second_answer,
+        "rows: {rows:#?}"
     );
-    assert_eq!(rendered.matches(&first_answer).count(), 1);
 }

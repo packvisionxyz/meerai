@@ -223,7 +223,7 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
         .take(5)
         .collect();
 
-    if recent_tools.is_empty() && app.registered_tools.is_empty() {
+    if recent_tools.is_empty() {
         lines.push(Line::from(vec![
             Span::styled(format!("{:<10}", "TOOLS"), section_style),
             Span::styled("(0 calls) idle", Style::default().fg(theme::p().faint)),
@@ -240,15 +240,6 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
                 Style::default().fg(theme::p().faint),
             ),
         ]));
-        for tool_name in app.registered_tools.iter().take(4) {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "  • {}",
-                    truncate_single_line(tool_name, width.saturating_sub(4))
-                ),
-                theme::muted(),
-            )));
-        }
         for tc in recent_tools.into_iter().rev() {
             let (badge, color) = match tc.status {
                 ToolCallStatus::Proposed | ToolCallStatus::Running => ("run", theme::p().warning),

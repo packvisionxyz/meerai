@@ -1,7 +1,6 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::{SessionStatus, TranscriptEntryDto, UnifiedLineKindDto};
-use wasm_bindgen::JsCast;
 
 use crate::markdown::render_markdown;
 use crate::state::{
@@ -397,13 +396,13 @@ fn render_digest(
                     }
                 });
             }>
-                <span class="digest-caret" class:expanded=expanded>
+                <span class="disclosure-caret" class:expanded=expanded>
                     <super::icons::IconChevronRight />
                 </span>
                 {has_running.then(|| view! {
                     <span class="working-dots" aria-hidden="true"><span></span><span></span><span></span></span>
                 })}
-                <span>{summary}</span>
+                <span class="digest-summary">{summary}</span>
             </button>
             {body}
         </div>
@@ -438,15 +437,23 @@ fn render_tool_row(
     } else {
         truncate_inline(&summarized, 140)
     };
+    let target_text = if args_text.is_empty() {
+        name.clone()
+    } else {
+        args_text
+    };
     let verb = activity_verb(name);
+    let tone = tool_status_class(status);
     let details = if expanded {
         let mut parts = Vec::new();
         if !args.is_empty() {
             parts.push(
                 view! {
-                    <div class="tool-block">
-                        <div class="tool-label">"Arguments"</div>
-                        <pre>{args.clone()}</pre>
+                    <div class="tool-section">
+                        <div class="tool-section-head">
+                            <span class="tool-section-label">"Arguments"</span>
+                        </div>
+                        <pre class="tool-pre">{args.clone()}</pre>
                     </div>
                 }
                 .into_any(),
@@ -456,15 +463,17 @@ fn render_tool_row(
             let copy_val = output_copy.unwrap_or_default();
             parts.push(
                 view! {
-                    <div class="tool-block">
-                        <div class="tool-block-head">
-                            <span class="tool-label">"Output"</span>
-                            <button class="btn tiny" on:click=move |_| {
+                    <div class="tool-section">
+                        <div class="tool-section-head">
+                            <span class="tool-section-label">"Output"</span>
+                            <button class="btn tiny subtle" on:click=move |_| {
                                 crate::store::copy_text(copy_val.clone());
                                 store.update(|s| set_status_notice(s, "Copied tool output"));
-                            }>"Copy"</button>
+                            }>
+                                <super::icons::IconCopy />
+                            </button>
                         </div>
-                        <pre>{output}</pre>
+                        <pre class="tool-pre">{output}</pre>
                     </div>
                 }
                 .into_any(),
@@ -478,8 +487,8 @@ fn render_tool_row(
         view! { <div></div> }.into_any()
     };
     view! {
-        <div class="tool-row">
-            <button class="tool-head" aria-expanded=expanded on:click=move |_| {
+        <div class="tool-row" class:expanded=expanded class:failed=(tone == "error") class:cancelled=(tone == "cancelled")>
+            <button class="tool-head" aria-expanded=expanded title=format!("{verb} {name}") on:click=move |_| {
                 let key = toggle_id.clone();
                 store.update(|s| {
                     if let Some(tab) = s.active_tab_mut() {
@@ -492,11 +501,15 @@ fn render_tool_row(
                     }
                 });
             }>
-                <span class=format!("tool-status {}", tool_status_class(status))></span>
+                <span class="tool-status {tone}"></span>
                 <span class="tool-verb">{verb}</span>
-                <span class="tool-name">{name.clone()}</span>
-                <span class="tool-args">{args_text}</span>
-                <span class="tool-state-label">{status.clone()}</span>
+                <span class="tool-target">{target_text}</span>
+                {(tone != "done").then(|| view! {
+                    <span class=format!("tool-state {tone}")>{status.clone()}</span>
+                })}
+                <span class="disclosure-caret tool-caret" class:expanded=expanded>
+                    <super::icons::IconChevronRight />
+                </span>
             </button>
             {details}
         </div>
@@ -519,8 +532,10 @@ fn render_edit_diff(lines: &[meerai_web_protocol::UnifiedLineDto]) -> AnyView {
         })
         .collect::<Vec<_>>();
     view! {
-        <div class="tool-block">
-            <div class="tool-label">"Edit"</div>
+        <div class="tool-section">
+            <div class="tool-section-head">
+                <span class="tool-section-label">"Edit"</span>
+            </div>
             <div class="diff-inline">{AnyView::from(Fragment::new(rows))}</div>
         </div>
     }
@@ -586,34 +601,46 @@ fn render_reasoning(
     }
     let is_open = tab.expanded_reasoning.contains(id);
     let key = id.clone();
+    let meta = line_count_label(reasoning);
+    let body = if is_open {
+        view! { <pre class="reasoning-body">{reasoning.clone()}</pre> }.into_any()
+    } else {
+        view! { <span></span> }.into_any()
+    };
     view! {
-        <details
-            class="reasoning"
-            open=is_open
-            on:toggle=move |ev| {
-                let Some(target) = ev.target() else {
-                    return;
-                };
-                if let Ok(details) = target.dyn_into::<web_sys::HtmlDetailsElement>() {
-                    let open = details.open();
-                    let id = key.clone();
-                    store.update(|s| {
-                        if let Some(tab) = s.active_tab_mut() {
-                            if open {
-                                tab.expanded_reasoning.insert(id);
-                            } else {
-                                tab.expanded_reasoning.remove(&id);
-                            }
+        <div class="reasoning" class:expanded=is_open>
+            <button class="reasoning-head" aria-expanded=is_open on:click=move |_| {
+                let key = key.clone();
+                store.update(|s| {
+                    if let Some(tab) = s.active_tab_mut() {
+                        if tab.expanded_reasoning.contains(&key) {
+                            tab.expanded_reasoning.remove(&key);
+                        } else {
+                            tab.expanded_reasoning.insert(key);
                         }
-                    });
-                }
-            }
-        >
-            <summary>{label}</summary>
-            <pre>{reasoning.clone()}</pre>
-        </details>
+                        tab.entries_version = tab.entries_version.wrapping_add(1);
+                    }
+                });
+            }>
+                <span class="disclosure-caret" class:expanded=is_open>
+                    <super::icons::IconChevronRight />
+                </span>
+                <span class="reasoning-label">{label.to_owned()}</span>
+                <span class="reasoning-meta">{meta}</span>
+            </button>
+            {body}
+        </div>
     }
     .into_any()
+}
+
+fn line_count_label(text: &str) -> String {
+    let count = text.lines().count().max(1);
+    if count == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{count} lines")
+    }
 }
 
 fn render_streaming(
@@ -625,11 +652,19 @@ fn render_streaming(
     let reasoning = if streaming_reasoning.trim().is_empty() {
         view! { <div></div> }.into_any()
     } else {
+        let meta = line_count_label(streaming_reasoning);
         view! {
-            <details class="reasoning" open=true>
-                <summary>"Reasoning"</summary>
-                <pre>{streaming_reasoning.to_owned()}</pre>
-            </details>
+            <div class="reasoning reasoning-live expanded">
+                <div class="reasoning-head">
+                    <span class="disclosure-caret expanded">
+                        <super::icons::IconChevronRight />
+                    </span>
+                    <span class="reasoning-label">"Reasoning"</span>
+                    <span class="reasoning-meta">{meta}</span>
+                    <span class="working-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                </div>
+                <pre class="reasoning-body">{streaming_reasoning.to_owned()}</pre>
+            </div>
         }
         .into_any()
     };
@@ -651,13 +686,15 @@ fn render_streaming(
     };
     view! {
         <div class="assistant streaming">
-            <div class="msg-label assistant-label">
-                <span class="assistant-dot"></span>
-                "meerai"
-                <span class="streaming-tag">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    "live"
-                </span>
+            <div class="assistant-head">
+                <div class="msg-label assistant-label">
+                    <span class="assistant-dot"></span>
+                    "meerai"
+                    <span class="streaming-tag">
+                        <span class="live-dot" aria-hidden="true"></span>
+                        "live"
+                    </span>
+                </div>
             </div>
             {reasoning}
             {body}
@@ -734,32 +771,34 @@ fn render_subagent(
                 return view! { <span></span> }.into_any();
             }
             let transcript = render_child_transcript(store, entries);
+            let body = if child_open {
+                view! { <div class="child-transcript">{transcript}</div> }.into_any()
+            } else {
+                view! { <span></span> }.into_any()
+            };
             view! {
-                <details
-                    class="subagent-messages"
-                    open=child_open
-                    on:toggle=move |ev| {
-                        let Some(target) = ev.target() else {
-                            return;
-                        };
-                        if let Ok(details) = target.dyn_into::<web_sys::HtmlDetailsElement>() {
-                            let open = details.open();
-                            let key = child_toggle_id.clone();
-                            store.update(|s| {
-                                if let Some(tab) = s.active_tab_mut() {
-                                    if open {
-                                        tab.expanded_subagents.insert(key);
-                                    } else {
-                                        tab.expanded_subagents.remove(&key);
-                                    }
+                <div class="subagent-fold" class:expanded=child_open>
+                    <button class="fold-head" aria-expanded=child_open on:click=move |_| {
+                        let key = child_toggle_id.clone();
+                        store.update(|s| {
+                            if let Some(tab) = s.active_tab_mut() {
+                                if tab.expanded_subagents.contains(&key) {
+                                    tab.expanded_subagents.remove(&key);
+                                } else {
+                                    tab.expanded_subagents.insert(key);
                                 }
-                            });
-                        }
-                    }
-                >
-                    <summary>{format!("Messages ({count})")}</summary>
-                    <div class="child-transcript">{transcript}</div>
-                </details>
+                                tab.entries_version = tab.entries_version.wrapping_add(1);
+                            }
+                        });
+                    }>
+                        <span class="disclosure-caret" class:expanded=child_open>
+                            <super::icons::IconChevronRight />
+                        </span>
+                        <span>"Messages"</span>
+                        <span class="fold-count">{count}</span>
+                    </button>
+                    {body}
+                </div>
             }
             .into_any()
         })
@@ -767,32 +806,33 @@ fn render_subagent(
     let report_open = tab.expanded_subagents.contains(id);
     let report_id = id.clone();
     let report = report.clone().map(|report| {
+        let body = if report_open {
+            view! { <div class="subagent-report-body">{render_markdown(&report)}</div> }.into_any()
+        } else {
+            view! { <span></span> }.into_any()
+        };
         view! {
-            <details
-                class="subagent-report"
-                open=report_open
-                on:toggle=move |ev| {
-                    let Some(target) = ev.target() else {
-                        return;
-                    };
-                    if let Ok(details) = target.dyn_into::<web_sys::HtmlDetailsElement>() {
-                        let open = details.open();
-                        let id = report_id.clone();
-                        store.update(|s| {
-                            if let Some(tab) = s.active_tab_mut() {
-                                if open {
-                                    tab.expanded_subagents.insert(id);
-                                } else {
-                                    tab.expanded_subagents.remove(&id);
-                                }
+            <div class="subagent-fold" class:expanded=report_open>
+                <button class="fold-head" aria-expanded=report_open on:click=move |_| {
+                    let id = report_id.clone();
+                    store.update(|s| {
+                        if let Some(tab) = s.active_tab_mut() {
+                            if tab.expanded_subagents.contains(&id) {
+                                tab.expanded_subagents.remove(&id);
+                            } else {
+                                tab.expanded_subagents.insert(id);
                             }
-                        });
-                    }
-                }
-            >
-                <summary>"Report"</summary>
-                <div class="subagent-report-body">{render_markdown(&report)}</div>
-            </details>
+                            tab.entries_version = tab.entries_version.wrapping_add(1);
+                        }
+                    });
+                }>
+                    <span class="disclosure-caret" class:expanded=report_open>
+                        <super::icons::IconChevronRight />
+                    </span>
+                    <span>"Report"</span>
+                </button>
+                {body}
+            </div>
         }
         .into_any()
     });
@@ -989,9 +1029,10 @@ fn render_empty_state(store: StoreHandle, title: &str, description: &str) -> Any
 
 fn tool_status_class(status: &str) -> &'static str {
     match status {
+        "proposed" => "queued",
         "running" => "running",
         "failed" | "error" => "error",
-        "cancelled" => "cancelled",
+        "stopped" | "cancelled" => "cancelled",
         _ => "done",
     }
 }

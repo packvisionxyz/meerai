@@ -231,7 +231,6 @@ pub struct AppState {
     pub saved_draft_before_history: String,
     pub completion: CompletionState,
     pub sidebar_open: bool,
-    pub sidebar_tools_expanded: bool,
     pub sidebar_diagnose_open: bool,
     pub sidebar_changes_open: bool,
     pub modal: Option<ActiveModal>,
