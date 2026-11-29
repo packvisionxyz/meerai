@@ -83,6 +83,7 @@ pub enum HostMcpStatus {
     Disabled,
     Unsupported,
     Untrusted,
+    Undeclared,
     Configured,
     Connected,
     Failed,
@@ -94,6 +95,7 @@ impl HostMcpStatus {
             Self::Disabled => "disabled",
             Self::Unsupported => "unsupported",
             Self::Untrusted => "needs trust",
+            Self::Undeclared => "undeclared",
             Self::Configured => "configured",
             Self::Connected => "connected",
             Self::Failed => "failed",
@@ -389,6 +391,13 @@ pub trait SessionOpener: Send + Sync {
         self.workspace_root().map(crate::workspace::local_workspace)
     }
 
+    async fn project_root_for(&self, _session_id: Option<&SessionId>) -> Result<PathBuf> {
+        Ok(match self.workspace_root() {
+            Some(root) => meerai_common::settings::find_project_root(&root),
+            None => PathBuf::from("."),
+        })
+    }
+
     async fn host_info(&self) -> HostInfoSnapshot {
         HostInfoSnapshot::default()
     }
@@ -514,19 +523,19 @@ pub trait SessionOpener: Send + Sync {
         Ok(HostDefinitionsDiagnostics::default())
     }
 
-    async fn mcp_servers(&self) -> Result<Vec<HostMcpServerInfo>> {
+    async fn mcp_servers(&self, _project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {
         Ok(Vec::new())
     }
 
-    async fn mcp_trust_project(&self) -> Result<String> {
+    async fn mcp_trust_project(&self, _project_root: &Path) -> Result<String> {
         anyhow::bail!("mcp trust is not supported by this client")
     }
 
-    async fn mcp_revoke_project(&self) -> Result<String> {
+    async fn mcp_revoke_project(&self, _project_root: &Path) -> Result<String> {
         anyhow::bail!("mcp trust is not supported by this client")
     }
 
-    async fn mcp_reload(&self) -> Result<Vec<HostMcpServerInfo>> {
+    async fn mcp_reload(&self, _project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {
         Ok(Vec::new())
     }
 

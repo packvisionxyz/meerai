@@ -106,7 +106,7 @@ make verify                                    # fmt --check + clippy + test (al
   `meerai_mcp::client::spawn_plan`. A parsed `McpServerConfig` must never hold a secret.
 - MCP tools are `PermissionAction::Mcp` with a `<server>/<tool>` resource and
   `EffectClass::External`. Never let a `webfetch` rule or an `External` default authorize one.
-- `plan` mode registers only servers declared `read_only`, and `PolicyEngine` denies every `mcp`
+- `plan` mode registers no MCP server and starts no MCP process, and `PolicyEngine` denies every `mcp`
   call in `plan` regardless of rules. `readOnlyHint` is the server's claim; it never widens policy.
 - Withhold a tool description outright when `detect_injection_signals` matches; never wrap it.
   Never let a server's annotations, schemas, or descriptions decide policy.

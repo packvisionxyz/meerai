@@ -41,6 +41,7 @@ Authentication and request checks are in [`meerai-web/src/auth.rs`](../meerai-we
 - A secret must have at least 8 characters and no control characters.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 - State-changing requests must use `POST`, `PUT`, or `DELETE`, send `Content-Type: application/json`, and carry an `Origin` equal to the served origin.
+- A workspace move is host-owned. The registry publishes `WorkspaceChanged` only after the originating turn completes, and an aborted turn drops it. On `carry` the client posts to `/api/sessions/<id>/workspace`; on `new` it posts to `/api/sessions` with a `cwd`, so a second session opens at the new root while the source session keeps its own. The client never moves a workspace on its own. A `cwd` must resolve inside the launched workspace; with `ServeAuth::None`, a path outside it returns `401`. The registry appends a system entry so both clients show the move in the transcript.
 - Rejected requests are logged by reason, never with the secret.
 - Failed authentication backs off from 50 ms to 1 s.
 - When auth is enabled, every route requires Basic, including the snapshot, the SSE stream, and the prompt route. When auth is disabled, the snapshot, SSE stream, session creation, and prompt stay open, and privileged routes return `401`. Both launch surfaces always construct `ServeAuth::Basic`; `--user` and `MEERAI_SERVE_USER` default to `meerai`.

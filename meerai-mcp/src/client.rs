@@ -50,6 +50,10 @@ impl McpConnection {
         self.stderr.snapshot()
     }
 
+    pub(crate) fn invalidate(&self) {
+        self.service.cancellation_token().cancel();
+    }
+
     pub async fn shutdown(mut self) -> McpResult<()> {
         self.service
             .close()
@@ -75,6 +79,9 @@ impl crate::toolset::ToolCaller for McpConnection {
     }
 
     async fn call(&self, tool: &McpTool, args: &str) -> Result<ToolObservation, String> {
+        if self.service.is_closed() {
+            return Err("MCP connection is no longer active; reopen the session".to_string());
+        }
         call_tool(&self.peer, tool, args)
             .await
             .map_err(|error| error.to_string())
@@ -87,11 +94,28 @@ pub fn default_resolver() -> EnvResolver {
     std::sync::Arc::new(meerai_core::expand::env_lookup)
 }
 
+/// A handshake or tool listing that never answers must not stall a turn, so
+/// every connection attempt is bounded by the server's own timeout.
 pub async fn connect(server: &McpServerConfig) -> McpResult<McpConnection> {
     connect_with(server, default_resolver(), None).await
 }
 
 pub async fn connect_with(
+    server: &McpServerConfig,
+    resolver: EnvResolver,
+    base_dir: Option<&std::path::Path>,
+) -> McpResult<McpConnection> {
+    let limit = std::time::Duration::from_millis(server.timeout_ms);
+    match tokio::time::timeout(limit, start(server, resolver, base_dir)).await {
+        Ok(result) => result,
+        Err(_) => Err(McpError::Transport(format!(
+            "connect {} timed out after {}ms",
+            server.name, server.timeout_ms
+        ))),
+    }
+}
+
+async fn start(
     server: &McpServerConfig,
     resolver: EnvResolver,
     base_dir: Option<&std::path::Path>,

@@ -393,6 +393,7 @@ struct SessionRecord {
     turn_started_instant: Option<Instant>,
     tool_items: HashMap<ItemId, String>,
     recovery_pending: bool,
+    pending_workspace_change: Option<(String, bool)>,
 }
 impl SessionRecord {
     fn to_detail(&self) -> LiveSessionDetail {
@@ -467,6 +468,26 @@ impl RegistryState {
         }
         self.ring.push_back(event.clone());
         let _ = broadcast_tx.send(event);
+    }
+    fn push_notice(
+        &mut self,
+        broadcast_tx: &broadcast::Sender<RegistryEvent>,
+        session_id: &SessionId,
+        text: String,
+    ) {
+        let entry_id = self.next_entry_id();
+        let Some(record) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        let entry = LiveEntry::System { id: entry_id, text };
+        record.entries.push(entry.clone());
+        self.push_event(
+            broadcast_tx,
+            RegistryEventKind::EntryCompleted {
+                session_id: session_id.clone(),
+                entry,
+            },
+        );
     }
     fn flush_streaming(
         &mut self,
@@ -877,9 +898,11 @@ fn normalize_title(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meerai_agents::ApprovalRequest;
+    use meerai_agents::{ApprovalRequest, CallId};
+    use meerai_core::EffectClass;
     use meerai_session::{
-        ApprovalKind, ApprovalPreview, ContentBlock, InputSource, LoggedEvent, Seq, SessionEvent,
+        AbortCause, ApprovalKind, ApprovalPreview, ContentBlock, InputSource, LoggedEvent, Seq,
+        SessionEvent,
     };
     struct TestWorker {
         session_id: SessionId,
@@ -1153,6 +1176,240 @@ mod tests {
                 .any(|ev| matches!(&ev.kind, RegistryEventKind::TurnCompleted { .. }))
         );
     }
+    #[tokio::test]
+    async fn a_workspace_change_waits_for_the_turn_to_finish() {
+        let registry = SessionRegistry::new();
+        let worker = open_test_session(&registry, "ses-cd", None, Vec::new());
+        let SubscribeResult::Replay { mut rx, .. } = registry.subscribe(None) else {
+            panic!("expected Replay");
+        };
+        let turn_id = TurnId::from_raw("turn-cd");
+        worker
+            .event_tx
+            .send(AgentEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                model: "openai::m".to_string(),
+            })
+            .unwrap();
+        worker
+            .event_tx
+            .send(AgentEvent::ItemCompleted {
+                item: SessionItem::ToolCall {
+                    id: ItemId::from_raw("item-cd"),
+                    call_id: CallId::from_raw("call-cd"),
+                    name: meerai_agents::WORKSPACE_CD_TOOL.to_string(),
+                    args: "{}".to_string(),
+                    effect: EffectClass::External,
+                    status: ItemStatus::Succeeded,
+                    output: Some(
+                        serde_json::json!({
+                            "action": "carried",
+                            "path": "/tmp/elsewhere",
+                            "effective": "after this turn ends",
+                        })
+                        .to_string(),
+                    ),
+                },
+            })
+            .unwrap();
+        wait_until(|| registry.session_detail(&worker.session_id).is_some()).await;
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event.kind);
+        }
+        assert!(
+            !seen
+                .iter()
+                .any(|kind| matches!(kind, RegistryEventKind::WorkspaceChanged { .. })),
+            "a workspace change must not reach clients while the turn runs"
+        );
+        worker
+            .event_tx
+            .send(AgentEvent::TurnCompleted {
+                turn_id,
+                reason: TurnEndReason::Completed,
+            })
+            .unwrap();
+        let mut after = Vec::new();
+        for _ in 0..100 {
+            while let Ok(event) = rx.try_recv() {
+                after.push(event.kind);
+            }
+            if after
+                .iter()
+                .any(|kind| matches!(kind, RegistryEventKind::WorkspaceChanged { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let index = after
+            .iter()
+            .position(|kind| matches!(kind, RegistryEventKind::TurnCompleted { .. }))
+            .expect("turn completion is published");
+        let workspace = after
+            .iter()
+            .position(|kind| matches!(kind, RegistryEventKind::WorkspaceChanged { .. }))
+            .expect("the queued workspace change is published");
+        assert!(
+            workspace > index,
+            "the workspace change follows the completed turn"
+        );
+        let notice = after
+            .iter()
+            .position(|kind| match kind {
+                RegistryEventKind::EntryCompleted {
+                    entry: LiveEntry::System { text, .. },
+                    ..
+                } => text.contains("Workspace moved to /tmp/elsewhere"),
+                _ => false,
+            })
+            .expect("the move is announced in the transcript");
+        assert!(
+            notice < workspace,
+            "the notice lands before the clients start the move"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_workspace_change_in_one_turn_says_the_first_is_dropped() {
+        let registry = SessionRegistry::new();
+        let worker = open_test_session(&registry, "ses-cd-twice", None, Vec::new());
+        let SubscribeResult::Replay { mut rx, .. } = registry.subscribe(None) else {
+            panic!("expected Replay");
+        };
+        let turn_id = TurnId::from_raw("turn-cd-twice");
+        worker
+            .event_tx
+            .send(AgentEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                model: "openai::m".to_string(),
+            })
+            .unwrap();
+        for (item, path) in [("item-cd-1", "/tmp/first"), ("item-cd-2", "/tmp/second")] {
+            worker
+                .event_tx
+                .send(AgentEvent::ItemCompleted {
+                    item: SessionItem::ToolCall {
+                        id: ItemId::from_raw(item),
+                        call_id: CallId::from_raw(item),
+                        name: meerai_agents::WORKSPACE_CD_TOOL.to_string(),
+                        args: "{}".to_string(),
+                        effect: EffectClass::External,
+                        status: ItemStatus::Succeeded,
+                        output: Some(
+                            serde_json::json!({
+                                "action": "carried",
+                                "path": path,
+                            })
+                            .to_string(),
+                        ),
+                    },
+                })
+                .unwrap();
+        }
+        worker
+            .event_tx
+            .send(AgentEvent::TurnCompleted {
+                turn_id,
+                reason: TurnEndReason::Completed,
+            })
+            .unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..100 {
+            while let Ok(event) = rx.try_recv() {
+                seen.push(event.kind);
+            }
+            if seen
+                .iter()
+                .any(|kind| matches!(kind, RegistryEventKind::WorkspaceChanged { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            seen.iter().any(|kind| match kind {
+                RegistryEventKind::EntryCompleted {
+                    entry: LiveEntry::System { text, .. },
+                    ..
+                } => text.contains("/tmp/first"),
+                _ => false,
+            }),
+            "the dropped move is named in the transcript"
+        );
+        let applied = seen
+            .iter()
+            .find_map(|kind| match kind {
+                RegistryEventKind::WorkspaceChanged { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .expect("one move is applied");
+        assert_eq!(applied, "/tmp/second", "the last move in the turn wins");
+    }
+
+    #[tokio::test]
+    async fn an_aborted_turn_drops_a_queued_workspace_change() {
+        let registry = SessionRegistry::new();
+        let worker = open_test_session(&registry, "ses-cd-abort", None, Vec::new());
+        let SubscribeResult::Replay { mut rx, .. } = registry.subscribe(None) else {
+            panic!("expected Replay");
+        };
+        let turn_id = TurnId::from_raw("turn-cd-abort");
+        worker
+            .event_tx
+            .send(AgentEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                model: "openai::m".to_string(),
+            })
+            .unwrap();
+        worker
+            .event_tx
+            .send(AgentEvent::ItemCompleted {
+                item: SessionItem::ToolCall {
+                    id: ItemId::from_raw("item-cd-abort"),
+                    call_id: CallId::from_raw("call-cd-abort"),
+                    name: meerai_agents::WORKSPACE_CD_TOOL.to_string(),
+                    args: "{}".to_string(),
+                    effect: EffectClass::External,
+                    status: ItemStatus::Succeeded,
+                    output: Some(
+                        serde_json::json!({
+                            "action": "opened",
+                            "path": "/tmp/elsewhere",
+                        })
+                        .to_string(),
+                    ),
+                },
+            })
+            .unwrap();
+        worker
+            .event_tx
+            .send(AgentEvent::TurnCompleted {
+                turn_id,
+                reason: TurnEndReason::Aborted {
+                    cause: AbortCause::User,
+                },
+            })
+            .unwrap();
+        wait_until(|| {
+            registry
+                .session_detail(&worker.session_id)
+                .is_some_and(|detail| detail.summary.status == SessionStatus::Idle)
+        })
+        .await;
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event.kind);
+        }
+        assert!(
+            !seen
+                .iter()
+                .any(|kind| matches!(kind, RegistryEventKind::WorkspaceChanged { .. })),
+            "a cancelled turn must not move the workspace"
+        );
+    }
+
     #[tokio::test]
     async fn discarding_streaming_output_clears_the_buffer_and_notifies_clients() {
         let registry = SessionRegistry::new();

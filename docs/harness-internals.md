@@ -118,7 +118,7 @@ Dependency spine: `core -> macros`, `core -> session -> agents -> cli`,
   tighten-only project rules, `client` connects and calls a tool,
   `toolset` is `McpToolset` behind the `ToolCaller` seam, `budget` decides full
   versus indexed admission and renders the one-line index, `registry` caches one
-  `Arc` connection per server, `setup` builds the `/mcp` report, and `stderr` keeps a bounded tail of a stdio child's
+  `Arc` connection per server with one attempt at a time and `retire()`/`is_retired()` for revocation, `setup` builds the `/mcp` report, and `stderr` keeps a bounded tail of a stdio child's
   stderr. Env expansion is deferred to `client::spawn_plan`, so a secret never enters the
   parsed config. Only `meerai-cli` depends on it; `meerai-tui` must not.
 - `meerai-cli` — `meerai` binary: flags, headless runner,
@@ -573,12 +573,14 @@ implementation invariants.
 
 #### Policy and workspace bounds
 
-- Decision order: `plan` gate (non-Read denied before everything) →
-  literal grants → rules (default sensitive → user → agent, last match
-  wins) → tier defaults. A grant therefore takes precedence over a rule
-  that matches later for the same literal resource; grants are recorded
-  only through an explicit approval. In `plan`, the request omits
-  non-read tool schemas.
+- Decision order: `plan` gate (non-Read denied before everything, and
+  every `mcp` call denied even when a server marks a tool read-only) →
+  an effective `deny` rule (default sensitive → user → agent, last match
+  wins) → literal grants → remaining rules → tier defaults. An explicit
+  deny therefore outranks a grant for the same literal resource; grants
+  are recorded only through an explicit approval. An unmatched `mcp`
+  call asks in both `ask` and `auto`, so a remote server never inherits
+  a generic allow. In `plan`, the request omits non-read tool schemas.
 - Outside-workspace access forces `Ask` unless a session grant covers the
   path; approval calls `Toolset::grant_path_root`, widening read/write
   resolution and the shell sandbox. `outside_grants` are session-scoped
@@ -594,11 +596,19 @@ implementation invariants.
 - `workspace-cd` is `EffectClass::External` and asks with
   `PermissionAction::Read` on its `path` argument, so an outside path
   goes through the ordinary approval before the user answers the
-  carry-or-new question. The tool is handled in the loop, next to
-  `question-ask`, and never reaches a process.
+  carry-or-new question. The policy resource is the canonicalized
+  destination, and the tool reuses that same resolved path, so approval
+  and execution cannot disagree. It applies to `carry` and `new` alike.
+  The tool is handled in the loop, next to `question-ask`, and never
+  reaches a process.
 - A carry cannot run mid-turn: replacing the worker would drop the turn.
-  The tool answers with the decision, and the host emits
-  `RegistryEventKind::WorkspaceChanged` when the tool result lands.
+  The tool answers with the decision, and the registry queues it per
+  session. The host emits `RegistryEventKind::WorkspaceChanged` only
+  after that turn logs `TurnEndReason::Completed`; an aborted turn drops
+  the queued change, so a cancelled turn never moves the workspace. Both
+  clients react to the same event and never start the move themselves.
+  The registry also appends a system entry, so the transcript records the
+  move instead of the workspace changing without a word.
 - A carry keeps the session id and the whole event log. It rewrites
   `SessionMeta.cwd` and reopens a worker at the new root, so the
   transcript survives. The old worker holds the session lock, so a carry

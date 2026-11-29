@@ -216,6 +216,12 @@ pub(super) async fn handle_host_action(
         .opener
         .workspace_root()
         .unwrap_or_else(|| PathBuf::from("."));
+    let mcp_project_root = state
+        .opener
+        .project_root_for(session_id.as_ref())
+        .await
+        .unwrap_or_else(|_| project_root.clone());
+    let touches_mcp = action.touches_mcp();
     let result = if matches!(action, HostAction::InspectContext) {
         if let Some(cmd_tx) = &cmd_tx {
             let _ = cmd_tx.send(AgentCommand::InspectContext);
@@ -226,6 +232,7 @@ pub(super) async fn handle_host_action(
             HostActionContext {
                 opener: state.opener.as_ref(),
                 project_root: &project_root,
+                mcp_project_root: &mcp_project_root,
                 session_id: session_id.as_ref(),
                 cmd_tx: cmd_tx.as_ref(),
             },
@@ -234,11 +241,35 @@ pub(super) async fn handle_host_action(
         .await
     };
     match result {
-        Ok(text) => json_response(StatusCode::OK, &HostActionResponse { text }),
+        Ok(text) => {
+            let mcp_servers = if touches_mcp {
+                mcp_server_rows(state, &mcp_project_root).await
+            } else {
+                None
+            };
+            json_response(StatusCode::OK, &HostActionResponse { text, mcp_servers })
+        }
         Err(err) => json_error(
             StatusCode::BAD_REQUEST,
             ApiErrorCode::BadRequest,
             &format!("{err:#}"),
         ),
     }
+}
+
+async fn mcp_server_rows(state: &AppState, project_root: &Path) -> Option<Vec<McpServerInfoDto>> {
+    let servers = state.opener.mcp_servers(project_root).await.ok()?;
+    Some(
+        servers
+            .into_iter()
+            .map(|server| McpServerInfoDto {
+                name: server.name,
+                kind: server.kind,
+                enabled: server.enabled,
+                status: server.status.label().to_string(),
+                tools: server.tools,
+                detail: server.detail,
+            })
+            .collect(),
+    )
 }

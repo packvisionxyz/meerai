@@ -19,6 +19,7 @@ pub enum EventEffect {
     None,
     Resync,
     ReopenWorkspace { session_id: String, path: String },
+    CreateSessionAt { path: String },
 }
 
 #[derive(Clone, Debug)]

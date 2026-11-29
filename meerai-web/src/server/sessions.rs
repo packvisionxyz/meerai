@@ -16,7 +16,35 @@ pub(super) async fn handle_create_session(
             }
             state.opener.create_acp_session(&preset).await
         }
-        None | Some(BackendKind::Native) => state.opener.create_session().await,
+        None | Some(BackendKind::Native) => match create_req.cwd {
+            Some(cwd) => {
+                let path = std::path::PathBuf::from(cwd);
+                let Ok(target) = path.canonicalize() else {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        "cwd is not a directory",
+                    );
+                };
+                if !target.is_dir() {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        "cwd is not a directory",
+                    );
+                }
+                // A session root outside the launched workspace is a new trust
+                // boundary, so it needs the same authenticated consent an ACP
+                // session does.
+                if !state.auth.is_enabled() && !known_session_root(state, &target) {
+                    return unauthorized_response(
+                        "authentication required to open a session outside the workspace",
+                    );
+                }
+                state.opener.create_session_at(&target).await
+            }
+            None => state.opener.create_session().await,
+        },
     };
 
     let opened = match opened {
@@ -80,6 +108,18 @@ pub(super) async fn handle_switch_workspace(
     };
     json_response(StatusCode::OK, &resp)
 }
+/// A root that the host already owns: the launched workspace or any project it
+/// covers. A browser move to one of these does not widen the trust boundary.
+fn known_session_root(state: &AppState, target: &Path) -> bool {
+    let Some(root) = state.opener.workspace_root() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    target == root || target.starts_with(&root)
+}
+
 pub(super) async fn handle_sessions_history(state: &AppState) -> Response<RespBody> {
     let stored = match state.opener.list_sessions().await {
         Ok(list) => list,

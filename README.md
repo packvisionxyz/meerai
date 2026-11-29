@@ -679,10 +679,13 @@ MCP servers can run commands and reach the network as you.
 Trust this project's MCP servers? [y/N]
 ```
 
-`y` stores the hash and the servers connect on that same run. `N`, a headless
-run, and a piped stdin all deny. Until you accept, the statusline, sidebar, and
-MCP servers panel list each server as `needs trust`, so the file is never
-silently invisible.
+`y` stores the hash. A project file can only tighten, so it never adds a
+server: list a new server in your own `.mcp.json` under the config directory
+first, and the project file may then disable it, mark it `read_only`, or narrow
+its tool allowlist. A project server with no user-declared twin is listed as
+`undeclared` with the reason, never as `connected`. `N`, a headless run, and a
+piped stdin all deny. Until you accept, the statusline, sidebar, and MCP servers
+panel list each server as `needs trust`, so the file is never silently invisible.
 
 ```sh
 /mcp            # list servers and their status
@@ -722,20 +725,28 @@ permissions:
     effect: deny
 ```
 
-In `plan` mode only servers declared `read_only` are registered, and only tools
-that advertise `readOnlyHint`. That annotation comes from the server, so treat
-`read_only` as your own assertion, not a guarantee. A server's tool
-descriptions are untrusted text: meerai withholds a description outright when it
-detects prompt-injection patterns, and caps its length.
+In `plan` mode no MCP server is registered and no MCP process is started,
+because policy denies every `mcp` call regardless of rules, grants, a
+`read_only` declaration, or a tool's `readOnlyHint`. Registering one would only
+spend prompt budget on tools that cannot run. That annotation comes from the
+server anyway, so treat `read_only` as your own assertion, not a guarantee. An
+unmatched `mcp` call asks for approval in both `ask` and `auto`. A connection
+attempt is bounded by the server's `timeout_ms`, and concurrent callers share one
+attempt. A server's tool descriptions are untrusted text: meerai withholds a
+description outright when it detects prompt-injection patterns, and caps its
+length.
 
 A server's tools are admitted in full only when their schemas fit a small
-budget, currently about 2,000 tokens. Above that, meerai lists `load_tool_schema`
-instead: one line per tool, with no parameter schemas. The model calls
-`load_tool_schema` with a tool name to admit that schema, and the tool becomes
-callable from the next step. Admission is bounded so a long turn cannot refill
-the prompt: at most 12 loaded schemas and about 4,000 tokens, and loading the
-same schema twice is a no-op. A call to a tool whose schema is not loaded fails
-with a hint naming `load_tool_schema`.
+budget, currently about 2,000 tokens. Above that, meerai lists
+`mcp__<server>__load_tool_schema` instead: one line per tool, with no parameter
+schemas, and the listing itself is capped at the same budget. Each server has
+its own loader, so two indexed servers stay usable in one session. The model
+calls that loader with a tool name to admit the schema, and the tool becomes
+callable from the next step and leaves the listing. Admission is bounded so a
+long turn cannot refill the prompt: at most 12 loaded schemas and about 4,000
+tokens per server, and loading the same schema twice is a no-op. The budget
+lasts for the session; reopening the session resets it. A call to a tool whose
+schema is not loaded fails with a hint naming that server's loader.
 
 The TUI statusline under the composer shows `mcp <connected>/<total>`, plus a
 `<n> failed` count when any server failed. Click that counter to open the MCP

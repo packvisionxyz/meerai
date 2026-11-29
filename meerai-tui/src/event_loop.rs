@@ -98,6 +98,7 @@ enum LoopMsg {
     HostActionDone {
         tab_id: u64,
         result: Result<String>,
+        servers: Option<Vec<meerai_host::HostMcpServerInfo>>,
     },
     BlobLoaded {
         key: String,
@@ -893,19 +894,42 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                     .iter()
                     .find(|tab| tab.tab_id == tab_id)
                     .map(|tab| tab.session_id.clone());
+                let opener_for_scope = opener.clone();
                 let tx = loop_tx.clone();
                 tokio::spawn(async move {
+                    let mcp_scope = opener_for_scope
+                        .project_root_for(session_id.as_ref())
+                        .await
+                        .unwrap_or_else(|_| workspace.clone());
+                    let touches_mcp = action.touches_mcp();
                     let result = execute_host_action(
                         HostActionContext {
                             opener: opener.as_ref(),
                             project_root: &workspace,
+                            mcp_project_root: &mcp_scope,
                             session_id: session_id.as_ref(),
                             cmd_tx: cmd_tx.as_ref(),
                         },
                         action,
                     )
                     .await;
-                    let _ = tx.send(LoopMsg::HostActionDone { tab_id, result });
+                    // MCP actions change the selected session's project, so the
+                    // sidebar must be refilled from that project, not the launch
+                    // directory.
+                    let servers = if touches_mcp {
+                        opener
+                            .mcp_servers(&mcp_scope)
+                            .await
+                            .ok()
+                            .filter(|_| result.is_ok())
+                    } else {
+                        None
+                    };
+                    let _ = tx.send(LoopMsg::HostActionDone {
+                        tab_id,
+                        result,
+                        servers,
+                    });
                 });
                 changed = true;
             }
@@ -1395,7 +1419,23 @@ fn handle_loop_msg(
             }
             true
         }
-        LoopMsg::HostActionDone { tab_id, result } => {
+        LoopMsg::HostActionDone {
+            tab_id,
+            result,
+            servers,
+        } => {
+            if let Some(servers) = servers {
+                app.mcp_servers = servers
+                    .iter()
+                    .map(|server| crate::app::McpServerView {
+                        name: server.name.clone(),
+                        kind: server.kind.clone(),
+                        status: server.status.label().to_string(),
+                        tools: server.tools.clone(),
+                        error: server.detail.clone(),
+                    })
+                    .collect();
+            }
             if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.tab_id == tab_id) {
                 tab.auto_follow = true;
                 match result {

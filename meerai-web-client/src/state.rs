@@ -8,11 +8,11 @@ use crate::text::{TextBuffer, UiEffects};
 use meerai_web_protocol::{
     ApprovalModeDto, ApprovalRequestDto, BackendKind, ChatGptLoginStateDto, ContextBreakdownDto,
     ContextSettingsDto, DefinitionsDiagnosticsDto, EffortDto, FileChangeDto, FileDiffResponse,
-    HostInfoDto, LoopDto, MemoryDto, ModelItemDto, PackDto, ProviderItemDto, ProvidersResponse,
-    QuestionRequestDto, ReloadResponse, RewindScopeDto, RouteDto, SandboxSettingsDto,
-    SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SnapshotResponse,
-    ThemeOverrideDto, TranscriptEntryDto, TurnMetricsDto, UpdateSettingsRequest, UsageDto,
-    ViewEvent, WorkspacePreviewResponse, WorkspaceSearchResponse,
+    HostInfoDto, LoopDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, ProviderItemDto,
+    ProvidersResponse, QuestionRequestDto, ReloadResponse, RewindScopeDto, RouteDto,
+    SandboxSettingsDto, SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto,
+    SnapshotResponse, ThemeOverrideDto, TranscriptEntryDto, TurnMetricsDto, UpdateSettingsRequest,
+    UsageDto, ViewEvent, WorkspacePreviewResponse, WorkspaceSearchResponse,
 };
 
 mod apply;

@@ -134,10 +134,17 @@ impl TransportClient {
     }
 
     pub fn create_session(&self, backend: Option<BackendKind>) {
-        #[cfg(target_arch = "wasm32")]
-        self.inner.create_session(backend);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = backend;
+        #[cfg(target_arch = "wasm32")]
+        self.inner.create_session(backend, None);
+    }
+
+    pub fn create_session_at(&self, path: String) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = path;
+        #[cfg(target_arch = "wasm32")]
+        self.inner.create_session(None, Some(path));
     }
 
     pub fn fetch_session_detail(&self, session_id: String) {

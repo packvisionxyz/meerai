@@ -95,7 +95,11 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
 
     if !app.mcp_servers.is_empty() {
         let connected = app.mcp_servers.iter().filter(|s| s.is_connected()).count();
-        let failed = app.mcp_servers.iter().filter(|s| s.is_failed()).count();
+        let failed = app
+            .mcp_servers
+            .iter()
+            .filter(|s| s.is_failed() || s.is_undeclared())
+            .count();
         let untrusted = app.mcp_servers.iter().filter(|s| s.needs_trust()).count();
         let total = app.mcp_servers.len();
         let label = if failed > 0 {

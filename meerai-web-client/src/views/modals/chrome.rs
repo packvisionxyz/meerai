@@ -220,7 +220,7 @@ pub(super) fn McpServersModal(store: StoreHandle) -> impl IntoView {
     let servers = Memo::new(move |_| {
         let mut rows = store.with(|s| s.host_info.mcp_servers.clone());
         rows.sort_by_key(|server| match server.status.as_str() {
-            "failed" | "unsupported" => 0,
+            "failed" | "unsupported" | "undeclared" => 0,
             "needs trust" | "untrusted" => 1,
             "connected" | "configured" => 2,
             _ => 3,
@@ -239,7 +239,12 @@ pub(super) fn McpServersModal(store: StoreHandle) -> impl IntoView {
         let total = rows.len();
         let failed = rows
             .iter()
-            .filter(|server| matches!(server.status.as_str(), "failed" | "unsupported"))
+            .filter(|server| {
+                matches!(
+                    server.status.as_str(),
+                    "failed" | "unsupported" | "undeclared"
+                )
+            })
             .count();
         let connected = rows
             .iter()
@@ -266,7 +271,7 @@ pub(super) fn McpServersModal(store: StoreHandle) -> impl IntoView {
             let items = rows.into_iter().enumerate().map(|(index, server)| {
                 let status_class = match server.status.as_str() {
                     "connected" | "configured" => "ok",
-                    "failed" | "unsupported" => "warn",
+                    "failed" | "unsupported" | "undeclared" => "warn",
                     "needs trust" | "untrusted" => "warn",
                     _ => "muted",
                 };

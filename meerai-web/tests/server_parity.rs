@@ -16,10 +16,10 @@ use meerai_common::hooks::HookEntry;
 use meerai_common::settings::{ContextSettings, SandboxSettings, SessionSettings, ThemeSettings};
 use meerai_host::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, HostAgentInfo, HostAuthKind,
-    HostInfoSnapshot, HostModelItem, HostPalette, HostProviderItem, HostProvidersSnapshot,
-    HostReloadOutcome, HostReloadPayload, HostSettingsUpdate, HostSettingsView, HostSkillInfo,
-    OpenedSession, ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication,
-    SessionOpener, SessionRegistry,
+    HostInfoSnapshot, HostMcpServerInfo, HostMcpStatus, HostModelItem, HostPalette,
+    HostProviderItem, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
+    HostSettingsUpdate, HostSettingsView, HostSkillInfo, OpenedSession, ResolvedAgentApplication,
+    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, SessionRegistry,
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::{
@@ -301,7 +301,14 @@ impl SessionOpener for ParityOpener {
                 source: ".agents".to_string(),
                 description: Some("Lint helper".to_string()),
             }],
-            mcp_servers: Vec::new(),
+            mcp_servers: vec![HostMcpServerInfo {
+                name: "docs".to_string(),
+                kind: "stdio".to_string(),
+                enabled: true,
+                status: HostMcpStatus::Untrusted,
+                tools: Vec::new(),
+                detail: Some("run /mcp trust".to_string()),
+            }],
             enabled_tools: vec!["code-read_file".to_string()],
             hooks_count: 1,
             update_available: None,
@@ -1176,7 +1183,15 @@ async fn parity_routes_cover_session_turns_approvals_workspace_providers_oauth_a
             .body,
     )
     .unwrap();
-    let _: HostInfoDto = reloaded.host_info;
+    let host_info: HostInfoDto = reloaded.host_info;
+    assert_eq!(
+        host_info.mcp_servers[0].status, "needs trust",
+        "an untrusted server keeps its state in the browser snapshot"
+    );
+    assert_eq!(
+        host_info.mcp_servers[0].detail.as_deref(),
+        Some("run /mcp trust")
+    );
 
     server.shutdown().await.unwrap();
 }

@@ -73,6 +73,7 @@ impl SessionRegistry {
             turn_started_instant: None,
             tool_items: HashMap::new(),
             recovery_pending: false,
+            pending_workspace_change: None,
         };
 
         if !state.sessions.contains_key(&session_id) {

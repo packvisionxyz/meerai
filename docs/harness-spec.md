@@ -573,9 +573,10 @@ permissions:
   - { action: shell, resource: "rm *",       effect: deny }
 ```
 
-- Decision order: `plan` gate → literal grants → rules (default sensitive
-  → user → agent, last match wins) → tier defaults. Actions: `read`,
-  `edit`, `shell`, `subagent`, `webfetch`, `external_directory`; wildcards
+- Decision order: `plan` gate (including every `mcp` call) → effective
+  `deny` rule → literal grants → remaining rules (default sensitive → user
+  → agent, last match wins) → tier defaults. Actions: `read`, `edit`,
+  `shell`, `subagent`, `webfetch`, `external_directory`, `mcp`; wildcards
   on action and resource. Patterns without `/` match the basename at any
   depth; patterns with `/` match the workspace-relative path. `~` expands.
 - `approval_mode` presets: `plan` (hard read-only; non-Read denied before

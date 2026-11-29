@@ -94,8 +94,20 @@ pub enum HostAction {
 pub struct HostActionContext<'a> {
     pub opener: &'a dyn SessionOpener,
     pub project_root: &'a Path,
+    /// Scope for MCP configuration, trust, and registry lookup. It follows the
+    /// session's own workspace, not the launcher directory.
+    pub mcp_project_root: &'a Path,
     pub session_id: Option<&'a meerai_session::SessionId>,
     pub cmd_tx: Option<&'a mpsc::UnboundedSender<AgentCommand>>,
+}
+
+impl HostAction {
+    pub fn touches_mcp(&self) -> bool {
+        matches!(
+            self,
+            Self::ListMcpServers | Self::McpTrustProject | Self::McpRevokeProject | Self::McpReload
+        )
+    }
 }
 
 pub fn parse_host_action(raw: &str) -> Option<HostAction> {
@@ -508,19 +520,19 @@ pub async fn execute_host_action(ctx: HostActionContext<'_>, action: HostAction)
             Ok(render_packs(&packs))
         }
         HostAction::ListMcpServers => {
-            let servers = ctx.opener.mcp_servers().await?;
+            let servers = ctx.opener.mcp_servers(ctx.mcp_project_root).await?;
             Ok(render_mcp_servers(&servers))
         }
         HostAction::McpTrustProject => {
-            let outcome = ctx.opener.mcp_trust_project().await?;
+            let outcome = ctx.opener.mcp_trust_project(ctx.mcp_project_root).await?;
             Ok(outcome)
         }
         HostAction::McpRevokeProject => {
-            let outcome = ctx.opener.mcp_revoke_project().await?;
+            let outcome = ctx.opener.mcp_revoke_project(ctx.mcp_project_root).await?;
             Ok(outcome)
         }
         HostAction::McpReload => {
-            let servers = ctx.opener.mcp_reload().await?;
+            let servers = ctx.opener.mcp_reload(ctx.mcp_project_root).await?;
             Ok(render_mcp_servers(&servers))
         }
         HostAction::InstallPack { source, rev } => {

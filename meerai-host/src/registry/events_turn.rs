@@ -160,6 +160,14 @@ impl RegistryState {
                         None
                     }
                 };
+                let pending_workspace_change = {
+                    let Some(record) = state.sessions.get_mut(session_id) else {
+                        return;
+                    };
+                    record.pending_workspace_change.take()
+                };
+                let pending_workspace_change = pending_workspace_change
+                    .filter(|_| !matches!(&reason, TurnEndReason::Aborted { .. }));
                 state.push_event(
                     broadcast_tx,
                     RegistryEventKind::TurnCompleted {
@@ -170,6 +178,24 @@ impl RegistryState {
                 );
                 if let Some(session) = updated {
                     state.push_event(broadcast_tx, RegistryEventKind::SessionUpdated { session });
+                }
+                if let Some((path, carry)) = pending_workspace_change {
+                    let text = if carry {
+                        format!(
+                            "Workspace moved to {path}. This session keeps its history and continues there."
+                        )
+                    } else {
+                        format!("Workspace opened at {path}. This session keeps its own directory.")
+                    };
+                    state.push_notice(broadcast_tx, session_id, text);
+                    state.push_event(
+                        broadcast_tx,
+                        RegistryEventKind::WorkspaceChanged {
+                            session_id: session_id.clone(),
+                            path,
+                            carry,
+                        },
+                    );
                 }
             }
 

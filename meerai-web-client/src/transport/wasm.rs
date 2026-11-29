@@ -160,10 +160,12 @@ impl WasmTransport {
                 .unwrap_or_else(|_| "{}".to_owned());
             match session_request("POST", "/api/actions", Some(&payload)).await {
                 Ok(body) => {
-                    let text = serde_json::from_str::<HostActionResponse>(&body)
-                        .map(|response| response.text)
-                        .unwrap_or(body);
-                    handle.update(|state| apply_host_action_result(state, text));
+                    let response = serde_json::from_str::<HostActionResponse>(&body).ok();
+                    let (text, servers) = match response {
+                        Some(response) => (response.text, response.mcp_servers),
+                        None => (body, None),
+                    };
+                    handle.update(move |state| apply_host_action_result(state, text, servers));
                 }
                 Err(error) => handle.update(|state| {
                     state.error_banner = Some(error);
@@ -251,10 +253,10 @@ impl WasmTransport {
         switch_workspace_via(self.handle, session_id, path);
     }
 
-    pub fn create_session(&self, backend: Option<BackendKind>) {
+    pub fn create_session(&self, backend: Option<BackendKind>, cwd: Option<String>) {
         let handle = self.handle;
         spawn_local(async move {
-            let payload = serde_json::to_string(&CreateSessionRequest { backend })
+            let payload = serde_json::to_string(&CreateSessionRequest { backend, cwd })
                 .unwrap_or_else(|_| "{}".to_owned());
             match fetch_text("POST", "/api/sessions", Some(&payload)).await {
                 Ok((200..=299, body)) => match serde_json::from_str::<CreateSessionResponse>(&body)
@@ -1398,6 +1400,8 @@ fn open_event_stream(
         let resync_slot = msg_slot.clone();
         let switch_slot = Rc::new(RefCell::new(None::<(String, String)>));
         let switch_target = switch_slot.clone();
+        let create_slot = Rc::new(RefCell::new(None::<String>));
+        let create_target = create_slot.clone();
         msg_handle.update_with_effects(move |state, tx| {
             if let Some(id) = seq {
                 state.last_event_id = id;
@@ -1405,9 +1409,14 @@ fn open_event_stream(
             if !is_disconnect && !is_resync {
                 state.connection = ConnectionState::Connected;
             }
-            let effect = apply_view_event(state, view_event);
-            if let EventEffect::ReopenWorkspace { session_id, path } = effect {
-                *switch_target.borrow_mut() = Some((session_id, path));
+            match apply_view_event(state, view_event) {
+                EventEffect::ReopenWorkspace { session_id, path } => {
+                    *switch_target.borrow_mut() = Some((session_id, path));
+                }
+                EventEffect::CreateSessionAt { path } => {
+                    *create_target.borrow_mut() = Some(path);
+                }
+                EventEffect::None | EventEffect::Resync => {}
             }
             sync_title(state, tx);
             if should_scroll {
@@ -1416,6 +1425,9 @@ fn open_event_stream(
         });
         if let Some((session_id, path)) = switch_slot.borrow_mut().take() {
             switch_workspace_via(handle, session_id, path);
+        }
+        if let Some(path) = create_slot.borrow_mut().take() {
+            create_session_at_via(handle, path);
         }
         if is_resync {
             spawn_bootstrap(resync_handle, resync_slot, true);
@@ -1493,6 +1505,35 @@ fn switch_workspace_via(handle: StoreHandle, session_id: String, path: String) {
             Err(error) => {
                 handle.update(|state| {
                     state.status_notice = Some(format!("Could not change workspace: {error}"));
+                });
+            }
+        }
+    });
+}
+
+fn create_session_at_via(handle: StoreHandle, path: String) {
+    spawn_local(async move {
+        let payload = serde_json::json!({ "cwd": path }).to_string();
+        match session_request("POST", "/api/sessions", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<CreateSessionResponse>(&body) {
+                Ok(created) => {
+                    let id = created.session.id.clone();
+                    handle.update_with_effects(move |state, _tx| {
+                        apply_created_session(state, created.session);
+                        state.host_info.workspace_root = path.clone();
+                        switch_to_session(state, &id);
+                    });
+                }
+                Err(error) => {
+                    handle.update(|state| {
+                        state.status_notice =
+                            Some(format!("Could not open a session there: {error}"));
+                    });
+                }
+            },
+            Err(error) => {
+                handle.update(|state| {
+                    state.status_notice = Some(format!("Could not open a session there: {error}"));
                 });
             }
         }

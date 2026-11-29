@@ -32,7 +32,7 @@ pub(crate) struct FetchArgs {
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<FetchArgs>(
         name,
-        "Fetch an http or https URL and return its readable text. HTML is converted to plain text; JSON, XML, and plain text are returned as-is. Private and local addresses are refused.",
+        "Fetch an http or https URL and return its readable text. HTML is converted to plain text; JSON, XML, and plain text are returned as-is. Private and local addresses are refused, and a redirect that leaves the approved origin must be fetched as its own URL.",
     )
 }
 
@@ -46,12 +46,14 @@ impl WebTools {
             Ok(url) => url,
             Err(reason) => return failure_run(reason),
         };
+        let authorized = url.clone();
 
         for _ in 0..=MAX_REDIRECTS {
-            if let Err(reason) = self.allowed_target(&url).await {
-                return failure_run(reason);
-            }
-            let Some(client) = self.client() else {
+            let addresses = match self.resolve_target(&url).await {
+                Ok(addresses) => addresses,
+                Err(reason) => return failure_run(reason),
+            };
+            let Some(client) = self.client_for(&url, &addresses) else {
                 return failure_run(
                     "web fetch is unavailable: the HTTP client failed to start".to_string(),
                 );
@@ -78,9 +80,15 @@ impl WebTools {
                     Ok(next) => next,
                     Err(err) => return failure_run(format!("invalid redirect from {url}: {err}")),
                 };
-                if url.scheme() == "https" && next.scheme() != "https" {
+                let next = match parse_target(next.as_str()) {
+                    Ok(next) => next,
+                    Err(reason) => {
+                        return failure_run(format!("refusing the redirect from {url}: {reason}"));
+                    }
+                };
+                if !redirect_stays_authorized(&authorized, &next) {
                     return failure_run(format!(
-                        "refusing to follow a redirect from {url} to insecure {next}"
+                        "{url} redirects to {next}, which the approval for {authorized} does not cover\nfetch {next} directly so the request is authorized on its own"
                     ));
                 }
                 url = next;
@@ -130,17 +138,50 @@ impl WebTools {
     }
 
     pub(super) async fn allowed_target(&self, url: &Url) -> Result<(), String> {
+        self.resolve_target(url).await.map(|_| ())
+    }
+
+    /// A client that can only reach the addresses just validated for `url`.
+    /// A literal address already is the destination; a domain is pinned to the
+    /// exact set the guard checked, so a second lookup cannot change it.
+    fn client_for(&self, url: &Url, addresses: &[std::net::SocketAddr]) -> Option<reqwest::Client> {
+        if self.allow_private_networks() {
+            return self.client().cloned();
+        }
+        match url.host() {
+            Some(Host::Domain(domain)) => {
+                // A failed pinned build must fail closed: falling back to the
+                // unpinned client would repeat the unchecked lookup.
+                crate::web::pinned_client(domain, addresses)
+            }
+            _ => self.client().cloned(),
+        }
+    }
+
+    pub(super) async fn resolve_target(
+        &self,
+        url: &Url,
+    ) -> Result<Vec<std::net::SocketAddr>, String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!(
                 "refusing to fetch {url}: only http and https are allowed"
             ));
         }
+        let port = url.port_or_known_default().unwrap_or(443);
         if self.allow_private_networks() {
-            return Ok(());
+            return resolve_unchecked(url, port).await;
         }
         match url.host() {
-            Some(Host::Ipv4(ip)) => ensure_public(IpAddr::V4(ip), url),
-            Some(Host::Ipv6(ip)) => ensure_public(IpAddr::V6(ip), url),
+            Some(Host::Ipv4(ip)) => {
+                let address = IpAddr::V4(ip);
+                ensure_public(address, url)?;
+                Ok(vec![std::net::SocketAddr::new(address, port)])
+            }
+            Some(Host::Ipv6(ip)) => {
+                let address = IpAddr::V6(ip);
+                ensure_public(address, url)?;
+                Ok(vec![std::net::SocketAddr::new(address, port)])
+            }
             Some(Host::Domain(domain)) => {
                 let domain = domain.to_ascii_lowercase();
                 if domain == "localhost"
@@ -149,22 +190,67 @@ impl WebTools {
                 {
                     return Err(format!("refusing to fetch {url}: local hosts are blocked"));
                 }
-                let port = url.port_or_known_default().unwrap_or(443);
-                let addrs = match tokio::net::lookup_host((domain.as_str(), port)).await {
-                    Ok(addrs) => addrs.collect::<Vec<_>>(),
-                    Err(err) => return Err(format!("cannot resolve {domain}: {err}")),
-                };
-                if addrs.is_empty() {
-                    return Err(format!("refusing to fetch {url}: {domain} did not resolve"));
-                }
-                for addr in addrs {
+                let addrs = lookup(domain.as_str(), port).await?;
+                for addr in &addrs {
                     ensure_public(addr.ip(), url)?;
                 }
-                Ok(())
+                Ok(addrs)
             }
             None => Err(format!("refusing to fetch {url}: the URL has no host")),
         }
     }
+}
+
+async fn resolve_unchecked(url: &Url, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => Ok(vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)]),
+        Some(Host::Ipv6(ip)) => Ok(vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)]),
+        Some(Host::Domain(domain)) => lookup(&domain.to_ascii_lowercase(), port).await,
+        None => Err(format!("refusing to fetch {url}: the URL has no host")),
+    }
+}
+
+async fn lookup(domain: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs = tokio::net::lookup_host((domain, port))
+        .await
+        .map_err(|err| format!("cannot resolve {domain}: {err}"))?
+        .collect::<Vec<_>>();
+    if addrs.is_empty() {
+        return Err(format!("refusing to fetch {domain}: it did not resolve"));
+    }
+    Ok(addrs)
+}
+
+/// A redirect may stay on the origin the caller authorized, or upgrade that
+/// same host to https. Any other destination needs its own approval, so the
+/// fetch stops and the model must request the new URL explicitly.
+pub(crate) fn redirect_stays_authorized(authorized: &Url, next: &Url) -> bool {
+    let same_host = authorized
+        .host_str()
+        .zip(next.host_str())
+        .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right));
+    if !same_host {
+        return false;
+    }
+    let same_port = authorized.port_or_known_default() == next.port_or_known_default();
+    let scheme_allowed = match (authorized.scheme(), next.scheme()) {
+        ("https", "https") => same_port,
+        ("http", "http") => same_port,
+        // An upgrade keeps the host; a non-default port must stay the same one,
+        // otherwise the request silently moves to a port nobody approved.
+        ("http", "https") => match next.port() {
+            None => true,
+            Some(port) => authorized.port() == Some(port),
+        },
+        _ => false,
+    };
+    scheme_allowed && next.username().is_empty() && next.password().is_none()
+}
+
+/// The single place that turns a caller-supplied URL into the value policy sees
+/// and the tool fetches. Policy and execution must never disagree about it.
+pub(crate) fn canonical_url(raw: &str) -> Option<String> {
+    parse_target(raw).ok().map(|url| url.to_string())
 }
 
 fn parse_target(raw: &str) -> Result<Url, String> {
@@ -476,5 +562,117 @@ mod tests {
             meerai_core::ObservationStatus::Error
         );
         assert!(run.observation.stderr.contains("private or local"));
+    }
+
+    #[test]
+    fn redirects_stay_inside_the_authorized_origin() {
+        let authorized = Url::parse("https://docs.example.com/a/b").unwrap();
+        for allowed in [
+            "https://docs.example.com/a/c",
+            "https://docs.example.com/other",
+        ] {
+            assert!(
+                redirect_stays_authorized(&authorized, &Url::parse(allowed).unwrap()),
+                "{allowed} stays on the approved origin"
+            );
+        }
+        for refused in [
+            "https://evil.example.com/a/b",
+            "https://docs.example.com:8443/a/b",
+            "http://docs.example.com/a/b",
+            "https://user:pass@docs.example.com/a/b",
+        ] {
+            assert!(
+                !redirect_stays_authorized(&authorized, &Url::parse(refused).unwrap()),
+                "{refused} leaves the approved origin"
+            );
+        }
+        let plain = Url::parse("http://docs.example.com/a").unwrap();
+        assert!(redirect_stays_authorized(
+            &plain,
+            &Url::parse("https://docs.example.com/a").unwrap()
+        ));
+        assert!(
+            !redirect_stays_authorized(
+                &plain,
+                &Url::parse("https://docs.example.com:8443/a").unwrap()
+            ),
+            "an upgrade must not silently change the port"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cross_origin_redirect_is_refused_before_the_next_request() {
+        let server = crate::web::test_server::spawn(vec![
+            "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example.com/page\r\nContent-Length: 0\r\n\r\n".to_string(),
+        ])
+        .await;
+        let tools = WebTools::new().with_allow_private_networks(true);
+        let run = tools
+            .fetch(FetchArgs {
+                url: server.url("/start"),
+                max_chars: None,
+            })
+            .await;
+        assert_eq!(
+            run.observation.status,
+            meerai_core::ObservationStatus::Error
+        );
+        assert!(run.observation.stderr.contains("does not cover"));
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_url_userinfo_redirect_is_refused() {
+        let server = crate::web::test_server::spawn(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_string(),
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+                .to_string(),
+        ])
+        .await;
+        let base = server.url("");
+        let tools = WebTools::new().with_allow_private_networks(true);
+        let run = tools
+            .fetch(FetchArgs {
+                url: format!("http://user:pass@{}/start", &base[7..]),
+                max_chars: None,
+            })
+            .await;
+        assert_eq!(
+            run.observation.status,
+            meerai_core::ObservationStatus::Error
+        );
+        assert!(run.observation.stderr.contains("userinfo"));
+        server.stop();
+    }
+
+    #[test]
+    fn permission_resource_uses_the_same_canonical_url_as_the_tool() {
+        use meerai_core::Toolset;
+
+        let tools = WebTools::new();
+        let spec = tools.permission_spec("web-fetch").expect("fetch spec");
+        assert_eq!(spec.resource_arg, Some("url"));
+        for args in [
+            r#"{"url":"https://Example.COM/a/../b"}"#,
+            r#"{"uri":"https://Example.COM/a/../b"}"#,
+            r#"{"link":"https://Example.COM/a/../b"}"#,
+        ] {
+            assert_eq!(
+                tools.permission_resource("web-fetch", args).as_deref(),
+                Some("https://example.com/b"),
+                "{args} must authorize exactly the URL the tool fetches"
+            );
+        }
+        assert_eq!(
+            tools.permission_resource("web-fetch", r#"{"url":"file:///etc/passwd"}"#),
+            None
+        );
+        assert_eq!(
+            tools
+                .permission_resource("web-search", r#"{"query":"  rust  "}"#)
+                .as_deref(),
+            Some("rust")
+        );
     }
 }

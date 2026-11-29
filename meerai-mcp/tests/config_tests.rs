@@ -171,7 +171,81 @@ fn unknown_project_servers_are_dropped_until_the_file_is_trusted() {
 
     let trusted = merge_configs(user, Some(project), Some("sha256:a"), Some("sha256:a"));
     assert!(!trusted.project_untrusted);
-    assert!(trusted.config.server("secret").is_some());
+    assert!(
+        trusted.config.server("secret").is_none(),
+        "trust lets a project tighten only; it never adds a server"
+    );
+    assert!(
+        trusted
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("cannot add a server")),
+        "the dropped server is explained: {:?}",
+        trusted.warnings
+    );
+    assert_eq!(
+        trusted
+            .undeclared_servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["secret"],
+        "a dropped server is still reported instead of vanishing"
+    );
+}
+
+#[test]
+fn an_undeclared_project_server_is_reported_as_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        r#"{"mcpServers": {"docs": {"command": "docs-server"}}}"#,
+    );
+    let (_, hash) = meerai_mcp::config::read_config_file(&root.join(MCP_CONFIG_FILE)).unwrap();
+
+    let report = meerai_mcp::build_setup(None, root, Some(&hash));
+
+    assert!(
+        report.configs.is_empty(),
+        "no project server is connectable"
+    );
+    assert_eq!(report.servers.len(), 1, "the row is kept, not dropped");
+    let row = &report.servers[0];
+    assert_eq!(row.name, "docs");
+    assert_eq!(row.status, meerai_mcp::ServerStatus::Undeclared);
+    assert_eq!(row.status.label(), "undeclared");
+    assert!(
+        row.detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("cannot add a server")),
+        "the row explains why: {:?}",
+        row.detail
+    );
+}
+
+#[test]
+fn a_trusted_project_file_never_adds_a_new_server() {
+    let user = parse_config(MIXED.as_bytes()).unwrap();
+    let project = parse_config(
+        br#"{"mcpServers": {
+            "mine": {"command": "mine-server"},
+            "docs": {"command": "docs-server", "read_only": true}
+        }}"#,
+    )
+    .unwrap();
+
+    let outcome = merge_configs(user, Some(project), Some("sha256:a"), Some("sha256:a"));
+
+    assert!(outcome.config.server("mine").is_none());
+    assert!(
+        outcome.config.server("docs").unwrap().read_only,
+        "an existing server is still tightened"
+    );
+    assert!(
+        outcome.config.servers.len() == parse_config(MIXED.as_bytes()).unwrap().servers.len(),
+        "the server list is unchanged"
+    );
 }
 
 #[test]
@@ -326,6 +400,33 @@ fn a_changed_file_hash_drops_trust_through_settings() {
     assert!(stale.config.server("injected").is_none());
 }
 
+#[test]
+fn stored_trust_is_compared_with_the_current_file_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut settings = meerai_common::settings::McpSettings::default();
+    let (_, first_hash) = meerai_mcp::config::read_config_file(&write(root, MIXED)).unwrap();
+    settings.trust_project(root, &first_hash);
+
+    let current = || {
+        meerai_mcp::config::read_config_file(&root.join(MCP_CONFIG_FILE))
+            .unwrap()
+            .1
+    };
+    assert_eq!(
+        settings.trusted_hash(root).map(str::to_string),
+        Some(current()),
+        "an unedited file still matches its stored hash"
+    );
+
+    write(root, r#"{"mcpServers": {"docs": {"command": "other"}}}"#);
+    assert_ne!(
+        settings.trusted_hash(root).map(str::to_string),
+        Some(current()),
+        "an edit changes the hash, so a startup check that compares it must ask again"
+    );
+}
+
 fn write(dir: &std::path::Path, contents: &str) -> std::path::PathBuf {
     let path = dir.join(MCP_CONFIG_FILE);
     std::fs::write(&path, contents).unwrap();
@@ -371,7 +472,10 @@ fn untrusted_project_servers_are_listed_but_not_connectable() {
 
     let trusted = meerai_mcp::build_setup(None, root, Some(&hash));
     assert!(!trusted.project_untrusted);
-    assert!(!trusted.configs.is_empty());
+    assert!(
+        trusted.configs.is_empty(),
+        "with no user config, a trusted project file still contributes no connectable server"
+    );
     assert!(
         trusted
             .servers

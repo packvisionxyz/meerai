@@ -47,9 +47,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use meerai_web_protocol::{
-        AgentInfoDto, ApprovalModeDto, BackendKind, FileChangeDto, HostInfoDto, ModelItemDto,
-        ProvidersResponse, SessionDetailDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
-        SkillInfoDto, SnapshotResponse, TranscriptEntryDto, TurnMetricsDto, UsageDto, ViewEvent,
+        AgentInfoDto, ApprovalModeDto, BackendKind, FileChangeDto, HostInfoDto, McpServerInfoDto,
+        ModelItemDto, ProvidersResponse, SessionDetailDto, SessionStatus, SessionSummaryDto,
+        SettingsSnapshotDto, SkillInfoDto, SnapshotResponse, TranscriptEntryDto, TurnMetricsDto,
+        UsageDto, ViewEvent,
     };
 
     use super::*;
@@ -1218,12 +1219,50 @@ mod tests {
         crate::state::apply_created_session(&mut state, summary("s-1", SessionStatus::Idle));
         state.active_session_id = Some("s-1".to_owned());
 
-        crate::state::apply_host_action_result(&mut state, "Memories (0):".to_owned());
+        crate::state::apply_host_action_result(&mut state, "Memories (0):".to_owned(), None);
 
         let tab = state.session_tabs.get("s-1").unwrap();
         assert!(matches!(
             tab.entries.last(),
             Some(TranscriptEntryDto::System { text, .. }) if text == "Memories (0):"
+        ));
+    }
+
+    #[test]
+    fn an_mcp_host_action_refreshes_the_panel_without_a_resync() {
+        let mut state = AppState::default();
+        crate::state::apply_created_session(&mut state, summary("s-1", SessionStatus::Idle));
+        state.active_session_id = Some("s-1".to_owned());
+        state.host_info.mcp_servers = vec![McpServerInfoDto {
+            name: "docs".to_owned(),
+            kind: "stdio".to_owned(),
+            enabled: true,
+            status: "needs trust".to_owned(),
+            tools: Vec::new(),
+            detail: None,
+        }];
+
+        crate::state::apply_host_action_result(
+            &mut state,
+            "Trusted .mcp.json for this project.".to_owned(),
+            Some(vec![McpServerInfoDto {
+                name: "docs".to_owned(),
+                kind: "stdio".to_owned(),
+                enabled: true,
+                status: "connected".to_owned(),
+                tools: vec!["mcp__docs__search".to_owned()],
+                detail: None,
+            }]),
+        );
+
+        assert_eq!(
+            state.host_info.mcp_servers[0].status, "connected",
+            "the panel and statusline follow the trust command"
+        );
+        let tab = state.session_tabs.get("s-1").unwrap();
+        assert!(matches!(
+            tab.entries.last(),
+            Some(TranscriptEntryDto::System { text, .. }) if text.contains("Trusted")
         ));
     }
 

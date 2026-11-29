@@ -369,16 +369,13 @@ impl RegistryState {
                             };
                         (entry, updated_summary)
                     };
-                    if let Some((path, carry)) = workspace_change {
-                        state.push_event(
-                            broadcast_tx,
-                            RegistryEventKind::WorkspaceChanged {
-                                session_id: session_id.clone(),
-                                path,
-                                carry,
-                            },
-                        );
-                    }
+                    let superseded = if let Some((path, carry)) = workspace_change
+                        && let Some(record) = state.sessions.get_mut(session_id)
+                    {
+                        record.pending_workspace_change.replace((path, carry))
+                    } else {
+                        None
+                    };
                     state.push_event(
                         broadcast_tx,
                         RegistryEventKind::EntryCompleted {
@@ -386,6 +383,15 @@ impl RegistryState {
                             entry,
                         },
                     );
+                    if let Some((dropped, _)) = superseded {
+                        // One move per turn: the later decision wins, and the
+                        // transcript says so instead of dropping the first one
+                        // without a word.
+                        let text = format!(
+                            "Ignoring the earlier workspace move to {dropped}: only the last move in a turn is applied."
+                        );
+                        state.push_notice(broadcast_tx, session_id, text);
+                    }
                     if let Some(session) = updated_summary {
                         state.push_event(
                             broadcast_tx,

@@ -5,7 +5,7 @@ pub const INDEX_ENTRY_CHARS: usize = 120;
 pub const DEFAULT_MAX_LOADED_TOOLS: usize = 12;
 pub const DEFAULT_MAX_LOADED_TOKENS: usize = 4_000;
 
-const CHARS_PER_TOKEN: usize = 4;
+pub const CHARS_PER_TOKEN: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdmissionMode {

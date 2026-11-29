@@ -12,13 +12,18 @@ use crate::toolset::McpToolset;
 struct RegistryState {
     connections: BTreeMap<String, Arc<McpConnection>>,
     failures: BTreeMap<String, String>,
+    completed_attempts: BTreeMap<String, u64>,
 }
+
+type ConnectGuard = Arc<tokio::sync::Mutex<()>>;
 
 #[derive(Debug, Clone)]
 pub struct McpRegistry {
     servers: Arc<Vec<McpServerConfig>>,
     workspace: PathBuf,
     state: Arc<Mutex<RegistryState>>,
+    retired: tokio::sync::watch::Sender<bool>,
+    attempts: Arc<Mutex<BTreeMap<String, ConnectGuard>>>,
 }
 
 impl McpRegistry {
@@ -29,6 +34,8 @@ impl McpRegistry {
             servers: Arc::new(servers),
             workspace: workspace.into(),
             state: Arc::new(Mutex::new(RegistryState::default())),
+            retired: tokio::sync::watch::channel(false).0,
+            attempts: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -59,7 +66,28 @@ impl McpRegistry {
     }
 
     pub fn cached(&self, name: &str) -> Option<Arc<McpConnection>> {
+        if self.is_retired() {
+            return None;
+        }
         self.lock().connections.get(name).cloned()
+    }
+
+    pub fn is_retired(&self) -> bool {
+        *self.retired.borrow()
+    }
+
+    pub fn retire(&self) {
+        self.retired.send_replace(true);
+        for connection in self.drain() {
+            connection.invalidate();
+        }
+    }
+
+    fn drain(&self) -> Vec<Arc<McpConnection>> {
+        let mut state = self.lock();
+        std::mem::take(&mut state.connections)
+            .into_values()
+            .collect()
     }
 
     pub fn failure(&self, name: &str) -> Option<String> {
@@ -74,24 +102,74 @@ impl McpRegistry {
             .server(name)
             .ok_or_else(|| crate::error::McpError::Config(format!("unknown mcp server '{name}'")))?
             .clone();
-        let connection = match connect_with(
-            &server,
-            crate::client::default_resolver(),
-            Some(&self.workspace),
-        )
-        .await
-        {
+        // One attempt per server at a time: a second caller waits for the first
+        // and then reuses its connection instead of starting a second process.
+        let guard = {
+            let mut attempts = self.attempts.lock().unwrap_or_else(|p| p.into_inner());
+            attempts.entry(name.to_string()).or_default().clone()
+        };
+        let seen = self.completed_attempts(name);
+        let _held = guard.lock().await;
+        if let Some(connection) = self.cached(name) {
+            return Ok(connection);
+        }
+        // A caller that waited behind an attempt reuses that attempt's result
+        // instead of starting a second process.
+        if self.completed_attempts(name) > seen {
+            return match self.failure(name) {
+                Some(error) => Err(crate::error::McpError::Transport(error)),
+                None => Err(retired_error()),
+            };
+        }
+        self.connect_and_store(name, &server).await
+    }
+
+    fn completed_attempts(&self, name: &str) -> u64 {
+        self.lock()
+            .completed_attempts
+            .get(name)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    async fn connect_and_store(
+        &self,
+        name: &str,
+        server: &McpServerConfig,
+    ) -> McpResult<Arc<McpConnection>> {
+        let mut retired = self.retired.subscribe();
+        let result = tokio::select! {
+            biased;
+            _ = retired.wait_for(|retired| *retired) => return Err(retired_error()),
+            result = connect_with(server, crate::client::default_resolver(), Some(&self.workspace)) => result,
+        };
+        let connection = match result {
             Ok(connection) => Arc::new(connection),
             Err(error) => {
-                let message = error.to_string();
-                self.lock()
-                    .failures
-                    .insert(name.to_string(), message.clone());
+                let message = sanitize_diagnostic(&error.to_string());
+                let mut state = self.lock();
+                state.failures.insert(name.to_string(), message.clone());
+                *state
+                    .completed_attempts
+                    .entry(name.to_string())
+                    .or_insert(0) += 1;
                 return Err(crate::error::McpError::Transport(message));
             }
         };
         let mut state = self.lock();
+        if *self.retired.borrow() {
+            connection.invalidate();
+            return Err(retired_error());
+        }
         state.failures.remove(name);
+        *state
+            .completed_attempts
+            .entry(name.to_string())
+            .or_insert(0) += 1;
+        if let Some(cached) = state.connections.get(name) {
+            connection.invalidate();
+            return Ok(cached.clone());
+        }
         state
             .connections
             .insert(name.to_string(), connection.clone());
@@ -161,15 +239,56 @@ impl McpRegistry {
     }
 
     pub async fn shutdown(&self) {
-        let connections: Vec<Arc<McpConnection>> = {
-            let mut state = self.lock();
-            let drained = std::mem::take(&mut state.connections);
-            drained.into_values().collect()
-        };
-        for connection in connections {
+        self.retired.send_replace(true);
+        for connection in self.drain() {
+            connection.invalidate();
             if let Ok(connection) = Arc::try_unwrap(connection) {
                 let _ = connection.shutdown().await;
             }
         }
     }
+}
+
+/// Server text is untrusted and may carry escaped control sequences intended
+/// for the terminal. Keep reports to bounded, single-line, printable text.
+pub fn sanitize_diagnostic(raw: &str) -> String {
+    const MAX_CHARS: usize = 600;
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || is_bidi_control(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let mut text: String = cleaned.chars().take(MAX_CHARS).collect();
+    if cleaned.chars().count() > MAX_CHARS {
+        text.push('…');
+    }
+    text
+}
+
+/// Rendering-order overrides can make one line read as another. They are not
+/// `char::is_control`, so strip them explicitly.
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202a}'
+            | '\u{202b}'
+            | '\u{202c}'
+            | '\u{202d}'
+            | '\u{202e}'
+            | '\u{2066}'
+            | '\u{2067}'
+            | '\u{2068}'
+            | '\u{2069}'
+    )
+}
+
+fn retired_error() -> crate::error::McpError {
+    crate::error::McpError::Transport(
+        "the mcp configuration was reloaded; this session must reopen its servers".to_string(),
+    )
 }

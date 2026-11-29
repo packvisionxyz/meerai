@@ -94,6 +94,20 @@ fn build_client() -> Option<Client> {
         .ok()
 }
 
+/// Builds a client that can only connect to the addresses the private-address
+/// guard already validated. Without this, a second DNS lookup at connect time
+/// can reach an address the guard never saw.
+pub(crate) fn pinned_client(domain: &str, addresses: &[std::net::SocketAddr]) -> Option<Client> {
+    Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(MEERAI_USER_AGENT)
+        .resolve_to_addrs(domain, addresses)
+        .build()
+        .ok()
+}
+
 fn runtime_name(tool: &str) -> String {
     format!("{TOOLSET_NAME}-{tool}")
 }
@@ -133,6 +147,20 @@ impl Toolset for WebTools {
                 action: PermissionAction::WebFetch,
                 resource_arg: Some("query"),
             }),
+            _ => None,
+        }
+    }
+
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        match bare_name(fn_name)? {
+            "fetch" => {
+                let parsed: FetchArgs = serde_json::from_str(args).ok()?;
+                fetch::canonical_url(&parsed.url)
+            }
+            "search" => {
+                let parsed: SearchArgs = serde_json::from_str(args).ok()?;
+                Some(parsed.query.trim().to_string())
+            }
             _ => None,
         }
     }

@@ -514,6 +514,10 @@ impl McpServerView {
         matches!(self.status.as_str(), "needs trust" | "untrusted")
     }
 
+    pub fn is_undeclared(&self) -> bool {
+        self.status == "undeclared"
+    }
+
     pub fn is_pending(&self) -> bool {
         matches!(
             self.status.as_str(),

@@ -613,7 +613,11 @@ pub(super) fn render_panels_modal(
         }
         ActiveModal::McpServers { selected } => {
             let connected = app.mcp_servers.iter().filter(|s| s.is_connected()).count();
-            let failed = app.mcp_servers.iter().filter(|s| s.is_failed()).count();
+            let failed = app
+                .mcp_servers
+                .iter()
+                .filter(|s| s.is_failed() || s.is_undeclared())
+                .count();
             let untrusted = app.mcp_servers.iter().filter(|s| s.needs_trust()).count();
             let detail = if untrusted > 0 {
                 format!("{untrusted} need trust")
@@ -636,13 +640,12 @@ pub(super) fn render_panels_modal(
                 .mcp_servers
                 .iter()
                 .filter(|server| server.is_failed())
+                .chain(app.mcp_servers.iter().filter(|s| s.is_undeclared()))
                 .chain(app.mcp_servers.iter().filter(|s| s.needs_trust()))
                 .chain(app.mcp_servers.iter().filter(|s| s.is_connected()))
-                .chain(
-                    app.mcp_servers
-                        .iter()
-                        .filter(|s| !s.is_failed() && !s.is_connected() && !s.needs_trust()),
-                )
+                .chain(app.mcp_servers.iter().filter(|s| {
+                    !s.is_failed() && !s.is_connected() && !s.needs_trust() && !s.is_undeclared()
+                }))
                 .collect();
 
             for (row_index, server) in ordered.iter().enumerate() {
@@ -650,6 +653,8 @@ pub(super) fn render_panels_modal(
                     ("connected", theme::p().success)
                 } else if server.is_failed() {
                     ("failed", theme::p().error)
+                } else if server.is_undeclared() {
+                    ("undeclared", theme::p().error)
                 } else if server.needs_trust() {
                     ("needs trust", theme::p().warning)
                 } else if server.status == "disabled" {

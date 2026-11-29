@@ -1660,7 +1660,7 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
         launch_definitions: String::new(),
         default_provider: expected_provider.clone(),
         default_model: expected_model.clone(),
-        mcp: Arc::new(tokio::sync::Mutex::new(None)),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
     };
 
     assert!(host.list_sessions().await.unwrap().is_empty());
@@ -1742,7 +1742,7 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         launch_definitions: String::new(),
         default_provider: provider.clone(),
         default_model: "test-model".to_string(),
-        mcp: Arc::new(tokio::sync::Mutex::new(None)),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -1759,12 +1759,119 @@ async fn reopened_session_keeps_its_own_workspace_root() {
             &provider,
             "test-model",
             "prompt".to_string(),
+            ApprovalMode::Ask,
         )
         .await
         .unwrap();
     assert_eq!(
         agent.harness().unwrap().policy.workspace_root(),
         session_root.as_path()
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(any(feature = "tui", feature = "web"))]
+#[tokio::test]
+async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
+    let root = std::env::temp_dir().join(format!("meerai-cli-scope-{}", SessionId::new()));
+    let config_root = root.join("config");
+    let sessions_root = root.join("sessions");
+    let launch_root = root.join("launch");
+    let other_project = root.join("other");
+    let session_root = other_project.join("crate");
+    for dir in [&config_root, &launch_root, &session_root] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::create_dir_all(other_project.join(".meerai")).unwrap();
+    std::fs::write(
+        other_project.join(".meerai").join("settings.yml"),
+        "permissions:\n  - { action: shell, resource: \"*\", effect: deny }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(launch_root.join(".meerai")).unwrap();
+    std::fs::write(
+        launch_root.join(".meerai").join("settings.yml"),
+        "permissions:\n  - { action: shell, resource: \"*\", effect: allow }\n",
+    )
+    .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
+        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(launch_root.clone());
+    session_config.root = sessions_root.clone();
+    let host = CliSessionHost {
+        script_runtime: None,
+        workspace_root: launch_root.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings: settings.clone(),
+        config_dir: Some(config_root),
+        data_dir: None,
+        streamer,
+        approval_mode: ApprovalMode::Ask,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Test system prompt".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: provider.clone(),
+        default_model: "test-model".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+    };
+
+    let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
+        .await
+        .unwrap();
+    let id = session.id().clone();
+    drop(session);
+
+    let agent = host
+        .build_agent(
+            Session::open(&session_config, id.clone(), launch_root.clone())
+                .await
+                .unwrap(),
+            &provider,
+            "test-model",
+            "prompt".to_string(),
+            ApprovalMode::Ask,
+        )
+        .await
+        .unwrap();
+
+    let policy = &agent.harness().unwrap().policy;
+    assert_eq!(policy.workspace_root(), session_root.as_path());
+    assert_eq!(
+        policy.decide(&meerai_policy::PermissionCheck {
+            action: meerai_policy::PermissionAction::Shell,
+            resource: "cargo test".to_string(),
+            effect: EffectClass::Execute,
+            tool_name: "code-shell".to_string(),
+        }),
+        meerai_policy::Decision::Deny {
+            reason: "denied by permission rule".to_string()
+        }
+    );
+
+    assert_eq!(
+        host.project_root_for(Some(&id)).await.unwrap(),
+        other_project
     );
 
     std::fs::remove_dir_all(&root).ok();
@@ -1823,7 +1930,7 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         launch_definitions: String::new(),
         default_provider: provider,
         default_model: "test-model".to_string(),
-        mcp: Arc::new(tokio::sync::Mutex::new(None)),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), launch_root.clone())
@@ -1850,7 +1957,11 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
     let reopened = Session::open(&session_config, id, launch_root)
         .await
         .unwrap();
-    assert_eq!(reopened.meta().cwd, target);
+    assert_eq!(
+        reopened.meta().cwd,
+        target.canonicalize().unwrap(),
+        "a carried session records the resolved workspace directory"
+    );
 
     std::fs::remove_dir_all(&root).ok();
 }
@@ -1905,7 +2016,7 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         launch_definitions: String::new(),
         default_provider: expected_provider,
         default_model: "test-model".to_string(),
-        mcp: Arc::new(tokio::sync::Mutex::new(None)),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
     };
 
     let source = Session::open_or_create(&session_config, SessionId::new(), workspace_root)

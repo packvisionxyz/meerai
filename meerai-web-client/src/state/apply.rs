@@ -139,7 +139,7 @@ pub fn apply_view_event(state: &mut AppState, event: ViewEvent) -> EventEffect {
             if carry {
                 return EventEffect::ReopenWorkspace { session_id, path };
             }
-            EventEffect::None
+            EventEffect::CreateSessionAt { path }
         }
         ViewEvent::SessionActivated { session_id } => {
             state.hidden_session_ids.remove(&session_id);
@@ -567,7 +567,14 @@ pub fn apply_reload_response(state: &mut AppState, resp: ReloadResponse) {
     }
 }
 
-pub fn apply_host_action_result(state: &mut AppState, text: String) {
+pub fn apply_host_action_result(
+    state: &mut AppState,
+    text: String,
+    mcp_servers: Option<Vec<McpServerInfoDto>>,
+) {
+    if let Some(servers) = mcp_servers {
+        state.host_info.mcp_servers = servers;
+    }
     let Some(session_id) = state.active_session_id.clone() else {
         set_status_notice(state, text);
         return;

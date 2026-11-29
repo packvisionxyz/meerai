@@ -6,6 +6,7 @@ pub struct MergeOutcome {
     pub warnings: Vec<String>,
     pub project_untrusted: bool,
     pub untrusted_servers: Vec<McpServerConfig>,
+    pub undeclared_servers: Vec<McpServerConfig>,
 }
 
 pub fn merge_configs(
@@ -21,6 +22,7 @@ pub fn merge_configs(
             warnings,
             project_untrusted: false,
             untrusted_servers: Vec::new(),
+            undeclared_servers: Vec::new(),
         };
     };
 
@@ -51,9 +53,11 @@ pub fn merge_configs(
             warnings,
             project_untrusted: !project.servers.is_empty(),
             untrusted_servers,
+            undeclared_servers: Vec::new(),
         };
     }
 
+    let mut undeclared_servers = Vec::new();
     for server in project.servers {
         match merged
             .servers
@@ -61,7 +65,13 @@ pub fn merge_configs(
             .find(|existing| existing.name == server.name)
         {
             Some(existing) => tighten_server(existing, server, &mut warnings),
-            None => merged.servers.push(server),
+            None => {
+                warnings.push(format!(
+                    "ignoring project mcp server '{}': a project file cannot add a server the user did not declare",
+                    server.name
+                ));
+                undeclared_servers.push(server);
+            }
         }
     }
     merged
@@ -75,6 +85,7 @@ pub fn merge_configs(
         warnings,
         project_untrusted: false,
         untrusted_servers: Vec::new(),
+        undeclared_servers,
     }
 }
 

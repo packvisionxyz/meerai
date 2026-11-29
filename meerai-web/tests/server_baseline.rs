@@ -33,6 +33,7 @@ struct FakeWorkerHandle {
 struct FakeOpener {
     next_id: Mutex<u64>,
     created_workers: Mutex<Vec<FakeWorkerHandle>>,
+    root: Option<std::path::PathBuf>,
 }
 
 impl FakeOpener {
@@ -40,7 +41,13 @@ impl FakeOpener {
         Self {
             next_id: Mutex::new(1),
             created_workers: Mutex::new(Vec::new()),
+            root: None,
         }
+    }
+
+    fn with_root(mut self, root: std::path::PathBuf) -> Self {
+        self.root = Some(root);
+        self
     }
 
     fn take_last_worker(&self) -> Option<FakeWorkerHandle> {
@@ -50,12 +57,21 @@ impl FakeOpener {
 
 #[async_trait]
 impl SessionOpener for FakeOpener {
+    fn workspace_root(&self) -> Option<std::path::PathBuf> {
+        self.root.clone()
+    }
+
     async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
         Ok(Vec::new())
     }
 
     async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
         anyhow::bail!("open_session not implemented for {id}")
+    }
+
+    async fn create_session_at(&self, cwd: &std::path::Path) -> anyhow::Result<OpenedSession> {
+        assert!(cwd.is_dir(), "{cwd:?} must be a directory");
+        self.create_session().await
     }
 
     async fn create_session(&self) -> anyhow::Result<OpenedSession> {
@@ -976,6 +992,67 @@ async fn host_action_and_resource_endpoints_work() {
     )
     .await;
     assert_eq!(blob.status, 404);
+}
+
+#[tokio::test]
+async fn a_session_cwd_outside_the_workspace_needs_auth() {
+    let root = std::env::temp_dir().join(format!("meerai-web-root-{}", std::process::id()));
+    let inside = root.join("inside");
+    let outside = std::env::temp_dir().join(format!("meerai-web-out-{}", std::process::id()));
+    for dir in [&root, &inside, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let registry = SessionRegistry::new();
+    let opener = Arc::new(FakeOpener::new().with_root(root.clone()));
+    let server = start_server(
+        ServeConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            auth: ServeAuth::None,
+        },
+        opener,
+        Arc::clone(&registry),
+    )
+    .await
+    .unwrap();
+
+    let host = format!("127.0.0.1:{}", server.addr.port());
+    let origin = format!("http://{host}");
+    let headers = [
+        ("Host", host.as_str()),
+        ("Origin", origin.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+
+    let outside_body = serde_json::json!({ "cwd": outside.display().to_string() }).to_string();
+    let refused = send_raw_request(
+        server.addr,
+        "POST",
+        "/api/sessions",
+        &headers,
+        outside_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        refused.status, 401,
+        "an unauthenticated caller cannot root a session outside the workspace"
+    );
+
+    let inside_body = serde_json::json!({ "cwd": inside.display().to_string() }).to_string();
+    let allowed = send_raw_request(
+        server.addr,
+        "POST",
+        "/api/sessions",
+        &headers,
+        inside_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        allowed.status, 201,
+        "a directory inside the workspace opens without auth"
+    );
+
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&outside).ok();
 }
 
 #[tokio::test]

@@ -91,6 +91,55 @@ async fn policy_denies_tool_call_and_turn_continues() {
     let reqs = streamer.requests.lock().unwrap();
     assert_eq!(reqs.len(), 2);
     assert!(format!("{:?}", reqs[1].messages).contains("Refused: denied by permission rule"));
+    assert!(
+        format!("{:?}", reqs[1].messages).contains("no approval can override a deny rule"),
+        "the refusal explains that no grant could change it"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_denial_keeps_the_plan_reason() {
+    let write_call = ToolCall {
+        call_id: "c1".to_string(),
+        fn_name: "write-file".to_string(),
+        fn_arguments: serde_json::json!({ "text": "ok" }),
+        thought_signatures: None,
+    };
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![write_call]))],
+        vec![ChatStreamEvent::End(text_end("recovered"))],
+    ]));
+    let session = memory_session();
+    // The write effect trips the plan gate, and the wildcard deny rule also
+    // matches. The gate runs first, so its reason is the one to report.
+    let policy = PolicyEngine::new(ApprovalMode::Plan).with_rules(vec![any_rule(Effect::Deny)]);
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gpt-4o-mini",
+        vec![Box::new(StaticToolset::new(
+            "write",
+            "write-file",
+            "wrote",
+            EffectClass::Write,
+        ))],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_harness(harness(&session, policy, HarnessConfig::default()));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let reqs = streamer.requests.lock().unwrap();
+    let request = format!("{:?}", reqs[1].messages);
+    assert!(request.contains("plan mode is read-only"), "{request}");
+    assert!(
+        !request.contains("no approval can override a deny rule"),
+        "a plan denial must not be blamed on a rule: {request}"
+    );
 }
 
 #[tokio::test]

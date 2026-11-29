@@ -9,6 +9,7 @@ pub enum ServerStatus {
     Disabled,
     Unsupported,
     Untrusted,
+    Undeclared,
     Configured,
     Connected,
     Failed,
@@ -20,6 +21,7 @@ impl ServerStatus {
             Self::Disabled => "disabled",
             Self::Unsupported => "unsupported",
             Self::Untrusted => "needs trust",
+            Self::Undeclared => "undeclared",
             Self::Configured => "configured",
             Self::Connected => "connected",
             Self::Failed => "failed",
@@ -124,7 +126,7 @@ pub fn build_setup(
         .config
         .servers
         .iter()
-        .map(|server| report_for(server, false))
+        .map(|server| report_for(server, None))
         .chain(
             merged
                 .untrusted_servers
@@ -136,7 +138,13 @@ pub fn build_setup(
                         .iter()
                         .any(|user| user.name == server.name)
                 })
-                .map(|server| report_for(server, true)),
+                .map(|server| report_for(server, Some(ServerStatus::Untrusted))),
+        )
+        .chain(
+            merged
+                .undeclared_servers
+                .iter()
+                .map(|server| report_for(server, Some(ServerStatus::Undeclared))),
         )
         .collect();
     servers.sort_by(|left, right| left.name.cmp(&right.name));
@@ -150,9 +158,15 @@ pub fn build_setup(
     }
 }
 
-fn report_for(server: &McpServerConfig, project_untrusted: bool) -> ServerReport {
-    let (status, detail) = if project_untrusted {
-        (ServerStatus::Untrusted, Some("run /mcp trust".to_string()))
+fn report_for(server: &McpServerConfig, rejected: Option<ServerStatus>) -> ServerReport {
+    let (status, detail) = if let Some(status) = rejected {
+        let detail = match status {
+            ServerStatus::Undeclared => format!(
+                "declare it in your own {MCP_CONFIG_FILE}: a project file cannot add a server"
+            ),
+            _ => "run /mcp trust".to_string(),
+        };
+        (status, Some(detail))
     } else if !server.enabled {
         (ServerStatus::Disabled, None)
     } else if matches!(server.transport, McpTransport::Unsupported { .. }) {
@@ -187,14 +201,16 @@ pub fn apply_connection(report: &mut ServerReport, connection: &McpConnection) {
     report.detail = if connection.warnings().is_empty() {
         None
     } else {
-        Some(connection.warnings().join("; "))
+        Some(crate::registry::sanitize_diagnostic(
+            &connection.warnings().join("; "),
+        ))
     };
 }
 
 pub fn mark_failed(report: &mut ServerReport, error: &str) {
     report.status = ServerStatus::Failed;
     report.tools.clear();
-    report.detail = Some(error.to_string());
+    report.detail = Some(crate::registry::sanitize_diagnostic(error));
 }
 
 pub fn ready_servers(config: &McpConfig) -> Vec<&McpServerConfig> {

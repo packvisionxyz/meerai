@@ -85,13 +85,17 @@
   `transport-streamable-http-client-reqwest`; `server`, `macros`, `chrono`, and `auth` stay
   out). `config` parses `.mcp.json` in the OpenCode shape (`type` `local`/`remote`, `command`
   string or array, `cwd`, `environment`), `merge` applies tighten-only project rules,
-  `client` connects over stdio or streamable HTTP and calls a tool, `toolset` is
-  `McpToolset` behind the `ToolCaller` seam on `PermissionAction::Mcp`, `budget` decides full
-  versus indexed admission (~2k tokens) and renders the one-line tool index, `registry` caches
-  one `Arc` connection per server and records every failed connect in `failures` so it surfaces
-  as `failed`, `setup` builds the `/mcp` report. A configured server reports `configured`, not
-  `connected`, until a client opens it. Over budget, only
-  `load_tool_schema` plus loaded schemas are exposed, capped at 12 entries / ~4k tokens. Env expansion is deferred to
+  `client` connects over stdio or streamable HTTP and calls a tool behind a `timeout_ms`
+  deadline, `toolset` is `McpToolset` behind the `ToolCaller` seam on `PermissionAction::Mcp`,
+  `budget` decides full versus indexed admission (~2k tokens) and renders the one-line tool
+  index, `registry` caches one `Arc` connection per server, runs one attempt per server at a
+  time, records every failed connect in `failures` so it surfaces as `failed`, and exposes
+  `retire()`/`is_retired()` so a revoked configuration cannot be served from a stale handle,
+  `setup` builds the `/mcp` report with sanitized diagnostics. A configured server reports
+  `configured`, not `connected`, until a client opens it. Over budget, only that server's
+  `mcp__<server>__load_tool_schema` plus its loaded schemas are exposed, with the index capped
+  at the admission budget and loading capped at 12 entries / ~4k tokens per server. Policy
+  denies every `mcp` call in `plan` and asks for unmatched `mcp` calls in `ask`/`auto`. Env expansion is deferred to
   `client::spawn_plan`, so a secret never enters the parsed config. A stdio server's stderr is
   piped into a bounded 200-line tail (`stderr::StderrTail`) and appended to a connect
   failure, so launcher output never reaches the alternate screen. Trust is per project and
@@ -434,7 +438,7 @@ Canonical implementations live in [`patterns.md`](patterns.md). Summary:
 | TUI overlay | `ActiveModal` variant + `handle_agent_event` queue + key handler | `meerai-tui/src/app.rs` (`ActiveModal::Approval`) |
 | Markdown | `comrak` AST walker; the TUI emits width-aware `MarkdownLine`s with a hang prefix, the browser emits Leptos views | `meerai-tui/src/markdown.rs`, `meerai-web-client/src/markdown.rs` |
 | ACP bridge | `connect_with` spawns `AcpAgent`, handshake/`session/load`, typed `AcpEvent`, `AcpWorker` to `AgentCommand`/`AgentEvent`, permission oneshot replies, cancel | `meerai-acp/src/{client,events,worker}.rs`, `meerai-cli/src/{acp_cmd,main,headless}.rs`, `meerai-tui/src/{lib,app,ui}` |
-| MCP integration | `build_setup` merges user + trusted project `.mcp.json`; an untrusted project file lists its servers as `needs trust` instead of dropping them silently; a first interactive run prompts once and stores the content hash; `McpRegistry` connects configured servers once and shares an `Arc` with subagents, recording each failed connect so it reports `failed` with its error; `McpToolset` emits `mcp__<server>__<tool>` on `PermissionAction::Mcp` with a `<server>/<tool>` resource and gates indexed tools behind `load_tool_schema`; `/mcp`, `/mcp trust`, `/mcp untrust`, `/mcp reload` | `meerai-mcp/src/{config,merge,client,toolset,registry,setup}.rs`, `meerai-cli/src/main.rs` (`prompt_project_mcp_trust`, `mcp_registry`, `mcp_snapshot`), `meerai-host/src/{actions,session}.rs` |
+| MCP integration | `build_setup` merges user + trusted project `.mcp.json`; an untrusted project file lists its servers as `needs trust` instead of dropping them silently; a first interactive run prompts once and stores the content hash; `McpRegistry` connects configured servers once and shares an `Arc` with subagents, recording each failed connect so it reports `failed` with its error; `McpToolset` emits `mcp__<server>__<tool>` on `PermissionAction::Mcp` with a `<server>/<tool>` resource and gates indexed tools behind that server's own `mcp__<server>__load_tool_schema`; `/mcp`, `/mcp trust`, `/mcp untrust`, `/mcp reload` | `meerai-mcp/src/{config,merge,client,toolset,registry,setup}.rs`, `meerai-cli/src/main.rs` (`prompt_project_mcp_trust`, `mcp_registry`, `mcp_snapshot`), `meerai-host/src/{actions,session}.rs` |
 
 ## 6. Generated and vendored paths
 

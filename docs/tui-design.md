@@ -496,7 +496,9 @@ server needs trust), `r` runs `/mcp reload`, and `Esc` closes. The title counts
 connected, then `need trust` or `failed`, then total. The sidebar shows the same
 state compactly: a `MCP (n)` header with a `failed` or `need trust` count, then
 at most two rows (failures and untrusted first) and a `+N more` line. The full
-list lives in the modal. The sidebar and the statusline fill from the host
+list lives in the modal. `/mcp trust`, `/mcp untrust`, and `/mcp reload` act on
+the selected session's project, not the launch directory. The sidebar and the
+statusline fill from the host
 snapshot at launch, so both show servers before the first `/mcp` command. A
 server reads `configured` until a client connects it, then `connected` or
 `failed`.

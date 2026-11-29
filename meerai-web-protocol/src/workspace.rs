@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::host::McpServerInfoDto;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SearchModeDto {
@@ -58,6 +60,10 @@ pub struct HostActionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct HostActionResponse {
     pub text: String,
+    /// The refreshed server list for an action that changed MCP state, so the
+    /// panel and statusline update without waiting for a resync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<McpServerInfoDto>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

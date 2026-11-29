@@ -449,7 +449,12 @@ pub fn StatusBar(store: StoreHandle) -> impl IntoView {
             let servers = &s.host_info.mcp_servers;
             let mcp_failed = servers
                 .iter()
-                .filter(|server| matches!(server.status.as_str(), "failed" | "unsupported"))
+                .filter(|server| {
+                    matches!(
+                        server.status.as_str(),
+                        "failed" | "unsupported" | "undeclared"
+                    )
+                })
                 .count();
             let mcp_needs_trust = servers
                 .iter()

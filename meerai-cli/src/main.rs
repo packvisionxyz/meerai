@@ -331,6 +331,10 @@ fn prompt_project_mcp_trust(
         names.join(", ")
     );
     eprintln!("MCP servers can run commands and reach the network as you.");
+    eprintln!(
+        "Trusting the file lets it tighten a server you declare yourself. A project file cannot add a server, so list any new server in your own {} first.",
+        meerai_mcp::MCP_CONFIG_FILE
+    );
     eprintln!("Trust this project's MCP servers? [y/N]");
     let mut answer = String::new();
     if io::stdin().read_line(&mut answer).is_err() {
@@ -853,11 +857,16 @@ async fn main() -> Result<()> {
         );
     }
     let mcp_project_present = project_root.join(meerai_mcp::MCP_CONFIG_FILE).is_file();
-    let mcp_already_trusted = settings
-        .mcp
-        .as_ref()
-        .and_then(|mcp| mcp.trusted_hash(&project_root))
-        .is_some();
+    // Trust is bound to the file bytes: an edited file must ask again, so the
+    // stored hash has to match the hash of what is on disk right now.
+    let (_, current_mcp_hash, _) = meerai_mcp::load_project_config(&project_root);
+    let mcp_already_trusted = current_mcp_hash.as_deref().is_some_and(|hash| {
+        settings
+            .mcp
+            .as_ref()
+            .and_then(|mcp| mcp.trusted_hash(&project_root))
+            == Some(hash)
+    });
     if mcp_project_present
         && !mcp_already_trusted
         && cli.prompt.is_none()
@@ -866,6 +875,14 @@ async fn main() -> Result<()> {
         && let Some(mcp) = user_settings.mcp.as_ref()
     {
         settings.mcp = Some(mcp.clone());
+    }
+    let mcp_trusted = settings
+        .mcp
+        .as_ref()
+        .and_then(|mcp| mcp.trusted_hash(&project_root));
+    let mcp_report = meerai_mcp::build_setup(config_dir.as_deref(), &project_root, mcp_trusted);
+    for warning in &mcp_report.warnings {
+        eprintln!("Warning: {warning}");
     }
     let hooks = if hooks_enabled {
         let (entries, hook_warnings) = load_hooks_for_run(
@@ -911,7 +928,7 @@ async fn main() -> Result<()> {
         script_runtime,
         default_provider: active_provider.clone(),
         default_model: active_model.clone(),
-        mcp: Arc::new(tokio::sync::Mutex::new(None)),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
     });
 
     if let Some(prompt) = cli.prompt {
@@ -926,7 +943,13 @@ async fn main() -> Result<()> {
             std::process::exit(exit_code);
         }
         let mut agent = host
-            .build_agent(session, &active_provider, &active_model, initial_system)
+            .build_agent(
+                session,
+                &active_provider,
+                &active_model,
+                initial_system,
+                approval_mode,
+            )
             .await?;
         agent.set_loop_auto_continue(false);
         if let Err(err) =
@@ -946,7 +969,13 @@ async fn main() -> Result<()> {
         let meta = session.meta();
         let events = session.events();
         let agent = host
-            .build_agent(session, &active_provider, &active_model, initial_system)
+            .build_agent(
+                session,
+                &active_provider,
+                &active_model,
+                initial_system,
+                approval_mode,
+            )
             .await?;
         let (cmd_tx, event_rx) = spawn_worker(agent);
         OpenedSession {
@@ -1448,12 +1477,40 @@ struct CliSessionHost {
     script_runtime: Option<ScriptRuntime>,
     default_provider: String,
     default_model: String,
-    mcp: Arc<tokio::sync::Mutex<Option<meerai_mcp::McpRegistry>>>,
+    mcp: Arc<tokio::sync::Mutex<std::collections::BTreeMap<PathBuf, meerai_mcp::McpRegistry>>>,
 }
 
 impl CliSessionHost {
     fn store(&self) -> Result<Store> {
         meerai_common::settings::open_store_for_config_dir(self.config_dir.as_deref())
+    }
+
+    fn user_settings_snapshot(&self) -> AppSettings {
+        self.config_dir
+            .as_deref()
+            .and_then(|dir| load_settings_from(dir).ok())
+            .unwrap_or_else(|| self.user_settings.lock().unwrap().clone())
+    }
+
+    fn settings_for(&self, workspace: &Path) -> AppSettings {
+        let user = self.user_settings_snapshot();
+        let mut merged = user.clone();
+        let project_root = find_project_root(workspace);
+        if let Ok(Some(project)) = load_project_settings(&project_root) {
+            merged = merge_project_settings(user, project).0;
+        }
+        merged
+    }
+
+    async fn project_root_for_session(&self, id: Option<&SessionId>) -> PathBuf {
+        let workspace = match id {
+            Some(id) => match Session::stored_meta(&self.session_config, id).await {
+                Ok(meta) => meta.cwd,
+                Err(_) => self.workspace_root.clone(),
+            },
+            None => self.workspace_root.clone(),
+        };
+        find_project_root(&workspace)
     }
 
     fn memory_prompt_block(
@@ -1503,19 +1560,9 @@ impl CliSessionHost {
         provider: &str,
         model: &str,
         system: String,
+        approval_mode: ApprovalMode,
     ) -> Result<MultiTurnAgent> {
-        self.build_agent_scoped(session, provider, model, system, false)
-            .await
-    }
-
-    async fn build_btw_agent(
-        &self,
-        session: Session,
-        provider: &str,
-        model: &str,
-        system: String,
-    ) -> Result<MultiTurnAgent> {
-        self.build_agent_scoped(session, provider, model, system, true)
+        self.build_agent_scoped(session, provider, model, system, false, approval_mode)
             .await
     }
 
@@ -1526,34 +1573,33 @@ impl CliSessionHost {
         model: &str,
         system: String,
         read_only: bool,
+        approval_mode: ApprovalMode,
     ) -> Result<MultiTurnAgent> {
         let mode = if read_only {
             ApprovalMode::Plan
         } else {
-            self.approval_mode
+            approval_mode
         };
         let workspace_root = session.meta().cwd;
-        let policy = build_policy(mode, self.settings.permissions.as_ref(), &workspace_root)?;
+        let settings = self.settings_for(&workspace_root);
+        let policy = build_policy(mode, settings.permissions.as_ref(), &workspace_root)?;
 
         let mut readable_roots = vec![workspace_root.clone()];
         if let Some(dir) = session.dir() {
             readable_roots.push(dir.to_path_buf());
         }
 
-        let require_for_shell = self
-            .settings
+        let require_for_shell = settings
             .sandbox
             .as_ref()
             .and_then(|sandbox| sandbox.require_for_shell)
             .unwrap_or(false);
-        let require_for_scripts = self
-            .settings
+        let require_for_scripts = settings
             .sandbox
             .as_ref()
             .and_then(|sandbox| sandbox.require_for_scripts)
             .unwrap_or(false);
-        let strict_env = self
-            .settings
+        let strict_env = settings
             .sandbox
             .as_ref()
             .and_then(|sandbox| sandbox.strict_env)
@@ -1597,8 +1643,16 @@ impl CliSessionHost {
                 AcpRunToolset::new(Arc::new(CliAcpSpawner)).with_hooks(self.hooks.clone()),
             ));
         }
-        let mcp_registry = self.mcp_registry(&memory_project_root, read_only).await;
-        for (server, connection) in mcp_registry.toolsets_filtered(read_only).await {
+        let mcp_registry = self.mcp_registry(&memory_project_root).await;
+        let plan_mode = mode == ApprovalMode::Plan;
+        // Policy denies every `mcp` call in plan mode, so registering a server
+        // would spend prompt budget on tools that cannot run.
+        let mcp_toolsets = if plan_mode {
+            Vec::new()
+        } else {
+            mcp_registry.toolsets_filtered(false).await
+        };
+        for (server, connection) in mcp_toolsets {
             let Some(config) = mcp_registry.server(&server).cloned() else {
                 continue;
             };
@@ -1611,10 +1665,7 @@ impl CliSessionHost {
         let subagent_factory: SubagentToolFactory = Arc::new(move |read_only| {
             let mut tools = build_workspace_toolsets(&code_tools, &repo_map, &lsp, &sac, read_only);
             for server in mcp_for_subagents.servers() {
-                if !server.is_connectable() {
-                    continue;
-                }
-                if read_only && !server.read_only {
+                if !server.is_connectable() || read_only {
                     continue;
                 }
                 if let Some(connection) = mcp_for_subagents.cached(&server.name) {
@@ -1645,7 +1696,7 @@ impl CliSessionHost {
             MultiTurnAgentConfig::default(),
         );
         agent.set_provider(canonical_provider_id(provider));
-        let mut config = self.harness_config(provider, model);
+        let mut config = self.harness_config(provider, model, &settings);
         if read_only {
             config.auto_memory = false;
         }
@@ -1671,7 +1722,7 @@ impl CliSessionHost {
             }
         }
         agent.set_post_edit_diagnostics(
-            self.settings
+            settings
                 .context
                 .as_ref()
                 .and_then(|context| context.post_edit_diagnostics)
@@ -1698,9 +1749,9 @@ impl CliSessionHost {
         Ok(agent)
     }
 
-    fn harness_config(&self, provider: &str, model: &str) -> HarnessConfig {
-        let mut config = HarnessConfig::from_context_settings(self.settings.context.as_ref())
-            .with_routing(self.settings.routing.clone().unwrap_or_default());
+    fn harness_config(&self, provider: &str, model: &str, settings: &AppSettings) -> HarnessConfig {
+        let mut config = HarnessConfig::from_context_settings(settings.context.as_ref())
+            .with_routing(settings.routing.clone().unwrap_or_default());
         config.plan_usage = self
             .runtime
             .read()
@@ -1712,8 +1763,7 @@ impl CliSessionHost {
                     .flatten()
             })
             .is_some_and(|credential| matches!(credential, Credential::OAuth(_)));
-        let configured_window = self
-            .settings
+        let configured_window = settings
             .context
             .as_ref()
             .and_then(|context| context.context_window_tokens);
@@ -1774,14 +1824,16 @@ impl CliSessionHost {
                 .and_then(parse_approval_mode)
                 .unwrap_or(self.approval_mode)
         };
-        let mut agent = if transient {
-            self.build_btw_agent(session, &provider, &model, self.base_system.clone())
-                .await?
-        } else {
-            self.build_agent(session, &provider, &model, self.base_system.clone())
-                .await?
-        };
-        agent.set_permission_mode(approval_mode);
+        let agent = self
+            .build_agent_scoped(
+                session,
+                &provider,
+                &model,
+                self.base_system.clone(),
+                transient,
+                approval_mode,
+            )
+            .await?;
         let (cmd_tx, event_rx) = spawn_worker(agent);
         Ok(OpenedSession {
             session_id: meta.id,
@@ -1854,53 +1906,48 @@ impl CliSessionHost {
     }
 
     #[allow(dead_code)]
-    async fn mcp_registry(
-        &self,
-        project_root: &std::path::Path,
-        _read_only: bool,
-    ) -> meerai_mcp::McpRegistry {
+    async fn mcp_registry(&self, project_root: &std::path::Path) -> meerai_mcp::McpRegistry {
         let mut guard = self.mcp.lock().await;
-        match guard.as_ref() {
-            Some(registry) => registry.clone(),
-            None => {
-                let (_, merged, _) = self.load_merged_settings();
-                let trusted = merged
-                    .mcp
-                    .as_ref()
-                    .and_then(|mcp| mcp.trusted_hash(project_root));
-                let report =
-                    meerai_mcp::build_setup(self.config_dir.as_deref(), project_root, trusted);
-                let allowed: std::collections::BTreeSet<String> = report
-                    .servers
-                    .iter()
-                    .filter(|server| server.status == meerai_mcp::ServerStatus::Configured)
-                    .map(|server| server.name.clone())
-                    .collect();
-                let servers = report
-                    .configs
-                    .into_iter()
-                    .filter(|server| allowed.contains(&server.name))
-                    .collect();
-                let registry = meerai_mcp::McpRegistry::new(servers, project_root);
-                *guard = Some(registry.clone());
-                registry
-            }
+        if let Some(registry) = guard.get(project_root) {
+            return registry.clone();
         }
+        let user = self.user_settings_snapshot();
+        let trusted = user
+            .mcp
+            .as_ref()
+            .and_then(|mcp| mcp.trusted_hash(project_root));
+        let report = meerai_mcp::build_setup(self.config_dir.as_deref(), project_root, trusted);
+        // Keep every merged server so reports can still explain a disabled or
+        // unsupported entry. Only connectable ones are ever started.
+        let registry = meerai_mcp::McpRegistry::new(report.configs, project_root);
+        guard.insert(project_root.to_path_buf(), registry.clone());
+        registry
     }
 
     #[cfg(any(feature = "tui", feature = "web"))]
     async fn mcp_reports(&self, project_root: &std::path::Path) -> Vec<meerai_mcp::ServerReport> {
-        let registry = self.mcp.lock().await.clone();
-        match registry {
-            Some(registry) => registry.reports(),
-            None => self.mcp_config_reports(project_root),
-        }
+        let registry = self.mcp.lock().await.get(project_root).cloned();
+        let Some(registry) = registry.filter(|registry| !registry.is_retired()) else {
+            return self.mcp_config_reports(project_root);
+        };
+        // A server that never reached the registry (an untrusted project entry)
+        // still has to appear, so the union keeps the panel complete.
+        let mut reports = registry.reports();
+        let known: std::collections::BTreeSet<String> =
+            reports.iter().map(|server| server.name.clone()).collect();
+        reports.extend(
+            self.mcp_config_reports(project_root)
+                .into_iter()
+                .filter(|server| !known.contains(&server.name)),
+        );
+        reports.sort_by(|left, right| left.name.cmp(&right.name));
+        reports
     }
 
     #[cfg(any(feature = "tui", feature = "web"))]
     fn mcp_config_reports(&self, project_root: &std::path::Path) -> Vec<meerai_mcp::ServerReport> {
-        let (_, merged, _) = self.load_merged_settings();
-        let trusted = merged
+        let user = self.user_settings_snapshot();
+        let trusted = user
             .mcp
             .as_ref()
             .and_then(|mcp| mcp.trusted_hash(project_root));
@@ -1924,6 +1971,7 @@ impl CliSessionHost {
                     meerai_mcp::ServerStatus::Disabled => HostMcpStatus::Disabled,
                     meerai_mcp::ServerStatus::Unsupported => HostMcpStatus::Unsupported,
                     meerai_mcp::ServerStatus::Untrusted => HostMcpStatus::Untrusted,
+                    meerai_mcp::ServerStatus::Undeclared => HostMcpStatus::Undeclared,
                     meerai_mcp::ServerStatus::Configured => HostMcpStatus::Configured,
                     meerai_mcp::ServerStatus::Connected => HostMcpStatus::Connected,
                     meerai_mcp::ServerStatus::Failed => HostMcpStatus::Failed,
@@ -1936,8 +1984,11 @@ impl CliSessionHost {
 
     #[cfg(any(feature = "tui", feature = "web"))]
     async fn clear_mcp_cache(&self) {
-        let previous = self.mcp.lock().await.take();
-        if let Some(registry) = previous {
+        let previous = std::mem::take(&mut *self.mcp.lock().await);
+        for registry in previous.into_values() {
+            // Retire first so a holder of the old handle cannot use a cached
+            // connection while the shutdown below is still in flight.
+            registry.retire();
             registry.shutdown().await;
         }
     }
@@ -2185,6 +2236,12 @@ impl SessionOpener for CliSessionHost {
         id: &SessionId,
         cwd: &std::path::Path,
     ) -> Result<OpenedSession> {
+        let target = cwd
+            .canonicalize()
+            .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
+        if !target.is_dir() {
+            bail!("not a directory: {}", target.display());
+        }
         let current = Session::open(
             &self.session_config,
             id.clone(),
@@ -2195,17 +2252,20 @@ impl SessionOpener for CliSessionHost {
         let (provider, model) =
             self.resolve_session_provider_model(meta.provider.as_deref(), meta.model.as_deref());
         current
-            .update_meta(|meta| meta.cwd = cwd.to_path_buf())
+            .update_meta(|meta| meta.cwd = target.clone())
             .await?;
         drop(current);
 
-        let session = Session::open(&self.session_config, id.clone(), cwd.to_path_buf()).await?;
+        let session = Session::open(&self.session_config, id.clone(), target).await?;
         self.build_opened_session(session, provider, model).await
     }
 
     async fn create_session_at(&self, cwd: &std::path::Path) -> Result<OpenedSession> {
+        let target = cwd
+            .canonicalize()
+            .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
         let session =
-            Session::open_or_create(&self.session_config, SessionId::new(), cwd.to_path_buf())
+            Session::open_or_create(&self.session_config, SessionId::new(), target.to_path_buf())
                 .await?;
         let (provider, model) = self.resolve_session_provider_model(None, None);
         session.set_provider(&provider).await?;
@@ -2802,16 +2862,17 @@ impl SessionOpener for CliSessionHost {
         meerai_providers::secrets::open_vault(Some(data_dir))?.reset()
     }
 
-    async fn mcp_servers(&self) -> Result<Vec<HostMcpServerInfo>> {
-        let (_, merged, _) = self.load_merged_settings();
-        Ok(self
-            .mcp_snapshot(&find_project_root(&self.workspace_root), &merged)
-            .await)
+    async fn mcp_servers(&self, project_root: &std::path::Path) -> Result<Vec<HostMcpServerInfo>> {
+        let merged = self.settings_for(project_root);
+        Ok(self.mcp_snapshot(project_root, &merged).await)
     }
 
-    async fn mcp_trust_project(&self) -> Result<String> {
-        let project_root = find_project_root(&self.workspace_root);
-        let (has_project, hash, _) = meerai_mcp::load_project_config(&project_root);
+    async fn project_root_for(&self, session_id: Option<&SessionId>) -> Result<PathBuf> {
+        Ok(self.project_root_for_session(session_id).await)
+    }
+
+    async fn mcp_trust_project(&self, project_root: &std::path::Path) -> Result<String> {
+        let (has_project, hash, _) = meerai_mcp::load_project_config(project_root);
         if has_project.is_none() {
             bail!(
                 "no {} in {}",
@@ -2824,7 +2885,7 @@ impl SessionOpener for CliSessionHost {
         let mut user = self.load_merged_settings().0;
         user.mcp
             .get_or_insert_with(Default::default)
-            .trust_project(&project_root, &hash);
+            .trust_project(project_root, &hash);
         self.persist_user_settings(&user)?;
         self.clear_mcp_cache().await;
         Ok(format!(
@@ -2834,13 +2895,12 @@ impl SessionOpener for CliSessionHost {
         ))
     }
 
-    async fn mcp_revoke_project(&self) -> Result<String> {
-        let project_root = find_project_root(&self.workspace_root);
+    async fn mcp_revoke_project(&self, project_root: &std::path::Path) -> Result<String> {
         let mut user = self.load_merged_settings().0;
         let changed = user
             .mcp
             .as_mut()
-            .is_some_and(|mcp| mcp.revoke_project(&project_root));
+            .is_some_and(|mcp| mcp.revoke_project(project_root));
         if changed {
             self.persist_user_settings(&user)?;
             self.clear_mcp_cache().await;
@@ -2850,13 +2910,12 @@ impl SessionOpener for CliSessionHost {
         }
     }
 
-    async fn mcp_reload(&self) -> Result<Vec<HostMcpServerInfo>> {
+    async fn mcp_reload(&self, project_root: &std::path::Path) -> Result<Vec<HostMcpServerInfo>> {
         self.clear_mcp_cache().await;
-        let project_root = find_project_root(&self.workspace_root);
-        let registry = self.mcp_registry(&project_root, false).await;
+        let registry = self.mcp_registry(project_root).await;
         registry.toolsets().await;
-        let (_, merged, _) = self.load_merged_settings();
-        Ok(self.mcp_snapshot(&project_root, &merged).await)
+        let merged = self.settings_for(project_root);
+        Ok(self.mcp_snapshot(project_root, &merged).await)
     }
 
     async fn read_session_blob(&self, id: &SessionId, blob_key: &str) -> Result<String> {

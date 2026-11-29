@@ -29,29 +29,34 @@ never described as security boundaries.
 `PolicyEngine` (`meerai-policy/src/engine.rs`) decides every tool call.
 The decision order is:
 
-1. **`plan` gate.** Non-`Read` effects are denied before anything else.
+1. **`plan` gate.** Non-`Read` effects are denied before anything else, and
+   every `mcp` call is denied even when its tool carries `readOnlyHint`.
    `plan` is hard read-only; no rule or grant can loosen it. In `plan` the
    request also omits non-read tool schemas, so a denied tool is not
    advertised.
-2. **Grants.** A recorded grant allows the call. Grant resources are
+2. **Effective deny.** A matching rule whose effective effect is `deny` is
+   applied before grants, so a grant can never override an explicit deny.
+3. **Grants.** A recorded grant allows the call. Grant resources are
    literal (glob-escaped), never patterns. Grants are recorded only through
    an explicit approval (`t` = Turn, `a` = Session); Turn grants clear at
-   turn end. Because grants are checked before rules, an existing grant
-   takes precedence over a rule that matches later for the same literal
-   resource (see §5.10).
-3. **Rules.** Ordered `action/resource/effect` rules, last match wins,
+   turn end. A grant outranks a matching `allow` or `ask` rule, but never a
+   `deny`.
+4. **Rules.** Ordered `action/resource/effect` rules, last match wins,
    evaluated over default sensitive rules → user rules → agent rules.
    Wildcards on action and resource; patterns without `/` match the
    basename at any depth, patterns with `/` match the workspace-relative
    path. Actions: `read`, `edit`, `shell`, `subagent`, `webfetch`,
-   `external_directory`.
-4. **Tier defaults.** `ask`: Read allows, Write/Execute/External ask.
+   `external_directory`, `mcp`.
+5. **Tier defaults.** `ask`: Read allows, Write/Execute/External ask.
    `auto`: every tier default allows, but explicit `ask` and `deny` rules
-   still win.
+   still win. An unmatched `mcp` call asks in both modes, so a remote
+   server never inherits the generic allow.
 
 `Ask` emits `ApprovalRequested` and suspends the tool item until a
 decision. Denied calls return a structured refusal to the model and are
-logged. Outside-workspace access forces an approval; approving adds a
+logged. A refusal caused by a matching `deny` rule says so, and no approval
+is offered, because a grant could not override that deny; the user has to
+change the rule. Outside-workspace access forces an approval; approving adds a
 literal path root (`Toolset::grant_path_root`), session-scoped and cleared
 on reset/rewind. Headless runs fail fast on tool approvals (exit `2`);
 Spend and external-agent approvals decline (exit `1` path for Spend).
@@ -301,10 +306,12 @@ user-declared server: disable it, mark it `read_only`, or narrow its tool
 allowlist. It cannot add one.
 
 **Every call is a policy decision.** MCP tools carry `PermissionAction::Mcp`
-with a `"<server>/<tool>"` resource and `EffectClass::External`. They do not
-inherit `webfetch` rules. `plan` mode is a hard gate: only servers declared
-`read_only` are registered at all, and `PolicyEngine` denies every `mcp` call in
-`plan` regardless of rules.
+with a `"<server>/<tool>"` resource. They do not inherit `webfetch` rules. `plan`
+mode is a hard gate: no server is registered and no MCP process starts, and
+`PolicyEngine` denies every `mcp` call regardless of rules, grants, a `read_only`
+declaration, or a tool's `readOnlyHint`. An unmatched `mcp` call asks in `ask`
+and `auto` rather than falling to a generic allow, and an explicit `deny`
+outranks a grant for the same resource.
 
 **Server text is untrusted.** Tool schemas, descriptions, and outputs come from
 a peer. Descriptions are withheld entirely when `detect_injection_signals`
@@ -313,13 +320,21 @@ boilerplate. Length is capped at 1 KiB. Results pass the normal
 `redact`/`screen_run`/spill pipeline like any other tool output.
 
 **Admission is budgeted.** A server whose schemas exceed about 2,000 tokens is
-not admitted in full. `McpToolset` exposes `load_tool_schema` plus one line per
-tool, and a schema enters the prompt only when the model asks for it. Loaded
-schemas are capped at 12 entries and about 4,000 tokens per toolset, so a long
-turn cannot refill the prompt through repeated loads. `contain()` accepts a tool
-name only once its schema is loaded, so a tool that was never admitted cannot be
-called. Tool definitions are rebuilt between steps, which is what lets a
-mid-turn admission reach the next request.
+not admitted in full. `McpToolset` exposes that server's own
+`mcp__<server>__load_tool_schema` plus one line per tool, and a schema enters the
+prompt only when the model asks for it. Loaded schemas are capped at 12 entries
+and about 4,000 tokens per toolset, so a long turn cannot refill the prompt
+through repeated loads. `contain()` accepts a tool name only once its schema is
+loaded, so a tool that was never admitted cannot be called. Tool definitions are
+rebuilt between steps, which is what lets a mid-turn admission reach the next
+request.
+
+**Admission and startup are bounded.** Each indexed server gets its own
+`mcp__<server>__load_tool_schema`, and the listing it emits is capped at the
+full admission budget, so a large server cannot flood the prompt. A connection
+attempt, including the handshake and the tool listing, is bounded by the
+server's `timeout_ms`, and one attempt per server is shared by concurrent
+callers. Diagnostic text is sanitized and capped before it reaches any report.
 
 **The child is env-scrubbed.** A stdio server inherits the process environment
 minus every name from `meerai_core::redact::SENSITIVE_ENV_NAMES` and the
@@ -399,6 +414,12 @@ processes cannot write or delete the same live session concurrently;
 - **CSRF / cross-origin guards:** Mutating `POST`/`DELETE` `/api/*` requests
   verify loopback `Host` (`127.0.0.1:<port>` or `localhost:<port>`), a same-origin
   `Origin`, and an `application/json` content type.
+- **Session root containment:** `POST /api/sessions` accepts a `cwd`, which is how
+  the browser opens a second session at a new root. The path is canonicalized,
+  must be a directory, and must resolve to the launched workspace or below it.
+  With `ServeAuth::None` a `cwd` outside that root returns `401`, the same rule an
+  ACP session follows, so an unauthenticated loopback caller cannot root a
+  session and its file tools anywhere on disk.
 - **No secret exposure in HTTP or Wasm:** API keys and OAuth tokens are never
   returned by `/api/providers` or `/api/snapshot` (`configured` + status badge
   only) and never persisted in browser storage.
@@ -431,16 +452,27 @@ processes cannot write or delete the same live session concurrently;
 - **URL guard.** `web-fetch` accepts `http`/`https` only, rejects URL
   userinfo, and resolves the host before each request. Loopback, private,
   link-local, CGNAT, broadcast, multicast, and IPv4-mapped private
-  addresses are refused, as are `localhost` and `.local` names. Redirects
-  are followed manually, at most five, with the guard re-applied to each
-  hop.
+  addresses are refused, as are `localhost` and `.local` names. The
+  request then connects through a client pinned to the addresses just
+  validated, so a second lookup cannot swap in an address the guard never
+  saw. Redirects are followed manually, at most five, with the guard
+  re-applied to each hop. A redirect must stay on the approved host and
+  port, and may only upgrade `http` to `https`; any other destination is
+  refused before the next request and has to be fetched on its own, so a
+  single approval cannot be spent on an origin the user never allowed.
+  Policy and execution share one URL parser, so the `url`, `uri`, and
+  `link` argument forms always authorize exactly the URL that is fetched.
 - **Limits.** Bodies stop at 2 MiB and output at 60,000 characters. HTML is
   reduced to plain text; binary content is refused.
 - **Search.** `web-search` queries DuckDuckGo over HTTPS without an
   account. It returns titles, URLs, and snippets only; it does not fetch
-  pages and reports a blocked provider without retrying.
-- **Residual risk.** DNS rebinding between the guard and the request is not
-  prevented, and the tools are policy gates, not a kernel boundary. In
+  pages and reports a blocked provider without retrying. Its endpoint is a
+  fixed built-in host, so it runs the same address guard but keeps the
+  shared client instead of a pinned one: the pin exists for a
+  caller-supplied host, and no caller supplies this one.
+- **Residual risk.** A configured HTTP proxy still resolves names itself, so
+  the pin does not apply through a proxy; a proxy is outside the guard's
+  reach. The tools are policy gates, not a kernel boundary. In
   `auto` mode the model can send arbitrary URLs and queries, so treat this
   as an egress channel.
 
@@ -558,11 +590,12 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
     that lies gets a write attempt past the annotation check. MCP results
     reach the model through the normal screening pipeline, but nothing
     filters what a server chooses to send before that.
-11. **Grants precede rules.** A grant is recorded only through an explicit
-    approval, but it is checked before rules: if rules later change (for
-    example `/reload` adds a `deny`), an existing Session grant still
-    allows the same literal resource until it is cleared. Grants never
-    widen to globs and cannot loosen `plan`.
+11. **A deny outranks a grant, but a grant outranks `ask`.** A grant is
+    recorded only through an explicit approval. If rules later change so an
+    `ask` or `allow` applies, the grant still covers the same literal
+    resource; a new `deny` for that resource takes effect immediately, and the
+    refusal names the deny instead of prompting for an approval that could not
+    apply. Grants never widen to globs and cannot loosen `plan`.
 12. **Browser credentials and DOM output.** Basic auth over loopback HTTP is
     not encrypted; a local root user or a process with packet-capture
     privileges can read the credential or the traffic. The browser caches the

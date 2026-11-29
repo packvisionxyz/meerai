@@ -251,25 +251,35 @@ impl PolicyEngine {
     }
 
     pub fn decide(&self, check: &PermissionCheck) -> Decision {
-        if self.mode == ApprovalMode::Plan && check.effect != EffectClass::Read {
+        if self.plan_denies(check) {
             return Decision::Deny {
                 reason: PLAN_READ_ONLY_REASON.to_string(),
             };
         }
         let candidate = Candidate::new(check.action, &check.resource, &self.workspace_root);
+        let rule = self.last_matching_rule(&candidate);
+        if rule == Some(Effect::Deny) {
+            return Decision::Deny {
+                reason: DENY_REASON.to_string(),
+            };
+        }
         if self.grant_applies(&candidate) {
             return Decision::Allow;
         }
-        if let Some(effect) = self.last_matching_rule(&candidate) {
-            return match effect {
-                Effect::Allow => Decision::Allow,
-                Effect::Ask => Decision::Ask,
-                Effect::Deny => Decision::Deny {
-                    reason: DENY_REASON.to_string(),
-                },
-            };
+        match rule {
+            Some(Effect::Allow) => Decision::Allow,
+            Some(Effect::Ask) => Decision::Ask,
+            _ if check.action == PermissionAction::Mcp => Decision::Ask,
+            _ => self.tier_default(check),
         }
-        self.tier_default(check)
+    }
+
+    /// True when `plan` mode itself denies this call. The gate runs before rules,
+    /// grants, and tier defaults, so its reason is the one the caller reports even
+    /// when a deny rule would also match.
+    pub fn plan_denies(&self, check: &PermissionCheck) -> bool {
+        self.mode == ApprovalMode::Plan
+            && (check.effect != EffectClass::Read || check.action == PermissionAction::Mcp)
     }
 
     pub fn record_grant(&self, grant: Grant) {
@@ -1197,14 +1207,38 @@ permissions:
             Effect::Allow,
         )]);
 
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::Mcp,
-                "github/search_issues",
-                EffectClass::External
-            )),
-            plan_deny()
-        );
+        engine.record_grant(Grant {
+            action: PermissionAction::Mcp,
+            resource: "github/search_issues".to_string(),
+            scope: GrantScope::Session,
+        });
+        for effect in [EffectClass::Read, EffectClass::External] {
+            assert_eq!(
+                engine.decide(&check(
+                    PermissionAction::Mcp,
+                    "github/search_issues",
+                    effect
+                )),
+                plan_deny()
+            );
+        }
+    }
+
+    #[test]
+    fn unmatched_mcp_calls_require_approval_in_ask_and_auto() {
+        for mode in [ApprovalMode::Ask, ApprovalMode::Auto] {
+            let engine = PolicyEngine::new(mode);
+            for effect in [EffectClass::Read, EffectClass::External] {
+                assert_eq!(
+                    engine.decide(&check(
+                        PermissionAction::Mcp,
+                        "github/search_issues",
+                        effect
+                    )),
+                    Decision::Ask
+                );
+            }
+        }
     }
 
     #[test]
@@ -1243,11 +1277,11 @@ permissions:
         let engine = PolicyEngine::new(ApprovalMode::Ask).with_rules(vec![rule(
             ActionSelector::Action(PermissionAction::Shell),
             "rm",
-            Effect::Deny,
+            Effect::Ask,
         )]);
         let target = check(PermissionAction::Shell, "rm", EffectClass::Execute);
 
-        assert_eq!(engine.decide(&target), deny());
+        assert_eq!(engine.decide(&target), Decision::Ask);
 
         engine.record_grant(Grant {
             action: PermissionAction::Shell,
@@ -1301,11 +1335,13 @@ permissions:
             rule(read_any(), "src/**", Effect::Ask),
             rule(read_any(), "src/secrets.txt", Effect::Deny),
         ]);
-        engine.record_grant(Grant {
-            action: PermissionAction::Read,
-            resource: "src/*".to_string(),
-            scope: GrantScope::Session,
-        });
+        for resource in ["src/*", "src/secrets.txt"] {
+            engine.record_grant(Grant {
+                action: PermissionAction::Read,
+                resource: resource.to_string(),
+                scope: GrantScope::Session,
+            });
+        }
 
         assert_eq!(
             engine.decide(&check(

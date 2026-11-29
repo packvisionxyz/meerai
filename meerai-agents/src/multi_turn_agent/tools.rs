@@ -1129,12 +1129,25 @@ impl MultiTurnAgent {
                 )));
             }
         };
-        if !request.path.is_dir() {
-            return ToolRun::from_output(ToolOutput::Fail(format!(
-                "not a directory: {}",
-                request.path.display()
-            )));
-        }
+        let resolved = match request.path.canonicalize() {
+            Ok(path) if path.is_dir() => path,
+            Ok(_) => {
+                return ToolRun::from_output(ToolOutput::Fail(format!(
+                    "not a directory: {}",
+                    request.path.display()
+                )));
+            }
+            Err(error) => {
+                return ToolRun::from_output(ToolOutput::Fail(format!(
+                    "cannot resolve {}: {error}",
+                    request.path.display()
+                )));
+            }
+        };
+        let request = crate::workspace::WorkspaceCd {
+            path: resolved,
+            action: request.action,
+        };
         let action = if request.action == crate::workspace::WorkspaceAction::Carry {
             let prompts = crate::workspace::decision_question(&request.path);
             let request_id = RequestId::new();
@@ -1301,6 +1314,16 @@ impl MultiTurnAgent {
             let matched = harness.policy.matched_effect(check);
             (mode, matched, harness.policy.decide(check))
         };
+        let plan_denies = self
+            .harness
+            .as_ref()
+            .is_some_and(|harness| harness.policy.plan_denies(check));
+        // A matching deny outranks a grant, so accepting for this turn or this
+        // session would change nothing. Refuse with an explanation instead. When
+        // the plan gate is the cause, its reason is the one that matters.
+        let denied_by_rule = !plan_denies
+            && matched == Some(meerai_policy::Effect::Deny)
+            && matches!(decision, Decision::Deny { .. });
 
         if auto_approve_safe_shell(check, &decision, matched, mode) {
             decision = Decision::Allow;
@@ -1356,7 +1379,16 @@ impl MultiTurnAgent {
 
         match decision {
             Decision::Allow => Authorization::Allowed,
-            Decision::Deny { reason } => Authorization::Refused(reason),
+            Decision::Deny { reason } => {
+                let message = if denied_by_rule && outside.is_none() {
+                    format!(
+                        "{reason}: no approval can override a deny rule for this resource; change the policy rule to allow it"
+                    )
+                } else {
+                    reason
+                };
+                Authorization::Refused(message)
+            }
             Decision::Ask => {
                 let has_channel = inbox.is_some();
                 let request_id = RequestId::new();

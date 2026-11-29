@@ -77,7 +77,11 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
             Span::styled("none", Style::default().fg(theme::p().faint)),
         ]));
     } else {
-        let failed = app.mcp_servers.iter().filter(|srv| srv.is_failed()).count();
+        let failed = app
+            .mcp_servers
+            .iter()
+            .filter(|srv| srv.is_failed() || srv.is_undeclared())
+            .count();
         let untrusted = app
             .mcp_servers
             .iter()
@@ -107,17 +111,19 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
             .mcp_servers
             .iter()
             .filter(|srv| srv.is_failed())
+            .chain(app.mcp_servers.iter().filter(|srv| srv.is_undeclared()))
             .chain(app.mcp_servers.iter().filter(|srv| srv.needs_trust()))
             .chain(
                 app.mcp_servers
                     .iter()
                     .filter(|srv| !srv.is_failed() && srv.is_connected()),
             )
-            .chain(
-                app.mcp_servers
-                    .iter()
-                    .filter(|srv| !srv.is_failed() && !srv.is_connected() && !srv.needs_trust()),
-            )
+            .chain(app.mcp_servers.iter().filter(|srv| {
+                !srv.is_failed()
+                    && !srv.is_connected()
+                    && !srv.needs_trust()
+                    && !srv.is_undeclared()
+            }))
             .collect();
         const MAX_MCP_ROWS: usize = 2;
         let hidden = ordered.len().saturating_sub(MAX_MCP_ROWS);

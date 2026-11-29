@@ -348,7 +348,7 @@ pub fn Sidebar(store: StoreHandle) -> impl IntoView {
                                     .map(|srv| {
                                         let status_class = match srv.status.as_str() {
                                             "connected" | "configured" => "ok",
-                                            "failed" | "unsupported" => "warn",
+                                            "failed" | "unsupported" | "undeclared" => "warn",
                                             "needs trust" | "untrusted" => "warn",
                                             _ => "muted",
                                         };

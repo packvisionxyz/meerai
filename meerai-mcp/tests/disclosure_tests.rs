@@ -6,7 +6,7 @@ use meerai_core::{
 };
 use meerai_mcp::budget::AdmissionMode;
 use meerai_mcp::tool::McpTool;
-use meerai_mcp::toolset::{AdmissionPolicy, LOAD_TOOL_SCHEMA, McpToolset, ToolCaller};
+use meerai_mcp::toolset::{AdmissionPolicy, McpToolset, ToolCaller, load_tool_name};
 
 struct FakeCaller {
     name: String,
@@ -42,6 +42,10 @@ fn tool(name: &str, schema_bytes: usize) -> McpTool {
         }),
         read_only: false,
     }
+}
+
+fn loader() -> String {
+    load_tool_name("github")
 }
 
 fn caller() -> Arc<dyn ToolCaller> {
@@ -82,7 +86,7 @@ fn a_small_surface_admits_every_schema_up_front() {
         vec!["mcp__github__search_issues", "mcp__github__create_issue"]
     );
     assert!(set.contain("mcp__github__search_issues"));
-    assert!(!set.contain(LOAD_TOOL_SCHEMA));
+    assert!(!set.contain(&loader()));
 }
 
 #[test]
@@ -92,8 +96,8 @@ fn a_large_surface_admits_only_the_loader_at_first() {
 
     let definitions = set.definition();
     assert_eq!(definitions.len(), 1);
-    assert_eq!(definitions[0].name, LOAD_TOOL_SCHEMA);
-    assert!(set.contain(LOAD_TOOL_SCHEMA));
+    assert_eq!(definitions[0].name, loader());
+    assert!(set.contain(&loader()));
     assert!(
         !set.contain("mcp__github__tool_0"),
         "an unloaded tool must not be callable"
@@ -125,7 +129,7 @@ async fn loading_a_schema_admits_it_for_later_calls() {
     assert!(!set.contain("mcp__github__tool_0"));
 
     let loaded = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_0"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
         .await
         .unwrap();
     let ToolOutput::Text(text) = loaded else {
@@ -138,7 +142,7 @@ async fn loading_a_schema_admits_it_for_later_calls() {
     assert_eq!(set.loaded_tools(), vec!["mcp__github__tool_0".to_string()]);
 
     let names: Vec<String> = set.definition().into_iter().map(|d| d.name).collect();
-    assert!(names.contains(&LOAD_TOOL_SCHEMA.to_string()));
+    assert!(names.contains(&loader()));
     assert!(names.contains(&"mcp__github__tool_0".to_string()));
 
     let output = set
@@ -158,7 +162,7 @@ async fn calling_an_unloaded_tool_is_refused_with_a_hint() {
     match output {
         ToolOutput::Fail(message) => {
             assert!(message.contains("is not loaded"), "{message}");
-            assert!(message.contains(LOAD_TOOL_SCHEMA), "{message}");
+            assert!(message.contains(&loader()), "{message}");
         }
         other => panic!("expected a failure, got {other:?}"),
     }
@@ -167,13 +171,13 @@ async fn calling_an_unloaded_tool_is_refused_with_a_hint() {
 #[tokio::test]
 async fn loading_the_same_schema_twice_is_a_no_op() {
     let set = large(generous());
-    set.invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_0"}"#)
+    set.invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
         .await
         .unwrap();
     let tokens_after_first = set.loaded_tokens();
 
     let second = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_0"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
         .await
         .unwrap();
     let ToolOutput::Text(text) = second else {
@@ -195,7 +199,7 @@ async fn the_loaded_count_is_capped() {
     for index in 0..2 {
         let out = set
             .invoke(
-                LOAD_TOOL_SCHEMA,
+                &loader(),
                 &format!(r#"{{"name":"mcp__github__tool_{index}"}}"#),
             )
             .await
@@ -207,7 +211,7 @@ async fn the_loaded_count_is_capped() {
     }
 
     let third = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_2"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__tool_2"}"#)
         .await
         .unwrap();
     match third {
@@ -225,13 +229,13 @@ async fn the_loaded_token_budget_is_enforced() {
         max_loaded_tokens: 1_500,
     });
     let first = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_0"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
         .await
         .unwrap();
     assert!(matches!(first, ToolOutput::Text(_)), "{first:?}");
 
     let second = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_1"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__tool_1"}"#)
         .await
         .unwrap();
     match second {
@@ -245,7 +249,7 @@ async fn the_loaded_token_budget_is_enforced() {
 async fn loading_an_unknown_tool_fails() {
     let set = large(generous());
     let output = set
-        .invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__nope"}"#)
+        .invoke(&loader(), r#"{"name":"mcp__github__nope"}"#)
         .await
         .unwrap();
     match output {
@@ -258,7 +262,7 @@ async fn loading_an_unknown_tool_fails() {
 async fn loading_with_bad_arguments_fails_cleanly() {
     let set = large(generous());
     for args in ["not json", "{}", r#"{"name":42}"#] {
-        let output = set.invoke(LOAD_TOOL_SCHEMA, args).await.unwrap();
+        let output = set.invoke(&loader(), args).await.unwrap();
         assert!(
             matches!(output, ToolOutput::Fail(_)),
             "{args} -> {output:?}"
@@ -269,19 +273,19 @@ async fn loading_with_bad_arguments_fails_cleanly() {
 #[test]
 fn the_loader_is_read_effect_and_its_own_resource() {
     let set = large(generous());
-    assert_eq!(set.effect_of(LOAD_TOOL_SCHEMA), EffectClass::Read);
+    assert_eq!(set.effect_of(&loader()), EffectClass::Read);
     assert_eq!(
-        set.permission_resource(LOAD_TOOL_SCHEMA, "{}"),
+        set.permission_resource(&loader(), "{}"),
         Some("github/load_tool_schema".to_string())
     );
-    let spec = set.permission_spec(LOAD_TOOL_SCHEMA).unwrap();
+    let spec = set.permission_spec(&loader()).unwrap();
     assert_eq!(spec.action, PermissionAction::Mcp);
 }
 
 #[tokio::test]
 async fn a_loaded_schema_survives_repeated_reads() {
     let set = large(generous());
-    set.invoke(LOAD_TOOL_SCHEMA, r#"{"name":"mcp__github__tool_3"}"#)
+    set.invoke(&loader(), r#"{"name":"mcp__github__tool_3"}"#)
         .await
         .unwrap();
     for _ in 0..3 {
@@ -303,4 +307,124 @@ fn the_index_stays_far_below_the_full_schema_cost() {
         None => 0,
     };
     assert!(index * 4 < full, "index {index} vs full {full}");
+}
+
+#[tokio::test]
+async fn two_indexed_servers_each_keep_their_own_loader() {
+    let github = McpToolset::with_policy(
+        Arc::new(FakeCaller {
+            name: "github".to_string(),
+            delay: Duration::ZERO,
+        }),
+        (0..8)
+            .map(|i| McpTool {
+                server: "github".to_string(),
+                name: format!("tool_{i}"),
+                description: "github tool.".to_string(),
+                schema: serde_json::json!({
+                    "type": "object",
+                    "description": "x".repeat(4_000),
+                }),
+                read_only: false,
+            })
+            .collect(),
+        1_000,
+        generous(),
+    );
+    let docs = McpToolset::with_policy(
+        Arc::new(FakeCaller {
+            name: "docs".to_string(),
+            delay: Duration::ZERO,
+        }),
+        (0..8)
+            .map(|i| McpTool {
+                server: "docs".to_string(),
+                name: format!("tool_{i}"),
+                description: "docs tool.".to_string(),
+                schema: serde_json::json!({
+                    "type": "object",
+                    "description": "x".repeat(4_000),
+                }),
+                read_only: false,
+            })
+            .collect(),
+        1_000,
+        generous(),
+    );
+
+    let github_loader = load_tool_name("github");
+    let docs_loader = load_tool_name("docs");
+    assert_ne!(github_loader, docs_loader);
+    assert!(github.contain(&github_loader));
+    assert!(docs.contain(&docs_loader));
+    assert!(
+        !github.contain(&docs_loader),
+        "a server must not answer another server's loader"
+    );
+
+    for (set, loader, name) in [
+        (&github, &github_loader, "mcp__github__tool_0"),
+        (&docs, &docs_loader, "mcp__docs__tool_0"),
+    ] {
+        let output = set
+            .invoke(loader, &serde_json::json!({ "name": name }).to_string())
+            .await
+            .unwrap();
+        let ToolOutput::Text(text) = output else {
+            panic!("{loader} did not load {name}: {output:?}");
+        };
+        assert!(text.contains(&format!("Loaded {name}")), "{text}");
+        assert!(set.contain(name), "{name} stays unreachable after loading");
+    }
+    assert!(github.contain("mcp__github__tool_0"));
+    assert!(!github.contain("mcp__docs__tool_0"));
+}
+
+#[test]
+fn the_index_is_bounded_by_the_full_admission_budget() {
+    let policy = AdmissionPolicy {
+        full_budget_tokens: 60,
+        max_loaded_tools: 12,
+        max_loaded_tokens: 4_000,
+    };
+    let tools: Vec<McpTool> = (0..400)
+        .map(|i| tool(&format!("tool_{i}"), 4_000))
+        .collect();
+    let set = McpToolset::with_policy(caller(), tools, 1_000, policy);
+    assert_eq!(set.mode(), AdmissionMode::Index);
+    let cap = meerai_mcp::toolset::index_char_budget(policy.full_budget_tokens);
+    let description = set.definition()[0].description.clone();
+    assert!(
+        description.chars().count() <= cap,
+        "index is {} chars, cap {cap}",
+        description.chars().count()
+    );
+    assert!(
+        description.contains(meerai_mcp::budget::TRUNCATION_MARKER.trim_start()),
+        "a clipped index says so"
+    );
+}
+
+#[test]
+fn a_loaded_schema_leaves_the_index_listing() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let set = large(generous());
+    runtime.block_on(async {
+        set.invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
+            .await
+            .unwrap();
+    });
+    let definition = set.definition();
+    let loader_description = &definition[0].description;
+    assert!(
+        !loader_description.contains("mcp__github__tool_0:"),
+        "a loaded tool must not stay in the index listing"
+    );
+    assert!(
+        loader_description.contains("mcp__github__tool_1:"),
+        "the remaining tools stay listed"
+    );
 }

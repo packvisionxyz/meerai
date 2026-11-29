@@ -180,6 +180,21 @@ impl meerai_core::Toolset for WorkspaceToolset {
         })
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if fn_name != WORKSPACE_CD_TOOL {
+            return None;
+        }
+        let parsed = parse_workspace_cd(args).ok()?;
+        Some(
+            parsed
+                .path
+                .canonicalize()
+                .unwrap_or(parsed.path)
+                .display()
+                .to_string(),
+        )
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         false
     }
@@ -253,6 +268,31 @@ mod tests {
         assert_eq!(action_from_answer(&carry), Some(WorkspaceAction::Carry));
         assert_eq!(action_from_answer(&open), Some(WorkspaceAction::OpenNew));
         assert_eq!(action_from_answer(&cancel), None);
+    }
+
+    #[test]
+    fn permission_resource_resolves_the_destination_once() {
+        use meerai_core::Toolset;
+
+        let dir = std::env::temp_dir().join(format!("meerai-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = serde_json::json!({ "path": dir.display().to_string() }).to_string();
+        let resource = <WorkspaceToolset as Toolset>::permission_resource(
+            &WorkspaceToolset,
+            WORKSPACE_CD_TOOL,
+            &args,
+        )
+        .expect("workspace-cd carries a permission resource");
+        assert_eq!(resource, dir.canonicalize().unwrap().display().to_string());
+        assert!(
+            <WorkspaceToolset as Toolset>::permission_resource(
+                &WorkspaceToolset,
+                "code-read_file",
+                &args
+            )
+            .is_none()
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
