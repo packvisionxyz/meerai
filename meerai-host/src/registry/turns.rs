@@ -40,6 +40,7 @@ impl SessionRegistry {
                     id: entry_id.clone(),
                     turn_id: None,
                     text: display.clone(),
+                    at_ms: now_millis(),
                 });
                 (record.summary.clone(), record.cmd_tx.clone())
             };
@@ -99,6 +100,7 @@ impl SessionRegistry {
                 id: entry_id.clone(),
                 turn_id: record.summary.active_turn_id.clone(),
                 text: display.clone(),
+                at_ms: now_millis(),
             });
             let cmd_tx = record.cmd_tx.clone();
             state.push_event(

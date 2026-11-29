@@ -11,8 +11,9 @@ pub(super) fn make_opened_session(
         .into_iter()
         .enumerate()
         .filter_map(|(idx, entry)| match entry {
-            TranscriptEntry::User { text } => Some(meerai_session::LoggedEvent {
+            TranscriptEntry::User { text, .. } => Some(meerai_session::LoggedEvent {
                 seq: meerai_session::Seq((idx + 1) as u64),
+                ts_ms: 0,
                 event: meerai_session::SessionEvent::UserMessage {
                     source: meerai_session::InputSource::User,
                     content: vec![meerai_session::ContentBlock::Text(text)],
@@ -79,6 +80,7 @@ fn session_tabs_open_replace_empty_dedup_switch_and_close() {
         Some("Refactor parser"),
         vec![TranscriptEntry::User {
             text: "Hello".to_string(),
+            at_ms: 0,
         }],
     );
     assert!(
@@ -269,6 +271,7 @@ fn sessions_command_and_modal_filter_select_and_new() {
 
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "start".to_string(),
+        at_ms: 0,
     });
     type_text(&mut app, "/new");
     app.handle_key_event(key(KeyCode::Enter));
@@ -288,6 +291,7 @@ fn new_tab_switches_to_the_open_empty_tab_instead_of_opening_another() {
         Some("Active"),
         vec![TranscriptEntry::User {
             text: "work".to_string(),
+            at_ms: 0,
         }],
     );
     let _ = app.apply_opened_session(opened, SessionOpenMode::NewTab);
@@ -308,6 +312,7 @@ fn closing_the_empty_tab_remembers_it_for_the_next_launch() {
         Some("Active"),
         vec![TranscriptEntry::User {
             text: "work".to_string(),
+            at_ms: 0,
         }],
     );
     let _ = app.apply_opened_session(opened, SessionOpenMode::NewTab);
@@ -326,6 +331,7 @@ fn restored_tabs_open_in_the_background() {
         Some("Old"),
         vec![TranscriptEntry::User {
             text: "old".to_string(),
+            at_ms: 0,
         }],
     );
 
@@ -347,10 +353,12 @@ fn tab_bar_mouse_clicks_switch_tabs_and_request_new_tab() {
         Some("Second"),
         vec![TranscriptEntry::User {
             text: "second".to_string(),
+            at_ms: 0,
         }],
     );
     app.tabs[0].transcript.push(TranscriptEntry::User {
         text: "first".to_string(),
+        at_ms: 0,
     });
     app.apply_opened_session(opened_second, SessionOpenMode::NewTab);
 
@@ -434,9 +442,10 @@ fn btw_tab_keeps_the_question_it_was_opened_with() {
     app.tabs[idx].seed_user_prompt("what changed?".to_string());
 
     assert_eq!(
-        app.tabs[idx].transcript,
+        without_timestamps(&app.tabs[idx].transcript),
         vec![TranscriptEntry::User {
             text: "what changed?".to_string(),
+            at_ms: 0,
         }]
     );
     assert!(app.tabs[idx].is_running);

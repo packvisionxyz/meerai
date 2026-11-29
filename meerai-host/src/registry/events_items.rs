@@ -285,6 +285,7 @@ impl RegistryState {
                                 id: id_str,
                                 text: final_text,
                                 reasoning: String::new(),
+                                at_ms: now_millis(),
                             };
                             record.entries.push(entry.clone());
                             Some(entry)
@@ -322,6 +323,7 @@ impl RegistryState {
                                 id: id_str,
                                 text: String::new(),
                                 reasoning: final_reasoning,
+                                at_ms: now_millis(),
                             };
                             record.entries.push(entry.clone());
                             Some(entry)

@@ -104,11 +104,15 @@ pub enum LiveEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
         text: String,
+        #[serde(default)]
+        at_ms: u64,
     },
     Assistant {
         id: String,
         text: String,
         reasoning: String,
+        #[serde(default)]
+        at_ms: u64,
     },
     System {
         id: String,
@@ -510,6 +514,7 @@ impl RegistryState {
                 id,
                 text,
                 reasoning,
+                at_ms: now_millis(),
             };
             record.entries.push(entry.clone());
             entry
@@ -793,15 +798,21 @@ fn replay_entry_to_live(
     state: &mut RegistryState,
 ) -> LiveEntry {
     match entry {
-        ReplayEntry::User { text } => LiveEntry::User {
+        ReplayEntry::User { text, at_ms } => LiveEntry::User {
             id: state.next_entry_id(),
             turn_id: turn_iter.next().flatten(),
             text,
+            at_ms,
         },
-        ReplayEntry::Assistant { text, reasoning } => LiveEntry::Assistant {
+        ReplayEntry::Assistant {
+            text,
+            reasoning,
+            at_ms,
+        } => LiveEntry::Assistant {
             id: state.next_entry_id(),
             text,
             reasoning,
+            at_ms,
         },
         ReplayEntry::ToolCall(tc) => {
             let edit_diff = tool_edit_diff(&tc.name, &tc.args, tc.output.as_deref());
@@ -1000,6 +1011,7 @@ mod tests {
             None,
             vec![LoggedEvent {
                 seq: Seq(1),
+                ts_ms: 0,
                 event: SessionEvent::UserMessage {
                     source: InputSource::User,
                     content: vec![ContentBlock::Text("prior question".to_string())],
@@ -1015,6 +1027,7 @@ mod tests {
                 id: "entry-1".to_string(),
                 turn_id: None,
                 text: "prior question".to_string(),
+                at_ms: 0,
             }]
         );
         let SubscribeResult::Replay {
@@ -1137,28 +1150,61 @@ mod tests {
         assert_eq!(active.streaming_item_id, None);
         assert!(active.streaming_text.is_empty());
         assert!(active.streaming_reasoning.is_empty());
+        let normalized: Vec<LiveEntry> = active
+            .entries
+            .iter()
+            .map(|entry| match entry.clone() {
+                LiveEntry::User {
+                    id,
+                    turn_id,
+                    text,
+                    at_ms: _,
+                } => LiveEntry::User {
+                    id,
+                    turn_id,
+                    text,
+                    at_ms: 0,
+                },
+                LiveEntry::Assistant {
+                    id,
+                    text,
+                    reasoning,
+                    at_ms: _,
+                } => LiveEntry::Assistant {
+                    id,
+                    text,
+                    reasoning,
+                    at_ms: 0,
+                },
+                other => other,
+            })
+            .collect();
         assert_eq!(
-            active.entries,
+            normalized,
             vec![
                 LiveEntry::User {
                     id: "entry-1".to_string(),
                     turn_id: None,
                     text: "prior question".to_string(),
+                    at_ms: 0,
                 },
                 LiveEntry::User {
                     id: "entry-2".to_string(),
                     turn_id: Some(turn_id),
                     text: "fix bug\nmore details".to_string(),
+                    at_ms: 0,
                 },
                 LiveEntry::Assistant {
                     id: "item-r1".to_string(),
                     text: String::new(),
                     reasoning: "thinking".to_string(),
+                    at_ms: 0,
                 },
                 LiveEntry::Assistant {
                     id: "item-m1".to_string(),
                     text: "hello world".to_string(),
                     reasoning: String::new(),
+                    at_ms: 0,
                 },
             ]
         );

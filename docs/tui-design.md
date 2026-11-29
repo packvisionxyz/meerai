@@ -39,10 +39,10 @@ composer, and a one-row statusline.
 ┌─────────────────────────────────────────────────┬──────────────────────────┐
 │ Conversation & tool stream                      │ Sidebar (ctrl+b)         │
 │                                                 │  session / provider /    │
-│ > You                                           │  model / auth / dir      │
-│   Refactor the agent loop                       │  MCP / agents / tools    │
-│ ▸ 1 command · 2 reads · 1 edit                  │  ─────────────────────── │
-│ ◆ Assistant                                     │  DIAGNOSE [hide]         │
+│ ▌ 14:32 Refactor the agent loop                  │  model / auth / dir      │
+│   ▸ 1 command · 2 reads · 1 edit                │  MCP / agents / tools    │
+│   Done. The loop now retries once.              │  ─────────────────────── │
+│   14:33                                        │  DIAGNOSE [hide]         │
 │                                                 │  ─────────────────────── │
 │                                                 │  File changes [hide]     │
 │                                                 │  src/loop.rs  +18 -9     │
@@ -97,6 +97,12 @@ composer, and a one-row statusline.
   a number paints that turn's band.
 - The transcript header is one line (`meerai provider/model [auth]`); an
   ACP tab shows `agy (acp)` plus the external-engine warning instead.
+- Each user message carries a clock time on its first line, drawn after the
+  `▌` gutter. The last agent message of each turn carries a clock tail on its
+  own faint line. The format is `HH:MM` for today and `Mon D HH:MM` otherwise.
+  The time comes from the persisted event log (`LoggedEvent::ts_ms`), so it is
+  stable across replay, resume, fork, and rewind. It is never relative, because
+  the transcript cache only rebuilds when its fingerprint changes.
 - The palette follows the opencode dark theme and is overridable through the
   `theme` block in user and project settings
   (`meerai-tui/src/theme.rs`). Values accept `#rgb`, `#rrggbb`, or terminal

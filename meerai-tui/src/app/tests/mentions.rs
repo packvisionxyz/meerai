@@ -116,12 +116,10 @@ fn submitting_mention_applies_agent_and_keeps_it_in_the_bubble() {
         AgentCommand::SubmitPrompt("do the task".to_string())
     );
     assert!(app.tab().is_running);
-    assert_eq!(
+    assert!(matches!(
         app.tab().transcript.last(),
-        Some(&TranscriptEntry::User {
-            text: "@agent/reviewer do the task".to_string()
-        })
-    );
+        Some(TranscriptEntry::User { text, .. }) if text == "@agent/reviewer do the task"
+    ));
 }
 
 #[test]
@@ -148,12 +146,10 @@ fn submitting_bare_goal_applies_the_builtin_skill() {
         AgentCommand::SubmitPrompt("ship the fix".to_string())
     );
     assert!(app.tab().is_running);
-    assert_eq!(
+    assert!(matches!(
         app.tab().transcript.last(),
-        Some(&TranscriptEntry::User {
-            text: "@goal ship the fix".to_string()
-        })
-    );
+        Some(TranscriptEntry::User { text, .. }) if text == "@goal ship the fix"
+    ));
 }
 
 #[test]
@@ -333,7 +329,7 @@ fn unknown_mention_stays_in_the_prompt() {
     );
     assert!(matches!(
         app.tab().transcript.last(),
-        Some(TranscriptEntry::User { text }) if text == "@agent/nope do it"
+        Some(TranscriptEntry::User { text, .. }) if text == "@agent/nope do it"
     ));
 }
 

@@ -56,11 +56,19 @@ pub(super) fn render_entry_lines(
     entry: &TranscriptEntry,
     idx: usize,
     width: usize,
+    show_turn_final_clock: bool,
 ) {
     match entry {
-        TranscriptEntry::User { text } => {
-            for line in text.split('\n') {
+        TranscriptEntry::User { text, at_ms } => {
+            let clock = clock_label(*at_ms);
+            for (line_no, line) in text.split('\n').enumerate() {
                 let mut spans = vec![Span::styled("▌ ", Style::default().fg(theme::p().accent))];
+                if line_no == 0 && !clock.is_empty() {
+                    spans.push(Span::styled(
+                        format!("{clock} "),
+                        Style::default().fg(theme::p().faint),
+                    ));
+                }
                 push_user_mention_spans(&mut spans, line, &app.agents, &app.skills);
                 lines.push(with_hang(
                     banded_line(Line::from(spans), Some(idx), 2),
@@ -68,7 +76,7 @@ pub(super) fn render_entry_lines(
                 ));
             }
         }
-        TranscriptEntry::Assistant { text, .. } => {
+        TranscriptEntry::Assistant { text, at_ms, .. } => {
             if !text.is_empty() {
                 let mut in_code_block = false;
                 let rendered = memo.markdown(idx, width, text);
@@ -91,6 +99,24 @@ pub(super) fn render_entry_lines(
                 if in_code_block {
                     lines.push(code_line(tagged_line(Line::default(), None, 4)));
                 }
+            }
+            let clock = if show_turn_final_clock {
+                clock_label(*at_ms)
+            } else {
+                String::new()
+            };
+            if !clock.is_empty() {
+                lines.push(with_hang(
+                    tagged_line(
+                        Line::from(vec![Span::styled(
+                            format!("  {clock}"),
+                            Style::default().fg(theme::p().faint),
+                        )]),
+                        None,
+                        2,
+                    ),
+                    "  ".to_string(),
+                ));
             }
         }
         TranscriptEntry::ToolCall(tc) => {
@@ -660,7 +686,15 @@ pub(crate) fn subagent_view_lines(
                     idx,
                 );
             }
-            render_entry_lines(app, &mut memo, &mut lines, entry, idx, width as usize);
+            render_entry_lines(
+                app,
+                &mut memo,
+                &mut lines,
+                entry,
+                idx,
+                width as usize,
+                false,
+            );
         }
         if nested.is_empty() {
             let label = if subagent.nested_loading {
@@ -733,7 +767,7 @@ pub(super) fn render_nested_conversation(
     }
     for entry in &nested[start..] {
         match entry {
-            TranscriptEntry::User { text } => {
+            TranscriptEntry::User { text, .. } => {
                 let first = text.lines().next().unwrap_or("");
                 lines.push(nested_line(
                     parent_idx,

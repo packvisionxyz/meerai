@@ -15,6 +15,29 @@ use meerai_core::EffectClass;
 use super::*;
 use crate::completion::CompletionItemKind;
 
+fn without_timestamps(entries: &[TranscriptEntry]) -> Vec<TranscriptEntry> {
+    entries
+        .iter()
+        .map(|entry| match entry.clone() {
+            TranscriptEntry::User { text, .. } => TranscriptEntry::User { text, at_ms: 0 },
+            TranscriptEntry::Assistant {
+                text,
+                reasoning,
+                streaming,
+                reasoning_expanded,
+                ..
+            } => TranscriptEntry::Assistant {
+                text,
+                reasoning,
+                streaming,
+                reasoning_expanded,
+                at_ms: 0,
+            },
+            other => other,
+        })
+        .collect()
+}
+
 fn test_app() -> (
     AppState,
     mpsc::UnboundedReceiver<AgentCommand>,

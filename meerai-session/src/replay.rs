@@ -46,12 +46,21 @@ pub struct ReplayQuestion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayEntry {
-    User { text: String },
-    Assistant { text: String, reasoning: String },
+    User {
+        text: String,
+        at_ms: u64,
+    },
+    Assistant {
+        text: String,
+        reasoning: String,
+        at_ms: u64,
+    },
     ToolCall(ReplayToolCall),
     Subagent(ReplaySubagent),
     Question(ReplayQuestion),
-    System { text: String },
+    System {
+        text: String,
+    },
 }
 
 pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
@@ -77,7 +86,10 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
             } => {
                 let text = join_text_blocks(content);
                 if !text.is_empty() {
-                    replay.push(ReplayEntry::User { text });
+                    replay.push(ReplayEntry::User {
+                        text,
+                        at_ms: logged.ts_ms,
+                    });
                 }
             }
             SessionEvent::AssistantMessage { content, .. } => {
@@ -92,7 +104,11 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 if !text.is_empty() || !reasoning.is_empty() {
-                    replay.push(ReplayEntry::Assistant { text, reasoning });
+                    replay.push(ReplayEntry::Assistant {
+                        text,
+                        reasoning,
+                        at_ms: logged.ts_ms,
+                    });
                 }
             }
             SessionEvent::ToolCall {
@@ -238,6 +254,7 @@ mod tests {
     fn replays_known_entries_and_skips_runtime_events() {
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::SystemMessage {
                     sections: Vec::new(),
@@ -245,6 +262,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::UserMessage {
                     source: InputSource::RuntimeContext,
@@ -252,6 +270,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 1700000000000,
                 seq: Seq(3),
                 event: SessionEvent::UserMessage {
                     source: InputSource::User,
@@ -259,6 +278,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(4),
                 event: SessionEvent::AssistantMessage {
                     provider: "gemini".to_string(),
@@ -274,6 +294,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(5),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("call-1"),
@@ -282,6 +303,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(6),
                 event: SessionEvent::ToolResult {
                     call_id: CallId::from_raw("call-1"),
@@ -289,6 +311,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(7),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("call-2"),
@@ -297,6 +320,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(8),
                 event: SessionEvent::CompactionSummary {
                     compaction_id: CompactionId::from_raw("cmp-1"),
@@ -308,6 +332,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(9),
                 event: SessionEvent::StepStarted {
                     step_id: crate::StepId::from_raw("step-1"),
@@ -321,10 +346,12 @@ mod tests {
             vec![
                 ReplayEntry::User {
                     text: "hello".to_string(),
+                    at_ms: 1700000000000,
                 },
                 ReplayEntry::Assistant {
                     text: "answer".to_string(),
                     reasoning: "thinking".to_string(),
+                    at_ms: 0,
                 },
                 ReplayEntry::ToolCall(ReplayToolCall {
                     call_id: "call-1".to_string(),
@@ -350,6 +377,7 @@ mod tests {
     #[test]
     fn marks_unmatched_tool_calls_cancelled() {
         let events = vec![LoggedEvent {
+            ts_ms: 0,
             seq: Seq(1),
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("call-crashed"),
@@ -374,6 +402,7 @@ mod tests {
     fn excludes_shadowed_events() {
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::UserMessage {
                     source: InputSource::User,
@@ -381,6 +410,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::AssistantMessage {
                     provider: "gemini".to_string(),
@@ -393,6 +423,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(3),
                 event: SessionEvent::TurnStarted {
                     turn_id: TurnId::from_raw("turn-reverted"),
@@ -400,6 +431,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(4),
                 event: SessionEvent::UserMessage {
                     source: InputSource::User,
@@ -407,6 +439,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(5),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("call-reverted"),
@@ -415,6 +448,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(6),
                 event: SessionEvent::ToolResult {
                     call_id: CallId::from_raw("call-reverted"),
@@ -422,6 +456,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(7),
                 event: SessionEvent::AssistantMessage {
                     provider: "gemini".to_string(),
@@ -434,6 +469,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(8),
                 event: SessionEvent::RewindApplied {
                     turn_id: TurnId::from_raw("turn-reverted"),
@@ -446,6 +482,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(9),
                 event: SessionEvent::CompactionSummary {
                     compaction_id: CompactionId::from_raw("cmp-keep"),
@@ -457,6 +494,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(10),
                 event: SessionEvent::UserMessage {
                     source: InputSource::User,
@@ -470,16 +508,19 @@ mod tests {
             vec![
                 ReplayEntry::User {
                     text: "keep prompt".to_string(),
+                    at_ms: 0,
                 },
                 ReplayEntry::Assistant {
                     text: "keep reply".to_string(),
                     reasoning: String::new(),
+                    at_ms: 0,
                 },
                 ReplayEntry::System {
                     text: "Compacted history".to_string(),
                 },
                 ReplayEntry::User {
                     text: "after revert".to_string(),
+                    at_ms: 0,
                 },
             ]
         );
@@ -489,6 +530,7 @@ mod tests {
     fn converts_subagent_run_with_child_hint() {
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("sub-call"),
@@ -498,6 +540,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::ToolResult {
                     call_id: CallId::from_raw("sub-call"),
@@ -526,6 +569,7 @@ mod tests {
     fn converts_acp_run_with_child_hint() {
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("acp-call"),
@@ -534,6 +578,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::ToolResult {
                     call_id: CallId::from_raw("acp-call"),
@@ -562,6 +607,7 @@ mod tests {
     fn session_usage_from_events_returns_last_cumulative_usage() {
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::UsageUpdated {
                     usage: Usage::default(),
@@ -575,6 +621,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::UsageUpdated {
                     usage: Usage::default(),
@@ -620,6 +667,7 @@ mod tests {
         }];
         let events = vec![
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(1),
                 event: SessionEvent::ToolCall {
                     call_id: CallId::from_raw("call-q"),
@@ -628,6 +676,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(2),
                 event: SessionEvent::QuestionAsked {
                     request_id: request_id.clone(),
@@ -635,6 +684,7 @@ mod tests {
                 },
             },
             LoggedEvent {
+                ts_ms: 0,
                 seq: Seq(3),
                 event: SessionEvent::QuestionAnswered {
                     request_id,

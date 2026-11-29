@@ -385,6 +385,8 @@ impl SessionEvent {
 pub struct LoggedEvent {
     pub seq: Seq,
     pub event: SessionEvent,
+    #[serde(default, skip)]
+    pub ts_ms: u64,
 }
 
 fn signatures_absent(signatures: &[Option<Vec<String>>]) -> bool {
@@ -415,6 +417,7 @@ mod tests {
     #[test]
     fn assistant_message_omits_absent_call_signatures() {
         let logged = LoggedEvent {
+            ts_ms: 0,
             seq: Seq(6),
             event: SessionEvent::AssistantMessage {
                 provider: "gemini".to_string(),
@@ -456,6 +459,7 @@ mod tests {
     #[test]
     fn hook_fired_round_trips_typed_detail() {
         let logged = LoggedEvent {
+            ts_ms: 0,
             seq: Seq(4),
             event: SessionEvent::HookFired {
                 event: "PostToolUse".to_string(),

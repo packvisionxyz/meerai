@@ -38,6 +38,7 @@ comrak = { workspace = true }
 regex = { workspace = true }
 tokio = { workspace = true }
 unicode-width = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 git2 = { workspace = true }

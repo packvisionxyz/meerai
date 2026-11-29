@@ -244,19 +244,27 @@ pub fn map_context_breakdown(breakdown: meerai_session::ContextBreakdown) -> Con
 
 pub fn map_entry(entry: LiveEntry) -> TranscriptEntryDto {
     match entry {
-        LiveEntry::User { id, turn_id, text } => TranscriptEntryDto::User {
+        LiveEntry::User {
+            id,
+            turn_id,
+            text,
+            at_ms,
+        } => TranscriptEntryDto::User {
             id,
             turn_id: turn_id.map(|t| t.to_string()),
             text,
+            at_ms,
         },
         LiveEntry::Assistant {
             id,
             text,
             reasoning,
+            at_ms,
         } => TranscriptEntryDto::Assistant {
             id,
             text,
             reasoning,
+            at_ms,
         },
         LiveEntry::System { id, text } => TranscriptEntryDto::System { id, text },
         LiveEntry::Error { id, message } => TranscriptEntryDto::Error { id, message },
@@ -330,15 +338,21 @@ pub fn map_stored_events(events: &[LoggedEvent]) -> (Vec<TranscriptEntryDto>, Us
         .into_iter()
         .enumerate()
         .map(|(idx, entry)| match entry {
-            ReplayEntry::User { text } => TranscriptEntryDto::User {
+            ReplayEntry::User { text, at_ms } => TranscriptEntryDto::User {
                 id: format!("stored-{idx}"),
                 turn_id: None,
                 text,
+                at_ms,
             },
-            ReplayEntry::Assistant { text, reasoning } => TranscriptEntryDto::Assistant {
+            ReplayEntry::Assistant {
+                text,
+                reasoning,
+                at_ms,
+            } => TranscriptEntryDto::Assistant {
                 id: format!("stored-{idx}"),
                 text,
                 reasoning,
+                at_ms,
             },
             ReplayEntry::ToolCall(tc) => TranscriptEntryDto::ToolCall {
                 id: tc.call_id,

@@ -241,6 +241,7 @@ pub fn apply_view_event(state: &mut AppState, event: ViewEvent) -> EventEffect {
                     id: entry_id,
                     turn_id: None,
                     text,
+                    at_ms: crate::state::now_ms(),
                 });
                 tab.entries_version = tab.entries_version.wrapping_add(1);
             }

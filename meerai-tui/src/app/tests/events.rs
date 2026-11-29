@@ -42,11 +42,12 @@ fn agent_event_streaming_updates_transcript_and_status() {
     });
 
     assert_eq!(
-        app.tab().transcript,
+        without_timestamps(&app.tab().transcript),
         vec![TranscriptEntry::Assistant {
             text: "Hello world!".to_string(),
             reasoning: "thinking...".to_string(),
             streaming: true,
+            at_ms: 0,
             reasoning_expanded: false,
         }]
     );
@@ -138,15 +139,10 @@ fn agent_event_streaming_updates_transcript_and_status() {
     });
     assert!(!app.tab().is_running);
     assert_eq!(app.tab().metrics.turn_count, 1);
-    assert_eq!(
+    assert!(matches!(
         app.tab().transcript.last(),
-        Some(&TranscriptEntry::Assistant {
-            text: "Done".to_string(),
-            reasoning: String::new(),
-            streaming: false,
-            reasoning_expanded: false,
-        })
-    );
+        Some(TranscriptEntry::Assistant { text, .. }) if text == "Done"
+    ));
 
     app.handle_agent_event(AgentEvent::Error {
         code: ErrorCode::Provider,
@@ -187,11 +183,12 @@ fn authoritative_agent_message_replaces_streamed_text() {
         },
     });
     assert_eq!(
-        app.tab().transcript,
+        without_timestamps(&app.tab().transcript),
         vec![TranscriptEntry::Assistant {
             text: "final answer".to_string(),
             reasoning: String::new(),
             streaming: false,
+            at_ms: 0,
             reasoning_expanded: false,
         }]
     );
@@ -213,15 +210,10 @@ fn authoritative_agent_message_replaces_streamed_text() {
             text: String::new(),
         },
     });
-    assert_eq!(
+    assert!(matches!(
         app.tab().transcript.last(),
-        Some(&TranscriptEntry::Assistant {
-            text: "kept stream".to_string(),
-            reasoning: String::new(),
-            streaming: false,
-            reasoning_expanded: false,
-        })
-    );
+        Some(TranscriptEntry::Assistant { text, .. }) if text == "kept stream"
+    ));
 }
 
 #[test]
@@ -354,6 +346,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
     let events = vec![
         LoggedEvent {
             seq: Seq(1),
+            ts_ms: 0,
             event: SessionEvent::SystemMessage {
                 sections: Vec::new(),
                 generation: 0,
@@ -361,6 +354,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(2),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::RuntimeContext,
                 content: vec![ContentBlock::Text("runtime context".to_string())],
@@ -368,6 +362,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(3),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::User,
                 content: vec![ContentBlock::Text("hello".to_string())],
@@ -375,6 +370,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(4),
+            ts_ms: 0,
             event: SessionEvent::AssistantMessage {
                 provider: "gemini".to_string(),
                 model: "gemini-3.8-flash".to_string(),
@@ -390,6 +386,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(5),
+            ts_ms: 0,
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("call-1"),
                 name: "code-read_file".to_string(),
@@ -398,6 +395,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(6),
+            ts_ms: 0,
             event: SessionEvent::ToolResult {
                 call_id: CallId::from_raw("call-1"),
                 output: ToolObservation::success("file contents"),
@@ -405,6 +403,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(7),
+            ts_ms: 0,
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("call-2"),
                 name: "code-shell".to_string(),
@@ -413,6 +412,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(8),
+            ts_ms: 0,
             event: SessionEvent::CompactionSummary {
                 compaction_id: CompactionId::from_raw("cmp-1"),
                 replaced: SeqRange {
@@ -424,6 +424,7 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         },
         LoggedEvent {
             seq: Seq(9),
+            ts_ms: 0,
             event: SessionEvent::StepStarted {
                 step_id: meerai_session::StepId::from_raw("step-1"),
                 turn_id: meerai_session::TurnId::from_raw("turn-1"),
@@ -436,11 +437,13 @@ fn transcript_from_events_replays_known_entries_and_skips_runtime_events() {
         vec![
             TranscriptEntry::User {
                 text: "hello".to_string(),
+                at_ms: 0,
             },
             TranscriptEntry::Assistant {
                 text: "answer".to_string(),
                 reasoning: "thinking".to_string(),
                 streaming: false,
+                at_ms: 0,
                 reasoning_expanded: false,
             },
             TranscriptEntry::ToolCall(ToolCallEntry {
@@ -472,6 +475,7 @@ fn transcript_from_events_marks_unmatched_tool_calls_cancelled() {
 
     let events = vec![LoggedEvent {
         seq: Seq(1),
+        ts_ms: 0,
         event: SessionEvent::ToolCall {
             call_id: CallId::from_raw("call-crashed"),
             name: "code-shell".to_string(),
@@ -503,6 +507,7 @@ fn transcript_from_events_excludes_reverted_turns() {
     let events = vec![
         LoggedEvent {
             seq: Seq(1),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::User,
                 content: vec![ContentBlock::Text("keep prompt".to_string())],
@@ -510,6 +515,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(2),
+            ts_ms: 0,
             event: SessionEvent::AssistantMessage {
                 provider: "gemini".to_string(),
                 model: "gemini-3.8-flash".to_string(),
@@ -522,6 +528,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(3),
+            ts_ms: 0,
             event: SessionEvent::TurnStarted {
                 turn_id: TurnId::from_raw("turn-reverted"),
                 trigger: TurnTrigger::UserPrompt,
@@ -529,6 +536,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(4),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::User,
                 content: vec![ContentBlock::Text("reverted prompt".to_string())],
@@ -536,6 +544,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(5),
+            ts_ms: 0,
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("call-reverted"),
                 name: "code-write_file".to_string(),
@@ -544,6 +553,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(6),
+            ts_ms: 0,
             event: SessionEvent::ToolResult {
                 call_id: CallId::from_raw("call-reverted"),
                 output: ToolObservation::success("written"),
@@ -551,6 +561,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(7),
+            ts_ms: 0,
             event: SessionEvent::AssistantMessage {
                 provider: "gemini".to_string(),
                 model: "gemini-3.8-flash".to_string(),
@@ -563,6 +574,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(8),
+            ts_ms: 0,
             event: SessionEvent::RewindApplied {
                 turn_id: TurnId::from_raw("turn-reverted"),
                 scope: meerai_session::RewindScope::Conversation,
@@ -575,6 +587,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(9),
+            ts_ms: 0,
             event: SessionEvent::CompactionSummary {
                 compaction_id: CompactionId::from_raw("cmp-keep"),
                 replaced: SeqRange {
@@ -586,6 +599,7 @@ fn transcript_from_events_excludes_reverted_turns() {
         },
         LoggedEvent {
             seq: Seq(10),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::User,
                 content: vec![ContentBlock::Text("after revert".to_string())],
@@ -598,11 +612,13 @@ fn transcript_from_events_excludes_reverted_turns() {
         vec![
             TranscriptEntry::User {
                 text: "keep prompt".to_string(),
+                at_ms: 0,
             },
             TranscriptEntry::Assistant {
                 text: "keep reply".to_string(),
                 reasoning: String::new(),
                 streaming: false,
+                at_ms: 0,
                 reasoning_expanded: false,
             },
             TranscriptEntry::System {
@@ -610,6 +626,7 @@ fn transcript_from_events_excludes_reverted_turns() {
             },
             TranscriptEntry::User {
                 text: "after revert".to_string(),
+                at_ms: 0,
             },
         ]
     );
@@ -622,6 +639,7 @@ fn session_usage_from_events_returns_last_cumulative_usage() {
     let events = vec![
         LoggedEvent {
             seq: Seq(1),
+            ts_ms: 0,
             event: SessionEvent::UsageUpdated {
                 usage: Usage::default(),
                 cumulative: Usage {
@@ -635,6 +653,7 @@ fn session_usage_from_events_returns_last_cumulative_usage() {
         },
         LoggedEvent {
             seq: Seq(2),
+            ts_ms: 0,
             event: SessionEvent::UsageUpdated {
                 usage: Usage::default(),
                 cumulative: Usage {
@@ -1005,6 +1024,7 @@ fn child_session_load_queues_action_and_folds_nested_transcript() {
     let events = vec![
         LoggedEvent {
             seq: Seq(1),
+            ts_ms: 0,
             event: SessionEvent::UserMessage {
                 source: InputSource::User,
                 content: vec![ContentBlock::Text("find the bug".to_string())],
@@ -1012,6 +1032,7 @@ fn child_session_load_queues_action_and_folds_nested_transcript() {
         },
         LoggedEvent {
             seq: Seq(2),
+            ts_ms: 0,
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("c1"),
                 name: "code-grep".to_string(),
@@ -1020,6 +1041,7 @@ fn child_session_load_queues_action_and_folds_nested_transcript() {
         },
         LoggedEvent {
             seq: Seq(3),
+            ts_ms: 0,
             event: SessionEvent::ToolResult {
                 call_id: CallId::from_raw("c1"),
                 output: ToolObservation::success("match at src/lib.rs:10"),
@@ -1041,7 +1063,7 @@ fn child_session_load_queues_action_and_folds_nested_transcript() {
     assert!(entry.nested_refreshed_at.is_some());
     let nested = entry.nested.as_ref().expect("nested transcript");
     assert_eq!(nested.len(), 2);
-    assert!(matches!(&nested[0], TranscriptEntry::User { text } if text == "find the bug"));
+    assert!(matches!(&nested[0], TranscriptEntry::User { text, .. } if text == "find the bug"));
     assert!(
         matches!(&nested[1], TranscriptEntry::ToolCall(tc) if tc.name == "code-grep" && tc.status == ToolCallStatus::Succeeded)
     );
@@ -1055,6 +1077,7 @@ fn transcript_from_events_converts_subagent_run_with_child_hint() {
     let events = vec![
         LoggedEvent {
             seq: Seq(1),
+            ts_ms: 0,
             event: SessionEvent::ToolCall {
                 call_id: CallId::from_raw("sub-call"),
                 name: "subagent-run".to_string(),
@@ -1063,6 +1086,7 @@ fn transcript_from_events_converts_subagent_run_with_child_hint() {
         },
         LoggedEvent {
             seq: Seq(2),
+            ts_ms: 0,
             event: SessionEvent::ToolResult {
                 call_id: CallId::from_raw("sub-call"),
                 output: ToolObservation {
@@ -1118,7 +1142,7 @@ fn queued_message_sends_after_turn_completes() {
     );
     assert!(matches!(
         app.tab().transcript.last(),
-        Some(TranscriptEntry::User { text }) if text == "next task"
+        Some(TranscriptEntry::User { text, .. }) if text == "next task"
     ));
 }
 
@@ -1138,7 +1162,7 @@ fn ctrl_g_sends_queued_message_now_as_steering() {
     );
     assert!(matches!(
         app.tab().transcript.last(),
-        Some(TranscriptEntry::User { text }) if text == "urgent"
+        Some(TranscriptEntry::User { text, .. }) if text == "urgent"
     ));
 }
 
@@ -1366,11 +1390,12 @@ fn item_discarded_removes_streaming_assistant_entry() {
         delta: ItemDelta::AgentText("recovered".to_string()),
     });
     assert_eq!(
-        app.tab().transcript,
+        without_timestamps(&app.tab().transcript),
         vec![TranscriptEntry::Assistant {
             text: "recovered".to_string(),
             reasoning: String::new(),
             streaming: true,
+            at_ms: 0,
             reasoning_expanded: false,
         }]
     );

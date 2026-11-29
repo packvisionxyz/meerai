@@ -398,9 +398,11 @@ fn user_bubble_renders_known_mentions_as_chips_and_keeps_unknown_tokens() {
     app.skills = vec![skill_definition("orchestrate")];
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "@skill/orchestrate plan the work".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "@skill/missing keep this".to_string(),
+        at_ms: 0,
     });
 
     let rendered = render_to_string(&mut app);
@@ -414,6 +416,7 @@ fn running_tools_expand_to_show_full_arguments() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -496,6 +499,7 @@ fn hover_highlights_the_row_under_the_pointer() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "inspect the file".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -558,6 +562,7 @@ fn clicking_a_tool_row_expands_and_collapses_its_output() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "read it".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -607,6 +612,7 @@ fn tool_runs_have_a_band_and_shaded_text_when_finished() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "run things".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -670,12 +676,14 @@ fn renders_turn_digest_grouping_tools_and_thoughts() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "do the work".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: String::new(),
         reasoning: "plan the edit".to_string(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     for (name, status) in [
         ("code-shell", ToolCallStatus::Succeeded),
@@ -699,6 +707,7 @@ fn renders_turn_digest_grouping_tools_and_thoughts() {
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Error {
         text: "boom".to_string(),
@@ -729,6 +738,7 @@ fn clicking_the_digest_expands_and_collapses_turn_activity() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -774,6 +784,7 @@ fn subagent_opens_a_full_child_conversation_view() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -836,12 +847,14 @@ fn subagent_opens_a_full_child_conversation_view() {
         entry.nested = Some(vec![
             TranscriptEntry::User {
                 text: "find the bug".to_string(),
+                at_ms: 0,
             },
             TranscriptEntry::Assistant {
                 text: "Found it.".to_string(),
                 reasoning: "checking".to_string(),
                 streaming: false,
                 reasoning_expanded: false,
+                at_ms: 0,
             },
             TranscriptEntry::ToolCall(crate::app::ToolCallEntry {
                 call_id: "c1".to_string(),
@@ -895,12 +908,14 @@ fn subagent_overlay_drag_copies_selected_text() {
                 nested: Some(vec![
                     TranscriptEntry::User {
                         text: "find the bug".to_string(),
+                        at_ms: 0,
                     },
                     TranscriptEntry::Assistant {
                         text: "Found it.".to_string(),
                         reasoning: "checking".to_string(),
                         streaming: false,
                         reasoning_expanded: false,
+                        at_ms: 0,
                     },
                 ]),
                 nested_refreshed_at: None,
@@ -960,6 +975,7 @@ fn sidebar_lists_subagents_without_click_actions() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -998,6 +1014,7 @@ fn digest_counts_acp_run_as_agent() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -1019,6 +1036,7 @@ fn digest_uses_gerunds_for_active_work() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -1039,6 +1057,7 @@ fn digest_hover_marks_summary_for_text_highlight() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -1154,6 +1173,7 @@ fn paints_sidebar_panel_and_user_band_without_main_borders() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "highlight me".to_string(),
+        at_ms: 0,
     });
     app.file_changes.push(crate::app::FileChangeEntry {
         status: "M".to_string(),
@@ -1193,6 +1213,7 @@ fn renders_transcript_completion_and_statusline() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "Explain Cargo.toml".to_string(),
+        at_ms: 0,
     });
     let turn_id = TurnId::from_raw("turn-ui-render");
     app.handle_agent_event(AgentEvent::TurnStarted {
@@ -1532,12 +1553,14 @@ fn transcript_screen_has_blank_rows_between_messages_and_paragraphs() {
     app.tab_mut().transcript = vec![
         TranscriptEntry::User {
             text: "first message".to_string(),
+            at_ms: 0,
         },
         TranscriptEntry::Assistant {
             text: "para one\n\npara two".to_string(),
             reasoning: String::new(),
             streaming: false,
             reasoning_expanded: false,
+            at_ms: 0,
         },
     ];
     let rows = render_rows_with_size(&mut app, 70, 30);
@@ -1682,6 +1705,7 @@ fn renders_collapsible_thinking_and_records_click_hit_zone() {
     });
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hi".to_string(),
+        at_ms: 0,
     });
     app.handle_agent_event(AgentEvent::TurnStarted {
         turn_id: TurnId::from_raw("turn-ui-thinking"),
@@ -2143,6 +2167,7 @@ fn renders_distinct_user_thinking_tool_and_response_roles() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "Inspect Cargo.toml".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -2159,6 +2184,7 @@ fn renders_distinct_user_thinking_tool_and_response_roles() {
         reasoning: "Check workspace layout.".to_string(),
         streaming: false,
         reasoning_expanded: true,
+        at_ms: 0,
     });
     app.tab_mut().turn_activity.insert(1, true);
 
@@ -2343,12 +2369,14 @@ fn empty_transcript_renders_without_quickstart_and_padded_code_blocks() {
 
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "Show example".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "Here is code:\n\n```rust\nlet x = 1;\n```\n".to_string(),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).expect("terminal");
@@ -2413,6 +2441,7 @@ fn renders_logo_header_and_composer_outer_margins() {
 fn transcript_sample(app: &mut AppState) {
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -2429,6 +2458,7 @@ fn transcript_sample(app: &mut AppState) {
         reasoning: "plan".to_string(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.tab_mut().turn_activity.insert(1, true);
 }
@@ -2467,12 +2497,14 @@ fn transcript_document_rebuilds_when_streaming_text_grows() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "first".to_string(),
         reasoning: String::new(),
         streaming: true,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 
     let rendered = render_to_string(&mut app);
@@ -2511,6 +2543,7 @@ fn transcript_document_rebuilds_when_the_width_changes() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "y".repeat(200),
+        at_ms: 0,
     });
 
     let wide = render_to_string_with_size(&mut app, 120, 28);
@@ -2529,6 +2562,7 @@ fn transcript_document_rebuilds_when_nested_subagent_content_arrives() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -2563,6 +2597,7 @@ fn transcript_document_rebuilds_when_nested_subagent_content_arrives() {
         entry.nested_loading = false;
         entry.nested = Some(vec![TranscriptEntry::User {
             text: "child request".to_string(),
+            at_ms: 0,
         }]);
     };
     let loaded = render_to_string(&mut app);
@@ -2576,6 +2611,7 @@ fn transcript_document_ignores_the_spinner_without_an_active_tool() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
 
     let _ = render_to_string(&mut app);
@@ -2615,6 +2651,7 @@ fn transcript_document_rebuilds_when_an_item_completes_with_same_size_text() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "go".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().turn_activity.insert(1, true);
     let reasoning_id = ItemId::from_raw("item-cache-reasoning");
@@ -3017,12 +3054,14 @@ fn statusline_shows_workspace_path_and_git_branch() {
 fn push_anchor_turn(app: &mut AppState, text: &str) {
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: text.to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: format!("{text} answer\n{}", "detail line\n".repeat(4)),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 }
 
@@ -3165,12 +3204,14 @@ fn turn_digest_renders_after_the_turn_content() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "first".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "I will check the TUI mouse handling code.".to_string(),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.tab_mut()
         .transcript
@@ -3184,12 +3225,14 @@ fn turn_digest_renders_after_the_turn_content() {
         }));
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "second".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "Done second.".to_string(),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 
     let out = render_to_string(&mut app);
@@ -3207,12 +3250,14 @@ fn groups_contiguous_activity_around_visible_assistant_messages() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "fix it".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "I do ...".to_string(),
         reasoning: "initial thought".to_string(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     for i in 0..2 {
         app.tab_mut()
@@ -3232,6 +3277,7 @@ fn groups_contiguous_activity_around_visible_assistant_messages() {
             reasoning: format!("step thought {i}"),
             streaming: false,
             reasoning_expanded: false,
+            at_ms: 0,
         });
     }
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
@@ -3239,6 +3285,7 @@ fn groups_contiguous_activity_around_visible_assistant_messages() {
         reasoning: "final thought".to_string(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 
     let collapsed = render_to_string(&mut app);
@@ -3263,6 +3310,7 @@ fn double_click_in_utf8_gutter_does_not_panic_and_selects_first_word() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hello world".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().turn_activity.insert(1, true);
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
@@ -3270,6 +3318,7 @@ fn double_click_in_utf8_gutter_does_not_panic_and_selects_first_word() {
         reasoning: "thinking deeply".to_string(),
         streaming: false,
         reasoning_expanded: true,
+        at_ms: 0,
     });
     let _ = render_to_string(&mut app);
 
@@ -3492,6 +3541,7 @@ fn transcript_selection_uses_black_text_on_white() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "select me".to_string(),
+        at_ms: 0,
     });
     let _ = render_to_string(&mut app);
     let inner = app.transcript_inner_area;
@@ -3521,6 +3571,7 @@ fn wrapped_rows_break_at_word_boundaries_and_repeat_the_hang() {
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     let _ = render_to_string_with_size(&mut app, 36, 24);
 
@@ -3546,6 +3597,7 @@ fn wrapped_selection_joins_rows_without_the_hang_prefix() {
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     let _ = render_to_string_with_size(&mut app, 36, 24);
 
@@ -3575,6 +3627,7 @@ fn wide_characters_wrap_by_display_width() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "名前".repeat(40),
+        at_ms: 0,
     });
     let _ = render_to_string_with_size(&mut app, 40, 24);
     let inner = app.transcript_inner_area.width as usize;
@@ -3598,6 +3651,7 @@ fn word_bounds_map_wide_characters_to_display_columns() {
     let mut app = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "名前 test".to_string(),
+        at_ms: 0,
     });
     let _ = render_to_string_with_size(&mut app, 80, 24);
     let row = app
@@ -3872,4 +3926,52 @@ fn apply_host_info_fills_servers_and_context_from_the_snapshot() {
         "the sidebar must not say none after the snapshot: {rendered}"
     );
     assert!(rendered.contains("dbx"), "{rendered}");
+}
+
+#[test]
+fn user_and_turn_final_agent_render_clock_times() {
+    let mut app = test_app();
+    app.tab_mut().transcript.push(TranscriptEntry::User {
+        text: "first question".to_string(),
+        at_ms: 1_700_000_000_000,
+    });
+    app.tab_mut().transcript.push(TranscriptEntry::Assistant {
+        text: "first answer".to_string(),
+        reasoning: String::new(),
+        streaming: false,
+        reasoning_expanded: false,
+        at_ms: 1_700_000_060_000,
+    });
+    app.tab_mut().transcript.push(TranscriptEntry::User {
+        text: "second question".to_string(),
+        at_ms: 1_700_000_120_000,
+    });
+    app.tab_mut().transcript.push(TranscriptEntry::Assistant {
+        text: "second answer".to_string(),
+        reasoning: String::new(),
+        streaming: false,
+        reasoning_expanded: false,
+        at_ms: 1_700_000_180_000,
+    });
+
+    let rendered = render_to_string(&mut app);
+    let first = clock_label(1_700_000_000_000);
+    let first_answer = clock_label(1_700_000_060_000);
+    let second = clock_label(1_700_000_120_000);
+    let second_answer = clock_label(1_700_000_180_000);
+    assert!(!first.is_empty());
+    assert!(rendered.contains(&first), "user clock missing: {rendered}");
+    assert!(
+        rendered.contains(&second),
+        "second user clock missing: {rendered}"
+    );
+    assert!(
+        rendered.contains(&first_answer),
+        "first turn agent clock missing: {rendered}"
+    );
+    assert!(
+        rendered.contains(&second_answer),
+        "second turn agent clock missing: {rendered}"
+    );
+    assert_eq!(rendered.matches(&first_answer).count(), 1);
 }

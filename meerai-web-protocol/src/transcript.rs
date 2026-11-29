@@ -116,11 +116,15 @@ pub enum TranscriptEntryDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         text: String,
+        #[serde(default)]
+        at_ms: u64,
     },
     Assistant {
         id: String,
         text: String,
         reasoning: String,
+        #[serde(default)]
+        at_ms: u64,
     },
     System {
         id: String,

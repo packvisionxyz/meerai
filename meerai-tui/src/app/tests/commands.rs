@@ -393,6 +393,7 @@ fn fork_command_requests_a_fork_at_the_latest_turn() {
     app.session_opener = Some(Arc::new(DummySessionOpener));
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hello".to_string(),
+        at_ms: 0,
     });
     let turn = TurnId::new();
     app.tab_mut().user_turns.insert(0, turn.clone());
@@ -795,6 +796,7 @@ fn t_in_normal_mode_toggles_the_visible_thought_block() {
         reasoning: "thinking".to_string(),
         reasoning_expanded: false,
         streaming: false,
+        at_ms: 0,
     });
     let index = app.tab().transcript.len() - 1;
 

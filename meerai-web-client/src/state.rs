@@ -52,6 +52,7 @@ mod tests {
             id: id.to_owned(),
             turn_id: turn.map(str::to_owned),
             text: text.to_owned(),
+            at_ms: 1_700_000_000_000,
         }
     }
 
@@ -71,6 +72,7 @@ mod tests {
             id: id.to_owned(),
             text: text.to_owned(),
             reasoning: reasoning.to_owned(),
+            at_ms: 1_700_000_001_000,
         }
     }
 
@@ -104,6 +106,20 @@ mod tests {
             done,
             "1 command · 1 tool · 1 read · 1 edit · 1 agent · 2 thoughts"
         );
+    }
+
+    #[test]
+    fn grouped_user_blocks_keep_the_message_timestamp() {
+        let entries = vec![
+            user("u1", Some("t1"), "first"),
+            assistant("a1", "answer", ""),
+        ];
+        let blocks = group_transcript_blocks(&entries);
+        let found = blocks.iter().find_map(|block| match block {
+            TranscriptBlock::User { at_ms, .. } => Some(*at_ms),
+            _ => None,
+        });
+        assert_eq!(found, Some(1_700_000_000_000));
     }
 
     #[test]

@@ -167,6 +167,26 @@ pub(super) struct BuiltTranscript {
     pub(super) hover_text_lines: Vec<(usize, usize)>,
 }
 
+fn turn_final_agent_indices(transcript: &[TranscriptEntry]) -> std::collections::HashSet<usize> {
+    let mut out = std::collections::HashSet::new();
+    let mut pending: Option<usize> = None;
+    for (idx, entry) in transcript.iter().enumerate() {
+        match entry {
+            TranscriptEntry::User { .. } => {
+                if let Some(prev) = pending.take() {
+                    out.insert(prev);
+                }
+            }
+            TranscriptEntry::Assistant { .. } => pending = Some(idx),
+            _ => {}
+        }
+    }
+    if let Some(last) = pending {
+        out.insert(last);
+    }
+    out
+}
+
 pub(super) fn build_transcript_lines(
     app: &AppState,
     memo: &mut TranscriptBuildMemo,
@@ -177,6 +197,7 @@ pub(super) fn build_transcript_lines(
     let tab = app.tab();
     let transcript = &tab.transcript;
     memo.begin(tab.tab_id, theme::p(), transcript.len());
+    let turn_final_agent = turn_final_agent_indices(transcript);
     if transcript.is_empty() {
         return BuiltTranscript {
             lines,
@@ -282,7 +303,15 @@ pub(super) fn build_transcript_lines(
             }
             RenderOp::Entry(idx) => idx,
         };
-        render_entry_lines(app, memo, &mut lines, &transcript[idx], idx, width);
+        render_entry_lines(
+            app,
+            memo,
+            &mut lines,
+            &transcript[idx],
+            idx,
+            width,
+            turn_final_agent.contains(&idx),
+        );
     }
 
     BuiltTranscript {

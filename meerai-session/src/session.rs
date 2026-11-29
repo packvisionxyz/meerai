@@ -510,6 +510,7 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.events().len(), 2);
         assert_eq!(reopened.events()[0].seq, Seq(1));
+        assert!(reopened.events()[0].ts_ms > 0);
         assert_eq!(reopened.meta().cwd, cwd);
 
         let next = reopened.append(user("third")).await.unwrap();

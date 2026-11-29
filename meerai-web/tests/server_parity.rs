@@ -111,6 +111,7 @@ impl ParityOpener {
                 vec![
                     LoggedEvent {
                         seq: Seq(1),
+                        ts_ms: 0,
                         event: SessionEvent::TurnStarted {
                             turn_id: TurnId::from_raw("t-stored"),
                             trigger: meerai_session::TurnTrigger::UserPrompt,
@@ -118,6 +119,7 @@ impl ParityOpener {
                     },
                     LoggedEvent {
                         seq: Seq(2),
+                        ts_ms: 0,
                         event: SessionEvent::UserMessage {
                             source: InputSource::User,
                             content: vec![ContentBlock::Text("stored hello".to_string())],
@@ -125,6 +127,7 @@ impl ParityOpener {
                     },
                     LoggedEvent {
                         seq: Seq(3),
+                        ts_ms: 0,
                         event: SessionEvent::TurnEnded {
                             turn_id: TurnId::from_raw("t-stored"),
                             reason: meerai_session::TurnEndReason::Completed,

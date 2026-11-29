@@ -51,11 +51,13 @@ fn transcript_entry_round_trip() {
             id: "u1".to_owned(),
             turn_id: Some("turn-1".to_owned()),
             text: "hello".to_owned(),
+            at_ms: 1_700_000_000_000,
         },
         TranscriptEntryDto::Assistant {
             id: "a1".to_owned(),
             text: "world".to_owned(),
             reasoning: "thought".to_owned(),
+            at_ms: 1_700_000_001_000,
         },
         TranscriptEntryDto::System {
             id: "s1".to_owned(),
@@ -151,6 +153,7 @@ fn snapshot_response_round_trip() {
                 id: "u1".to_owned(),
                 turn_id: None,
                 text: "ping".to_owned(),
+                at_ms: 0,
             }],
             streaming_item_id: Some("item-2".to_owned()),
             streaming_text: "pong".to_owned(),
@@ -228,6 +231,7 @@ fn view_event_round_trip() {
                 id: "a1".to_owned(),
                 text: "hello".to_owned(),
                 reasoning: "think".to_owned(),
+                at_ms: 0,
             },
         },
         ViewEvent::ApprovalRequested {

@@ -23,6 +23,7 @@ async fn reload_keeps_the_session_and_sends_the_agent_command() {
     let (mut app, mut rx, _secrets) = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "keep me".to_string(),
+        at_ms: 0,
     });
     app.launch_system = "Be terse.".to_string();
 
@@ -34,7 +35,7 @@ async fn reload_keeps_the_session_and_sends_the_agent_command() {
     ));
     assert!(matches!(
         app.tab().transcript.first(),
-        Some(TranscriptEntry::User { text }) if text == "keep me"
+        Some(TranscriptEntry::User { text, .. }) if text == "keep me"
     ));
     assert!(app.tab().transcript.iter().any(|entry| matches!(
         entry,

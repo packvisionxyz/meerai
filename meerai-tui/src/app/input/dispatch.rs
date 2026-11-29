@@ -536,6 +536,7 @@ impl AppState {
             tab.is_running = true;
             tab.transcript.push(TranscriptEntry::User {
                 text: display.clone(),
+                at_ms: now_millis(),
             });
             let _ = tab
                 .cmd_tx
@@ -576,6 +577,7 @@ impl AppState {
             let tab = self.tab_mut();
             tab.transcript.push(TranscriptEntry::User {
                 text: display.clone(),
+                at_ms: now_millis(),
             });
             let _ = tab.cmd_tx.send(AgentCommand::Steer(text.clone()));
             tab.session_id.clone()

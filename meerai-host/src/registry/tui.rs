@@ -44,6 +44,7 @@ impl SessionRegistry {
                     None
                 },
                 text: display.clone(),
+                at_ms: now_millis(),
             });
             record.summary.clone()
         };

@@ -84,6 +84,7 @@ fn handles_mouse_thinking_toggle() {
         reasoning: "line 1\nline 2".to_string(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.transcript_inner_area = Rect::new(1, 1, 60, 10);
     app.thinking_hit_zones = vec![ThinkingHitZone {
@@ -123,6 +124,7 @@ fn dragging_over_expanded_content_does_not_collapse_it() {
         reasoning: "line 1\nline 2".to_string(),
         streaming: false,
         reasoning_expanded: true,
+        at_ms: 0,
     });
     app.transcript_inner_area = Rect::new(1, 1, 60, 10);
     app.thinking_hit_zones = vec![ThinkingHitZone {
@@ -236,6 +238,7 @@ fn drag_selection_auto_copies_within_pane_and_normal_yank_works() {
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.mode = InputMode::Normal;
     assert!(app.handle_key_event(key(KeyCode::Char('y'))));
@@ -282,6 +285,7 @@ fn doc_selection_copies_while_scrolling_across_long_and_wrapped_content() {
     let long_sentence = "Alpha ".repeat(20) + "OMEGA_END";
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "Start marker".to_string(),
+        at_ms: 0,
     });
     for i in 0..25 {
         app.tab_mut().transcript.push(TranscriptEntry::System {
@@ -293,6 +297,7 @@ fn doc_selection_copies_while_scrolling_across_long_and_wrapped_content() {
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
 
     let backend = TestBackend::new(90, 14);

@@ -32,3 +32,70 @@ pub fn format_duration_ms(ms: u64) -> String {
         format!("{mins}m {secs:02}s")
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_clock(at_ms: u64) -> String {
+    if at_ms == 0 {
+        return String::new();
+    }
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at_ms as f64));
+    let hours = date.get_hours();
+    let minutes = date.get_minutes();
+    format!("{hours:02}:{minutes:02}")
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_clock_full(at_ms: u64) -> String {
+    if at_ms == 0 {
+        return String::new();
+    }
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at_ms as f64));
+    format!(
+        "{} {} {} {:02}:{:02}:{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes(),
+        date.get_seconds()
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_clock(at_ms: u64) -> String {
+    if at_ms == 0 {
+        return String::new();
+    }
+    let total_secs = at_ms / 1_000;
+    let hours = (total_secs / 3_600) % 24;
+    let minutes = (total_secs / 60) % 60;
+    format!("{hours:02}:{minutes:02}")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_clock_full(at_ms: u64) -> String {
+    if at_ms == 0 {
+        return String::new();
+    }
+    let total_secs = at_ms / 1_000;
+    let hours = (total_secs / 3_600) % 24;
+    let minutes = (total_secs / 60) % 60;
+    let seconds = total_secs % 60;
+    format!(
+        "{} {:02}:{:02}:{:02}",
+        at_ms / 1_000,
+        hours,
+        minutes,
+        seconds
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn now_ms() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_ms() -> u64 {
+    0
+}

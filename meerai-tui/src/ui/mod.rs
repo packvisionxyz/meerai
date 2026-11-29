@@ -192,6 +192,24 @@ pub fn render(frame: &mut Frame<'_>, app: &mut AppState) {
     selection::render_selection_highlight(frame, app);
 }
 
+pub(crate) fn clock_label(at_ms: u64) -> String {
+    if at_ms == 0 {
+        return String::new();
+    }
+    let Ok(ts) = jiff::Timestamp::from_millisecond(i64::try_from(at_ms).unwrap_or(i64::MAX)) else {
+        return String::new();
+    };
+    let zoned = ts.to_zoned(jiff::tz::TimeZone::system());
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .date();
+    if zoned.date() == today {
+        zoned.strftime("%H:%M").to_string()
+    } else {
+        zoned.strftime("%b %e %H:%M").to_string()
+    }
+}
+
 fn composer_box_rect(slot: Rect, bottom_margin: u16) -> Rect {
     let h_margin = if slot.width >= 16 { 2 } else { 0 };
     let b_margin = if slot.height >= 3 + bottom_margin {

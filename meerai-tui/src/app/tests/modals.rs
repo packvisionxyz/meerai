@@ -794,6 +794,7 @@ fn clicking_a_user_message_opens_actions_and_copies_or_forks() {
     let (mut app, _rx, _secrets) = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hello world".to_string(),
+        at_ms: 0,
     });
     app.transcript_inner_area = Rect::new(1, 1, 60, 10);
     app.thinking_hit_zones = vec![ThinkingHitZone {
@@ -840,12 +841,14 @@ fn user_message_rewind_restores_the_message_to_the_composer() {
     let (mut app, mut rx, _secrets) = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "first".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "answer".to_string(),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.tab_mut()
         .user_turns
@@ -892,6 +895,7 @@ fn user_message_rewind_restores_an_empty_message_verbatim() {
     let (mut app, _rx, _secrets) = test_app();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: String::new(),
+        at_ms: 0,
     });
     app.tab_mut().user_turns.insert(0, TurnId::new());
     app.tab_mut().input = "draft".to_string();
@@ -1175,6 +1179,7 @@ fn rewind_menu_code_choice_keeps_the_transcript_and_composer() {
     let turn_id = TurnId::new();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hello".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().user_turns.insert(0, turn_id.clone());
     app.tab_mut().turn_activity.insert(0, true);
@@ -1196,7 +1201,7 @@ fn rewind_menu_code_choice_keeps_the_transcript_and_composer() {
     );
     assert!(matches!(
         app.tab().transcript.as_slice(),
-        [TranscriptEntry::User { text }] if text == "hello"
+        [TranscriptEntry::User { text, .. }] if text == "hello"
     ));
     assert_eq!(app.tab().user_turns.len(), 1);
     assert_eq!(app.tab().turn_activity.get(&0), Some(&true));
@@ -1212,12 +1217,14 @@ fn rewind_menu_both_choice_restores_the_message_to_the_composer() {
     let turn_id = TurnId::new();
     app.tab_mut().transcript.push(TranscriptEntry::User {
         text: "hello".to_string(),
+        at_ms: 0,
     });
     app.tab_mut().transcript.push(TranscriptEntry::Assistant {
         text: "answer".to_string(),
         reasoning: String::new(),
         streaming: false,
         reasoning_expanded: false,
+        at_ms: 0,
     });
     app.tab_mut().user_turns.insert(0, turn_id.clone());
     app.tab_mut().turn_activity.insert(0, true);

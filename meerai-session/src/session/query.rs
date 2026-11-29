@@ -58,7 +58,7 @@ impl Session {
         let limit = i64::try_from(limit.max(1))?;
         self.inner.store.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT e.seq, e.payload_json
+                "SELECT e.seq, e.payload_json, e.ts_ms
                  FROM session_events_fts
                  JOIN session_events e
                    ON e.session_id = session_events_fts.session_id
@@ -71,14 +71,15 @@ impl Session {
             let rows = stmt.query_map(params![self.inner.id.as_str(), fts, limit], |row| {
                 let seq = Seq(row.get(0)?);
                 let raw: String = row.get(1)?;
-                Ok((seq, raw))
+                let ts_ms = u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
+                Ok((seq, raw, ts_ms))
             })?;
             let mut events = Vec::new();
             for row in rows {
-                let (seq, raw) = row?;
+                let (seq, raw, ts_ms) = row?;
                 let event = serde_json::from_str(&raw)
                     .with_context(|| format!("decode session event {}", seq.0))?;
-                events.push(LoggedEvent { seq, event });
+                events.push(LoggedEvent { seq, event, ts_ms });
             }
             Ok(events)
         })

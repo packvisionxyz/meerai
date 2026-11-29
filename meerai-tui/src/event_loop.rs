@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use crossterm::event::EventStream;
 use futures::StreamExt;
 use meerai_agents::{AgentCommand, AgentEvent, SessionItem};
+use meerai_core::env::now_millis;
 use meerai_host::{
     HostActionContext, LiveEntry, LiveSessionDetail, RegistryEvent, RegistryEventKind,
     SubscribeResult, execute_host_action,
@@ -1547,14 +1548,18 @@ fn mount_registry_detail(app: &mut AppState, detail: LiveSessionDetail, mode: Se
 
 fn live_to_transcript(entry: LiveEntry) -> TranscriptEntry {
     match entry {
-        LiveEntry::User { text, .. } => TranscriptEntry::User { text },
+        LiveEntry::User { text, at_ms, .. } => TranscriptEntry::User { text, at_ms },
         LiveEntry::Assistant {
-            text, reasoning, ..
+            text,
+            reasoning,
+            at_ms,
+            ..
         } => TranscriptEntry::Assistant {
             text,
             reasoning,
             streaming: false,
             reasoning_expanded: false,
+            at_ms,
         },
         LiveEntry::System { text, .. } => TranscriptEntry::System { text },
         LiveEntry::Error { message, .. } => TranscriptEntry::Error {
@@ -1646,7 +1651,10 @@ fn handle_registry_event(app: &mut AppState, ev: RegistryEvent) -> bool {
                 if tab.title.is_none() {
                     tab.title = Some(text.lines().next().unwrap_or("").trim().to_string());
                 }
-                tab.transcript.push(TranscriptEntry::User { text });
+                tab.transcript.push(TranscriptEntry::User {
+                    text,
+                    at_ms: now_millis(),
+                });
                 tab.is_running = true;
                 tab.auto_follow = true;
                 tab.transcript_version = tab.transcript_version.wrapping_add(1);

@@ -70,6 +70,9 @@ unicode-width = "0.2"
 # Markdown
 comrak = { version = "1", default-features = false }
 
+# Time
+jiff = { version = "0.2" }
+
 # MCP
 rmcp = { version = "3" }
 

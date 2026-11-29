@@ -863,18 +863,50 @@ async fn ac1_end_to_end_stream_replay_resync_and_snapshot() {
     let snap: SnapshotResponse = serde_json::from_slice(&snap_after.body).unwrap();
     let detail = snap.active_session.unwrap();
     assert_eq!(detail.summary.status, SessionStatus::Idle);
+    let normalize = |entries: &[TranscriptEntryDto]| -> Vec<TranscriptEntryDto> {
+        entries
+            .iter()
+            .map(|entry| match entry.clone() {
+                TranscriptEntryDto::User {
+                    id,
+                    turn_id,
+                    text,
+                    at_ms: _,
+                } => TranscriptEntryDto::User {
+                    id,
+                    turn_id,
+                    text,
+                    at_ms: 0,
+                },
+                TranscriptEntryDto::Assistant {
+                    id,
+                    text,
+                    reasoning,
+                    at_ms: _,
+                } => TranscriptEntryDto::Assistant {
+                    id,
+                    text,
+                    reasoning,
+                    at_ms: 0,
+                },
+                other => other,
+            })
+            .collect()
+    };
     assert_eq!(
-        detail.entries,
+        normalize(&detail.entries),
         vec![
             TranscriptEntryDto::User {
                 id: "entry-1".to_string(),
                 turn_id: Some("turn-1".to_string()),
                 text: "explain meerai".to_string(),
+                at_ms: 0,
             },
             TranscriptEntryDto::Assistant {
                 id: "item-1".to_string(),
                 text: "hello world".to_string(),
                 reasoning: String::new(),
+                at_ms: 0,
             },
         ]
     );

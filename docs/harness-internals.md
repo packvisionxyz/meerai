@@ -624,7 +624,7 @@ implementation invariants.
 - Runtime names are `code-<tool>`; permission checks strip `code-`/`code_`
   before mapping. Arguments are normalized before parsing
   (`meerai_core::lenient::normalize_tool_arguments`: JSON-in-string
-  unwrap, wrapper objects, up to 64 levels, escape repair) and coerced to
+  unwrap, wrapper objects, up to 64 levels) and coerced to
   the schema (`coerce_to_schema`: string numbers/booleans, scalar→array,
   null removal). Field aliases: `file`/`file_path`→`path`,
   `cmd`→`command`, `old_text`/`new_text`, `column`→`character`.

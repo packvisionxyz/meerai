@@ -201,22 +201,51 @@ fn render_committed_transcript(store: StoreHandle) -> AnyView {
         );
     }
 
+    let block_count = blocks.len();
+    let turn_final: Vec<bool> = {
+        let mut out = vec![false; block_count];
+        let mut pending: Option<usize> = None;
+        for (idx, block) in blocks.iter().enumerate() {
+            match block {
+                TranscriptBlock::User { .. } => {
+                    if let Some(prev) = pending.take() {
+                        out[prev] = true;
+                    }
+                }
+                TranscriptBlock::Assistant(_) => pending = Some(idx),
+                _ => {}
+            }
+        }
+        if let Some(last) = pending {
+            out[last] = true;
+        }
+        out
+    };
     let views = blocks
         .into_iter()
-        .map(|block| render_block(store, &tab, block))
+        .zip(turn_final)
+        .map(|(block, is_turn_final)| render_block(store, &tab, block, is_turn_final))
         .collect::<Vec<_>>();
     AnyView::from(Fragment::new(views))
 }
 
-fn render_block(store: StoreHandle, tab: &SessionTabState, block: TranscriptBlock<'_>) -> AnyView {
+fn render_block(
+    store: StoreHandle,
+    tab: &SessionTabState,
+    block: TranscriptBlock<'_>,
+    is_turn_final: bool,
+) -> AnyView {
     match block {
         TranscriptBlock::User {
             turn_num,
             id,
             turn_id,
             text,
+            at_ms,
         } => {
             let anchor = format!("turn-{id}");
+            let clock = crate::state::format_clock(at_ms);
+            let clock_full = crate::state::format_clock_full(at_ms);
             let host = store.with(|s| s.host_info.clone());
             let copy_text = extract_mentions(text, &host).cleaned;
             let body: Vec<AnyView> = mention_segments(text, &host)
@@ -243,6 +272,9 @@ fn render_block(store: StoreHandle, tab: &SessionTabState, block: TranscriptBloc
                         <div class="turn-author-group">
                             <span class="turn-author">"You"</span>
                             <span class="turn-num">{format!("#{turn_num}")}</span>
+                            {(!clock.is_empty()).then(|| view! {
+                                <time class="msg-time" datetime=format!("{at_ms}") title=clock_full.clone()>{clock.clone()}</time>
+                            })}
                         </div>
                         <div class="turn-actions">
                             <button class="btn tiny" title="Copy message" on:click=move |_| {
@@ -283,7 +315,7 @@ fn render_block(store: StoreHandle, tab: &SessionTabState, block: TranscriptBloc
         TranscriptBlock::ActivityDigest { digest_id, items } => {
             render_digest(store, tab, digest_id, items)
         }
-        TranscriptBlock::Assistant(entry) => render_assistant(store, entry),
+        TranscriptBlock::Assistant(entry) => render_assistant(store, entry, is_turn_final),
         TranscriptBlock::System(entry) => {
             let text = match entry {
                 TranscriptEntryDto::System { text, .. } => text.clone(),
@@ -495,8 +527,12 @@ fn render_edit_diff(lines: &[meerai_web_protocol::UnifiedLineDto]) -> AnyView {
     .into_any()
 }
 
-fn render_assistant(store: StoreHandle, entry: &TranscriptEntryDto) -> AnyView {
-    let TranscriptEntryDto::Assistant { text, .. } = entry else {
+fn render_assistant(
+    store: StoreHandle,
+    entry: &TranscriptEntryDto,
+    is_turn_final: bool,
+) -> AnyView {
+    let TranscriptEntryDto::Assistant { text, at_ms, .. } = entry else {
         return view! { <div></div> }.into_any();
     };
     if text.trim().is_empty() {
@@ -504,10 +540,20 @@ fn render_assistant(store: StoreHandle, entry: &TranscriptEntryDto) -> AnyView {
     }
     let copy_text = text.clone();
     let body = render_markdown(text);
+    let clock = if is_turn_final {
+        crate::state::format_clock(*at_ms)
+    } else {
+        String::new()
+    };
+    let clock_full = crate::state::format_clock_full(*at_ms);
+    let at_ms = *at_ms;
     view! {
         <div class="assistant">
             <div class="assistant-head">
                 <div class="msg-label assistant-label"><span class="assistant-dot"></span>"meerai"</div>
+                {(!clock.is_empty()).then(|| view! {
+                    <time class="msg-time" datetime=format!("{at_ms}") title=clock_full.clone()>{clock.clone()}</time>
+                })}
                 <button
                     class="btn tiny assistant-copy"
                     title="Copy reply markdown"
@@ -815,7 +861,7 @@ pub(crate) fn render_child_transcript(
             TranscriptEntryDto::Assistant { .. } => view! {
                 <div class="child-entry">
                     {render_reasoning(store, &tab, entry, "Thought")}
-                    {render_assistant(store, entry)}
+                    {render_assistant(store, entry, false)}
                 </div>
             }
             .into_any(),

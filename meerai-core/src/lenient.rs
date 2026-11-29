@@ -113,9 +113,53 @@ fn repair_invalid_json_escapes(text: &str) -> String {
     out
 }
 
+const BACKSLASH: char = '\u{5C}';
+const QUOTE: char = '\u{22}';
+
+fn unescape_layer(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != BACKSLASH {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some(QUOTE) => out.push(QUOTE),
+            Some(ch) if ch == BACKSLASH => out.push(BACKSLASH),
+            Some('/') => out.push('/'),
+            Some('b') => out.push(char::from(0x08_u8)),
+            Some('f') => out.push(char::from(0x0C_u8)),
+            Some('n') => out.push(char::from(0x0A_u8)),
+            Some('r') => out.push(char::from(0x0D_u8)),
+            Some('t') => out.push(char::from(0x09_u8)),
+            Some('u') => {
+                let digits: String = chars.by_ref().take(4).collect();
+                match u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                {
+                    Some(decoded) => out.push(decoded),
+                    None => {
+                        out.push(BACKSLASH);
+                        out.push('u');
+                        out.push_str(&digits);
+                    }
+                }
+            }
+            Some(other) => {
+                out.push(BACKSLASH);
+                out.push(other);
+            }
+            None => out.push(BACKSLASH),
+        }
+    }
+    out
+}
+
 pub fn parse_tool_arguments(text: &str) -> Option<Value> {
     let mut candidate = text.trim().to_string();
-    for _ in 0..32 {
+    for _ in 0..64 {
         if let Ok(value) = serde_json::from_str::<Value>(&candidate) {
             return Some(value);
         }
@@ -125,10 +169,11 @@ pub fn parse_tool_arguments(text: &str) -> Option<Value> {
         {
             return Some(value);
         }
-        if !candidate.contains("\\\"") {
+        let unescaped = unescape_layer(&candidate);
+        if unescaped == candidate {
             break;
         }
-        candidate = candidate.replace("\\\"", "\"");
+        candidate = unescaped;
     }
     None
 }
@@ -511,6 +556,42 @@ mod tests {
             super::normalize_tool_arguments(&serde_json::Value::String(wrapped)),
             inner
         );
+    }
+
+    fn escaped(text: &str, times: usize) -> String {
+        let mut out = text.to_string();
+        for _ in 0..times {
+            let quoted = serde_json::Value::String(out).to_string();
+            out = quoted[1..quoted.len() - 1].to_string();
+        }
+        out
+    }
+
+    #[test]
+    fn unwraps_over_escaped_and_wrapped_layers() {
+        let inner = serde_json::json!({ "command": "grep -n 'at_ms' src/mapper.rs" });
+        let flat = inner.to_string();
+        for times in 1..=3 {
+            for depth in 1..=3 {
+                for mask in 0..(1usize << depth) {
+                    let mut text = flat.clone();
+                    for index in 0..depth {
+                        let payload = escaped(&text, times);
+                        text = if mask >> index & 1 == 1 {
+                            serde_json::json!({ "arguments": payload }).to_string()
+                        } else {
+                            serde_json::Value::String(payload).to_string()
+                        };
+                    }
+                    let parsed = super::parse_tool_arguments(&text).expect("arguments");
+                    assert_eq!(
+                        super::normalize_tool_arguments(&parsed),
+                        inner,
+                        "times={times} depth={depth} mask={mask}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

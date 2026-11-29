@@ -2930,6 +2930,7 @@ dependencies = [
  "crossterm",
  "futures",
  "git2",
+ "jiff 0.2.46",
  "meerai-agents",
  "meerai-client",
  "meerai-commands",

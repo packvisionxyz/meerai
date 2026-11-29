@@ -4753,3 +4753,14 @@ h6.md-h {
     transition-duration: 0.001ms !important;
   }
 }
+
+.msg-time {
+  color: var(--m-faint);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-head .msg-time {
+  margin-left: 7px;
+}

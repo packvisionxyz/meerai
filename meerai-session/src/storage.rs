@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, ensure};
-use meerai_core::env::now_millis;
 use meerai_store::Store;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -185,7 +184,7 @@ pub(crate) fn update_meta(conn: &Connection, meta: &SessionMeta) -> Result<()> {
 
 pub(crate) fn events(conn: &Connection, id: &SessionId) -> Result<Vec<LoggedEvent>> {
     let mut stmt = conn.prepare(
-        "SELECT seq, payload_json FROM session_events WHERE session_id = ?1 ORDER BY seq",
+        "SELECT seq, payload_json, ts_ms FROM session_events WHERE session_id = ?1 ORDER BY seq",
     )?;
     read_events(&mut stmt, [id.as_str()])
 }
@@ -199,9 +198,10 @@ fn read_events(
     while let Some(row) = rows.next()? {
         let seq = Seq(row.get(0)?);
         let raw: String = row.get(1)?;
+        let ts_ms = u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
         let event = serde_json::from_str(&raw)
             .with_context(|| format!("decode session event {}", seq.0))?;
-        events.push(LoggedEvent { seq, event });
+        events.push(LoggedEvent { seq, event, ts_ms });
     }
     Ok(events)
 }
@@ -211,7 +211,7 @@ pub(crate) fn insert_event(conn: &Connection, id: &SessionId, logged: &LoggedEve
     conn.execute(
         "INSERT INTO session_events (session_id, seq, ts_ms, event_type, turn_id, payload_json)
          VALUES (?1, ?2, ?3, json_extract(?4, '$.type'), json_extract(?4, '$.turn_id'), ?4)",
-        params![id.as_str(), logged.seq.0, now_millis(), payload],
+        params![id.as_str(), logged.seq.0, logged.ts_ms as i64, payload],
     )?;
     Ok(())
 }

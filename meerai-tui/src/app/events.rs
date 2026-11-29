@@ -248,7 +248,10 @@ impl AppState {
 
 impl SessionTab {
     pub(crate) fn seed_user_prompt(&mut self, text: String) {
-        self.transcript.push(TranscriptEntry::User { text });
+        self.transcript.push(TranscriptEntry::User {
+            text,
+            at_ms: now_millis(),
+        });
         self.is_running = true;
         self.auto_follow = true;
         self.transcript_version = self.transcript_version.wrapping_add(1);
@@ -459,6 +462,7 @@ impl SessionTab {
                             reasoning: String::new(),
                             streaming: false,
                             reasoning_expanded: false,
+                            at_ms: now_millis(),
                         });
                     }
                 }
@@ -480,6 +484,7 @@ impl SessionTab {
                                 reasoning: summary,
                                 streaming: false,
                                 reasoning_expanded: false,
+                                at_ms: now_millis(),
                             });
                         }
                     }
@@ -745,8 +750,10 @@ impl SessionTab {
         if self.title.is_none() {
             self.title = normalize_tab_title(next.clone());
         }
-        self.transcript
-            .push(TranscriptEntry::User { text: next.clone() });
+        self.transcript.push(TranscriptEntry::User {
+            text: next.clone(),
+            at_ms: now_millis(),
+        });
         self.auto_follow = true;
         self.is_running = true;
         let _ = self.cmd_tx.send(AgentCommand::SubmitPrompt(next));
@@ -784,6 +791,7 @@ impl SessionTab {
             reasoning: String::new(),
             streaming: true,
             reasoning_expanded: false,
+            at_ms: now_millis(),
         });
         self.pending_assistant_idx = Some(idx);
         idx
@@ -886,12 +894,17 @@ impl From<ReplaySubagent> for SubagentEntry {
 impl From<ReplayEntry> for TranscriptEntry {
     fn from(entry: ReplayEntry) -> Self {
         match entry {
-            ReplayEntry::User { text } => TranscriptEntry::User { text },
-            ReplayEntry::Assistant { text, reasoning } => TranscriptEntry::Assistant {
+            ReplayEntry::User { text, at_ms } => TranscriptEntry::User { text, at_ms },
+            ReplayEntry::Assistant {
+                text,
+                reasoning,
+                at_ms,
+            } => TranscriptEntry::Assistant {
                 text,
                 reasoning,
                 streaming: false,
                 reasoning_expanded: false,
+                at_ms,
             },
             ReplayEntry::ToolCall(call) => TranscriptEntry::ToolCall(call.into()),
             ReplayEntry::Subagent(subagent) => TranscriptEntry::Subagent(Box::new(subagent.into())),

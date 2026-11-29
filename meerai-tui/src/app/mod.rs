@@ -30,6 +30,7 @@ use meerai_client::providers::{
 use meerai_client::secrets::SecretStore;
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::settings::{AppSettings, EffortLevel};
+use meerai_core::env::now_millis;
 use meerai_core::text::truncate_single_line;
 use meerai_host::{SessionRegistry, WebServerHandle, WebServerLauncher};
 use meerai_input::TextInput;
@@ -734,12 +735,14 @@ pub struct ThinkingHitZone {
 pub enum TranscriptEntry {
     User {
         text: String,
+        at_ms: u64,
     },
     Assistant {
         text: String,
         reasoning: String,
         streaming: bool,
         reasoning_expanded: bool,
+        at_ms: u64,
     },
     ToolCall(ToolCallEntry),
     Subagent(Box<SubagentEntry>),
@@ -934,7 +937,7 @@ impl SessionTab {
             return truncate_single_line(title, 24);
         }
         if let Some(first_user) = self.transcript.iter().find_map(|entry| match entry {
-            TranscriptEntry::User { text } => normalize_tab_title(text.clone()),
+            TranscriptEntry::User { text, .. } => normalize_tab_title(text.clone()),
             _ => None,
         }) {
             return truncate_single_line(&first_user, 24);
@@ -1027,7 +1030,7 @@ struct EntryFingerprint {
 impl EntryFingerprint {
     fn of(entry: &TranscriptEntry) -> Self {
         match entry {
-            TranscriptEntry::User { text } => Self {
+            TranscriptEntry::User { text, .. } => Self {
                 size: text.len(),
                 state: EntryState::User,
             },
@@ -1036,6 +1039,7 @@ impl EntryFingerprint {
                 reasoning,
                 streaming,
                 reasoning_expanded,
+                ..
             } => Self {
                 size: text.len() + reasoning.len(),
                 state: EntryState::Assistant {

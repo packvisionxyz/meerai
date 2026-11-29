@@ -8,7 +8,11 @@ impl Session {
         storage::blocking(move || {
             let _guard = guard;
             let seq = Seq(inner.next_seq.load(Ordering::Relaxed));
-            let logged = LoggedEvent { seq, event };
+            let logged = LoggedEvent {
+                seq,
+                event,
+                ts_ms: now_millis(),
+            };
             let updated_meta = matches!(&logged.event, SessionEvent::TurnEnded { .. }).then(|| {
                 let mut meta = read_lock(&inner.meta).clone();
                 meta.updated_at_ms = now_millis();
@@ -85,6 +89,7 @@ impl Session {
                 logged.push(LoggedEvent {
                     seq: Seq(next),
                     event,
+                    ts_ms: now_millis(),
                 });
                 next += 1;
             }

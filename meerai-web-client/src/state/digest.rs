@@ -83,6 +83,7 @@ pub enum TranscriptBlock<'a> {
         id: &'a str,
         turn_id: Option<&'a str>,
         text: &'a str,
+        at_ms: u64,
     },
     ActivityDigest {
         digest_id: String,
@@ -123,7 +124,12 @@ pub fn group_transcript_blocks<'a>(entries: &'a [TranscriptEntryDto]) -> Vec<Tra
             TranscriptEntryDto::Assistant {
                 text, reasoning, ..
             } if text.trim().is_empty() && reasoning.trim().is_empty() => continue,
-            TranscriptEntryDto::User { id, turn_id, text } => {
+            TranscriptEntryDto::User {
+                id,
+                turn_id,
+                text,
+                at_ms,
+            } => {
                 flush(&mut blocks, &mut folded);
                 turn_num += 1;
                 blocks.push(TranscriptBlock::User {
@@ -131,6 +137,7 @@ pub fn group_transcript_blocks<'a>(entries: &'a [TranscriptEntryDto]) -> Vec<Tra
                     id,
                     turn_id: turn_id.as_deref(),
                     text,
+                    at_ms: *at_ms,
                 });
             }
             TranscriptEntryDto::Assistant {

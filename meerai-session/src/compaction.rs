@@ -187,6 +187,7 @@ mod tests {
 
     fn logged(seq: u64, event: SessionEvent) -> LoggedEvent {
         LoggedEvent {
+            ts_ms: 0,
             seq: Seq(seq),
             event,
         }
