@@ -433,15 +433,13 @@ async fn dispatch_privileged_route(
                 return handle_steer_prompt(state, raw_id, req).await;
             }
             if let Some(raw_id) = extract_session_action(path, "cancel") {
-                return handle_simple_session_cmd(state, raw_id, |id| {
-                    state.registry.cancel_turn(id)
-                });
+                return handle_simple_session_cmd(raw_id, |id| state.registry.cancel_turn(id));
             }
             if let Some(raw_id) = extract_session_action(path, "compact") {
-                return handle_simple_session_cmd(state, raw_id, |id| state.registry.compact(id));
+                return handle_simple_session_cmd(raw_id, |id| state.registry.compact(id));
             }
             if let Some(raw_id) = extract_session_action(path, "reset") {
-                return handle_simple_session_cmd(state, raw_id, |id| state.registry.reset(id));
+                return handle_simple_session_cmd(raw_id, |id| state.registry.reset(id));
             }
             if let Some(raw_id) = extract_session_action(path, "rewind") {
                 return handle_rewind_session(state, raw_id, req).await;

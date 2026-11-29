@@ -55,7 +55,6 @@ pub(super) async fn handle_steer_prompt(
     }
 }
 pub(super) fn handle_simple_session_cmd(
-    _state: &AppState,
     raw_id: &str,
     op: impl FnOnce(&SessionId) -> Result<(), HostError>,
 ) -> Response<RespBody> {

@@ -1955,11 +1955,7 @@ impl CliSessionHost {
     }
 
     #[cfg(any(feature = "tui", feature = "web"))]
-    async fn mcp_snapshot(
-        &self,
-        project_root: &std::path::Path,
-        _merged: &AppSettings,
-    ) -> Vec<HostMcpServerInfo> {
+    async fn mcp_snapshot(&self, project_root: &std::path::Path) -> Vec<HostMcpServerInfo> {
         self.mcp_reports(project_root)
             .await
             .into_iter()
@@ -2066,7 +2062,7 @@ impl CliSessionHost {
             .collect();
         let raw_theme = merged.theme.clone().unwrap_or_default();
         let (palette, _) = HostPalette::from_settings(&raw_theme);
-        let mcp_servers = self.mcp_snapshot(&project_root, merged).await;
+        let mcp_servers = self.mcp_snapshot(&project_root).await;
         let permissions_summary = merged
             .permissions
             .as_ref()
@@ -2863,8 +2859,7 @@ impl SessionOpener for CliSessionHost {
     }
 
     async fn mcp_servers(&self, project_root: &std::path::Path) -> Result<Vec<HostMcpServerInfo>> {
-        let merged = self.settings_for(project_root);
-        Ok(self.mcp_snapshot(project_root, &merged).await)
+        Ok(self.mcp_snapshot(project_root).await)
     }
 
     async fn project_root_for(&self, session_id: Option<&SessionId>) -> Result<PathBuf> {
@@ -2914,8 +2909,7 @@ impl SessionOpener for CliSessionHost {
         self.clear_mcp_cache().await;
         let registry = self.mcp_registry(project_root).await;
         registry.toolsets().await;
-        let merged = self.settings_for(project_root);
-        Ok(self.mcp_snapshot(project_root, &merged).await)
+        Ok(self.mcp_snapshot(project_root).await)
     }
 
     async fn read_session_blob(&self, id: &SessionId, blob_key: &str) -> Result<String> {

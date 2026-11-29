@@ -129,12 +129,7 @@ pub(crate) fn shell_run_timestamp_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-pub fn apply_shell_output(
-    state: &mut AppState,
-    _session_id: &str,
-    run_id: &str,
-    result: Result<String, String>,
-) {
+pub fn apply_shell_output(state: &mut AppState, run_id: &str, result: Result<String, String>) {
     if let Err(err) = &result {
         state.error_banner = Some(err.clone());
     }

@@ -605,7 +605,7 @@ impl WasmTransport {
                 Ok((status, body)) => Err(format_api_error(status, &body)),
                 Err(err) => Err(err),
             };
-            handle.update(move |state| apply_shell_output(state, &session_id, &run_id, res));
+            handle.update(move |state| apply_shell_output(state, &run_id, res));
         });
     }
 

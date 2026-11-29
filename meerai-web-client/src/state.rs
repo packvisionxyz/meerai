@@ -481,13 +481,13 @@ mod tests {
     #[test]
     fn apply_shell_output_records_result_by_run_id() {
         let mut state = state_with_tab();
-        apply_shell_output(&mut state, "ses-1", "run-1", Ok("done".to_owned()));
+        apply_shell_output(&mut state, "run-1", Ok("done".to_owned()));
         assert_eq!(
             state.shell_outputs.get("run-1"),
             Some(&Ok("done".to_owned()))
         );
 
-        apply_shell_output(&mut state, "ses-1", "run-2", Err("boom".to_owned()));
+        apply_shell_output(&mut state, "run-2", Err("boom".to_owned()));
         assert_eq!(
             state.shell_outputs.get("run-2"),
             Some(&Err("boom".to_owned()))
