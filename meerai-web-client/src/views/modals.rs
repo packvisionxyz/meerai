@@ -13,9 +13,9 @@ use wasm_bindgen::closure::Closure;
 
 use crate::keymap::build_question_answers;
 use crate::state::{
-    ActiveModal, ProviderModalReturn, RunKindDto, activate_provider_from_modal, back_to_runs,
-    custom_model_candidate, execute_palette_action, execute_slash_command, filtered_commands,
-    filtered_models_sorted, filtered_palette_actions, filtered_providers_sorted,
+    ActiveModal, ModelScope, ProviderModalReturn, RunKindDto, activate_provider_from_modal,
+    back_to_runs, custom_model_candidate_for, execute_palette_action, execute_slash_command,
+    filtered_commands, filtered_models_sorted, filtered_palette_actions, filtered_providers_sorted,
     format_duration_ms, format_tokens, is_recent_model, is_removable_credential_badge,
     open_api_key_modal, open_provider_credential_update, open_provider_model_select,
     open_provider_select, open_run_row, return_from_provider_modal, running_subagent_rows,

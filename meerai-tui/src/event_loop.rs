@@ -12,20 +12,17 @@ use meerai_host::{
     HostActionContext, LiveEntry, LiveSessionDetail, RegistryEvent, RegistryEventKind,
     SubscribeResult, execute_host_action,
 };
-use meerai_input::TextInput;
 use meerai_session::{LoggedEvent, SessionId, SessionSummary};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::app::{
-    ActiveModal, AppState, FileChangeEntry, PendingSessionAction, RunningWebServer,
-    SessionOpenMode, ToolCallEntry, ToolCallStatus, TranscriptEntry,
+    ActiveModal, AppState, FileChangeEntry, PendingSessionAction, SessionOpenMode, ToolCallEntry,
+    ToolCallStatus, TranscriptEntry,
 };
 use crate::diff::list_git_changes;
 use crate::terminal::{self, TerminalGuard};
-use crate::{
-    ChatGptLoginOutcome, OpenedSession, SessionOpener, WebServerHandle, WebServerStart, ui,
-};
+use crate::{ChatGptLoginOutcome, OpenedSession, SessionOpener, ui};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(80);
 const GIT_POLL_TICKS: usize = 40;
@@ -94,8 +91,6 @@ enum LoopMsg {
     LoginDone {
         result: Result<ChatGptLoginOutcome>,
     },
-    WebServerStarted(Result<(Arc<dyn WebServerHandle>, WebServerStart)>),
-    WebServerStopped,
     HostActionDone {
         tab_id: u64,
         result: Result<String>,
@@ -356,41 +351,6 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
     let mut changed = false;
     for action in actions {
         match action {
-            PendingSessionAction::StartWebServer { port, secret } => {
-                let Some(reg) = app.registry.clone() else {
-                    app.modal = Some(ActiveModal::ServeDialog {
-                        port_input: TextInput::new(port.map(|p| p.to_string()).unwrap_or_default()),
-                        secret_input: TextInput::default(),
-                        editing_secret: false,
-                        error: Some("Session registry is unavailable".to_string()),
-                        busy: false,
-                    });
-                    changed = true;
-                    continue;
-                };
-                let (Some(launcher), Some(opener_ref)) = (app.web_launcher.clone(), opener.clone())
-                else {
-                    app.modal = None;
-                    app.status_notice = Some("Web server launcher unavailable".to_string());
-                    changed = true;
-                    continue;
-                };
-                let tx = loop_tx.clone();
-                tokio::spawn(async move {
-                    let result = launcher.start(reg, opener_ref, port, secret).await;
-                    let _ = tx.send(LoopMsg::WebServerStarted(result));
-                });
-            }
-            PendingSessionAction::StopWebServer => {
-                if let Some(server) = app.web_server.take() {
-                    let tx = loop_tx.clone();
-                    tokio::spawn(async move {
-                        server.handle.stop().await;
-                        let _ = tx.send(LoopMsg::WebServerStopped);
-                    });
-                    changed = true;
-                }
-            }
             PendingSessionAction::CloseSession { session_id } => {
                 if let Some(reg) = app.registry.clone() {
                     tokio::spawn(async move {
@@ -1235,51 +1195,6 @@ fn handle_loop_msg(
             }
             false
         }
-        LoopMsg::WebServerStarted(result) => {
-            match result {
-                Ok((handle, start)) => {
-                    app.modal = None;
-                    app.web_server = Some(RunningWebServer {
-                        port: start.port,
-                        url: start.url.clone(),
-                        handle,
-                    });
-                    let msg = format!(
-                        "Web UI listening at {}\nUsername: meerai\nPassword: {}\nStop with /serve stop.",
-                        start.url, start.secret
-                    );
-                    app.status_notice = Some(format!("Web UI listening at {}", start.url));
-                    let tab = app.tab_mut();
-                    tab.auto_follow = true;
-                    tab.transcript.push(TranscriptEntry::System { text: msg });
-                    tab.transcript_version = tab.transcript_version.wrapping_add(1);
-                }
-                Err(err) => {
-                    let msg = format!("{err:#}");
-                    app.status_notice = Some(truncate_notice(&msg));
-                    if let Some(ActiveModal::ServeDialog {
-                        port_input,
-                        editing_secret,
-                        ..
-                    }) = app.modal.take()
-                    {
-                        app.modal = Some(ActiveModal::ServeDialog {
-                            port_input,
-                            secret_input: TextInput::default(),
-                            editing_secret,
-                            error: Some(msg),
-                            busy: false,
-                        });
-                    } else {
-                        app.tab_mut().transcript.push(TranscriptEntry::Error {
-                            text: format!("Failed to start web UI: {msg}"),
-                            expanded: false,
-                        });
-                    }
-                }
-            }
-            false
-        }
         LoopMsg::MemoriesLoaded(result) => {
             if let Some(ActiveModal::Memory {
                 query, selected, ..
@@ -1462,17 +1377,6 @@ fn handle_loop_msg(
                 }
             }
             true
-        }
-        LoopMsg::WebServerStopped => {
-            app.web_server_hit = None;
-            app.status_notice = Some("Stopped local web server".to_string());
-            let tab = app.tab_mut();
-            tab.auto_follow = true;
-            tab.transcript.push(TranscriptEntry::System {
-                text: "Stopped local web server.".to_string(),
-            });
-            tab.transcript_version = tab.transcript_version.wrapping_add(1);
-            false
         }
     }
 }

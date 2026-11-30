@@ -2,6 +2,7 @@ pub mod approval;
 pub mod errors;
 pub mod events;
 pub mod host;
+pub mod hub;
 pub mod loop_;
 pub mod memory;
 pub mod providers;

@@ -31,5 +31,5 @@ web-sys = { version = "0.3", features = [
   "DragEvent", "DataTransfer", "Event", "EventTarget", "DomRect", "NodeList",
   "Clipboard", "Navigator", "EventSource", "MessageEvent", "ErrorEvent",
   "Request", "RequestInit", "RequestCredentials", "Headers", "Response",
-  "Location", "Storage", "MediaQueryList", "MediaQueryList",
+  "Location", "History", "HtmlSelectElement", "Storage", "MediaQueryList",
 ] }

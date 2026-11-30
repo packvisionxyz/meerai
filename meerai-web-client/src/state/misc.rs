@@ -37,6 +37,8 @@ impl Default for AppState {
             last_title_sent: String::new(),
             shell_outputs: HashMap::new(),
             next_shell_run_id: 0,
+            app_mode: AppMode::default(),
+            hub: HubState::default(),
         }
     }
 }

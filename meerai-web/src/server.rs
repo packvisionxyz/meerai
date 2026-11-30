@@ -46,10 +46,11 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::auth::{
     AuthBackoff, RequestCheckError, ServeAuth, WWW_AUTHENTICATE_VALUE, is_state_changing,
-    log_rejection, validate_host, validate_state_changing, verify_basic_auth,
+    log_rejection, validate_host, validate_state_changing_with_method, verify_basic_auth,
 };
 use crate::mapper;
 
+mod hub;
 mod memory;
 mod models;
 mod prompts;
@@ -60,6 +61,8 @@ mod settings;
 mod statics;
 mod workspace;
 
+use crate::lock::WebLock;
+pub use hub::HUB_SESSION_HEADER;
 use memory::*;
 use models::*;
 use prompts::*;
@@ -85,18 +88,37 @@ type RespBody = BoxBody<Bytes, Infallible>;
 pub struct ServeConfig {
     pub bind_addr: SocketAddr,
     pub auth: ServeAuth,
+    pub lock_dir: Option<PathBuf>,
+    pub hub: Option<HubMountConfig>,
+}
+
+#[derive(Clone)]
+pub struct HubMountConfig {
+    pub engine: meerai_hub::HubEngine,
+    pub opener: Arc<dyn SessionOpener>,
+    pub registry: Arc<SessionRegistry>,
+}
+
+impl std::fmt::Debug for HubMountConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubMountConfig").finish_non_exhaustive()
+    }
 }
 
 pub struct RunningServer {
     pub addr: SocketAddr,
     pub shutdown_tx: oneshot::Sender<()>,
     pub handle: JoinHandle<anyhow::Result<()>>,
+    _lock: Option<WebLock>,
 }
 
 impl RunningServer {
     pub async fn shutdown(self) -> anyhow::Result<()> {
+        let _lock = self._lock;
         let _ = self.shutdown_tx.send(());
-        self.handle.await.map_err(anyhow::Error::from)?
+        let res = self.handle.await.map_err(anyhow::Error::from)?;
+        drop(_lock);
+        res
     }
 }
 
@@ -104,6 +126,7 @@ struct ActiveOAuthAttempt {
     provider_id: String,
     paste_tx: mpsc::UnboundedSender<String>,
     cancel_tx: Option<oneshot::Sender<()>>,
+    registry: Arc<SessionRegistry>,
 }
 
 struct AppState {
@@ -115,6 +138,17 @@ struct AppState {
     shutdown_rx: watch::Receiver<bool>,
     oauth_seq: AtomicU64,
     oauth_attempts: Mutex<HashMap<String, ActiveOAuthAttempt>>,
+    hub: Option<Arc<HubMount>>,
+}
+
+struct HubMount {
+    engine: meerai_hub::HubEngine,
+    opener: Arc<dyn SessionOpener>,
+    registry: Arc<SessionRegistry>,
+}
+
+pub fn is_hub_path(path: &str) -> bool {
+    path == "/api/hub" || path.starts_with("/api/hub/")
 }
 
 pub async fn start_server(
@@ -129,10 +163,26 @@ pub async fn start_server(
         );
     }
 
+    let mut lock = match config.lock_dir.as_deref() {
+        Some(dir) => Some(WebLock::acquire(dir, config.bind_addr.port())?),
+        None => None,
+    };
+
     let listener = TcpListener::bind(config.bind_addr).await?;
     let addr = listener.local_addr()?;
+    if let Some(ref mut web_lock) = lock {
+        web_lock.update_port(addr.port())?;
+    }
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (stop_tx, stop_rx) = watch::channel(false);
+
+    let hub = config.hub.map(|mount| {
+        Arc::new(HubMount {
+            engine: mount.engine,
+            opener: mount.opener,
+            registry: mount.registry,
+        })
+    });
 
     let state = Arc::new(AppState {
         port: addr.port(),
@@ -143,6 +193,7 @@ pub async fn start_server(
         shutdown_rx: stop_rx.clone(),
         oauth_seq: AtomicU64::new(0),
         oauth_attempts: Mutex::new(HashMap::new()),
+        hub,
     });
 
     spawn_file_changes_watcher(&state, stop_rx.clone());
@@ -190,6 +241,7 @@ pub async fn start_server(
         addr,
         shutdown_tx,
         handle,
+        _lock: lock,
     })
 }
 
@@ -250,9 +302,16 @@ async fn handle_request(
 ) -> Result<Response<RespBody>, Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-
     let resp = dispatch_request(state, req, &method, &path).await;
     Ok(finalize_response(&path, resp))
+}
+
+fn hub_not_mounted() -> Response<RespBody> {
+    json_error(
+        StatusCode::NOT_FOUND,
+        ApiErrorCode::NotFound,
+        "hub mode is not enabled on this server",
+    )
 }
 
 async fn dispatch_request(
@@ -275,6 +334,13 @@ async fn dispatch_request(
         }
     };
 
+    if *method == Method::POST && meerai_hub::is_webhook_ingest_path(path) {
+        let Some(mount) = state.hub.as_ref() else {
+            return hub_not_mounted();
+        };
+        return hub::handle_webhook_ingest(mount, req, path).await;
+    }
+
     if state.auth.is_enabled() {
         if let Err(reason) = verify_basic_auth(req.headers(), &state.auth) {
             let delay = state.backoff.record_failure();
@@ -291,7 +357,8 @@ async fn dispatch_request(
     }
 
     if is_state_changing(method)
-        && let Err(err) = validate_state_changing(req.headers(), &validated_host)
+        && let Err(err) =
+            validate_state_changing_with_method(req.headers(), &validated_host, method)
     {
         log_rejection(method, path, err.as_str());
         let (status, code) = match err {
@@ -301,6 +368,13 @@ async fn dispatch_request(
             _ => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
         };
         return json_error(status, code, err.as_str());
+    }
+
+    if is_hub_path(path) {
+        let Some(mount) = state.hub.as_ref() else {
+            return hub_not_mounted();
+        };
+        return hub::dispatch_hub_api(&state, mount, req, method, path).await;
     }
 
     match *method {

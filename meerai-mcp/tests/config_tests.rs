@@ -67,6 +67,7 @@ fn rejects_bad_server_names_with_a_warning_not_an_error() {
 fn reserved_and_uppercase_names_are_refused_directly() {
     assert!(validate_server_name("github").is_ok());
     assert!(validate_server_name("code").is_err());
+    assert!(validate_server_name("hub").is_err());
     assert!(validate_server_name("GitHub").is_err());
     assert!(validate_server_name("").is_err());
     assert!(validate_server_name("has space").is_err());

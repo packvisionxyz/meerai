@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::oauth::{CALLBACK_PATH, PREFERRED_CALLBACK_PORT};
@@ -42,28 +42,36 @@ pub async fn wait_for_redirect(
     expected_state: &str,
 ) -> Result<CallbackQuery> {
     loop {
-        let (mut socket, _) = listener
+        let (socket, _) = listener
             .accept()
             .await
             .context("failed to accept the sign-in callback")?;
-        let mut buffer = [0u8; 8192];
-        let read = match tokio::time::timeout(REQUEST_TIMEOUT, socket.read(&mut buffer)).await {
-            Ok(Ok(read)) => read,
-            Ok(Err(_)) => continue,
-            Err(_) => continue,
-        };
-        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let outcome = evaluate_request(&request, expected_state);
-        let reply = match &outcome {
-            CallbackOutcome::Continue(reply) => reply,
-            CallbackOutcome::Finish { reply, .. } => reply,
-        };
-        let _ = socket.write_all(reply.as_bytes()).await;
-        let _ = socket.shutdown().await;
-        match outcome {
-            CallbackOutcome::Continue(_) => {}
-            CallbackOutcome::Finish { result, .. } => return result,
+        if let Some(result) = handle_connection(socket, expected_state).await {
+            return result;
         }
+    }
+}
+
+async fn handle_connection<S>(mut socket: S, expected_state: &str) -> Option<Result<CallbackQuery>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buffer = [0u8; 8192];
+    let read = match tokio::time::timeout(REQUEST_TIMEOUT, socket.read(&mut buffer)).await {
+        Ok(Ok(read)) => read,
+        Ok(Err(_)) | Err(_) => return None,
+    };
+    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    let outcome = evaluate_request(&request, expected_state);
+    let reply = match &outcome {
+        CallbackOutcome::Continue(reply) => reply,
+        CallbackOutcome::Finish { reply, .. } => reply,
+    };
+    let _ = socket.write_all(reply.as_bytes()).await;
+    let _ = socket.shutdown().await;
+    match outcome {
+        CallbackOutcome::Continue(_) => None,
+        CallbackOutcome::Finish { result, .. } => Some(result),
     }
 }
 
@@ -411,54 +419,54 @@ mod tests {
         assert!(err.to_string().contains("access_denied"), "{err}");
     }
 
+    async fn round_trip_duplex(
+        request: &[u8],
+        expected_state: &str,
+    ) -> (Option<Result<CallbackQuery>>, String) {
+        let (server, mut client) = tokio::io::duplex(4096);
+        let expected = expected_state.to_owned();
+        let server_task = tokio::spawn(async move { handle_connection(server, &expected).await });
+        client.write_all(request).await.unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        let outcome = server_task.await.unwrap();
+        (outcome, String::from_utf8_lossy(&response).to_string())
+    }
+
     #[tokio::test]
     async fn returns_the_code_only_after_the_state_matches() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = tokio::spawn(async move {
-            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .unwrap();
-            stream
-                .write_all(
-                    b"GET /auth/callback?code=abc&state=expected&client_id=oaiapp_1 HTTP/1.1\r\nHost: local\r\n\r\n",
-                )
-                .await
-                .unwrap();
-            let mut response = Vec::new();
-            stream.read_to_end(&mut response).await.unwrap();
-            String::from_utf8_lossy(&response).to_string()
-        });
+        let (unrelated, unrelated_resp) = round_trip_duplex(
+            b"GET /favicon.ico HTTP/1.1\r\nHost: local\r\n\r\n",
+            "expected",
+        )
+        .await;
+        assert!(unrelated.is_none());
+        assert!(
+            unrelated_resp.starts_with("HTTP/1.1 404"),
+            "{unrelated_resp}"
+        );
 
-        let query = wait_for_redirect(&listener, "expected").await.unwrap();
+        let (matched, response) = round_trip_duplex(
+            b"GET /auth/callback?code=abc&state=expected&client_id=oaiapp_1 HTTP/1.1\r\nHost: local\r\n\r\n",
+            "expected",
+        )
+        .await;
+        let query = matched.expect("callback result").unwrap();
         assert_eq!(query.code, "abc");
         assert_eq!(query.client_id.as_deref(), Some("oaiapp_1"));
-        assert!(client.await.unwrap().starts_with("HTTP/1.1 200"));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     }
 
     #[tokio::test]
     async fn rejects_a_state_mismatch_with_a_400_page() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = tokio::spawn(async move {
-            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .unwrap();
-            stream
-                .write_all(
-                    b"GET /auth/callback?code=abc&state=wrong HTTP/1.1\r\nHost: local\r\n\r\n",
-                )
-                .await
-                .unwrap();
-            let mut response = Vec::new();
-            stream.read_to_end(&mut response).await.unwrap();
-            String::from_utf8_lossy(&response).to_string()
-        });
-
-        let err = wait_for_redirect(&listener, "expected").await.unwrap_err();
+        let (matched, response) = round_trip_duplex(
+            b"GET /auth/callback?code=abc&state=wrong HTTP/1.1\r\nHost: local\r\n\r\n",
+            "expected",
+        )
+        .await;
+        let err = matched.expect("callback error").unwrap_err();
         assert!(err.to_string().contains("state"));
-        let response = client.await.unwrap();
-        assert!(response.starts_with("HTTP/1.1 400"));
-        assert!(response.contains("did not complete"));
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+        assert!(response.contains("did not complete"), "{response}");
     }
 }

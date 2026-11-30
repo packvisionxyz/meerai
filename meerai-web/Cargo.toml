@@ -15,8 +15,10 @@ meerai-agents = { path = "../meerai-agents/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
 meerai-host = { path = "../meerai-host/" }
+meerai-hub = { path = "../meerai-hub/" }
 meerai-policy = { path = "../meerai-policy/" }
 meerai-session = { path = "../meerai-session/" }
+meerai-store = { path = "../meerai-store/" }
 meerai-web-protocol = { path = "../meerai-web-protocol/" }
 
 anyhow = { workspace = true }
@@ -39,5 +41,7 @@ tokio-stream = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 meerai-agents = { path = "../meerai-agents/" }
+meerai-client = { path = "../meerai-client/" }
 meerai-policy = { path = "../meerai-policy/" }
 meerai-session = { path = "../meerai-session/" }
+tempfile = "3"

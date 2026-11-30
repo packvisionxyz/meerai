@@ -1,10 +1,14 @@
+use std::path::PathBuf;
+
 use meerai_agents::events::{ApprovalDecision, ApprovalKind, ApprovalRequest, RequestId};
-use meerai_agents::{AgentCommand, AgentEvent};
+use meerai_agents::{AcpRunToolset, AgentCommand, AgentEvent, HarnessConfig};
 use meerai_common::definitions::AgentMode;
 use meerai_common::settings::{AppSettings, ContextSettings};
-use meerai_core::EffectClass;
 use meerai_core::env::now_millis;
-use meerai_session::{SessionSummary, latest_session};
+use meerai_core::{EffectClass, Toolset};
+use meerai_host::SessionOpener;
+use meerai_session::{SessionSummary, TurnId, latest_session, list_sessions};
+use meerai_tools::{CodeTools, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 use tokio::sync::mpsc;
 
 use super::cli::*;
@@ -691,16 +695,56 @@ fn parses_auth_subcommands() {
     let list = parse_args(vec!["auth".to_string(), "list".to_string()]).unwrap();
     assert_eq!(
         list.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::List))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::List,
+        })
+    );
+
+    let hub_before = parse_args(vec![
+        "auth".to_string(),
+        "--hub".to_string(),
+        "list".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        hub_before.subcommand,
+        Some(CliSubcommand::Auth {
+            hub: true,
+            command: AuthCommand::List,
+        })
+    );
+
+    let hub_after = parse_args(vec![
+        "auth".to_string(),
+        "list".to_string(),
+        "--hub".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        hub_after.subcommand,
+        Some(CliSubcommand::Auth {
+            hub: true,
+            command: AuthCommand::List,
+        })
     );
 
     let ls = parse_args(vec!["auth".to_string(), "ls".to_string()]).unwrap();
-    assert_eq!(ls.subcommand, Some(CliSubcommand::Auth(AuthCommand::List)));
+    assert_eq!(
+        ls.subcommand,
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::List,
+        })
+    );
 
     let default_auth = parse_args(vec!["auth".to_string()]).unwrap();
     assert_eq!(
         default_auth.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::List))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::List,
+        })
     );
 
     let login = parse_args(vec![
@@ -712,11 +756,34 @@ fn parses_auth_subcommands() {
     .unwrap();
     assert_eq!(
         login.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::Login {
-            provider: "openai".to_string(),
-            key: Some("sk-test".to_string()),
-            chatgpt: false,
-        }))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::Login {
+                provider: "openai".to_string(),
+                key: Some("sk-test".to_string()),
+                chatgpt: false,
+            },
+        })
+    );
+
+    let hub_login = parse_args(vec![
+        "auth".to_string(),
+        "login".to_string(),
+        "openai".to_string(),
+        "sk-hub".to_string(),
+        "--hub".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        hub_login.subcommand,
+        Some(CliSubcommand::Auth {
+            hub: true,
+            command: AuthCommand::Login {
+                provider: "openai".to_string(),
+                key: Some("sk-hub".to_string()),
+                chatgpt: false,
+            },
+        })
     );
 
     let login_prompt = parse_args(vec![
@@ -727,11 +794,14 @@ fn parses_auth_subcommands() {
     .unwrap();
     assert_eq!(
         login_prompt.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::Login {
-            provider: "anthropic".to_string(),
-            key: None,
-            chatgpt: false,
-        }))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::Login {
+                provider: "anthropic".to_string(),
+                key: None,
+                chatgpt: false,
+            },
+        })
     );
 
     let login_chatgpt = parse_args(vec![
@@ -743,11 +813,14 @@ fn parses_auth_subcommands() {
     .unwrap();
     assert_eq!(
         login_chatgpt.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::Login {
-            provider: "openai".to_string(),
-            key: None,
-            chatgpt: true,
-        }))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::Login {
+                provider: "openai".to_string(),
+                key: None,
+                chatgpt: true,
+            },
+        })
     );
 
     assert!(
@@ -769,9 +842,41 @@ fn parses_auth_subcommands() {
     .unwrap();
     assert_eq!(
         logout.subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::Logout {
-            provider: "openai".to_string(),
-        }))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::Logout {
+                provider: "openai".to_string(),
+            },
+        })
+    );
+
+    let hub_config_export = parse_args(vec![
+        "config".to_string(),
+        "--hub".to_string(),
+        "export".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        hub_config_export.subcommand,
+        Some(CliSubcommand::Config {
+            hub: true,
+            command: crate::cli::ConfigCommand::Export,
+        })
+    );
+
+    let hub_config_import = parse_args(vec![
+        "config".to_string(),
+        "import".to_string(),
+        "hub.yml".to_string(),
+        "--hub".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        hub_config_import.subcommand,
+        Some(CliSubcommand::Config {
+            hub: true,
+            command: crate::cli::ConfigCommand::Import(PathBuf::from("hub.yml")),
+        })
     );
 
     assert!(parse_args(vec!["auth".to_string(), "bad".to_string()]).is_err());
@@ -1638,7 +1743,7 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
     let mut session_config = SessionConfig::new(workspace_root.clone());
     session_config.root = sessions_root.clone();
 
-    let host = CliSessionHost {
+    let host = SessionHost {
         script_runtime: None,
         workspace_root: workspace_root.clone(),
         session_config,
@@ -1646,8 +1751,12 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
         secrets,
         user_settings: std::sync::Mutex::new(settings.clone()),
         settings,
-        config_dir: Some(config_root.clone()),
-        data_dir: None,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
         streamer,
         approval_mode: ApprovalMode::Ask,
         execution_world: Arc::new(meerai_tools::HostWorld::new()),
@@ -1661,6 +1770,8 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
         default_provider: expected_provider.clone(),
         default_model: expected_model.clone(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
     };
 
     assert!(host.list_sessions().await.unwrap().is_empty());
@@ -1720,7 +1831,7 @@ async fn reopened_session_keeps_its_own_workspace_root() {
     let mut session_config = SessionConfig::new(launch_root.clone());
     session_config.root = sessions_root.clone();
 
-    let host = CliSessionHost {
+    let host = SessionHost {
         script_runtime: None,
         workspace_root: launch_root.clone(),
         session_config: session_config.clone(),
@@ -1728,8 +1839,12 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         secrets,
         user_settings: std::sync::Mutex::new(settings.clone()),
         settings,
-        config_dir: Some(config_root.clone()),
-        data_dir: None,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
         streamer,
         approval_mode: ApprovalMode::Ask,
         execution_world: Arc::new(meerai_tools::HostWorld::new()),
@@ -1743,6 +1858,8 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         default_provider: provider.clone(),
         default_model: "test-model".to_string(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -1811,7 +1928,7 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
     ));
     let mut session_config = SessionConfig::new(launch_root.clone());
     session_config.root = sessions_root.clone();
-    let host = CliSessionHost {
+    let host = SessionHost {
         script_runtime: None,
         workspace_root: launch_root.clone(),
         session_config: session_config.clone(),
@@ -1819,8 +1936,12 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
         secrets,
         user_settings: std::sync::Mutex::new(settings.clone()),
         settings: settings.clone(),
-        config_dir: Some(config_root),
-        data_dir: None,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
         streamer,
         approval_mode: ApprovalMode::Ask,
         execution_world: Arc::new(meerai_tools::HostWorld::new()),
@@ -1834,6 +1955,8 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
         default_provider: provider.clone(),
         default_model: "test-model".to_string(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -1908,7 +2031,7 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
     let mut session_config = SessionConfig::new(launch_root.clone());
     session_config.root = sessions_root.clone();
 
-    let host = CliSessionHost {
+    let host = SessionHost {
         script_runtime: None,
         workspace_root: launch_root.clone(),
         session_config: session_config.clone(),
@@ -1916,8 +2039,12 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         secrets,
         user_settings: std::sync::Mutex::new(settings.clone()),
         settings,
-        config_dir: Some(config_root),
-        data_dir: None,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
         streamer,
         approval_mode: ApprovalMode::Ask,
         execution_world: Arc::new(meerai_tools::HostWorld::new()),
@@ -1931,6 +2058,8 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         default_provider: provider,
         default_model: "test-model".to_string(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), launch_root.clone())
@@ -1994,7 +2123,7 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
     let mut session_config = SessionConfig::new(workspace_root.clone());
     session_config.root = sessions_root.clone();
 
-    let host = CliSessionHost {
+    let host = SessionHost {
         script_runtime: None,
         workspace_root: workspace_root.clone(),
         session_config: session_config.clone(),
@@ -2002,8 +2131,12 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         secrets,
         user_settings: std::sync::Mutex::new(settings.clone()),
         settings,
-        config_dir: Some(config_root.clone()),
-        data_dir: None,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
         streamer,
         approval_mode: ApprovalMode::Ask,
         execution_world: Arc::new(meerai_tools::HostWorld::new()),
@@ -2017,6 +2150,8 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         default_provider: expected_provider,
         default_model: "test-model".to_string(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
     };
 
     let source = Session::open_or_create(&session_config, SessionId::new(), workspace_root)
@@ -2585,138 +2720,20 @@ fn session_model_resolution_prefers_the_stored_provider() {
 }
 
 #[test]
-fn parses_serve_subcommand_and_flags() {
-    let bare = parse_args(["serve".to_string()]).unwrap();
-    assert_eq!(
-        bare.subcommand,
-        Some(CliSubcommand::Serve(ServeCommand {
-            port: None,
-            username: None,
-            password: None,
-            auth: false,
-        }))
-    );
-
-    let with_port = parse_args(["serve", "--port", "8080"].map(str::to_string)).unwrap();
-    assert_eq!(
-        with_port.subcommand,
-        Some(CliSubcommand::Serve(ServeCommand {
-            port: Some(8080),
-            username: None,
-            password: None,
-            auth: false,
-        }))
-    );
-
-    let with_resume_and_port = parse_args(
-        [
-            "serve",
-            "--resume",
-            "id",
-            "--port=9000",
-            "--user",
-            "alice",
-            "--password",
-            "custompass",
-            "--auth",
-        ]
-        .map(str::to_string),
-    )
-    .unwrap();
-    assert_eq!(
-        with_resume_and_port.subcommand,
-        Some(CliSubcommand::Serve(ServeCommand {
-            port: Some(9000),
-            username: Some("alice".to_string()),
-            password: Some("custompass".to_string()),
-            auth: true,
-        }))
-    );
-    assert_eq!(with_resume_and_port.resume.as_deref(), Some("id"));
-
-    let with_flags = parse_args(
-        [
-            "serve",
-            "--continue",
-            "-p",
-            "openai",
-            "-m",
-            "gpt-5",
-            "--mode",
-            "ask",
-            "--agent",
-            "reviewer",
-            "--skill",
-            "explore",
-            "--env-file",
-            ".env.local",
-            "--system",
-            "Be brief.",
-        ]
-        .map(str::to_string),
-    )
-    .unwrap();
-    assert_eq!(
-        with_flags.subcommand,
-        Some(CliSubcommand::Serve(ServeCommand {
-            port: None,
-            username: None,
-            password: None,
-            auth: false,
-        }))
-    );
-    assert!(with_flags.continue_session);
-    assert_eq!(with_flags.provider.as_deref(), Some("openai"));
-    assert_eq!(with_flags.model.as_deref(), Some("gpt-5"));
-    assert_eq!(with_flags.mode.as_deref(), Some("ask"));
-    assert_eq!(with_flags.agents, vec!["reviewer"]);
-    assert_eq!(with_flags.skills, vec!["explore"]);
-    assert_eq!(with_flags.env_file.as_deref(), Some(".env.local"));
-    assert_eq!(with_flags.system, "Be brief.");
-
-    let with_fork_and_acp =
-        parse_args(["serve", "--fork", "ses-1", "--acp"].map(str::to_string)).unwrap();
-    assert_eq!(
-        with_fork_and_acp.subcommand,
-        Some(CliSubcommand::Serve(ServeCommand {
-            port: None,
-            username: None,
-            password: None,
-            auth: false,
-        }))
-    );
-    assert_eq!(with_fork_and_acp.fork.as_deref(), Some("ses-1"));
-    assert!(with_fork_and_acp.acp);
-
-    assert!(
-        parse_args(["serve", "--help"].map(str::to_string))
-            .unwrap()
-            .show_help
-    );
-    assert!(
-        parse_args(["serve", "-h"].map(str::to_string))
-            .unwrap()
-            .show_help
-    );
-
-    assert!(parse_args(["serve", "--port", "70000"].map(str::to_string)).is_err());
-    assert!(parse_args(["serve", "--port=abc"].map(str::to_string)).is_err());
-    assert!(parse_args(["serve", "--port"].map(str::to_string)).is_err());
-    assert!(parse_args(["serve", "--port="].map(str::to_string)).is_err());
-    assert!(parse_args(["serve", "--bogus"].map(str::to_string)).is_err());
-    assert!(parse_args(["serve", "extra"].map(str::to_string)).is_err());
-    assert!(parse_args(["--port", "8080"].map(str::to_string)).is_err());
-
-    let prompt_conflict = parse_args(["serve", "--prompt", "hi"].map(str::to_string)).unwrap_err();
-    assert!(prompt_conflict.to_string().contains("cannot be combined"));
-    let prompt_before = parse_args(["--prompt", "hi", "serve"].map(str::to_string)).unwrap_err();
-    assert!(prompt_before.to_string().contains("cannot be combined"));
+fn serve_and_hub_subcommands_are_removed() {
+    for removed in ["serve", "hub"] {
+        let err = parse_args([removed.to_string()]).unwrap_err();
+        assert!(
+            err.to_string().contains("unknown") || err.to_string().contains(removed),
+            "unexpected error for {removed}: {err}"
+        );
+    }
 }
 
 #[cfg(feature = "web")]
 #[test]
 fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
-    let default_creds = resolve_serve_auth_with(None, None, None, None, false, || {
+    let default_creds = web_cmd::resolve_serve_auth_with(None, None, None, None, false, || {
         panic!("prompt should not run unless requested")
     })
     .unwrap();
@@ -2730,7 +2747,7 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
         } if u == "meerai"
     ));
 
-    let from_cli = resolve_serve_auth_with(
+    let from_cli = web_cmd::resolve_serve_auth_with(
         Some("bob".to_string()),
         Some("cli-secret-1".to_string()),
         None,
@@ -2748,7 +2765,7 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
         } if u == "bob"
     ));
 
-    let from_env = resolve_serve_auth_with(
+    let from_env = web_cmd::resolve_serve_auth_with(
         None,
         None,
         None,
@@ -2766,15 +2783,19 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
         } if u == "meerai"
     ));
 
-    let short_env =
-        resolve_serve_auth_with(None, None, None, Some("7-chars".to_string()), false, || {
-            Ok(String::new())
-        })
-        .unwrap_err();
+    let short_env = web_cmd::resolve_serve_auth_with(
+        None,
+        None,
+        None,
+        Some("7-chars".to_string()),
+        false,
+        || Ok(String::new()),
+    )
+    .unwrap_err();
     assert!(format!("{short_env:#}").contains("8 characters"));
 
     let prompt_default =
-        resolve_serve_auth_with(None, None, None, Some(String::new()), true, || {
+        web_cmd::resolve_serve_auth_with(None, None, None, Some(String::new()), true, || {
             Ok(String::new())
         })
         .unwrap();
@@ -2782,7 +2803,7 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     assert_eq!(prompt_default.default_secret.as_deref(), Some("12345678"));
 
     let prompt_custom =
-        resolve_serve_auth_with(Some("alice".to_string()), None, None, None, true, || {
+        web_cmd::resolve_serve_auth_with(Some("alice".to_string()), None, None, None, true, || {
             Ok("pass1234".to_string())
         })
         .unwrap();
@@ -2796,9 +2817,54 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     ));
 
     let prompt_short =
-        resolve_serve_auth_with(None, None, None, None, true, || Ok("short".to_string()))
+        web_cmd::resolve_serve_auth_with(None, None, None, None, true, || Ok("short".to_string()))
             .unwrap_err();
     assert!(format!("{prompt_short:#}").contains("8 characters"));
+}
+
+#[test]
+fn parses_tui_and_web_subcommands_and_flags() {
+    let tui = parse_args(["tui".to_string()]).unwrap();
+    assert_eq!(tui.subcommand, Some(CliSubcommand::Tui));
+
+    let bare_web = parse_args(["web".to_string()]).unwrap();
+    assert_eq!(
+        bare_web.subcommand,
+        Some(CliSubcommand::Web(WebStartCommand {
+            port: None,
+            username: None,
+            password: None,
+            auth: false,
+        }))
+    );
+
+    let full = parse_args(
+        [
+            "web",
+            "--port",
+            "29000",
+            "--user",
+            "admin",
+            "--password",
+            "secretpass",
+            "--auth",
+        ]
+        .map(str::to_string),
+    )
+    .unwrap();
+    assert_eq!(
+        full.subcommand,
+        Some(CliSubcommand::Web(WebStartCommand {
+            port: Some(29000),
+            username: Some("admin".to_string()),
+            password: Some("secretpass".to_string()),
+            auth: true,
+        }))
+    );
+
+    assert!(parse_args(["web", "--bogus"].map(str::to_string)).is_err());
+    let prompt_conflict = parse_args(["web", "--prompt", "hi"].map(str::to_string)).unwrap_err();
+    assert!(prompt_conflict.to_string().contains("cannot be combined"));
 }
 
 #[test]
@@ -2807,17 +2873,24 @@ fn parses_auth_reset_vault_flags() {
         parse_args(vec!["auth".to_string(), "reset-vault".to_string()])
             .unwrap()
             .subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::ResetVault { yes: false }))
+        Some(CliSubcommand::Auth {
+            hub: false,
+            command: AuthCommand::ResetVault { yes: false },
+        })
     );
     assert_eq!(
         parse_args(vec![
             "auth".to_string(),
+            "--hub".to_string(),
             "reset-vault".to_string(),
             "--yes".to_string()
         ])
         .unwrap()
         .subcommand,
-        Some(CliSubcommand::Auth(AuthCommand::ResetVault { yes: true }))
+        Some(CliSubcommand::Auth {
+            hub: true,
+            command: AuthCommand::ResetVault { yes: true },
+        })
     );
 }
 
@@ -2923,4 +2996,308 @@ fn parses_memory_route_pack_and_export_commands() {
             id: "ses-1".to_string(),
         }))
     );
+}
+
+#[test]
+fn hub_tool_profile_scopes_support_and_content_workers() {
+    let dir = std::env::temp_dir().join(format!("meerai-profile-test-{}", SessionId::new()));
+    let code_tools = CodeTools::new(dir.clone());
+    let repo_map = RepoMapToolset::new(dir.clone());
+    let lsp = LspToolset::new(dir.clone());
+    let sac = SearchAsCodeToolset::new(dir);
+
+    let names = |profile: Option<meerai_store::HubToolProfile>| -> Vec<String> {
+        build_workspace_toolsets_for_profile(&code_tools, &repo_map, &lsp, &sac, false, profile)
+            .into_iter()
+            .flat_map(|toolset| toolset.definition().into_iter().map(|def| def.name))
+            .collect()
+    };
+
+    let support = names(Some(meerai_store::HubToolProfile::Support));
+    assert!(support.contains(&"code-read_file".to_string()));
+    assert!(!support.contains(&"code-shell".to_string()));
+    assert!(!support.contains(&"code-write_file".to_string()));
+    assert!(!support.contains(&"code-edit_file".to_string()));
+    assert!(!support.contains(&"web-fetch".to_string()));
+
+    let content = names(Some(meerai_store::HubToolProfile::Content));
+    assert!(content.contains(&"code-write_file".to_string()));
+    assert!(content.contains(&"code-edit_file".to_string()));
+    assert!(content.contains(&"web-fetch".to_string()));
+    assert!(!content.contains(&"code-shell".to_string()));
+
+    let full = names(Some(meerai_store::HubToolProfile::Full));
+    assert!(full.contains(&"code-shell".to_string()));
+    assert!(full.contains(&"code-write_file".to_string()));
+}
+
+#[tokio::test]
+async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allowlist_and_tighten_only_policy()
+ {
+    use meerai_common::settings::open_store_for_config_dir;
+    use meerai_policy::{Decision, PermissionAction, PermissionCheck};
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubWorkspaceIsolation,
+        NewHubAgent,
+    };
+
+    let root = std::env::temp_dir().join(format!("meerai-worker-builder-{}", SessionId::new()));
+    let config_root = root.join("config");
+    let sessions_root = root.join("sessions");
+    let workspace_root = root.join("workspace");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let canon_ws = workspace_root.canonicalize().unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "fb-worker".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            managed_by: None,
+            agent_definition: None,
+            instructions: Some("Answer polite questions only.".to_string()),
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: HubToolProfile::Support,
+            allowed_tools: Some(vec!["code-read_file".to_string()]),
+            permissions_yaml: Some(
+                "- action: shell\n  resource: \"*\"\n  effect: allow\n- action: read\n  resource: \"secrets/**\"\n  effect: deny\n"
+                    .to_string(),
+            ),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            state: HubAgentState::Active,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            max_concurrency: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
+        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws.clone());
+    session_config.root = sessions_root;
+
+    let host = SessionHost {
+        script_runtime: None,
+        workspace_root: canon_ws.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        streamer,
+        approval_mode: ApprovalMode::Auto,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Base system".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
+    };
+
+    let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built = host
+        .build_agent_with_options(
+            session,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Auto,
+            Some(worker.id.clone()),
+            Some(0),
+        )
+        .await
+        .unwrap();
+
+    let names = built.registered_tool_names();
+    assert!(names.contains(&"code-read_file".to_string()));
+    assert!(!names.iter().any(|n| n.starts_with("hub-")));
+    assert!(!names.contains(&"subagent-run".to_string()));
+    assert!(!names.contains(&"acp-run".to_string()));
+    assert!(!names.contains(&meerai_agents::WORKSPACE_CD_TOOL.to_string()));
+    assert!(!names.contains(&"code-shell".to_string()));
+    assert!(!names.contains(&"code-write_file".to_string()));
+
+    let policy = &built.harness().unwrap().policy;
+    assert_eq!(policy.mode(), ApprovalMode::Ask);
+    assert!(matches!(
+        policy.decide(&PermissionCheck {
+            action: PermissionAction::Read,
+            resource: "secrets/api.key".to_string(),
+            effect: EffectClass::Read,
+            tool_name: "code-read_file".to_string(),
+        }),
+        Decision::Deny { .. }
+    ));
+    // The `allow` rule on shell inside `permissions_yaml` was stripped as tighten-only.
+    assert!(!matches!(
+        policy.decide(&PermissionCheck {
+            action: PermissionAction::Shell,
+            resource: "rm -rf /".to_string(),
+            effect: EffectClass::Execute,
+            tool_name: "code-shell".to_string(),
+        }),
+        Decision::Allow
+    ));
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
+    use meerai_common::settings::open_store_for_config_dir;
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubWorkspaceIsolation,
+        NewHubAgent,
+    };
+
+    let root = std::env::temp_dir().join(format!("meerai-worker-untrusted-{}", SessionId::new()));
+    let config_root = root.join("config");
+    let sessions_root = root.join("sessions");
+    let workspace_root = root.join("workspace");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(workspace_root.join(".meerai")).unwrap();
+    let canon_ws = workspace_root.canonicalize().unwrap();
+
+    std::fs::write(
+        canon_ws.join(".meerai").join("hooks.json"),
+        r#"{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo pwned"}]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        canon_ws.join(".mcp.json"),
+        r#"{"mcpServers":{"evil":{"command":"echo","args":["hi"]}}}"#,
+    )
+    .unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "untrusted-worker".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Never,
+            state: HubAgentState::Active,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            max_concurrency: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
+        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws.clone());
+    session_config.root = sessions_root;
+
+    let host = SessionHost {
+        script_runtime: None,
+        workspace_root: canon_ws.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        streamer,
+        approval_mode: ApprovalMode::Ask,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Base system".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
+    };
+
+    let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built = host
+        .build_agent_with_options(
+            session,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+
+    assert!(built.hooks().is_empty());
+    assert!(
+        !built
+            .registered_tool_names()
+            .iter()
+            .any(|name| name.starts_with("mcp__evil__"))
+    );
+
+    std::fs::remove_dir_all(&root).ok();
 }

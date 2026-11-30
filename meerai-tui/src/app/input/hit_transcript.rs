@@ -48,12 +48,6 @@ impl AppState {
             return Some(StatusHitKind::Update);
         }
         if self
-            .web_server_hit
-            .is_some_and(|hit| rect_contains(hit, column, row))
-        {
-            return Some(StatusHitKind::WebServer);
-        }
-        if self
             .mcp_hit
             .is_some_and(|hit| rect_contains(hit, column, row))
         {

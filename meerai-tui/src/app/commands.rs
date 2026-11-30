@@ -435,47 +435,6 @@ impl AppState {
                 self.pending_reload = true;
                 self.status_notice = Some("Reloading configuration...".to_string());
             }
-            "/serve" => {
-                if arg.eq_ignore_ascii_case("stop") {
-                    if self.web_server.is_none() {
-                        self.status_notice = Some("Web UI server is not running".to_string());
-                    } else {
-                        self.pending_session_actions
-                            .push(PendingSessionAction::StopWebServer);
-                        self.status_notice = Some("Stopping web UI server...".to_string());
-                    }
-                } else if !arg.is_empty() {
-                    self.tab_mut().transcript.push(TranscriptEntry::Error {
-                        text: format!(
-                            "Unknown /serve argument '{arg}'. Expected `/serve` or `/serve stop`."
-                        ),
-                        expanded: false,
-                    });
-                } else if let Some(server) = &self.web_server {
-                    let msg = format!(
-                        "Web UI already running at {} (use /serve stop to stop).",
-                        server.url
-                    );
-                    self.status_notice = Some(msg.clone());
-                    self.tab_mut()
-                        .transcript
-                        .push(TranscriptEntry::System { text: msg });
-                } else if self.web_launcher.is_none() {
-                    self.tab_mut().transcript.push(TranscriptEntry::Error {
-                        text: "Web UI server is not enabled in this build (build with --features web)."
-                            .to_string(),
-                        expanded: false,
-                    });
-                } else {
-                    self.modal = Some(ActiveModal::ServeDialog {
-                        port_input: TextInput::default(),
-                        secret_input: TextInput::default(),
-                        editing_secret: false,
-                        error: None,
-                        busy: false,
-                    });
-                }
-            }
             "/update" => {
                 let current = env!("CARGO_PKG_VERSION");
                 let text = match &self.update_available {

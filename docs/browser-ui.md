@@ -6,7 +6,7 @@ This document defines the loopback browser companion: the implemented host, prot
 | --- | --- |
 | **Status** | Verified against the tree on 2026-11-19. Host, protocol, server, launch surfaces, and the Leptos client are implemented. Rune is removed. |
 | **Audience** | Terminal developers, tech lead, security reviewers, contributors |
-| **Scope** | `meerai serve` (CLI) and `/serve` (TUI); `meerai-host`; `meerai-web-protocol`; `meerai-web`; `meerai-web-client`; `scripts/build-web.py` |
+| **Scope** | `meerai web` (Agent + Hub modes, single-instance `web.lock`); `meerai-engine`; `meerai-host`; `meerai-web-protocol`; `meerai-web`; `meerai-web-client`; `scripts/build-web.py` |
 | **Related** | [Architecture](architecture.md) · [Harness spec](harness-spec.md) · [TUI design](tui-design.md) · [Threat model](threat-model.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
@@ -19,13 +19,11 @@ The client is a Leptos 0.8 client-side-rendered DOM application. It replaces the
 
 ## 2. Implemented
 
-The companion is behind the opt-in `web` Cargo feature on `meerai-cli`. The TUI starts the same server through `meerai_host::WebServerLauncher`, so `meerai-tui` does not depend on `meerai-web`.
+The browser companion is behind the opt-in `web` Cargo feature on `meerai-cli` (included in all releases) and launches via `meerai web`. Hub mode is unconditionally included in `meerai web`; `meerai-tui` runs multi-instance with no `/serve` and zero `meerai-hub` or `meerai-web` dependency.
 
 ### 2.1 Host seams and live registry
 
-`meerai-host` owns `SessionOpener`, `OpenedSession`, `WorkspaceQuery`, `WebServerLauncher`, and `SessionRegistry` ([`meerai-host/src/session.rs`](../meerai-host/src/session.rs), [`meerai-host/src/registry.rs`](../meerai-host/src/registry.rs)). The registry keeps every live worker's command sender, folds `AgentEvent`s into a live view, appends view events to a bounded monotonic ring, and broadcasts them to attached clients. The TUI and the browser attach to the same registry. A decision in either client resolves the request for both.
-
-`CliSessionHost` implements the host traits in [`meerai-cli/src/main.rs`](../meerai-cli/src/main.rs). Diff review, syntax highlighting, theme resolution, update status, and workspace search live in `meerai-host`, not in the TUI.
+`meerai-host` owns `SessionOpener`, `OpenedSession`, `WorkspaceQuery`, and `SessionRegistry` ([`meerai-host/src/session.rs`](../meerai-host/src/session.rs), [`meerai-host/src/registry.rs`](../meerai-host/src/registry.rs)). `meerai-engine` wires shared `SessionHost`, `EngineAcpSpawner`, and isolated `RuntimeProfile::{Agent, Hub}` runtimes for both `meerai tui` and `meerai web`. Diff review, syntax highlighting, theme resolution, update status, and workspace search live in `meerai-host`, not in the TUI.
 
 ### 2.2 Session ownership
 
@@ -63,7 +61,7 @@ The protocol crate exists because `AgentEvent` lives in `meerai-agents`, which d
 | `store.rs` | `StoreHandle`: an `RwSignal<AppState>` plus an effect queue. `UiEffect` covers copy, focus, scroll, title, and external URL. |
 | `state.rs` | Pure reducers: snapshot, view events, tabs, queue, slash commands, mentions, settings form, transcript grouping, history. |
 | `text.rs` | `TextBuffer` replaces the Rune `TextEdit`; no renderer type remains in state. |
-| `transport.rs`, `transport/wasm.rs` | `fetch` for intents and session detail hydration, `EventSource` with `requestAnimationFrame` delta coalescing, snapshot-first attach, resync on an expired cursor, and reconnect. |
+| `transport.rs`, `transport/wasm.rs`, `transport/hub_wasm.rs` | `fetch` for intents, session detail hydration, and `/api/hub/*`; `EventSource` for `/api/events` (with `requestAnimationFrame` delta coalescing) and `/api/hub/events`; snapshot-first attach, resync on an expired cursor, and reconnect. |
 | `markdown.rs` | `comrak` AST to Leptos views with the same feature set as the TUI: tables with alignment, task lists, footnotes, description lists, GitHub alerts, math, and front matter. Soft breaks render as line breaks. HTML blocks and inline HTML render as text. Links are scheme-checked. Images render as links. |
 | `highlight.rs` | Lexical highlighting returns semantic spans; CSS owns colour. |
 | `theme.rs` | Validates `ThemeTokensDto` (hex and CSS named colors), computes `color-scheme` and contrast foregrounds, and manages browser-only `BrowserTheme` (`Host`, `System`, `Light`, `Dark`). |
@@ -78,7 +76,7 @@ The client renders:
 - A clock time on each user message head, next to `You` and `#N`, and on the last assistant message head of each turn, next to `meerai`. The `<time>` element carries a full local date and time in its `title`. The format is `HH:MM` today and a full local timestamp on hover, matching the TUI clock rule.
 - Markdown, highlighted code blocks, per-reply and tool-output copy buttons, and inline unified edit diffs.
 - Streaming assistant text and reasoning, system lines, errors, subagent rows, and question results.
-- Composer model/mode toolbar (`provider/model` or `ACP:<preset>`, `Plan | Ask | Auto` segmented control, active run chips), top-bar `ACP:<preset>`, update status, and pending request reopen pills.
+- Composer carries three rows at most: one editable line, one quiet control line, and one hint line. The control line holds the model pill (or `ACP:<preset>`), a single `plan`/`ask`/`auto` button that cycles on click, run chips only while work is running, and a right-aligned status that keeps `Stop` in the same place. Queued prompts keep `Edit` and `Remove` behind hover or keyboard focus. Top-bar `ACP:<preset>`, update status, and the pending request reopen bar stay outside the composer.
 - FIFO composer queue, steering (queued items or the active draft), cancel, compact, reset, and resolved `@agent`/`@skill` definition chips in the composer and in directly submitted user messages. The built-in `goal` and `orchestrate` skills also accept `@goal` and `@orchestrate`. Submitting strips known mention tokens from the prompt sent to the model and keeps the chip in the user message; replay shows the stripped prompt.
 - Approval decisions for once, turn, session, decline, decline with reason, and cancel.
 - Question answers with single or multiple choice, a multiline free-text field, Back/Next, keyboard navigation, submit, and cancel.
@@ -87,13 +85,13 @@ The client renders:
 - Provider and model pickers (cross-provider or scoped by provider, recent and custom models, active/configured sorting, type-to-filter with prefix matches ranked first, `Tab` completion of the highlighted model, removal of recent or misspelled model ids via the `Forget` badge), API key and base URL entry (including independent Base URL edits for keyless or already-configured providers), clickable ChatGPT sign-in, removal of stored credentials, and Settings (`Providers & Models`, `Current session`, grouped `Context & Limits` with model spec suggestions and a reasoning-effort tier selector (`low` 0.00, `medium` 0.20, `high` 0.50), `Theme` with color swatches, `Retention`, `Sandbox`, `Permissions`) with `config_writable` guards.
 - Command palette, slash commands, `@` mentions, completion, Help, an auto-refreshing subagent overlay, and the running-work panels.
 
-The interface is a flat, DOM-native studio workbench: a single-row `46px` top bar integrating the session tabs and utility actions, a `28px` bottom status bar, borderless `1px`-divided `Sessions` (left) and `Inspector` (right) rails, a neutral charcoal dark palette with a single desaturated sage accent, rounded surfaces, no gradients, and a shared transcript and composer column capped at `840px`. Every dialog uses a unified modal shell with backdrop click-to-close, a title band with a close control, an optional footer action row, `pick-row` lists for selectable rows, and `Esc` to close or return to the previous panel. Titles use sentence case; TUI slash-command hints are omitted because the same dialog opens from the palette, the sidebar, and a shortcut. Transcript bubbles, error/system banners, markdown blocks, and subagent cards wrap long content inside the conversation column; the transcript keeps one disclosure level, so an activity digest is the only container, each tool or thought row is a single line whose caret reveals its details in place, and subagent cards fold their Markdown `Report` and child `Messages` with the same row-and-caret pattern, the child `Messages` body uses the same transcript renderer as the chat, and optimistic in-flight prompts render at the bottom of the transcript until committed, while queued prompts render only in the composer queue strip as stacked rows with `Steer`, `Edit`, and `Remove` actions and one shared strip background. Hover and focus states are visible, dialogs trap `Tab` focus and restore focus to the opener on close, and the two-zone composer card pairs the prompt input with an inline model selector, approval-mode switcher, active run chips, live working status, and send/queue/stop action, with hint keys below the card. The empty state opens directly on the canvas with three starter prompt cards that fill the composer. Light, dark, or custom colors come from the browser color scheme selector (`Host theme`, `System`, `Light`, `Dark`) or the host theme tokens; the client validates host tokens, sets `color-scheme` and contrast foregrounds, and writes CSS custom properties.
+The interface is a flat, DOM-native studio workbench: a single-row `46px` top bar integrating the session tabs and utility actions, a `28px` bottom status bar, borderless `1px`-divided `Sessions` (left) and `Inspector` (right) rails, a neutral charcoal dark palette with a single desaturated sage accent, rounded surfaces, no gradients, and a shared transcript and composer column capped at `840px`. Every dialog uses a unified modal shell with backdrop click-to-close, a title band with a close control, an optional footer action row, `pick-row` lists for selectable rows, and `Esc` to close or return to the previous panel. Titles use sentence case; TUI slash-command hints are omitted because the same dialog opens from the palette, the sidebar, and a shortcut. Transcript bubbles, error/system banners, markdown blocks, and subagent cards wrap long content inside the conversation column; the transcript keeps one disclosure level, so an activity digest is the only container, each tool or thought row is a single line whose caret reveals its details in place, and subagent cards fold their Markdown `Report` and child `Messages` with the same row-and-caret pattern, the child `Messages` body uses the same transcript renderer as the chat, and optimistic in-flight prompts render at the bottom of the transcript until committed, while queued prompts render only in the composer queue strip as stacked rows with `Steer`, `Edit`, and `Remove` actions and one shared strip background. Hover and focus states are visible, dialogs trap `Tab` focus and restore focus to the opener on close, and the two-zone composer card pairs the prompt input with an inline model selector, approval-mode switcher, active run chips, live working status, and send/queue/stop action, with hint keys below the card. The empty state opens directly on the canvas with three starter prompt cards that fill the composer. Light, dark, or custom colors come from the browser color scheme selector (`Host theme`, `System`, `Light`, `Dark`) or the host theme tokens; the client validates host tokens, sets `color-scheme` and contrast foregrounds, and writes CSS custom properties. The top bar also carries a segmented `.mode-switcher` right of the brand (`Agent` | `Hub`, keyboard shortcuts `Alt+1` / `Alt+2`, URL sync `/` vs `/hub`, live unread Inbox+notification counter): `Agent` shows the interactive session workbench; `Hub` renders the native Leptos Hub workspace (`views/hub/`) inside the same SPA with six tabs — `Chat`, `Team`, `Work`, `Triggers`, `Ops` (with an unread count badge), and `Settings` — over a compact workspace rail. Chat uses an Agent-parity composer (model chip, approval-mode chip, Stop, Enter-to-send, `/`-command hint row), with `compact`, `cancel`, `mode`, `model`, `rewind`, `new`, and `help` as slash commands instead of header controls. `Team` holds the orchestrator and workers with isolated Hub provider/model pickers; `Work` merges the task board with run history; `Settings` keeps every Hub-side control in-tab through section cards (`Workspace`, `Orchestrator`, `Providers & models`, `Appearance`) instead of a separate dialog, where `Appearance` is the browser color-scheme control shared with Agent settings. Worker cards offer `Open chat` instead of a manual `Run`; only the orchestrator card keeps `Run`, because operator work normally flows through orchestrator chat and `hub-assign`. All Hub mutations and reads flow through `/api/hub/*` behind the same `ServeAuth` gate (except `POST /api/hub/hooks/{id}`, which authenticates by the trigger's secret), while Agent and Hub keep isolated `RuntimeProfile` stores and vaults.
 
 The base stylesheet is [`meerai-web-client/styles/app.css`](../meerai-web-client/styles/app.css). Theme values become `--m-*` custom properties on the app shell. The layout uses CSS media queries instead of a manual breakpoint constant, and `env(safe-area-inset-*)` for insets.
 
 ### 2.6 Launch and build
 
-`meerai serve` and TUI `/serve` bind to `127.0.0.1:28860` unless `--port` or a port in `ServeDialog` is specified. When unspecified, Basic auth defaults to username `meerai` and password `12345678`, overridden by `--password`, `MEERAI_SERVE_SECRET`, `--auth` prompt, or the masked field in `ServeDialog`.
+`meerai web` acquires a single-instance `web.lock` (under the web/hub data directory, with stale-PID recovery and listening port metadata) and binds to `127.0.0.1:28860` unless `--port` is specified; starting a second `meerai web` instance fails fast rather than running a competing web server. When unspecified, Basic auth defaults to username `meerai` and password `12345678`, overridden by `--user`, `--password`, `MEERAI_SERVE_SECRET`, or `--auth` prompt.
 
 `scripts/generate_favicon.py` generates the SVG brand logo and browser favicons (`logo.svg`, `favicon.svg`, `favicon.ico`, PNG icons, and `apple-touch-icon.png`) under `meerai-web-client/assets/`. `scripts/build-web.py` builds `meerai-web-client` for `wasm32-unknown-unknown`, runs the workspace `meerai-web-bindgen` helper (`wasm-bindgen-cli-support`), optionally runs `wasm-opt -Oz`, copies `styles/app.css` to `styles.css` and copies the SVG/favicon assets, writes `index.html` and `boot.js`, and reports the Wasm size. It has no Rune font step and no WebGPU check. `meerai-web/build.rs` embeds every file under `target/web` (or `MEERAI_WEB_DIR`) into the binary.
 
@@ -118,7 +116,7 @@ The replay projection reconstructs transcript entries from logged events ([`meer
 | --- | --- |
 | Layout, theme, transcript | Implemented: responsive shell, theme tokens, sidebar, turn rail, activity digests, Markdown, highlighted code. |
 | Keyboard, navigation, copy | Implemented for the shortcuts in §4.3. Browser find, selection, zoom, and copy work on the DOM. |
-| Composer and active turns | Implemented: multiline editing, IME, queue, steer, cancel, compact, reset. Queued prompts show `Steer`, `Edit`, and `Remove`; `Edit` opens the narrow queued-edit dialog and saves the new text in place. |
+| Composer and active turns | Implemented: multiline editing, IME, queue, steer, cancel, compact, reset. Clicking a queued row steers it; hover or focus reveals `Edit` and `Remove`; `Edit` opens the narrow queued-edit dialog and saves the new text in place. |
 | Slash commands and palette | Implemented for the dispatcher's current command set plus `/settings` for in-browser configuration. `/effort` with no argument and `/sampling` open Settings → Context, where effort and temperature are edited together; the effort choices follow the active model's catalog levels and `/effort xhigh` or `/effort max` clamps to the nearest accepted tier. `/diagnose` toggles the inspector's Diagnose block. `/btw` opens a transient, read-only tab seeded from the active session; its summary has `transient: true`, so it stays out of the Sessions panel and never persists. Unknown commands stay errors, never prompts. |
 | Mentions and definitions | Implemented: completion, apply, and resolved agent/skill chips with remove controls; the raw text stays in the textarea. The built-in `goal` and `orchestrate` skills accept `@goal` and `@orchestrate` as aliases for `@skill/goal` and `@skill/orchestrate`. |
 | Approvals | Implemented: once, turn, session, decline, reason, cancel. A resolved request closes in every client. |
@@ -278,10 +276,9 @@ cargo check -p meerai-web-client --target wasm32-unknown-unknown
 cargo test -p meerai-web-client
 python3 scripts/build-web.py --dev
 python3 scripts/build-web.py
-cargo run -p meerai-cli --features web -- serve
+cargo run -p meerai-cli --features web -- web
 make build-web
 make run-web
-make serve
 make dev
 make install
 ```
@@ -296,10 +293,10 @@ make install
 make dev                                  # full loop, resume the latest session
 python3 scripts/dev.py --no-web           # skip the Wasm build for Rust-only changes
 python3 scripts/dev.py --no-resume        # always start a fresh session
-python3 scripts/dev.py -- --port 3000     # forward flags to `meerai serve`
+python3 scripts/dev.py -- --port 3000     # forward flags to `meerai web`
 ```
 
-The loop has two layers. `watchexec` watches `*.rs`, `*.toml`, `*.yml`, `*.css`, `*.html`, `*.js`, `*.svg`, and `*.py` outside `target/`, `dist/`, and `.git/`, and sends `SIGHUP` to the supervisor on a change. The supervisor rebuilds the Wasm bundle with `--dev` and then `cargo build -p meerai-cli --features web`. It restarts `meerai serve` only when both steps succeed.
+The loop has two layers. `watchexec` watches `*.rs`, `*.toml`, `*.yml`, `*.css`, `*.html`, `*.js`, `*.svg`, and `*.py` outside `target/`, `dist/`, and `.git/`, and sends `SIGHUP` to the supervisor on a change. The supervisor rebuilds the Wasm bundle with `--dev` and then `cargo build -p meerai-cli --features web`. It restarts `meerai web` only when both steps succeed.
 
 The observable guarantees:
 
@@ -313,6 +310,11 @@ The observable guarantees:
 
 - The host is the source of truth for workers, turns, history, policy, grants, and pending requests. The browser never invokes a tool directly.
 - State reducers carry no DOM types. UI actions become explicit `UiEffect` values.
+- A `StoreHandle::update` or `update_with_effects` closure runs under the `AppState` write lock. Never
+  read `store.state` inside it, and never call a transport method there that reads state. On `wasm32`
+  the non-threaded rwlock aborts on a nested read, which reaches the browser as
+  `RuntimeError: unreachable` and leaves the UI unresponsive. Read the value first, close the update,
+  then act.
 - Untrusted content is text. No `inner_html`, no raw Markdown HTML, no remote image load.
 - Transcript text stays in the DOM. Do not virtualize it or move it into a canvas.
 - A disconnect, reload, modal close, or focus change never decides a request or cancels a shared turn.

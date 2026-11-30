@@ -14,6 +14,12 @@ pub enum ConnectionState {
     Resyncing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelScope {
+    Agent,
+    Hub,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventEffect {
     None,
@@ -103,6 +109,7 @@ pub enum ActiveModal {
         provider_id: Option<String>,
         selected: usize,
         return_to: ProviderModalReturn,
+        scope: ModelScope,
     },
     DiffView {
         selected_path: Option<String>,
@@ -242,6 +249,8 @@ pub struct AppState {
     pub last_title_sent: String,
     pub shell_outputs: HashMap<String, Result<String, String>>,
     pub next_shell_run_id: u64,
+    pub app_mode: super::AppMode,
+    pub hub: super::HubState,
 }
 
 impl AppState {

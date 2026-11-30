@@ -20,6 +20,7 @@ impl MultiTurnAgent {
                 AgentCommand::Cancel | AgentCommand::Quit => return true,
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
                 | AgentCommand::SetTurnPinned { .. }
@@ -210,6 +211,7 @@ pub fn spawn_worker(
                                                                 | AgentCommand::Approve { .. }
                                                                 | AgentCommand::AnswerQuestion { .. }
                                                                 | AgentCommand::SetPermissionMode(_)
+                                                                | AgentCommand::SetBudget { .. }
                                                                 | AgentCommand::Compact { .. }
                                                                 | AgentCommand::SetProjectionOverrides { .. }
                                 | AgentCommand::SetTurnPinned { .. }
@@ -365,10 +367,23 @@ pub fn spawn_worker(
                     agent.set_plan_usage(plan_usage);
                 }
                 AgentCommand::SetPermissionMode(mode) => {
-                    agent.set_permission_mode(mode);
-                    if let Some(harness) = agent.harness.as_ref() {
-                        let _ = harness.session.set_approval_mode(mode.label()).await;
-                    }
+                    agent
+                        .handle_live_command(AgentCommand::SetPermissionMode(mode), &event_tx)
+                        .await;
+                }
+                AgentCommand::SetBudget {
+                    max_session_tokens,
+                    max_cost_usd,
+                } => {
+                    agent
+                        .handle_live_command(
+                            AgentCommand::SetBudget {
+                                max_session_tokens,
+                                max_cost_usd,
+                            },
+                            &event_tx,
+                        )
+                        .await;
                 }
                 AgentCommand::Compact {
                     focus,

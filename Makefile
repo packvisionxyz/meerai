@@ -49,7 +49,7 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .SILENT:
 
 .PHONY: build build-debug build-web check ci clean clean-dist dev fmt fmt-check format help \
-	install lint package run run-web serve test verify watch sync-models models-check
+	install lint package run run-web test verify watch sync-models models-check
 
 # =============================================================================
 # Help & Information
@@ -74,14 +74,11 @@ check: ## Check required toolchain commands
 
 ##@ Development
 
-run: ## Run meerai locally in development mode (pass flags via ARGS="...")
-	cargo run -p $(BIN_PKG) -- $(ARGS)
+run: ## Run the TUI locally in development mode (pass flags via ARGS="...")
+	cargo run -p $(BIN_PKG) -- tui $(ARGS)
 
-run-web: build-web ## Build the web bundle and run meerai with web enabled (pass flags via ARGS="...")
-	cargo run -p $(BIN_PKG) --features web -- $(ARGS)
-
-serve: build-web ## Build the web bundle and start the browser UI server (pass flags via ARGS="...")
-	cargo run -p $(BIN_PKG) --features web -- serve $(ARGS)
+run-web: build-web ## Build the web bundle and run meerai web (pass flags via ARGS="...")
+	cargo run -p $(BIN_PKG) --features web -- web $(ARGS)
 
 watch: ## Watch source changes and rerun meerai (requires watchexec)
 	@command -v watchexec >/dev/null 2>&1 || { echo "Install watchexec first: cargo install watchexec-cli --locked"; exit 1; }
@@ -139,7 +136,7 @@ models-check: ## Fail when meerai-client/models.yml is stale (needs network; pas
 	fi; \
 	echo "models.yml is up to date"
 
-install: build-web ## Build the web-enabled release binary and install it locally, replacing the installed version
+install: build-web ## Build the hub+web release binary and install it locally, replacing the installed version
 	cargo install --path $(BIN_PKG) --locked --force --features web --target-dir target $(if $(target),--target $(target),) $(ARGS)
 	@echo "Installed $(BIN_NAME) from $(BIN_PKG) with the web feature"
 

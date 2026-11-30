@@ -1,0 +1,1044 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use leptos::prelude::WithUntracked;
+use meerai_web_protocol::hub::{
+    AmendRunRequest, AnswerQuestionRequest, CompactSessionRequest, ContinueRunRequest,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
+    HubAgentDto, HubAgentThreadsResponse, HubNotificationDto, HubRunDto, HubSessionEventsResponse,
+    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceLinkDto,
+    ImportBlueprintRequest, InboxItemDto, RegisterWorkspaceRequest, RewindSessionRequest,
+    RunNowRequest, RunStartedResponse, SetHubSessionModeRequest, SetHubSessionModelRequest,
+    SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpsertTaskRequest, WebhookTokenResponse, WorkspaceLinkRequest,
+    WorkspaceOverviewDto,
+};
+use meerai_web_protocol::{
+    ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
+    SetApiKeyRequest, SetProviderBaseUrlRequest,
+};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{ErrorEvent, EventSource, MessageEvent};
+
+use crate::state::{
+    HubSseAction, apply_hub_agent_threads, apply_hub_agents, apply_hub_inbox, apply_hub_links,
+    apply_hub_notification_acked, apply_hub_notifications, apply_hub_providers, apply_hub_runs,
+    apply_hub_session_events, apply_hub_sse_event, apply_hub_status, apply_hub_tasks,
+    apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token, apply_hub_workspaces,
+    selected_orchestrator_id,
+};
+use crate::store::StoreHandle;
+
+use super::wasm::{encode_query_component, session_request};
+
+pub(super) struct HubEventSlot {
+    source: Option<EventSource>,
+    _on_open: Option<Closure<dyn FnMut(web_sys::Event)>>,
+    _on_message: Option<Closure<dyn FnMut(MessageEvent)>>,
+    _on_error: Option<Closure<dyn FnMut(ErrorEvent)>>,
+}
+
+impl HubEventSlot {
+    pub(super) fn new() -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            source: None,
+            _on_open: None,
+            _on_message: None,
+            _on_error: None,
+        }))
+    }
+}
+
+pub(super) fn connect_hub(handle: StoreHandle, slot: Rc<RefCell<HubEventSlot>>) {
+    attach_hub_event_source(handle, slot);
+    bootstrap_badge(handle);
+    spawn_local(async move {
+        if handle.state.with_untracked(|s| s.app_mode.is_hub()) {
+            refresh_all(handle);
+        }
+    });
+}
+
+fn attach_hub_event_source(handle: StoreHandle, slot: Rc<RefCell<HubEventSlot>>) {
+    if let Some(prev) = slot.borrow_mut().source.take() {
+        prev.close();
+    }
+    let Ok(source) = EventSource::new("/api/hub/events") else {
+        return;
+    };
+
+    let open_handle = handle;
+    let on_open = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+        open_handle.update(|state| state.hub.connected = true);
+    });
+
+    let msg_handle = handle;
+    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+        let Some(raw) = ev.data().as_string() else {
+            return;
+        };
+        let Ok(event) = serde_json::from_str::<HubSseEvent>(&raw) else {
+            return;
+        };
+        let mut action = HubSseAction::None;
+        msg_handle.update(|state| {
+            action = apply_hub_sse_event(state, event);
+        });
+        match action {
+            HubSseAction::None => {}
+            HubSseAction::RefreshWorkspaces => {
+                let ws = selected_workspace(msg_handle);
+                fetch_workspaces(msg_handle);
+                fetch_agents(msg_handle, ws);
+            }
+            HubSseAction::RefreshInbox => {
+                fetch_inbox(msg_handle, selected_workspace(msg_handle));
+            }
+            HubSseAction::RefreshLinks => {
+                fetch_links(msg_handle);
+            }
+            HubSseAction::RefreshSession(session_id) => {
+                fetch_session_events(msg_handle, session_id, None);
+            }
+        }
+    });
+
+    let err_handle = handle;
+    let err_slot = slot.clone();
+    let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |_: ErrorEvent| {
+        let closed = err_slot
+            .borrow()
+            .source
+            .as_ref()
+            .is_some_and(|es| es.ready_state() == EventSource::CLOSED);
+        err_handle.update(|state| {
+            state.hub.connected = false;
+            if closed {
+                state.hub.error = Some("Hub event stream disconnected".to_owned());
+            }
+        });
+    });
+
+    source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+    source.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+    let mut guard = slot.borrow_mut();
+    guard.source = Some(source);
+    guard._on_open = Some(on_open);
+    guard._on_message = Some(on_message);
+    guard._on_error = Some(on_error);
+}
+
+fn selected_workspace(handle: StoreHandle) -> Option<String> {
+    handle
+        .state
+        .with_untracked(|s| s.hub.selected_workspace.clone())
+}
+
+fn set_hub_error(handle: StoreHandle, msg: String) {
+    handle.update(|state| {
+        state.hub.loading = false;
+        state.hub.chat_form_reset_sending();
+        state.hub.error = Some(msg);
+    });
+}
+
+trait HubStateExt {
+    fn chat_form_reset_sending(&mut self);
+}
+
+impl HubStateExt for crate::state::HubState {
+    fn chat_form_reset_sending(&mut self) {
+        self.session.sending = false;
+    }
+}
+
+pub(super) fn bootstrap_badge(handle: StoreHandle) {
+    fetch_status(handle);
+    fetch_inbox(handle, None);
+    fetch_notifications(handle);
+}
+
+pub(super) fn refresh_all(handle: StoreHandle) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        fetch_status(handle);
+        fetch_workspaces(handle);
+        fetch_agents(handle, ws.clone());
+        fetch_tasks(handle, ws.clone());
+        fetch_runs(handle, ws.clone(), None);
+        fetch_triggers(handle, ws.clone());
+        fetch_inbox(handle, ws);
+        fetch_links(handle);
+        fetch_notifications(handle);
+        fetch_providers(handle);
+    });
+}
+
+pub(super) fn refresh_workspace_scoped(handle: StoreHandle) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        fetch_agents(handle, ws.clone());
+        fetch_tasks(handle, ws.clone());
+        fetch_runs(handle, ws.clone(), None);
+        fetch_triggers(handle, ws.clone());
+        fetch_inbox(handle, ws);
+        fetch_orchestrator_session(handle);
+    });
+}
+
+pub(super) fn fetch_status(handle: StoreHandle) {
+    spawn_local(async move {
+        if let Ok(body) = session_request("GET", "/api/hub/status", None).await
+            && let Ok(status) = serde_json::from_str::<HubStatusDto>(&body)
+        {
+            handle.update(|state| apply_hub_status(state, status));
+        }
+    });
+}
+
+pub(super) fn fetch_workspaces(handle: StoreHandle) {
+    spawn_local(async move {
+        match session_request("GET", "/api/hub/workspaces", None).await {
+            Ok(body) => match serde_json::from_str::<Vec<WorkspaceOverviewDto>>(&body) {
+                Ok(list) => {
+                    let prev_ws = selected_workspace(handle);
+                    handle.update(|state| apply_hub_workspaces(state, list));
+                    let next_ws = selected_workspace(handle);
+                    if prev_ws != next_ws {
+                        refresh_workspace_scoped(handle);
+                    } else {
+                        fetch_orchestrator_session(handle);
+                    }
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid workspaces payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+fn fetch_orchestrator_session(handle: StoreHandle) {
+    spawn_local(async move {
+        let orch_id = handle.state.with_untracked(|state| {
+            if state.hub.session.session_id.is_some() {
+                return None;
+            }
+            selected_orchestrator_id(&state.hub)
+        });
+        let Some(agent_id) = orch_id else {
+            return;
+        };
+        fetch_agent_threads(handle, agent_id);
+    });
+}
+
+pub(super) fn fetch_agent_threads(handle: StoreHandle, agent_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/agents/{agent_id}/threads");
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<HubAgentThreadsResponse>(&body) {
+                Ok(resp) => {
+                    let mut chosen = None;
+                    handle.update(|state| {
+                        chosen = apply_hub_agent_threads(state, resp.threads);
+                    });
+                    if let Some(session_id) = chosen {
+                        fetch_session_events(handle, session_id, None);
+                    }
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid threads payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn register_workspace(handle: StoreHandle, req: RegisterWorkspaceRequest) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<WorkspaceOverviewDto>(&body) {
+                Ok(ws) => {
+                    let path = ws.workspace.clone();
+                    handle.update(|state| {
+                        state.hub.workspace_form.open = false;
+                        state.hub.workspace_form.path.replace_text(String::new());
+                        state
+                            .hub
+                            .workspace_form
+                            .orchestrator_name
+                            .replace_text(String::new());
+                        state.hub.selected_workspace = Some(path.clone());
+                        state.hub.session.session_id = None;
+                        state.hub.session.threads.clear();
+                        state.hub.session.events = None;
+                        state.hub.notice = Some(format!("Registered workspace {path}"));
+                    });
+                    fetch_workspaces(handle);
+                    refresh_workspace_scoped(handle);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid workspace response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn trust_workspace(handle: StoreHandle, req: TrustWorkspaceRequest) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces/trust", Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some("Updated workspace trust".to_owned());
+                });
+                fetch_workspaces(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn import_blueprint(handle: StoreHandle, workspace: String) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&ImportBlueprintRequest { workspace })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request(
+            "POST",
+            "/api/hub/workspaces/import-blueprint",
+            Some(&payload),
+        )
+        .await
+        {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some("Imported .meerai/hub.yml blueprint".to_owned());
+                });
+                fetch_workspaces(handle);
+                refresh_workspace_scoped(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_agents(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let path = match workspace {
+            Some(ws) => format!("/api/hub/agents?workspace={}", encode_query_component(&ws)),
+            None => "/api/hub/agents".to_owned(),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubAgentDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_agents(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid agents payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn create_agent(handle: StoreHandle, req: CreateAgentRequest) {
+    spawn_local(async move {
+        let ws = Some(req.workspace.clone());
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/agents", Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.agent_form.open = false;
+                    state.hub.notice = Some("Saved Hub agent".to_owned());
+                });
+                fetch_agents(handle, ws);
+                fetch_workspaces(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn update_agent(handle: StoreHandle, agent_id: String, req: UpdateAgentRequest) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/agents/{agent_id}/update");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.agent_form.open = false;
+                    state.hub.notice = Some("Updated Hub agent".to_owned());
+                });
+                fetch_agents(handle, ws);
+                fetch_workspaces(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn agent_action(handle: StoreHandle, agent_id: String, action: &'static str) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/agents/{agent_id}/{action}");
+        match session_request("POST", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.confirm = None;
+                    state.hub.notice = Some(format!("Agent {action} succeeded"));
+                });
+                fetch_agents(handle, ws);
+                fetch_workspaces(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn run_agent(
+    handle: StoreHandle,
+    agent_id: String,
+    prompt: String,
+    switch_to_chat: bool,
+    new_thread: bool,
+) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/agents/{agent_id}/run");
+        let payload = serde_json::to_string(&RunNowRequest { prompt, new_thread })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<RunStartedResponse>(&body) {
+                Ok(resp) => {
+                    let sid = resp.session_id.clone();
+                    handle.update(|state| {
+                        state.hub.run_prompt_form = None;
+                        state.hub.session.sending = false;
+                        if switch_to_chat {
+                            state.hub.session.session_id = Some(sid.clone());
+                        }
+                    });
+                    fetch_runs(handle, ws, None);
+                    fetch_session_events(handle, sid, None);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid run response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_tasks(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let path = match workspace {
+            Some(ws) => format!("/api/hub/tasks?workspace={}", encode_query_component(&ws)),
+            None => "/api/hub/tasks".to_owned(),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubTaskDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_tasks(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid tasks payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn upsert_task(handle: StoreHandle, req: UpsertTaskRequest) {
+    spawn_local(async move {
+        let ws = Some(req.workspace.clone());
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/tasks", Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.task_form.open = false;
+                    state.hub.notice = Some("Saved Hub task".to_owned());
+                });
+                fetch_tasks(handle, ws);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_runs(handle: StoreHandle, workspace: Option<String>, agent_id: Option<String>) {
+    spawn_local(async move {
+        let mut query = Vec::new();
+        if let Some(ws) = workspace {
+            query.push(format!("workspace={}", encode_query_component(&ws)));
+        }
+        if let Some(id) = agent_id {
+            query.push(format!("agent_id={}", encode_query_component(&id)));
+        }
+        let path = if query.is_empty() {
+            "/api/hub/runs".to_owned()
+        } else {
+            format!("/api/hub/runs?{}", query.join("&"))
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubRunDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_runs(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid runs payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn stop_run(handle: StoreHandle, run_id: String) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/runs/{run_id}/stop");
+        match session_request("POST", &path, None).await {
+            Ok(_) => fetch_runs(handle, ws, None),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn amend_run(handle: StoreHandle, run_id: String, req: AmendRunRequest) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/runs/{run_id}/amend");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.run_prompt_form = None;
+                    state.hub.notice = Some("Amended running job".to_owned());
+                });
+                fetch_runs(handle, ws, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn continue_run(handle: StoreHandle, run_id: String, req: ContinueRunRequest) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/runs/{run_id}/continue");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<RunStartedResponse>(&body) {
+                Ok(resp) => {
+                    let sid = resp.session_id;
+                    handle.update(|state| {
+                        state.hub.run_prompt_form = None;
+                        state.hub.notice = Some("Started follow-up run".to_owned());
+                    });
+                    fetch_runs(handle, ws, None);
+                    fetch_session_events(handle, sid, None);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid continue response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_session_events(handle: StoreHandle, session_id: String, before: Option<usize>) {
+    spawn_local(async move {
+        let path = match before {
+            Some(pos) => format!("/api/hub/sessions/{session_id}/events?before={pos}"),
+            None => format!("/api/hub/sessions/{session_id}/events"),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<HubSessionEventsResponse>(&body) {
+                Ok(resp) => handle.update(|state| apply_hub_session_events(state, resp)),
+                Err(err) => set_hub_error(handle, format!("Invalid session events: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn submit_prompt(handle: StoreHandle, session_id: String, prompt: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/prompt");
+        let payload = serde_json::to_string(&SubmitPromptRequest { prompt })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| state.hub.session.sending = false);
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn cancel_thread(handle: StoreHandle, session_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/cancel");
+        match session_request("POST", &path, None).await {
+            Ok(_) => {
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn set_session_model(
+    handle: StoreHandle,
+    session_id: String,
+    provider: String,
+    model: String,
+) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/model");
+        let payload = serde_json::to_string(&SetHubSessionModelRequest { provider, model })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some("Switched Hub thread model".to_owned());
+                });
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn set_session_mode(handle: StoreHandle, session_id: String, mode: ApprovalModeDto) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/mode");
+        let payload = serde_json::to_string(&SetHubSessionModeRequest { mode })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some("Updated Hub thread approval mode".to_owned());
+                });
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn compact_session(handle: StoreHandle, session_id: String, focus: Option<String>) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/compact");
+        let payload = serde_json::to_string(&CompactSessionRequest { focus })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some("Compacted Hub session".to_owned());
+                });
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn rewind_session(handle: StoreHandle, session_id: String, req: RewindSessionRequest) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/rewind");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| state.hub.notice = Some("Rewound Hub session".to_owned()));
+                fetch_session_events(handle, session_id, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_triggers(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let path = match workspace {
+            Some(ws) => format!(
+                "/api/hub/triggers?workspace={}",
+                encode_query_component(&ws)
+            ),
+            None => "/api/hub/triggers".to_owned(),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubTriggerDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_triggers(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid triggers payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn create_trigger(handle: StoreHandle, req: CreateTriggerRequest) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/triggers", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<TriggerCreatedResponse>(&body) {
+                Ok(created) => {
+                    handle.update(|state| apply_hub_trigger_created(state, created));
+                    fetch_triggers(handle, ws);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid trigger response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn toggle_trigger(handle: StoreHandle, trigger_id: String, enabled: bool) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/triggers/{trigger_id}/toggle");
+        let payload = serde_json::to_string(&ToggleTriggerRequest { enabled })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => fetch_triggers(handle, ws),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_thread(handle: StoreHandle, session_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}");
+        match session_request("DELETE", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    if state.hub.session.session_id.as_deref() == Some(session_id.as_str()) {
+                        state.hub.session.session_id = None;
+                        state.hub.session.events = None;
+                        state.hub.session.version = state.hub.session.version.wrapping_add(1);
+                    }
+                    state
+                        .hub
+                        .session
+                        .threads
+                        .retain(|t| t.session_id != session_id);
+                    state.hub.notice = Some("Deleted Hub thread".to_owned());
+                });
+                refresh_workspace_scoped(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_trigger(handle: StoreHandle, trigger_id: String) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/triggers/{trigger_id}/delete");
+        match session_request("POST", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| state.hub.confirm = None);
+                fetch_triggers(handle, ws);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn rotate_trigger_token(handle: StoreHandle, trigger_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/triggers/{trigger_id}/rotate-token");
+        match session_request("POST", &path, None).await {
+            Ok(body) => match serde_json::from_str::<WebhookTokenResponse>(&body) {
+                Ok(resp) => handle.update(|state| apply_hub_webhook_token(state, resp)),
+                Err(err) => set_hub_error(handle, format!("Invalid token response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn revoke_trigger_token(handle: StoreHandle, trigger_id: String) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/triggers/{trigger_id}/revoke-token");
+        match session_request("POST", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.latest_webhook_secret = None;
+                    state.hub.notice = Some("Revoked webhook token".to_owned());
+                });
+                fetch_triggers(handle, ws);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_inbox(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let path = match workspace {
+            Some(ws) => format!("/api/hub/inbox?workspace={}", encode_query_component(&ws)),
+            None => "/api/hub/inbox".to_owned(),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<InboxItemDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_inbox(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid inbox payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn decide_approval(
+    handle: StoreHandle,
+    session_id: String,
+    request_id: String,
+    req: DecideApprovalRequest,
+) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/inbox/{session_id}/approvals/{request_id}");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.inbox_decline_reasons.remove(&request_id);
+                });
+                fetch_inbox(handle, ws.clone());
+                fetch_runs(handle, ws, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn answer_question(
+    handle: StoreHandle,
+    session_id: String,
+    request_id: String,
+    req: AnswerQuestionRequest,
+) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/inbox/{session_id}/questions/{request_id}");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.inbox_question_selected.remove(&request_id);
+                    state.hub.inbox_question_custom.remove(&request_id);
+                });
+                fetch_inbox(handle, ws.clone());
+                fetch_runs(handle, ws, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_links(handle: StoreHandle) {
+    spawn_local(async move {
+        match session_request("GET", "/api/hub/workspace-links", None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubWorkspaceLinkDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_links(state, list)),
+                Err(err) => set_hub_error(handle, format!("Invalid links payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn upsert_link(handle: StoreHandle, req: WorkspaceLinkRequest) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspace-links", Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.link_form.open = false;
+                    state.hub.link_form.to_workspace.replace_text(String::new());
+                });
+                fetch_links(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_link(handle: StoreHandle, req: DeleteWorkspaceLinkRequest) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspace-links/delete", Some(&payload)).await {
+            Ok(_) => fetch_links(handle),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_notifications(handle: StoreHandle) {
+    spawn_local(async move {
+        if let Ok(body) = session_request("GET", "/api/hub/notifications", None).await
+            && let Ok(list) = serde_json::from_str::<Vec<HubNotificationDto>>(&body)
+        {
+            handle.update(|state| apply_hub_notifications(state, list));
+        }
+    });
+}
+
+pub(super) fn ack_notification(handle: StoreHandle, notif_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/notifications/{notif_id}/ack");
+        match session_request("POST", &path, None).await {
+            Ok(_) => handle.update(|state| apply_hub_notification_acked(state, &notif_id)),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_providers(handle: StoreHandle) {
+    spawn_local(async move {
+        match session_request("GET", "/api/hub/providers", None).await {
+            Ok(body) => match serde_json::from_str::<ProvidersResponse>(&body) {
+                Ok(providers) => handle.update(|state| apply_hub_providers(state, providers)),
+                Err(err) => set_hub_error(handle, format!("Invalid Hub providers payload: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn set_api_key(handle: StoreHandle, provider_id: String, api_key: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/api-key");
+        let payload = serde_json::to_string(&SetApiKeyRequest { api_key })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.provider_form.api_key.replace_text(String::new());
+                    state.hub.notice = Some(format!("Saved Hub credential for {provider_id}"));
+                });
+                fetch_providers(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_credential(handle: StoreHandle, provider_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/credential");
+        match session_request("DELETE", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some(format!("Removed Hub credential for {provider_id}"));
+                });
+                fetch_providers(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn set_base_url(handle: StoreHandle, provider_id: String, base_url: Option<String>) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/base-url");
+        let payload = serde_json::to_string(&SetProviderBaseUrlRequest { base_url })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some(format!("Saved Hub base URL for {provider_id}"));
+                });
+                fetch_providers(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn start_chatgpt_login(handle: StoreHandle, provider_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/chatgpt/start");
+        match session_request("POST", &path, None).await {
+            Ok(body) => match serde_json::from_str::<ChatGptLoginStartResponse>(&body) {
+                Ok(started) => {
+                    let url = started.url.clone();
+                    handle.update_with_effects(|state, tx| {
+                        state.hub.provider_form.chatgpt_attempt = Some(started);
+                        state
+                            .hub
+                            .provider_form
+                            .chatgpt_paste
+                            .replace_text(String::new());
+                        tx.open_url(&url);
+                    });
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid OAuth start response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn paste_chatgpt_login(
+    handle: StoreHandle,
+    provider_id: String,
+    attempt_id: String,
+    input: String,
+) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/chatgpt/{attempt_id}/paste");
+        let payload = serde_json::to_string(&ChatGptLoginPasteRequest { input })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.provider_form.chatgpt_attempt = None;
+                    state
+                        .hub
+                        .provider_form
+                        .chatgpt_paste
+                        .replace_text(String::new());
+                    state.hub.notice =
+                        Some(format!("Submitted Hub OAuth callback for {provider_id}"));
+                });
+                fetch_providers(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn cancel_chatgpt_login(handle: StoreHandle, provider_id: String, attempt_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/providers/{provider_id}/chatgpt/{attempt_id}/cancel");
+        match session_request("POST", &path, None).await {
+            Ok(_) => handle.update(|state| {
+                state.hub.provider_form.chatgpt_attempt = None;
+                state
+                    .hub
+                    .provider_form
+                    .chatgpt_paste
+                    .replace_text(String::new());
+            }),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn reset_vault(handle: StoreHandle) {
+    spawn_local(async move {
+        match session_request("POST", "/api/hub/vault/reset", None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.provider_form.vault_reset_open = false;
+                    state
+                        .hub
+                        .provider_form
+                        .vault_reset_confirm
+                        .replace_text(String::new());
+                    state.hub.notice = Some("Reset Hub credential vault".to_owned());
+                });
+                fetch_providers(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}

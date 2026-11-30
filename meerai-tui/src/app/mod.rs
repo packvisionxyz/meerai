@@ -32,7 +32,7 @@ use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::settings::{AppSettings, EffortLevel};
 use meerai_core::env::now_millis;
 use meerai_core::text::truncate_single_line;
-use meerai_host::{SessionRegistry, WebServerHandle, WebServerLauncher};
+use meerai_host::SessionRegistry;
 use meerai_input::TextInput;
 use meerai_policy::ApprovalMode;
 pub use meerai_policy::{approval_mode_badge, approval_mode_label, parse_approval_mode};
@@ -204,13 +204,6 @@ pub enum ActiveModal {
         entry_idx: usize,
         selected: usize,
     },
-    ServeDialog {
-        port_input: TextInput,
-        secret_input: TextInput,
-        editing_secret: bool,
-        error: Option<String>,
-        busy: bool,
-    },
     QueuedEdit {
         index: usize,
         input: TextInput,
@@ -365,21 +358,9 @@ pub enum PendingSessionAction {
         action: PackModalAction,
         id: String,
     },
-    StartWebServer {
-        port: Option<u16>,
-        secret: Option<String>,
-    },
-    StopWebServer,
     CloseSession {
         session_id: SessionId,
     },
-}
-
-#[derive(Clone)]
-pub struct RunningWebServer {
-    pub port: u16,
-    pub url: String,
-    pub handle: Arc<dyn WebServerHandle>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,7 +455,6 @@ pub enum ApprovalClickAction {
 pub enum ModalHitKind {
     ListItem(usize),
     ApiKeyField(bool),
-    ServeField(bool),
     ApprovalAction(ApprovalClickAction),
     SearchModeToggle,
     EffortTier(EffortLevel),
@@ -539,7 +519,6 @@ impl McpServerView {
 pub enum StatusHitKind {
     Run(RunKind),
     Update,
-    WebServer,
     McpServers,
 }
 
@@ -1476,13 +1455,10 @@ pub struct AppState {
     pub(super) session_delete_confirm: Option<SessionId>,
     pub(crate) tab_persistence: bool,
     pub update_hit: Option<Rect>,
-    pub web_server: Option<RunningWebServer>,
-    pub web_server_hit: Option<Rect>,
     pub mcp_hit: Option<Rect>,
     pub hovered_status: Option<StatusHitKind>,
     pub hovered_sidebar: Option<SidebarHitKind>,
     pub registry: Option<Arc<SessionRegistry>>,
-    pub web_launcher: Option<Arc<dyn WebServerLauncher>>,
     pub(crate) tui_prompt_echoes: VecDeque<(SessionId, String)>,
     pub composer_block_area: Rect,
     pub composer_input_area: Rect,
@@ -1690,12 +1666,9 @@ impl AppState {
             session_delete_confirm: None,
             tab_persistence: false,
             update_hit: None,
-            web_server: None,
-            web_server_hit: None,
             hovered_status: None,
             hovered_sidebar: None,
             registry: None,
-            web_launcher: None,
             tui_prompt_echoes: VecDeque::new(),
             composer_block_area: Rect::default(),
             composer_input_area: Rect::default(),

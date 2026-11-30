@@ -13,7 +13,6 @@ use meerai_store::{InstalledPack, ModelRoute, NewProjectMemory, ProjectMemory, R
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::registry::SessionRegistry;
 use crate::theme::{HostPalette, ResolvedThemeHex};
 use crate::workspace::WorkspaceQuery;
 
@@ -318,31 +317,6 @@ pub struct ResolvedSkillApplication {
     pub instructions: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebServerStart {
-    pub port: u16,
-    pub url: String,
-    pub secret: String,
-}
-
-#[async_trait]
-pub trait WebServerHandle: Send + Sync {
-    fn port(&self) -> u16;
-    fn url(&self) -> &str;
-    async fn stop(&self);
-}
-
-#[async_trait]
-pub trait WebServerLauncher: Send + Sync {
-    async fn start(
-        &self,
-        registry: Arc<SessionRegistry>,
-        opener: Arc<dyn SessionOpener>,
-        port: Option<u16>,
-        secret: Option<String>,
-    ) -> Result<(Arc<dyn WebServerHandle>, WebServerStart)>;
-}
-
 #[async_trait]
 pub trait SessionOpener: Send + Sync {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>>;
@@ -350,6 +324,29 @@ pub trait SessionOpener: Send + Sync {
     async fn create_session(&self) -> Result<OpenedSession>;
     async fn create_session_at(&self, _cwd: &Path) -> Result<OpenedSession> {
         self.create_session().await
+    }
+    async fn open_hub_session(
+        &self,
+        id: &SessionId,
+        _agent_id: &str,
+        _max_turn_secs: u64,
+    ) -> Result<OpenedSession> {
+        self.open_session(id).await
+    }
+    async fn create_hub_session(
+        &self,
+        cwd: &Path,
+        _agent_id: &str,
+        _max_turn_secs: u64,
+    ) -> Result<OpenedSession> {
+        self.create_session_at(cwd).await
+    }
+    async fn append_session_event(
+        &self,
+        _id: &SessionId,
+        _event: meerai_session::SessionEvent,
+    ) -> Result<()> {
+        Err(anyhow::anyhow!("appending session events is not supported"))
     }
     async fn switch_workspace(&self, id: &SessionId, _cwd: &Path) -> Result<OpenedSession> {
         self.open_session(id).await
@@ -420,6 +417,14 @@ pub trait SessionOpener: Send + Sync {
         _base_url: Option<String>,
     ) -> Result<()> {
         anyhow::bail!("updating provider settings is not supported by this client")
+    }
+
+    fn resolve_model_selection(
+        &self,
+        _provider_id: &str,
+        _model_id: &str,
+    ) -> Result<ResolvedModelSelection> {
+        anyhow::bail!("model resolution is not supported by this client")
     }
 
     async fn select_model(

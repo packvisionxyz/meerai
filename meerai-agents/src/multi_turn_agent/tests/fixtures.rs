@@ -479,6 +479,7 @@ pub(super) fn harness(
         policy,
         config,
         routing: None,
+        agent_id: None,
     }
 }
 

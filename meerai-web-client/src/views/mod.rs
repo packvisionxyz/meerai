@@ -1,6 +1,8 @@
 mod app;
+pub(crate) mod appearance;
 mod composer;
 mod header;
+mod hub;
 pub mod icons;
 pub mod modals;
 mod sessions;

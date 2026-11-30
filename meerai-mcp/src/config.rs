@@ -14,7 +14,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const MIN_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
-const RESERVED_SERVER_NAMES: [&str; 10] = [
+const RESERVED_SERVER_NAMES: [&str; 11] = [
     "code",
     "lsp",
     "sac",
@@ -25,6 +25,7 @@ const RESERVED_SERVER_NAMES: [&str; 10] = [
     "retrieval",
     "subagent",
     "workspace",
+    "hub",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

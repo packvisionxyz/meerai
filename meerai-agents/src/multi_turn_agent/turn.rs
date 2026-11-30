@@ -352,7 +352,7 @@ impl MultiTurnAgent {
     ) -> Result<(String, TurnEndReason), TurnError> {
         self.chat_history.push(ChatMessage::user(prompt));
 
-        let plan_mode = self
+        let mut plan_mode = self
             .harness
             .as_ref()
             .is_some_and(|harness| harness.policy.mode() == ApprovalMode::Plan);
@@ -641,6 +641,10 @@ impl MultiTurnAgent {
             let step_started = Instant::now();
 
             if step_index > 0 {
+                plan_mode = self
+                    .harness
+                    .as_ref()
+                    .is_some_and(|harness| harness.policy.mode() == ApprovalMode::Plan);
                 let refreshed = self.tool_definitions(plan_mode);
                 let refreshed_tools: Vec<Tool> =
                     refreshed.iter().map(ToolDefinition::to_genai).collect();

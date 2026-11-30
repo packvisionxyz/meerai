@@ -1,0 +1,219 @@
+use std::fmt::Write;
+
+use meerai_session::{LoggedEvent, SessionEvent};
+use meerai_store::{HubAgentRole, HubRunState, Store};
+
+use crate::error::HubError;
+
+pub fn build_orchestrator_runtime_context(
+    store: &Store,
+    workspace: &str,
+    stall_warn_secs: u64,
+    now_ms: u64,
+) -> Result<String, HubError> {
+    let hub = store.hub();
+    let agents = hub.list_agents(Some(workspace))?;
+    let tasks = hub.list_tasks(workspace)?;
+    let runs = hub.list_runs(Some(workspace), None, 25)?;
+    let triggers = hub.list_triggers_for_workspace(workspace)?;
+    let stall_ms = stall_warn_secs.saturating_mul(1_000);
+
+    let mut out = String::new();
+    let _ = writeln!(out, "<hub_runtime_context workspace=\"{workspace}\">");
+    let _ = writeln!(out, "[Roster]");
+    for agent in &agents {
+        let cap = agent
+            .max_cost_usd
+            .map(|v| format!(" cap=${v:.2}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "- id={} name={} role={} state={} mode={} profile={}{}",
+            agent.id,
+            agent.name,
+            agent.role.as_str(),
+            agent.state.as_str(),
+            agent.approval_mode,
+            agent.tool_profile.as_str(),
+            cap,
+        );
+    }
+
+    let _ = writeln!(out, "[Tasks]");
+    if tasks.is_empty() {
+        let _ = writeln!(out, "- (none)");
+    } else {
+        for task in &tasks {
+            let assignee = task.assigned_agent_id.as_deref().unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "- id={} status={} assigned={} title={}",
+                task.id,
+                task.status.as_str(),
+                assignee,
+                task.title,
+            );
+        }
+    }
+
+    let _ = writeln!(out, "[Runs]");
+    if runs.is_empty() {
+        let _ = writeln!(out, "- (none)");
+    } else {
+        for run in &runs {
+            let last_ms = run.last_event_at_ms.unwrap_or(run.started_at_ms);
+            let stalled = run.state == HubRunState::Running
+                && stall_ms > 0
+                && now_ms.saturating_sub(last_ms) >= stall_ms;
+            let parked = run
+                .parked_reason
+                .map(|r| format!(" parked={}", r.as_str()))
+                .unwrap_or_default();
+            let err = run
+                .error
+                .as_deref()
+                .map(|e| format!(" error={e}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "- id={} agent={} origin={} state={}{} stalled={}{}",
+                run.id,
+                run.agent_id,
+                run.origin.as_str(),
+                run.state.as_str(),
+                parked,
+                stalled,
+                err,
+            );
+        }
+    }
+
+    let _ = writeln!(out, "[Triggers]");
+    if triggers.is_empty() {
+        let _ = writeln!(out, "- (none)");
+    } else {
+        for trigger in &triggers {
+            let _ = writeln!(
+                out,
+                "- id={} agent={} kind={} spec={} enabled={}",
+                trigger.id,
+                trigger.agent_id,
+                trigger.kind.as_str(),
+                trigger.spec,
+                trigger.enabled,
+            );
+        }
+    }
+
+    let _ = write!(out, "</hub_runtime_context>");
+    Ok(out)
+}
+
+pub fn count_uncompacted_turns(events: &[LoggedEvent]) -> usize {
+    let after_compaction = events
+        .iter()
+        .rposition(|item| matches!(item.event, SessionEvent::CompactionSummary { .. }))
+        .map_or(0, |idx| idx + 1);
+    events[after_compaction..]
+        .iter()
+        .filter(|item| matches!(item.event, SessionEvent::TurnStarted { .. }))
+        .count()
+}
+
+pub fn idle_compact_focus(role: HubAgentRole) -> String {
+    match role {
+        HubAgentRole::Orchestrator => {
+            "Preserve workspace orders (hub_tasks), worker IDs, blockers, approvals, and unresolved schedule state.".to_string()
+        }
+        HubAgentRole::Worker => {
+            "Preserve active assignment goal, edited files, decisions, and open errors or questions.".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meerai_session::{CompactionId, Seq, SeqRange, TurnId, TurnTrigger};
+    use meerai_store::{
+        HubAgentState, HubNotifyMode, HubTaskStatus, HubToolProfile, HubWorkspaceIsolation,
+        NewHubAgent, NewHubTask,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn counts_turns_only_after_last_compaction_summary() {
+        let mk_turn = |seq: u64, label: &str| LoggedEvent {
+            ts_ms: seq,
+            seq: Seq(seq),
+            event: SessionEvent::TurnStarted {
+                turn_id: TurnId::from(label),
+                trigger: TurnTrigger::UserPrompt,
+            },
+        };
+        let events = vec![
+            mk_turn(1, "t1"),
+            mk_turn(2, "t2"),
+            LoggedEvent {
+                ts_ms: 3,
+                seq: Seq(3),
+                event: SessionEvent::CompactionSummary {
+                    compaction_id: CompactionId::from_raw("cmp-1"),
+                    replaced: SeqRange {
+                        start: Seq(1),
+                        end_inclusive: Seq(2),
+                    },
+                    summary: "compacted".into(),
+                },
+            },
+            mk_turn(4, "t3"),
+        ];
+        assert_eq!(count_uncompacted_turns(&events), 1);
+    }
+
+    #[test]
+    fn builds_runtime_context_brief_with_roster_tasks_and_runs() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path().join("store.db")).unwrap();
+        let hub = store.hub();
+        let orch = hub
+            .create_agent(&NewHubAgent {
+                name: "orch".into(),
+                workspace: "/tmp/ws-ctx".into(),
+                role: HubAgentRole::Orchestrator,
+                state: HubAgentState::Active,
+                managed_by: None,
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "ask".into(),
+                tool_profile: HubToolProfile::Full,
+                allowed_tools: None,
+                permissions_yaml: None,
+                workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                notify_manager: HubNotifyMode::Always,
+                run_deadline_secs: 600,
+                max_cost_usd: None,
+                max_concurrency: None,
+            })
+            .unwrap();
+        hub.create_task(&NewHubTask {
+            workspace: "/tmp/ws-ctx".into(),
+            orchestrator_id: orch.id.clone(),
+            title: "Audit SEO".into(),
+            goal: "Audit links".into(),
+            status: HubTaskStatus::Open,
+            assigned_agent_id: None,
+            active_run_id: None,
+            summary: None,
+        })
+        .unwrap();
+
+        let brief = build_orchestrator_runtime_context(&store, "/tmp/ws-ctx", 180, 1_000).unwrap();
+        assert!(brief.contains("<hub_runtime_context workspace=\"/tmp/ws-ctx\">"));
+        assert!(brief.contains("name=orch role=orchestrator"));
+        assert!(brief.contains("title=Audit SEO"));
+    }
+}

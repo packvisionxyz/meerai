@@ -16,6 +16,7 @@ pub fn auth_file_path(data_dir: &Path) -> PathBuf {
 pub enum CredentialKind {
     ApiKey,
     OAuth,
+    Webhook,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,7 @@ impl OAuthCredential {
 pub enum Credential {
     ApiKey(String),
     OAuth(OAuthCredential),
+    Webhook(String),
 }
 
 impl Credential {
@@ -61,20 +63,28 @@ impl Credential {
         match self {
             Self::ApiKey(_) => CredentialKind::ApiKey,
             Self::OAuth(_) => CredentialKind::OAuth,
+            Self::Webhook(_) => CredentialKind::Webhook,
         }
     }
 
     pub fn api_key(&self) -> Option<&str> {
         match self {
             Self::ApiKey(key) => Some(key),
-            Self::OAuth(_) => None,
+            Self::OAuth(_) | Self::Webhook(_) => None,
         }
     }
 
     pub fn oauth(&self) -> Option<&OAuthCredential> {
         match self {
-            Self::ApiKey(_) => None,
             Self::OAuth(credential) => Some(credential),
+            Self::ApiKey(_) | Self::Webhook(_) => None,
+        }
+    }
+
+    pub fn webhook(&self) -> Option<&str> {
+        match self {
+            Self::Webhook(token) => Some(token),
+            Self::ApiKey(_) | Self::OAuth(_) => None,
         }
     }
 }
@@ -94,6 +104,9 @@ pub trait SecretStore: Send + Sync {
             Credential::ApiKey(key) => self.set_key(provider_id, key),
             Credential::OAuth(_) => {
                 anyhow::bail!("this credential store cannot persist OAuth credentials")
+            }
+            Credential::Webhook(_) => {
+                anyhow::bail!("this credential store cannot persist webhook tokens")
             }
         }
     }
@@ -188,8 +201,14 @@ impl SecretStore for MemorySecretStore {
     }
 
     fn write_credential(&self, provider_id: &str, credential: &Credential) -> Result<()> {
-        if matches!(credential, Credential::ApiKey(key) if key.trim().is_empty()) {
-            anyhow::bail!("API key cannot be empty");
+        match credential {
+            Credential::ApiKey(key) if key.trim().is_empty() => {
+                anyhow::bail!("API key cannot be empty");
+            }
+            Credential::Webhook(token) if token.trim().is_empty() => {
+                anyhow::bail!("webhook token cannot be empty");
+            }
+            _ => {}
         }
         self.set_credential(provider_id, credential.clone())
     }

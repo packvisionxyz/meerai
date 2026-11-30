@@ -518,9 +518,10 @@ pub fn resolve_api_key(
     secrets: &dyn SecretStore,
 ) -> Result<Option<String>> {
     Ok(
-        resolve_credential(provider, secrets)?.map(|credential| match credential {
-            Credential::ApiKey(key) => key,
-            Credential::OAuth(oauth) => oauth.access,
+        resolve_credential(provider, secrets)?.and_then(|credential| match credential {
+            Credential::ApiKey(key) => Some(key),
+            Credential::OAuth(oauth) => Some(oauth.access),
+            Credential::Webhook(_) => None,
         }),
     )
 }
@@ -665,8 +666,6 @@ fn format_auth_list_with_env(
         let Ok(Some(credential)) = secrets.read_credential(&provider.id) else {
             continue;
         };
-        seen_stored.insert(provider.id.clone());
-        stored_count += 1;
         let line = match &credential {
             Credential::ApiKey(key) => format!(
                 "  {} ({})  api  {}",
@@ -680,7 +679,10 @@ fn format_auth_list_with_env(
                 provider.id,
                 plan_summary(oauth)
             ),
+            Credential::Webhook(_) => continue,
         };
+        seen_stored.insert(provider.id.clone());
+        stored_count += 1;
         let _ = writeln!(out, "{line}");
     }
     if let Ok(extra_ids) = secrets.list_providers() {
@@ -691,11 +693,12 @@ fn format_auth_list_with_env(
             let Ok(Some(credential)) = secrets.read_credential(&id) else {
                 continue;
             };
-            stored_count += 1;
             let line = match &credential {
                 Credential::ApiKey(key) => format!("  {}  api  {}", id, mask_secret(key)),
                 Credential::OAuth(oauth) => format!("  {}  plan  {}", id, plan_summary(oauth)),
+                Credential::Webhook(_) => continue,
             };
+            stored_count += 1;
             let _ = writeln!(out, "{line}");
         }
     }
@@ -1146,5 +1149,25 @@ mod model_metadata_tests {
             "a partial override keeps the bundled effort set"
         );
         assert_eq!(catalog.models().len(), bundled);
+    }
+
+    #[test]
+    fn webhook_tokens_never_appear_in_providers_or_auth_list() {
+        let store = crate::secrets::MemorySecretStore::new();
+        store.set_key("openai", "sk-openai-123456").unwrap();
+        store
+            .write_credential(
+                "hub:webhook:trg-1",
+                &Credential::Webhook("whsec-super-secret-token".into()),
+            )
+            .unwrap();
+
+        assert_eq!(store.list_providers().unwrap(), vec!["openai".to_string()]);
+        let catalog = ProviderCatalog::new();
+        let output = format_auth_list_with_env(&catalog, &store, None, None, &|_| None);
+        assert!(output.contains("openai"));
+        assert!(!output.contains("hub:webhook:trg-1"));
+        assert!(!output.contains("whsec-super-secret-token"));
+        assert!(!output.contains("webhook"));
     }
 }

@@ -52,6 +52,29 @@ impl Session {
         usage: &crate::event::Usage,
         est_cost_usd: Option<f64>,
     ) -> Result<()> {
+        self.record_usage_for_agent(
+            turn_id,
+            None,
+            provider,
+            model,
+            task_type,
+            usage,
+            est_cost_usd,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_usage_for_agent(
+        &self,
+        turn_id: Option<&TurnId>,
+        agent_id: Option<&str>,
+        provider: &str,
+        model: &str,
+        task_type: Option<&str>,
+        usage: &crate::event::Usage,
+        est_cost_usd: Option<f64>,
+    ) -> Result<()> {
         let entry = meerai_store::UsageEntry {
             session_id: self.inner.id.as_str().to_string(),
             parent_session_id: self
@@ -59,7 +82,7 @@ impl Session {
                 .parent_session_id
                 .map(|id| id.as_str().to_string()),
             turn_id: turn_id.map(|turn| turn.as_str().to_string()),
-            agent_id: None,
+            agent_id: agent_id.map(str::to_string),
             task_type: task_type.map(str::to_string),
             provider: provider.to_string(),
             model: model.to_string(),

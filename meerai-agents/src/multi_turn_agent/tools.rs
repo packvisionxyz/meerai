@@ -1662,6 +1662,7 @@ impl DecisionCtx<'_> {
                 }
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
                 | AgentCommand::SetTurnPinned { .. }
@@ -1726,6 +1727,7 @@ impl DecisionCtx<'_> {
                 | AgentCommand::Reset => {}
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
                 | AgentCommand::SetTurnPinned { .. }
@@ -1740,7 +1742,7 @@ impl DecisionCtx<'_> {
         }
     }
 
-    async fn handle_live_command(
+    pub(super) async fn handle_live_command(
         &mut self,
         command: AgentCommand,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -1751,6 +1753,47 @@ impl DecisionCtx<'_> {
                 if let Some(harness) = self.harness.as_mut() {
                     harness.policy.set_mode(mode);
                     let _ = harness.session.set_approval_mode(mode.label()).await;
+                    let _ = harness
+                        .session
+                        .append(SessionEvent::UserMessage {
+                            source: InputSource::RuntimeContext,
+                            content: vec![ContentBlock::Text(format!(
+                                "Approval mode changed to {}.",
+                                mode.label()
+                            ))],
+                        })
+                        .await;
+                }
+            }
+            AgentCommand::SetBudget {
+                max_session_tokens,
+                max_cost_usd,
+            } => {
+                let mut parts = Vec::new();
+                if let Some(tokens) = max_session_tokens {
+                    parts.push(format!("max_session_tokens={tokens}"));
+                }
+                if let Some(cost) = max_cost_usd {
+                    parts.push(format!("max_cost_usd=${cost:.4}"));
+                }
+                let detail = if parts.is_empty() {
+                    "unchanged".to_string()
+                } else {
+                    parts.join(", ")
+                };
+                if let Some(harness) = self.harness.as_mut() {
+                    if let Some(tokens) = max_session_tokens {
+                        harness.config.max_session_tokens = Some(tokens);
+                    }
+                    let _ = harness
+                        .session
+                        .append(SessionEvent::UserMessage {
+                            source: InputSource::RuntimeContext,
+                            content: vec![ContentBlock::Text(format!(
+                                "Run budget updated: {detail}."
+                            ))],
+                        })
+                        .await;
                 }
             }
             AgentCommand::Compact {

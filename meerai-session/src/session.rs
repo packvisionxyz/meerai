@@ -49,6 +49,13 @@ impl SessionConfig {
             workspace: workspace.into(),
         }
     }
+
+    pub fn with_root(root: impl Into<PathBuf>, workspace: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            workspace: workspace.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

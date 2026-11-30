@@ -291,12 +291,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Reload settings, theme, definitions, and prompt",
         false,
     ),
-    both(
-        "/serve",
-        "[stop]",
-        "Start or stop the local browser UI server",
-        false,
-    ),
     both("/update", "", "Show version and update instructions", false),
     web(
         "/settings",

@@ -2,18 +2,15 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::{
-    ApprovalModeDto, AuthKindDto, BackendKind, EffortDto, ProviderItemDto, ThemeOverrideDto,
-    UpdateSettingsRequest,
-};
+use meerai_web_protocol::{ApprovalModeDto, AuthKindDto, BackendKind, EffortDto, ProviderItemDto};
 
 use crate::state::{
-    ActiveModal, ConnectionState, ProviderModalReturn, SettingsFormState, SettingsSection,
+    ActiveModal, ProviderModalReturn, SettingsFormState, SettingsSection,
     activate_provider_from_modal, filtered_providers_sorted, open_model_input,
     open_provider_model_select, provider_for_model,
 };
 use crate::store::StoreHandle;
-use crate::theme::{BrowserTheme, is_valid_color};
+use crate::theme::is_valid_color;
 use crate::views::mode_label;
 
 #[component]
@@ -543,7 +540,6 @@ fn session_body(store: StoreHandle) -> AnyView {
 }
 
 fn theme_body(store: StoreHandle) -> AnyView {
-    let appearance = expect_context::<RwSignal<BrowserTheme>>();
     let initial = store.with(|s| match &s.modal {
         Some(ActiveModal::Settings(form)) => (
             form.theme_fields.clone(),
@@ -607,43 +603,7 @@ fn theme_body(store: StoreHandle) -> AnyView {
         .collect::<Vec<_>>();
     view! {
         <div class="settings-section">
-            <h3>"Browser appearance"</h3>
-            <label class="settings-row settings-field">
-                <span>"Color scheme"</span>
-                <select class="input" aria-describedby="browser-theme-help" on:change=move |ev| {
-                    let theme = BrowserTheme::from_key(&event_target_value(&ev));
-                    appearance.set(theme);
-                    theme.save();
-                    let scheme_key = theme.key().to_owned();
-                    let can_persist = store.with(|s| {
-                        s.host_info.settings.config_writable
-                            && s.connection == ConnectionState::Connected
-                    });
-                    store.update(|s| {
-                        if let Some(ActiveModal::Settings(form)) = &mut s.modal {
-                            form.color_scheme = Some(scheme_key.clone());
-                        }
-                    });
-                    if can_persist && let Some(t) = crate::transport::current() {
-                        t.update_settings(UpdateSettingsRequest {
-                            reset_theme: false,
-                            theme: Some(ThemeOverrideDto {
-                                color_scheme: Some(scheme_key),
-                                ..ThemeOverrideDto::default()
-                            }),
-                            context: None,
-                            session: None,
-                            sandbox: None,
-                            forget_model: None,
-                        });
-                    }
-                }>
-                    {BrowserTheme::OPTIONS.into_iter().map(|(theme, label)| view! {
-                        <option value=theme.key() prop:selected=move || appearance.get() == theme>{label}</option>
-                    }).collect::<Vec<_>>()}
-                </select>
-            </label>
-            <p class="hint" id="browser-theme-help">"Applies immediately and saves to user settings when connected. System follows your device. Select Host theme to use the colors below."</p>
+            <crate::views::appearance::AppearanceSection store=store scope=crate::views::appearance::AppearanceScope::Agent />
             <h3>"Host theme colors"</h3>
             <label class="settings-row settings-toggle">
                 <span>"Reset to default theme"</span>

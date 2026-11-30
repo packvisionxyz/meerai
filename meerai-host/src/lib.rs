@@ -23,8 +23,8 @@ pub use meerai_store::{
 };
 pub use registry::{
     ChatGptLoginStatus, HostError, LiveEntry, LiveSessionDetail, LiveSessionSummary, LiveShellRun,
-    RegistryEvent, RegistryEventKind, RegistrySnapshot, SessionRegistry, SessionStatus,
-    SubscribeResult, TurnMetricsSnapshot, UsageStatsSnapshot,
+    RegistryEvent, RegistryEventKind, RegistrySnapshot, SessionLifecycleEvent, SessionRegistry,
+    SessionStatus, SubscribeResult, TurnMetricsSnapshot, UsageStatsSnapshot,
 };
 pub use search::{
     MatchRank, SearchMatch, SearchMode, SearchPreview, build_search_preview,
@@ -37,8 +37,7 @@ pub use session::{
     HostMcpServerInfo, HostMcpStatus, HostModelItem, HostProviderItem, HostProvidersSnapshot,
     HostReloadOutcome, HostReloadPayload, HostSettingsUpdate, HostSettingsView,
     HostShadowedDefinition, HostSkillInfo, OpenedSession, ResolvedAgentApplication,
-    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, WebServerHandle,
-    WebServerLauncher, WebServerStart, definition_token_estimate,
+    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, definition_token_estimate,
 };
 pub use theme::{HostColor, HostPalette, NamedColor, ResolvedThemeHex};
 pub use workspace::{LocalWorkspace, WorkspaceMatch, WorkspaceQuery, local_workspace};

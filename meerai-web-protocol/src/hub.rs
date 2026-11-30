@@ -1,0 +1,702 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{ApprovalModeDto, SessionStatus, TranscriptEntryDto};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubAgentRole {
+    Orchestrator,
+    Worker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubAgentState {
+    Active,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubToolProfile {
+    Full,
+    Content,
+    Support,
+    Readonly,
+}
+
+impl HubToolProfile {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Content => "content",
+            Self::Support => "support",
+            Self::Readonly => "readonly",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubWorkspaceIsolation {
+    SharedLock,
+    GitWorktree,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubNotifyMode {
+    Always,
+    OnException,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubTriggerKind {
+    Schedule,
+    Webhook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubWebhookAuthMode {
+    Bearer,
+    HmacSha256,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubTaskStatus {
+    Open,
+    InProgress,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubRunOrigin {
+    Manual,
+    Schedule,
+    Webhook,
+    Chain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubRunState {
+    Queued,
+    Running,
+    Parked,
+    Done,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubParkedReason {
+    Approval,
+    Question,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustState {
+    Absent,
+    Trusted,
+    NeedsTrust,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustTargetKind {
+    Mcp,
+    Hooks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxItemKind {
+    Approval,
+    Question,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubApprovalKind {
+    ToolCall,
+    Spend,
+    SandboxEscape,
+    ExternalAgent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum HubApprovalDecision {
+    Accept,
+    AcceptForSession,
+    Decline,
+    DeclineWithReason { reason: String },
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubGrantScope {
+    Turn,
+    Session,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubRewindScope {
+    Both,
+    Code,
+    Conversation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubStatusDto {
+    pub enabled: bool,
+    pub workspaces: usize,
+    pub agents: usize,
+    pub active_sessions: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDiscoveryDto {
+    pub workspace: String,
+    pub has_agents_md: bool,
+    pub has_instructions_md: bool,
+    pub has_settings_yml: bool,
+    pub agent_definitions: Vec<String>,
+    pub skills: Vec<String>,
+    pub mcp_trust: TrustState,
+    pub hooks_trust: TrustState,
+    pub hub_yml_trust: TrustState,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubAgentDto {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub role: HubAgentRole,
+    pub state: HubAgentState,
+    pub managed_by: Option<String>,
+    pub agent_definition: Option<String>,
+    pub instructions: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub approval_mode: String,
+    pub tool_profile: HubToolProfile,
+    pub allowed_tools: Option<Vec<String>>,
+    pub permissions_yaml: Option<String>,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub run_deadline_secs: u64,
+    pub max_cost_usd: Option<f64>,
+    pub max_concurrency: Option<u32>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceOverviewDto {
+    pub workspace: String,
+    pub orchestrator: Option<HubAgentDto>,
+    pub worker_count: usize,
+    pub running_runs: usize,
+    pub failed_runs: usize,
+    pub discovery: WorkspaceDiscoveryDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterWorkspaceRequest {
+    pub path: String,
+    #[serde(default)]
+    pub orchestrator_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub create_orchestrator: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustWorkspaceRequest {
+    pub workspace: String,
+    pub kind: TrustTargetKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportBlueprintRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlueprintImportResponse {
+    pub workspace: String,
+    pub sha256: String,
+    pub orchestrator_id: Option<String>,
+    pub workers_created: usize,
+    pub workers_updated: usize,
+    pub schedules_created: usize,
+    pub webhooks_created: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequest {
+    pub name: String,
+    pub workspace: String,
+    pub role: HubAgentRole,
+    #[serde(default)]
+    pub agent_definition: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default = "default_tool_profile")]
+    pub tool_profile: HubToolProfile,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub permissions_yaml: Option<String>,
+    #[serde(default = "default_isolation")]
+    pub workspace_isolation: HubWorkspaceIsolation,
+    #[serde(default = "default_notify")]
+    pub notify_manager: HubNotifyMode,
+    #[serde(default = "default_deadline")]
+    pub run_deadline_secs: u64,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateAgentRequest {
+    #[serde(default)]
+    pub agent_definition: Option<Option<String>>,
+    #[serde(default)]
+    pub instructions: Option<Option<String>>,
+    #[serde(default)]
+    pub provider: Option<Option<String>>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub tool_profile: Option<HubToolProfile>,
+    #[serde(default)]
+    pub allowed_tools: Option<Option<Vec<String>>>,
+    #[serde(default)]
+    pub permissions_yaml: Option<Option<String>>,
+    #[serde(default)]
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+    #[serde(default)]
+    pub notify_manager: Option<HubNotifyMode>,
+    #[serde(default)]
+    pub run_deadline_secs: Option<u64>,
+    #[serde(default)]
+    pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default)]
+    pub max_concurrency: Option<Option<u32>>,
+    #[serde(default)]
+    pub state: Option<HubAgentState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubTaskDto {
+    pub id: String,
+    pub workspace: String,
+    pub orchestrator_id: String,
+    pub title: String,
+    pub goal: String,
+    pub status: HubTaskStatus,
+    pub assigned_agent_id: Option<String>,
+    pub active_run_id: Option<String>,
+    pub summary: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertTaskRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub workspace: String,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub status: Option<HubTaskStatus>,
+    #[serde(default)]
+    pub assigned_agent_id: Option<Option<String>>,
+    #[serde(default)]
+    pub active_run_id: Option<Option<String>>,
+    #[serde(default)]
+    pub summary: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubRunDto {
+    pub id: String,
+    pub agent_id: String,
+    pub trigger_id: Option<String>,
+    pub task_id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    pub prompt: String,
+    pub origin: HubRunOrigin,
+    pub state: HubRunState,
+    pub parked_reason: Option<HubParkedReason>,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub last_event_at_ms: Option<u64>,
+    pub est_cost_usd: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunNowRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub new_thread: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmitPromptRequest {
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunStartedResponse {
+    pub run: HubRunDto,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AmendRunRequest {
+    #[serde(default)]
+    pub steer: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub max_session_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinueRunRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub inspected: bool,
+    #[serde(default)]
+    pub inspection_note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubTriggerDto {
+    pub id: String,
+    pub agent_id: String,
+    pub kind: HubTriggerKind,
+    pub spec: String,
+    pub auth_mode: HubWebhookAuthMode,
+    pub prompt: String,
+    pub enabled: bool,
+    pub next_fire_ms: Option<u64>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTriggerRequest {
+    pub agent_id: String,
+    pub kind: HubTriggerKind,
+    pub spec: String,
+    pub prompt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auth_mode: Option<HubWebhookAuthMode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerCreatedResponse {
+    #[serde(flatten)]
+    pub trigger: HubTriggerDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookTokenResponse {
+    pub trigger_id: String,
+    pub auth_mode: HubWebhookAuthMode,
+    pub webhook_token: String,
+    pub webhook_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleTriggerRequest {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubApprovalPreviewDto {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubQuestionOptionDto {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubQuestionPromptDto {
+    pub header: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<HubQuestionOptionDto>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubQuestionAnswerDto {
+    pub header: String,
+    pub selected: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItemDto {
+    pub kind: InboxItemKind,
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub request_id: String,
+    pub created_at_ms: u64,
+    pub stale: bool,
+    pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_kind: Option<HubApprovalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<HubApprovalPreviewDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<HubQuestionPromptDto>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideApprovalRequest {
+    pub decision: HubApprovalDecision,
+    #[serde(default)]
+    pub scope: Option<HubGrantScope>,
+    #[serde(default)]
+    pub rerun: bool,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerQuestionRequest {
+    #[serde(default)]
+    pub answers: Option<Vec<HubQuestionAnswerDto>>,
+    #[serde(default)]
+    pub rerun: bool,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InboxActionResponse {
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun: Option<HubRunDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubThreadSummaryDto {
+    pub session_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_thread_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubAgentThreadsResponse {
+    pub agent_id: String,
+    pub threads: Vec<HubThreadSummaryDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubSessionEventsResponse {
+    pub session_id: String,
+    pub live: bool,
+    pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub entries: Vec<TranscriptEntryDto>,
+    pub streaming_text: String,
+    pub streaming_reasoning: String,
+    #[serde(default)]
+    pub total_entries: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindSessionRequest {
+    pub turn_id: String,
+    pub scope: HubRewindScope,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactSessionRequest {
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetHubSessionModelRequest {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetHubSessionModeRequest {
+    pub mode: ApprovalModeDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceLinkDto {
+    pub from_workspace: String,
+    pub to_workspace: String,
+    pub enabled: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLinkRequest {
+    pub from_workspace: String,
+    pub to_workspace: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceLinkRequest {
+    pub from_workspace: String,
+    pub to_workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubNotificationDto {
+    pub id: String,
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub run_id: String,
+    pub state: HubRunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub est_cost_usd: Option<f64>,
+    pub summary: String,
+    pub created_at_ms: u64,
+    pub acknowledged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum HubSseEvent {
+    WorkspaceUpdated { workspace: String },
+    AgentUpdated { agent: HubAgentDto },
+    AgentDeleted { agent_id: String },
+    RunUpdated { run: HubRunDto },
+    TaskUpdated { task: HubTaskDto },
+    TriggerUpdated { trigger: HubTriggerDto },
+    TriggerDeleted { trigger_id: String },
+    WorkspaceLinksUpdated,
+    NotificationAdded { notification: HubNotificationDto },
+    InboxUpdated,
+    SessionUpdated { session_id: String },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_approval_mode() -> String {
+    "ask".to_string()
+}
+
+fn default_tool_profile() -> HubToolProfile {
+    HubToolProfile::Full
+}
+
+fn default_isolation() -> HubWorkspaceIsolation {
+    HubWorkspaceIsolation::SharedLock
+}
+
+fn default_notify() -> HubNotifyMode {
+    HubNotifyMode::Always
+}
+
+fn default_deadline() -> u64 {
+    1_800
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_protocol_round_trips_wire_shapes() {
+        let decision = HubApprovalDecision::DeclineWithReason {
+            reason: "needs review".into(),
+        };
+        let encoded = serde_json::to_string(&decision).unwrap();
+        let decoded: HubApprovalDecision = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, decision);
+
+        let sse = HubSseEvent::WorkspaceUpdated {
+            workspace: "/tmp/ws".into(),
+        };
+        let sse_json = serde_json::to_string(&sse).unwrap();
+        assert!(sse_json.contains("\"type\":\"workspace_updated\""));
+        let decoded_sse: HubSseEvent = serde_json::from_str(&sse_json).unwrap();
+        assert_eq!(decoded_sse, sse);
+    }
+}

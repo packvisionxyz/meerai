@@ -1,0 +1,642 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use meerai_agents::AgentCommand;
+use meerai_client::secrets::MemorySecretStore;
+use meerai_host::{
+    Backend, HostAuthKind, HostProviderItem, HostProvidersSnapshot, OpenedSession, SessionOpener,
+    SessionRegistry,
+};
+use meerai_hub::{
+    CreateAgentRequest, CreateTriggerRequest, HubEngine, HubEngineConfig, HubRuntimeConfig,
+    RegisterWorkspaceRequest, RunStartedResponse, is_webhook_ingest_path,
+};
+use meerai_policy::ApprovalMode;
+use meerai_session::{SessionId, SessionSummary, TurnId};
+use meerai_store::{
+    HubAgentRole, HubNotifyMode, HubToolProfile, HubTriggerKind, HubWebhookAuthMode,
+    HubWorkspaceIsolation, Store,
+};
+use meerai_web::{
+    HUB_SESSION_HEADER, HubMountConfig, ServeAuth, ServeConfig, ServeSecret, start_server,
+};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+
+const TEST_SECRET: &str = "test-secret-at-least-16-chars";
+
+struct ProfileFakeOpener {
+    provider_id: &'static str,
+    api_key: Mutex<Option<String>>,
+    store: Option<Store>,
+    next_id: Mutex<u64>,
+    _rxs: Mutex<Vec<mpsc::UnboundedReceiver<AgentCommand>>>,
+}
+
+impl ProfileFakeOpener {
+    fn new(provider_id: &'static str) -> Self {
+        Self {
+            provider_id,
+            api_key: Mutex::new(None),
+            store: None,
+            next_id: Mutex::new(1),
+            _rxs: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with_store(provider_id: &'static str, store: Store) -> Self {
+        Self {
+            provider_id,
+            api_key: Mutex::new(None),
+            store: Some(store),
+            next_id: Mutex::new(1),
+            _rxs: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl SessionOpener for ProfileFakeOpener {
+    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        Ok(Vec::new())
+    }
+
+    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = mpsc::unbounded_channel();
+        self._rxs.lock().unwrap().push(cmd_rx);
+        Ok(OpenedSession {
+            session_id: id.clone(),
+            title: None,
+            backend: Backend::Native,
+            provider: self.provider_id.to_string(),
+            model: "test-model".to_string(),
+            approval_mode: ApprovalMode::Ask,
+            transient: false,
+            events: Vec::new(),
+            cmd_tx,
+            event_rx,
+        })
+    }
+
+    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+        anyhow::bail!("no session in this test")
+    }
+
+    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
+        let seq = {
+            let mut seq_guard = self.next_id.lock().unwrap();
+            let s = *seq_guard;
+            *seq_guard += 1;
+            s
+        };
+        let session_id = SessionId::from_raw(format!("ses-test-{seq}"));
+        if let Some(ref store) = self.store {
+            let cwd_str = cwd.to_string_lossy().to_string();
+            store.immediate(|tx| {
+                tx.execute(
+                    "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?2, 1, 1)",
+                    [session_id.as_str(), cwd_str.as_str()],
+                )?;
+                Ok(())
+            })?;
+        }
+        self.open_session(&session_id).await
+    }
+
+    async fn open_hub_session(
+        &self,
+        id: &SessionId,
+        _agent_id: &str,
+        _max_turn_secs: u64,
+    ) -> anyhow::Result<OpenedSession> {
+        self.open_session(id).await
+    }
+
+    async fn create_hub_session(
+        &self,
+        cwd: &Path,
+        _agent_id: &str,
+        _max_turn_secs: u64,
+    ) -> anyhow::Result<OpenedSession> {
+        self.create_session_at(cwd).await
+    }
+
+    async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
+        anyhow::bail!("no session in this test")
+    }
+
+    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    async fn providers_snapshot(&self) -> anyhow::Result<HostProvidersSnapshot> {
+        let configured = self.api_key.lock().unwrap().is_some();
+        Ok(HostProvidersSnapshot {
+            default_provider: Some(self.provider_id.to_string()),
+            providers: vec![HostProviderItem {
+                id: self.provider_id.to_string(),
+                display_name: self.provider_id.to_string(),
+                adapter: self.provider_id.to_string(),
+                auth_kind: HostAuthKind::ApiKey,
+                configured,
+                status_badge: if configured {
+                    "saved".to_string()
+                } else {
+                    "missing".to_string()
+                },
+                env_vars: Vec::new(),
+                default_model: None,
+                base_url: None,
+                is_custom: false,
+            }],
+            models: Vec::new(),
+            recent_models: std::collections::HashMap::new(),
+        })
+    }
+
+    async fn set_api_key(&self, _provider_id: &str, api_key: &str) -> anyhow::Result<()> {
+        *self.api_key.lock().unwrap() = Some(api_key.to_string());
+        Ok(())
+    }
+
+    async fn reset_vault(&self) -> anyhow::Result<usize> {
+        let had = self.api_key.lock().unwrap().take().is_some();
+        Ok(usize::from(had))
+    }
+}
+
+fn basic(secret: &str) -> String {
+    STANDARD.encode(format!("meerai:{secret}"))
+}
+
+async fn send_req(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let port = addr.port();
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    if let Some(secret) = auth {
+        req.push_str(&format!("Authorization: Basic {}\r\n", basic(secret)));
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if let Some(body) = body {
+        if !extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("Origin"))
+        {
+            req.push_str(&format!("Origin: http://127.0.0.1:{port}\r\n"));
+        }
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+    } else {
+        req.push_str("\r\n");
+    }
+    stream.write_all(req.as_bytes()).await.expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    (status, head.to_string(), resp_body.to_string())
+}
+
+async fn spawn_unified(
+    dir: &TempDir,
+    lock_dir: Option<&Path>,
+    with_hub: bool,
+) -> (meerai_web::RunningServer, Option<HubEngine>) {
+    let (hub_mount, engine_out) = if with_hub {
+        let store = Store::open(dir.path().join("hub.db")).expect("hub store");
+        let hub_opener: Arc<dyn SessionOpener> =
+            Arc::new(ProfileFakeOpener::with_store("anthropic", store.clone()));
+        let hub_registry = SessionRegistry::new();
+        let engine = HubEngine::new(
+            HubEngineConfig {
+                config_dir: None,
+                data_dir: Some(dir.path().to_path_buf()),
+                runtime: HubRuntimeConfig {
+                    scheduler_enabled: false,
+                    ..Default::default()
+                },
+            },
+            store,
+            Arc::clone(&hub_opener),
+            Arc::clone(&hub_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .expect("engine");
+        (
+            Some(HubMountConfig {
+                engine: engine.clone(),
+                opener: hub_opener,
+                registry: hub_registry,
+            }),
+            Some(engine),
+        )
+    } else {
+        (None, None)
+    };
+
+    let server = start_server(
+        ServeConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            auth: ServeAuth::from_parts(
+                Some("meerai".to_string()),
+                Some(ServeSecret::validate(TEST_SECRET).expect("secret")),
+            ),
+            lock_dir: lock_dir.map(Path::to_path_buf),
+            hub: hub_mount,
+        },
+        Arc::new(ProfileFakeOpener::new("openai")),
+        SessionRegistry::new(),
+    )
+    .await
+    .expect("server");
+
+    (server, engine_out)
+}
+
+#[tokio::test]
+async fn unified_serve_auth_protects_both_agent_and_hub_routes_without_double_auth() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    for path in ["/api/snapshot", "/api/hub/health", "/api/hub/status"] {
+        let (status, headers, _) = send_req(addr, "GET", path, None, &[], None).await;
+        assert_eq!(status, 401, "{path} rejects anonymous caller");
+        assert!(
+            headers.to_ascii_lowercase().contains("www-authenticate:"),
+            "{path} includes WWW-Authenticate header: {headers}"
+        );
+    }
+
+    let (snap_s, _, _) = send_req(addr, "GET", "/api/snapshot", Some(TEST_SECRET), &[], None).await;
+    assert_eq!(snap_s, 200);
+
+    let (hub_s, headers, hub_body) =
+        send_req(addr, "GET", "/api/hub/status", Some(TEST_SECRET), &[], None).await;
+    assert_eq!(hub_s, 200, "hub status failed: {hub_body}");
+    assert!(hub_body.contains("\"enabled\":true"));
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("content-security-policy:"),
+        "CSP applied to hub API responses"
+    );
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hub_routes_return_404_when_unmounted() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _) = spawn_unified(&dir, None, false).await;
+    let (status, _, _) = send_req(
+        server.addr,
+        "GET",
+        "/api/hub/status",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn web_lock_blocks_second_web_instance_on_different_port() {
+    let dir = TempDir::new().expect("tempdir");
+    let (first, _) = spawn_unified(&dir, Some(dir.path()), true).await;
+    assert!(dir.path().join("web.lock").exists());
+
+    let second = start_server(
+        ServeConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            auth: ServeAuth::None,
+            lock_dir: Some(dir.path().to_path_buf()),
+            hub: None,
+        },
+        Arc::new(ProfileFakeOpener::new("openai")),
+        SessionRegistry::new(),
+    )
+    .await;
+    assert!(second.is_err());
+
+    first.shutdown().await.expect("shutdown");
+    assert!(!dir.path().join("web.lock").exists());
+}
+
+#[tokio::test]
+async fn webhook_ingest_bypasses_serve_auth_and_uses_trigger_vault_secret() {
+    assert!(is_webhook_ingest_path("/api/hub/hooks/trig-1"));
+    assert!(!is_webhook_ingest_path("/api/hub/health"));
+
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-wh");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let engine = engine.unwrap();
+
+    let overview = engine
+        .runner()
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-wh".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    let orch = overview.orchestrator.unwrap();
+    let created = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
+            agent_id: orch.id,
+            kind: HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            prompt: "Inbound:".into(),
+            enabled: true,
+            auth_mode: Some(HubWebhookAuthMode::Bearer),
+        })
+        .unwrap();
+    let tok = created.webhook_token.unwrap();
+    let hook_path = format!("/api/hub/hooks/{}", created.trigger.id);
+
+    // Reject without trigger bearer secret even though ServeAuth is bypassed.
+    let (bad_s, _, _) = send_req(
+        server.addr,
+        "POST",
+        &hook_path,
+        None,
+        &[],
+        Some(r#"{"prompt":"unauthenticated"}"#),
+    )
+    .await;
+    assert_eq!(bad_s, 401);
+
+    // Accept valid trigger bearer token WITHOUT ServeAuth Basic credentials or Origin header.
+    let bearer_val = format!("Bearer {tok}");
+    let (ok_s, _, ok_body) = send_req(
+        server.addr,
+        "POST",
+        &hook_path,
+        None,
+        &[("Authorization", &bearer_val)],
+        Some(r#"{"prompt":"hello webhook"}"#),
+    )
+    .await;
+    assert_eq!(ok_s, 202, "webhook failed: {ok_body}");
+    let started: RunStartedResponse = serde_json::from_str(&ok_body).unwrap();
+    assert!(started.run.prompt.contains("hello webhook"));
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mutations() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-sec");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-sec".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    let orch = overview.orchestrator.unwrap();
+    let worker = runner
+        .create_agent(CreateAgentRequest {
+            name: "locked-w".into(),
+            workspace: ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Never,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            max_concurrency: None,
+        })
+        .unwrap();
+
+    runner
+        .store()
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES ('worker-ses-1', ?1, ?1, 1, 1)",
+                [&overview.workspace],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    runner
+        .store()
+        .hub()
+        .attach_session_to_agent("worker-ses-1", &worker.id, None)
+        .unwrap();
+
+    let hdr = [(HUB_SESSION_HEADER, "worker-ses-1")];
+    let (s_agent, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/agents",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(&format!(
+            "{{\"name\":\"rogue\",\"workspace\":\"{}\",\"role\":\"worker\"}}",
+            overview.workspace
+        )),
+    )
+    .await;
+    assert_eq!(s_agent, 403);
+
+    let (s_trig, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/triggers",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(&format!(
+            "{{\"agent_id\":\"{}\",\"kind\":\"schedule\",\"spec\":\"every 5m\",\"prompt\":\"no\"}}",
+            worker.id
+        )),
+    )
+    .await;
+    assert_eq!(s_trig, 403);
+
+    let (s_del, _, _) = send_req(
+        server.addr,
+        "POST",
+        &format!("/api/hub/agents/{}/delete", orch.id),
+        Some(TEST_SECRET),
+        &hdr,
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_del, 403);
+
+    let (s_ws, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(&format!("{{\"path\":\"{}\"}}", overview.workspace)),
+    )
+    .await;
+    assert_eq!(s_ws, 403);
+
+    let (s_prov, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/providers/openai/api-key",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(r#"{"apiKey":"sk-nope"}"#),
+    )
+    .await;
+    assert_eq!(s_prov, 403);
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hub_providers_routes_stay_isolated_from_agent_providers_routes() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    let (s_key, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/providers/anthropic/api-key",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"apiKey":"sk-hub-only"}"#),
+    )
+    .await;
+    assert_eq!(s_key, 200);
+
+    let (_, _, hub_list) = send_req(
+        addr,
+        "GET",
+        "/api/hub/providers",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    let (_, _, agent_list) =
+        send_req(addr, "GET", "/api/providers", Some(TEST_SECRET), &[], None).await;
+
+    assert!(hub_list.contains("anthropic"));
+    assert!(hub_list.contains("\"configured\":true"));
+    assert!(agent_list.contains("openai"));
+    assert!(agent_list.contains("\"configured\":false"));
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hub_thread_delete_rejects_unknown_threads() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    let (status, _, body) = send_req(
+        addr,
+        "DELETE",
+        "/api/hub/sessions/sess-missing",
+        Some(TEST_SECRET),
+        &[("Origin", &format!("http://127.0.0.1:{}", addr.port()))],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "a body-less DELETE must reach the handler, not the auth gate: {body}"
+    );
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hub_session_control_routes_reject_unknown_threads() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    let (cancel_status, _, cancel_body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/sessions/sess-missing/cancel",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(cancel_status, 404, "unexpected body: {cancel_body}");
+
+    let (model_status, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/sessions/sess-missing/model",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"provider":"anthropic","model":"claude-sonnet-4"}"#),
+    )
+    .await;
+    assert_eq!(model_status, 404);
+
+    let (mode_status, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/sessions/sess-missing/mode",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"mode":"plan"}"#),
+    )
+    .await;
+    assert_eq!(mode_status, 404);
+
+    server.shutdown().await.expect("shutdown");
+}

@@ -163,6 +163,8 @@ struct SubagentRunArgs {
     #[serde(default, deserialize_with = "meerai_core::lenient::option_bool_value")]
     fork_session: Option<bool>,
     #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     approval_mode: Option<ApprovalMode>,
@@ -184,6 +186,10 @@ impl SubagentRunArgs {
             .name
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
+        self.provider = self
+            .provider
+            .map(|provider| provider.trim().to_string())
+            .filter(|provider| !provider.is_empty());
         self.model = self.model.filter(|model| !model.trim().is_empty());
         self.allowed_tools = self.allowed_tools.filter(|tools| !tools.is_empty());
         self.max_steps = self.max_steps.filter(|steps| *steps > 0);
@@ -312,7 +318,7 @@ impl ResolvedAgent<'_> {
         match self {
             Self::Builtin(_) => parent_model.to_string(),
             Self::Custom(agent) => match validate_agent_model(agent.model.as_deref()) {
-                Ok(Some(raw)) => apply_child_model(parent_model, raw),
+                Ok(Some(raw)) => apply_child_model(parent_model, None, raw),
                 Ok(None) | Err(_) => parent_model.to_string(),
             },
         }
@@ -354,18 +360,43 @@ fn subagent_task_type(agent_id: &str) -> meerai_common::settings::TaskType {
     }
 }
 
-fn apply_child_model(parent_model: &str, model_id: &str) -> String {
+fn apply_child_model(
+    parent_model: &str,
+    requested_provider: Option<&str>,
+    model_id: &str,
+) -> String {
+    let trimmed = model_id.trim();
+    if trimmed.contains("::") {
+        return trimmed.to_string();
+    }
+    if let Some(provider) = requested_provider.map(str::trim).filter(|p| !p.is_empty()) {
+        return format!("{provider}::{trimmed}");
+    }
     if let Some((provider, _)) = parent_model.split_once("::")
         && !provider.is_empty()
     {
-        return format!("{provider}::{model_id}");
+        return format!("{provider}::{trimmed}");
     }
     if let Some((provider, _)) = parent_model.split_once(':')
         && !provider.is_empty()
     {
-        return format!("{provider}:{model_id}");
+        return format!("{provider}:{trimmed}");
     }
-    model_id.to_string()
+    trimmed.to_string()
+}
+
+fn override_model_provider(current_model: &str, provider: &str) -> String {
+    let bare = current_model
+        .split_once("::")
+        .map(|(_, model)| model)
+        .or_else(|| current_model.split_once(':').map(|(_, model)| model))
+        .unwrap_or(current_model)
+        .trim();
+    if bare.is_empty() {
+        current_model.to_string()
+    } else {
+        format!("{}::{bare}", provider.trim())
+    }
 }
 
 struct ChildToolsetFilter {
@@ -610,9 +641,13 @@ impl Toolset for SubagentToolset {
                         "type": "boolean",
                         "description": "Fork the parent session transcript instead of starting a fresh child session (default: false)"
                     },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional provider override for the child (e.g. 'anthropic', 'openai'); defaults to the parent provider"
+                    },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override for the child; it stays on the parent provider"
+                        "description": "Optional model override for the child (bare model id or 'provider::model')"
                     },
                     "approval_mode": {
                         "type": "string",
@@ -720,9 +755,10 @@ impl Toolset for SubagentToolset {
         }
         if let Some(requested) = parsed.model.as_deref().map(str::trim)
             && !requested.is_empty()
-            && !requested.contains(':')
         {
-            child_model = apply_child_model(&parent_model, requested);
+            child_model = apply_child_model(&parent_model, parsed.provider.as_deref(), requested);
+        } else if let Some(provider) = parsed.provider.as_deref() {
+            child_model = override_model_provider(&child_model, provider);
         }
 
         if let Some(hooks) = &self.hooks
@@ -773,6 +809,15 @@ impl Toolset for SubagentToolset {
             system_prompt,
             child_config,
         );
+        let child_provider = parsed.provider.clone().or_else(|| {
+            child_model
+                .split_once("::")
+                .map(|(provider, _)| provider.trim().to_string())
+                .filter(|provider| !provider.is_empty())
+        });
+        if let Some(provider) = child_provider {
+            child_agent.set_provider(provider);
+        }
         child_agent.set_task_type(subagent_task_type(&agent_id));
         if let Some(hooks) = &self.hooks {
             child_agent.set_hooks(hooks.clone());
@@ -823,6 +868,7 @@ impl Toolset for SubagentToolset {
                 policy: child_policy,
                 config: child_harness_config,
                 routing: bridge.routing.clone(),
+                agent_id: None,
             });
             if let Some(cap) = child_session_token_cap(
                 bridge.parent_harness_config.max_session_tokens,

@@ -3,14 +3,51 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::{ApprovalModeDto, BackendKind, SessionStatus};
 
 use crate::state::{
-    CompletionKind, MentionCategory, RunKindDto, accept_completion, open_model_input, open_runs,
-    remove_mention_token, reopen_pending_request, resolved_mention_chips, running_shell_count,
-    running_subagent_count, set_approval_mode, submit_or_queue_composer, update_completion,
+    CompletionKind, MentionCategory, RunKindDto, accept_completion, cycle_approval_mode,
+    open_model_input, open_queued_edit, open_runs, remove_mention_token, remove_queued,
+    reopen_pending_request, resolved_mention_chips, running_shell_count, running_subagent_count,
+    steer_or_send_queued, submit_or_queue_composer, update_completion,
 };
 use crate::store::StoreHandle;
 
 use super::app::mode_label;
-use super::icons::{IconClose, IconSend, IconSparkles};
+use super::icons::{IconClose, IconSend};
+
+#[derive(Clone, Default, PartialEq)]
+struct ComposerView {
+    has_session: bool,
+    status: Option<SessionStatus>,
+    active_tool: Option<String>,
+    mode: ApprovalModeDto,
+    model_text: String,
+    model_tooltip: String,
+    model_locked: bool,
+    pending_label: Option<String>,
+    modal_open: bool,
+    completion_active: bool,
+    queue: Vec<String>,
+    chips: Vec<(MentionCategory, String, String)>,
+}
+
+impl ComposerView {
+    fn waiting(&self) -> bool {
+        matches!(
+            self.status,
+            Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)
+        )
+    }
+
+    fn activity_label(&self) -> String {
+        if let Some(tool) = &self.active_tool {
+            return format!("{} {tool}…", crate::state::activity_verb(tool));
+        }
+        match self.status {
+            Some(SessionStatus::WaitingApproval) => "Waiting for approval…".to_owned(),
+            Some(SessionStatus::WaitingQuestion) => "Waiting for answer…".to_owned(),
+            _ => "Working…".to_owned(),
+        }
+    }
+}
 
 #[component]
 pub fn Composer(store: StoreHandle) -> impl IntoView {
@@ -29,13 +66,31 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
 
     let composer_state = Memo::new(move |_| {
         store.with(|s| {
-            let session = s.active_session().cloned();
-            let has_session = session.is_some();
-            let queue = s
-                .active_tab()
-                .map(|tab| tab.pending_queue.iter().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
-            let pending_label = s.active_tab().and_then(|tab| {
+            let session = s.active_session();
+            let (model_text, model_tooltip, model_locked) = match session {
+                Some(session) => match &session.backend {
+                    BackendKind::Acp { preset, .. } => (
+                        format!("acp:{preset}"),
+                        "ACP sessions manage their own model".to_owned(),
+                        true,
+                    ),
+                    BackendKind::Native => (
+                        session.model.clone(),
+                        format!(
+                            "{}/{} — switch model (Alt+L)",
+                            session.provider, session.model
+                        ),
+                        false,
+                    ),
+                },
+                None => (
+                    "No model".to_owned(),
+                    "Open a session to choose a model".to_owned(),
+                    true,
+                ),
+            };
+            let tab = s.active_tab();
+            let pending_label = tab.and_then(|tab| {
                 if let Some(req) = tab.pending_approvals.first() {
                     Some(format!("Approval needed: {}", req.title))
                 } else if !tab.pending_questions.is_empty() {
@@ -44,38 +99,22 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                     None
                 }
             });
-            let chips = resolved_mention_chips(&s.draft.text, &s.host_info);
-            let session_status = session.as_ref().map(|x| x.status);
-            let active_tool = session.as_ref().and_then(|x| x.active_tool.clone());
-            let mode = session
-                .as_ref()
-                .map(|x| x.approval_mode)
-                .unwrap_or_default();
-            let is_acp = session
-                .as_ref()
-                .is_some_and(|x| matches!(x.backend, BackendKind::Acp { .. }));
-            let acp_preset = session.as_ref().and_then(|x| match &x.backend {
-                BackendKind::Acp { preset, .. } => Some(preset.clone()),
-                BackendKind::Native => None,
-            });
-            let model_label = session
-                .as_ref()
-                .map(|x| format!("{}/{}", x.provider, x.model))
-                .unwrap_or_else(|| "No model".to_owned());
-            (
-                has_session,
-                queue,
-                chips,
-                s.completion.active,
-                session_status,
-                active_tool,
+            ComposerView {
+                has_session: session.is_some(),
+                status: session.map(|x| x.status),
+                active_tool: session.and_then(|x| x.active_tool.clone()),
+                mode: session.map(|x| x.approval_mode).unwrap_or_default(),
+                model_text,
+                model_tooltip,
+                model_locked,
                 pending_label,
-                s.modal.is_some(),
-                mode,
-                is_acp,
-                acp_preset,
-                model_label,
-            )
+                modal_open: s.modal.is_some(),
+                completion_active: s.completion.active,
+                queue: tab
+                    .map(|tab| tab.pending_queue.iter().cloned().collect())
+                    .unwrap_or_default(),
+                chips: resolved_mention_chips(&s.draft.text, &s.host_info),
+            }
         })
     });
 
@@ -87,42 +126,38 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
     view! {
         <div class="composer">
             <div class="composer-shell conversation-column">
-                <Show when=move || !composer_state.get().1.is_empty()>
+                <Show when=move || !composer_state.get().queue.is_empty()>
                     <div class="queue-strip" role="list" aria-label="Queued prompts">
                         {move || {
-                            let items = composer_state.get().1;
+                            let items = composer_state.get().queue;
                             AnyView::from(Fragment::new(
                                 items
                                     .into_iter()
                                     .enumerate()
                                     .map(|(index, prompt)| {
-                                        let steer_index = index;
-                                        let drop_index = index;
-                                        let edit_index = index;
                                         view! {
                                             <div class="queue-row" role="listitem">
                                                 <button
                                                     type="button"
                                                     class="queue-item"
                                                     title="Steer this prompt now (Alt+G)"
-                                                    on:click=move |_| store.update(|s| crate::state::steer_or_send_queued(s, steer_index))
+                                                    on:click=move |_| store.update(|s| steer_or_send_queued(s, index))
                                                 >
-                                                    <span class="queue-steer">"Steer"</span>
-                                                    <span class="queue-text">{super::app::truncate(&prompt, 84)}</span>
+                                                    <span class="queue-text">{super::app::truncate(&prompt, 96)}</span>
                                                 </button>
                                                 <div class="queue-actions">
                                                     <button
                                                         type="button"
-                                                        class="queue-drop"
+                                                        class="queue-act"
                                                         title="Edit this queued prompt"
-                                                        on:click=move |_| store.update(|s| crate::state::open_queued_edit(s, edit_index))
+                                                        on:click=move |_| store.update(|s| open_queued_edit(s, index))
                                                     >"Edit"</button>
                                                     <button
                                                         type="button"
-                                                        class="queue-drop"
+                                                        class="queue-act"
                                                         title="Remove from queue"
                                                         aria-label="Remove from queue"
-                                                        on:click=move |_| store.update(|s| crate::state::remove_queued(s, drop_index))
+                                                        on:click=move |_| store.update(|s| remove_queued(s, index))
                                                     ><IconClose /></button>
                                                 </div>
                                             </div>
@@ -135,8 +170,8 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                     </div>
                 </Show>
                 {move || {
-                    let (_, _, _, _, _, _, pending_label, modal_open, ..) = composer_state.get();
-                    if !modal_open && let Some(label) = pending_label {
+                    let v = composer_state.get();
+                    if !v.modal_open && let Some(label) = v.pending_label {
                         view! {
                             <div class="pending-request-bar">
                                 <span class="pending-request-text">{label}</span>
@@ -152,7 +187,7 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                         view! { <span></span> }.into_any()
                     }
                 }}
-                <Show when=move || composer_state.get().3>
+                <Show when=move || composer_state.get().completion_active>
                     <CompletionPopup store=store />
                 </Show>
                 <form
@@ -164,10 +199,10 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                         store.update(submit_or_queue_composer);
                     }
                 >
-                    <Show when=move || !composer_state.get().2.is_empty()>
+                    <Show when=move || !composer_state.get().chips.is_empty()>
                         <div class="chips-strip">
                             {move || {
-                                let chips = composer_state.get().2;
+                                let chips = composer_state.get().chips;
                                 AnyView::from(Fragment::new(
                                     chips
                                         .into_iter()
@@ -214,7 +249,7 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                         class="composer-input"
                         rows="2"
                         aria-label="Message meerai"
-                        placeholder=move || if !composer_state.get().0 {
+                        placeholder=move || if !composer_state.get().has_session {
                             "Open a session or use + to start one."
                         } else if busy.get() {
                             "Type a follow-up to queue, or press Stop…"
@@ -235,56 +270,27 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                     <div class="composer-toolbar">
                         <div class="composer-toolbar-left">
                             {move || {
-                                let (_, _, _, _, _, _, _, _, mode, is_acp, acp_preset, model_label) =
-                                    composer_state.get();
-                                let display_model = acp_preset
-                                    .as_ref()
-                                    .map(|p| format!("ACP:{p}"))
-                                    .unwrap_or(model_label);
+                                let v = composer_state.get();
+                                let mode = v.mode;
                                 view! {
                                     <>
                                         <button
                                             type="button"
-                                            class="composer-pill"
-                                            disabled=is_acp
-                                            title=if is_acp {
-                                                "ACP sessions manage their own model"
-                                            } else {
-                                                "Switch model (Alt+L)"
-                                            }
+                                            class="composer-tool"
+                                            disabled=v.model_locked
+                                            title=v.model_tooltip
                                             on:click=move |_| store.update(open_model_input)
                                         >
-                                            <IconSparkles />
-                                            <span class="composer-pill-text">{display_model}</span>
+                                            <span class="composer-tool-text">{v.model_text}</span>
                                         </button>
-                                        <div class="mode-switch" role="group" aria-label="Approval mode">
-                                            {[ApprovalModeDto::Plan, ApprovalModeDto::Ask, ApprovalModeDto::Auto]
-                                                .into_iter()
-                                                .map(|candidate| {
-                                                    let active = candidate == mode;
-                                                    let disabled = is_acp && candidate == ApprovalModeDto::Plan;
-                                                    let plan_cls = candidate == ApprovalModeDto::Plan && active;
-                                                    view! {
-                                                        <button
-                                                            type="button"
-                                                            class="mode-seg"
-                                                            class:active=active
-                                                            class:plan=plan_cls
-                                                            disabled=disabled
-                                                            title=if disabled {
-                                                                "Plan mode is unavailable on ACP sessions"
-                                                            } else {
-                                                                "Set approval mode (Alt+M)"
-                                                            }
-                                                            on:click=move |_| store.update(|s| set_approval_mode(s, candidate))
-                                                        >
-                                                            {mode_label(candidate)}
-                                                        </button>
-                                                    }
-                                                    .into_any()
-                                                })
-                                                .collect::<Vec<_>>()}
-                                        </div>
+                                        <button
+                                            type="button"
+                                            class=format!("composer-tool mode {}", mode_label(mode))
+                                            title="Approval mode — click to cycle (Alt+M)"
+                                            on:click=move |_| store.update(cycle_approval_mode)
+                                        >
+                                            <span class="composer-tool-text">{mode_label(mode)}</span>
+                                        </button>
                                     </>
                                 }
                             }}
@@ -297,18 +303,20 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                                                 <button
                                                     type="button"
                                                     class="run-chip"
+                                                    title="Show running agents"
                                                     on:click=move |_| store.update(|s| open_runs(s, RunKindDto::Agents))
                                                 >
-                                                    {format!("{agents} {}", if agents == 1 { "agent" } else { "agents" })}
+                                                    {format!("{agents} agent{}", plural(agents))}
                                                 </button>
                                             })}
                                             {(shells > 0).then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="run-chip"
+                                                    title="Show running shells"
                                                     on:click=move |_| store.update(|s| open_runs(s, RunKindDto::Shells))
                                                 >
-                                                    {format!("{shells} {}", if shells == 1 { "shell" } else { "shells" })}
+                                                    {format!("{shells} shell{}", plural(shells))}
                                                 </button>
                                             })}
                                         </div>
@@ -318,62 +326,13 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                         </div>
                         <div class="composer-toolbar-right">
                             {move || {
-                                let (_, _, _, _, session_status, active_tool, ..) = composer_state.get();
+                                let v = composer_state.get();
                                 busy.get().then(|| {
-                                    let waiting = matches!(
-                                        session_status,
-                                        Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)
-                                    );
-                                    let label = if let Some(tool) = active_tool {
-                                        format!("{} {tool}…", crate::state::activity_verb(&tool))
-                                    } else {
-                                        match session_status {
-                                            Some(SessionStatus::WaitingApproval) => "Waiting for approval…".to_owned(),
-                                            Some(SessionStatus::WaitingQuestion) => "Waiting for answer…".to_owned(),
-                                            _ => "Working…".to_owned(),
-                                        }
-                                    };
-                                    view! {
-                                        <div class="working-status" role="status" aria-live="polite">
-                                            <span class="working-dots" class:waiting=waiting aria-hidden="true">
-                                                <span></span><span></span><span></span>
-                                            </span>
-                                            <span>{label}</span>
-                                        </div>
-                                    }
-                                })
-                            }}
-                            {move || {
-                                (busy.get() && can_send.get()).then(|| view! {
-                                    <button
-                                        type="button"
-                                        class="composer-stop-link"
-                                        title="Stop running turn (Alt+X)"
-                                        on:click=move |_| {
-                                            if let (Some(id), Some(t)) = (
-                                                store.with(|s| s.active_session_id.clone()),
-                                                crate::transport::current(),
-                                            ) {
-                                                t.cancel_turn(id);
-                                            }
-                                        }
-                                    >
-                                        "Stop"
-                                    </button>
-                                })
-                            }}
-                            {move || {
-                                let is_busy = busy.get();
-                                let ready = can_send.get();
-                                let waiting = matches!(
-                                    composer_state.get().4,
-                                    Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)
-                                );
-                                if is_busy && !ready {
+                                    let waiting = v.waiting();
                                     view! {
                                         <button
                                             type="button"
-                                            class="composer-action stop"
+                                            class="composer-status"
                                             class:waiting=waiting
                                             title="Stop running turn (Alt+X)"
                                             aria-label="Stop running turn"
@@ -386,48 +345,50 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                                                 }
                                             }
                                         >
-                                            <span class="stop-ring" aria-hidden="true"></span>
-                                            <span class="stop-glyph" aria-hidden="true"></span>
+                                            <span class="working-dots" class:waiting=waiting aria-hidden="true">
+                                                <span></span><span></span><span></span>
+                                            </span>
+                                            <span class="composer-status-text">{v.activity_label()}</span>
                                         </button>
                                     }
-                                    .into_any()
-                                } else {
-                                    view! {
-                                        <button
-                                            type="submit"
-                                            class="composer-action send"
-                                            class:queue=is_busy
-                                            disabled=!ready
-                                            title=if is_busy { "Queue prompt (Enter)" } else { "Send message (Enter)" }
-                                            aria-label=if is_busy { "Queue prompt" } else { "Send message" }
-                                        >
-                                            {is_busy.then(|| view! { <span class="action-label">"Queue"</span> }.into_any())}
-                                            <IconSend />
-                                        </button>
-                                    }
-                                    .into_any()
+                                })
+                            }}
+                            {move || {
+                                let is_busy = busy.get();
+                                let ready = can_send.get();
+                                view! {
+                                    <button
+                                        type="submit"
+                                        class="composer-action send"
+                                        class:queue=is_busy
+                                        disabled=!ready
+                                        title=if is_busy { "Queue prompt (Enter)" } else { "Send message (Enter)" }
+                                        aria-label=if is_busy { "Queue prompt" } else { "Send message" }
+                                    >
+                                        {is_busy.then(|| view! { <span class="action-label">"Queue"</span> }.into_any())}
+                                        <IconSend />
+                                    </button>
                                 }
                             }}
                         </div>
                     </div>
                 </form>
-                <div class="composer-footer">
-                    <div class="composer-hint">
-                        <kbd>"/"</kbd>" commands"
-                        <span class="hint-sep">"·"</span>
-                        <kbd>"@"</kbd>" mentions"
-                        <span class="hint-sep">"·"</span>
-                        <kbd>"!"</kbd>" shell"
-                        <span class="hint-sep">"·"</span>
-                        <kbd>"Shift+Enter"</kbd>" newline"
-                    </div>
-                    <div class="composer-footer-right">
-                        <span class="composer-send-hint"><kbd>"Enter"</kbd>" to send"</span>
-                    </div>
+                <div class="composer-hint">
+                    <kbd>"/"</kbd>" commands"
+                    <span class="hint-sep">"·"</span>
+                    <kbd>"@"</kbd>" mentions"
+                    <span class="hint-sep">"·"</span>
+                    <kbd>"!"</kbd>" shell"
+                    <span class="hint-sep">"·"</span>
+                    <kbd>"Shift+Enter"</kbd>" newline"
                 </div>
             </div>
         </div>
     }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }
 
 #[component]

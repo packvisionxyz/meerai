@@ -337,3 +337,41 @@ fn request_and_response_round_trip() {
     let decoded_created: CreateSessionResponse = serde_json::from_str(&created_json).unwrap();
     assert_eq!(decoded_created, created);
 }
+
+#[test]
+fn hub_session_events_serialize_provider_and_model() {
+    use crate::hub::HubSessionEventsResponse;
+    let full = HubSessionEventsResponse {
+        session_id: "sess-1".to_owned(),
+        live: true,
+        status: SessionStatus::Idle,
+        provider: Some("qwen-cloud".to_owned()),
+        model: Some("deepseek-v4.1-flash-1017".to_owned()),
+        entries: Vec::new(),
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        total_entries: 0,
+        has_more: false,
+        next_before: None,
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    assert_eq!(value["provider"], "qwen-cloud");
+    assert_eq!(value["model"], "deepseek-v4.1-flash-1017");
+    let decoded: HubSessionEventsResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, full);
+
+    let mut absent = full.clone();
+    absent.provider = None;
+    absent.model = None;
+    let absent_value = serde_json::to_value(&absent).unwrap();
+    assert!(absent_value.get("provider").is_none());
+    assert!(absent_value.get("model").is_none());
+
+    let legacy: HubSessionEventsResponse = serde_json::from_str(
+        r#"{"session_id":"s","live":false,"status":"idle","entries":[],
+            "streaming_text":"","streaming_reasoning":""}"#,
+    )
+    .unwrap();
+    assert!(legacy.provider.is_none());
+    assert!(legacy.model.is_none());
+}

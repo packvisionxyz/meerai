@@ -27,8 +27,7 @@ impl AppState {
             | ActiveModal::McpServers { .. }
             | ActiveModal::RunDetail { .. }
             | ActiveModal::RewindMenu { .. }
-            | ActiveModal::SessionSelect { .. }
-            | ActiveModal::ServeDialog { .. } => self.keys_panels(modal, key, has_ctrl, has_alt),
+            | ActiveModal::SessionSelect { .. } => self.keys_panels(modal, key, has_ctrl, has_alt),
             ActiveModal::Context(_)
             | ActiveModal::Loop { .. }
             | ActiveModal::Memory { .. }
@@ -257,29 +256,6 @@ impl AppState {
             }
             (ActiveModal::CommandPalette { .. }, ModalHitKind::Close) => {
                 self.modal = None;
-            }
-            (
-                ActiveModal::ServeDialog {
-                    port_input,
-                    secret_input,
-                    error,
-                    busy,
-                    ..
-                },
-                ModalHitKind::ServeField(target_secret),
-            ) => {
-                self.modal = Some(ActiveModal::ServeDialog {
-                    port_input,
-                    secret_input,
-                    editing_secret: target_secret,
-                    error,
-                    busy,
-                });
-            }
-            (ActiveModal::ServeDialog { busy, .. }, ModalHitKind::Close) => {
-                if !busy {
-                    self.modal = None;
-                }
             }
             (ActiveModal::CommandPalette { filter, .. }, ModalHitKind::ListItem(idx)) => {
                 let commands = filtered_commands(&filter);

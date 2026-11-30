@@ -63,6 +63,22 @@ pub fn open_model_input_for(
         provider_id,
         selected: 0,
         return_to,
+        scope: ModelScope::Agent,
+    });
+}
+
+pub fn open_hub_model_input(state: &mut AppState) {
+    if let Some(t) = crate::transport::current() {
+        t.hub_fetch_providers();
+    }
+    let provider_id =
+        (!state.hub.session.provider.is_empty()).then(|| state.hub.session.provider.clone());
+    state.modal = Some(ActiveModal::ModelInput {
+        filter: TextBuffer::new(""),
+        provider_id,
+        selected: 0,
+        return_to: ProviderModalReturn::Close,
+        scope: ModelScope::Hub,
     });
 }
 
@@ -372,6 +388,35 @@ pub fn custom_model_candidate(
     models: &[ModelItemDto],
 ) -> Option<(String, String)> {
     let (provider, model) = resolve_model_input_target(state, provider_scope, filter)?;
+    let exact = models
+        .iter()
+        .any(|m| m.provider == provider && m.id == model);
+    (!exact).then_some((provider, model))
+}
+
+pub fn custom_model_candidate_for(
+    providers: Option<&ProvidersResponse>,
+    provider_scope: Option<&str>,
+    active_provider: Option<&str>,
+    raw: &str,
+    models: &[ModelItemDto],
+) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let (provider, model) = if let Some((p, m)) = trimmed.split_once('/')
+        && !p.trim().is_empty()
+        && !m.trim().is_empty()
+    {
+        (p.trim().to_owned(), m.trim().to_owned())
+    } else if !trimmed.is_empty() {
+        let fallback = provider_scope
+            .map(str::to_owned)
+            .or_else(|| active_provider.map(str::to_owned))
+            .or_else(|| providers.and_then(|p| p.default_provider.clone()))
+            .unwrap_or_else(|| "openai".to_owned());
+        (fallback, trimmed.to_owned())
+    } else {
+        return None;
+    };
     let exact = models
         .iter()
         .any(|m| m.provider == provider && m.id == model);

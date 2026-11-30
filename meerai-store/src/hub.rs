@@ -1,0 +1,1591 @@
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result, bail, ensure};
+use meerai_core::env::now_millis;
+use rusqlite::{OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use crate::Store;
+
+const HUB_WORKSPACES_KEY: &str = "hub_workspaces";
+
+macro_rules! string_enum {
+    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            pub fn parse(raw: &str) -> Result<Self> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    $($text => Ok(Self::$variant),)+
+                    other => bail!("invalid {}: {other}", stringify!($name)),
+                }
+            }
+        }
+    };
+}
+
+string_enum!(HubAgentRole {
+    Orchestrator => "orchestrator",
+    Worker => "worker",
+});
+
+string_enum!(HubAgentState {
+    Active => "active",
+    Paused => "paused",
+});
+
+string_enum!(HubToolProfile {
+    Full => "full",
+    Content => "content",
+    Support => "support",
+    Readonly => "readonly",
+});
+
+string_enum!(HubWorkspaceIsolation {
+    SharedLock => "shared_lock",
+    GitWorktree => "git_worktree",
+});
+
+string_enum!(HubNotifyMode {
+    Always => "always",
+    OnException => "on_exception",
+    Never => "never",
+});
+
+string_enum!(HubTriggerKind {
+    Schedule => "schedule",
+    Webhook => "webhook",
+});
+
+string_enum!(HubWebhookAuthMode {
+    Bearer => "bearer",
+    HmacSha256 => "hmac_sha256",
+});
+
+string_enum!(HubTaskStatus {
+    Open => "open",
+    InProgress => "in_progress",
+    Blocked => "blocked",
+    Done => "done",
+    Cancelled => "cancelled",
+});
+
+string_enum!(HubRunOrigin {
+    Manual => "manual",
+    Schedule => "schedule",
+    Webhook => "webhook",
+    Chain => "chain",
+});
+
+string_enum!(HubRunState {
+    Queued => "queued",
+    Running => "running",
+    Parked => "parked",
+    Done => "done",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    Interrupted => "interrupted",
+});
+
+string_enum!(HubParkedReason {
+    Approval => "approval",
+    Question => "question",
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubAgent {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub role: HubAgentRole,
+    pub state: HubAgentState,
+    pub managed_by: Option<String>,
+    pub agent_definition: Option<String>,
+    pub instructions: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub approval_mode: String,
+    pub tool_profile: HubToolProfile,
+    pub allowed_tools: Option<Vec<String>>,
+    pub permissions_yaml: Option<String>,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub run_deadline_secs: u64,
+    pub max_cost_usd: Option<f64>,
+    pub max_concurrency: Option<u32>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewHubAgent {
+    pub name: String,
+    pub workspace: String,
+    pub role: HubAgentRole,
+    pub state: HubAgentState,
+    pub managed_by: Option<String>,
+    pub agent_definition: Option<String>,
+    pub instructions: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub approval_mode: String,
+    pub tool_profile: HubToolProfile,
+    pub allowed_tools: Option<Vec<String>>,
+    pub permissions_yaml: Option<String>,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub run_deadline_secs: u64,
+    pub max_cost_usd: Option<f64>,
+    pub max_concurrency: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubAgentPatch {
+    pub name: Option<String>,
+    pub agent_definition: Option<Option<String>>,
+    pub instructions: Option<Option<String>>,
+    pub provider: Option<Option<String>>,
+    pub model: Option<Option<String>>,
+    pub approval_mode: Option<String>,
+    pub tool_profile: Option<HubToolProfile>,
+    pub allowed_tools: Option<Option<Vec<String>>>,
+    pub permissions_yaml: Option<Option<String>>,
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+    pub notify_manager: Option<HubNotifyMode>,
+    pub run_deadline_secs: Option<u64>,
+    pub max_cost_usd: Option<Option<f64>>,
+    pub max_concurrency: Option<Option<u32>>,
+    pub state: Option<HubAgentState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubTrigger {
+    pub id: String,
+    pub agent_id: String,
+    pub kind: HubTriggerKind,
+    pub spec: String,
+    pub auth_mode: HubWebhookAuthMode,
+    pub prompt: String,
+    pub enabled: bool,
+    pub next_fire_ms: Option<u64>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHubTrigger {
+    pub agent_id: String,
+    pub kind: HubTriggerKind,
+    pub spec: String,
+    pub auth_mode: HubWebhookAuthMode,
+    pub prompt: String,
+    pub enabled: bool,
+    pub next_fire_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaimedScheduleTrigger {
+    pub trigger: HubTrigger,
+    pub run: Option<HubRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubTask {
+    pub id: String,
+    pub workspace: String,
+    pub orchestrator_id: String,
+    pub title: String,
+    pub goal: String,
+    pub status: HubTaskStatus,
+    pub assigned_agent_id: Option<String>,
+    pub active_run_id: Option<String>,
+    pub summary: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHubTask {
+    pub workspace: String,
+    pub orchestrator_id: String,
+    pub title: String,
+    pub goal: String,
+    pub status: HubTaskStatus,
+    pub assigned_agent_id: Option<String>,
+    pub active_run_id: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HubTaskPatch {
+    pub title: Option<String>,
+    pub goal: Option<String>,
+    pub status: Option<HubTaskStatus>,
+    pub assigned_agent_id: Option<Option<String>>,
+    pub active_run_id: Option<Option<String>>,
+    pub summary: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubRun {
+    pub id: String,
+    pub agent_id: String,
+    pub trigger_id: Option<String>,
+    pub task_id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    pub prompt: String,
+    pub origin: HubRunOrigin,
+    pub state: HubRunState,
+    pub parked_reason: Option<HubParkedReason>,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub last_event_at_ms: Option<u64>,
+    pub est_cost_usd: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewHubRun {
+    pub agent_id: String,
+    pub trigger_id: Option<String>,
+    pub task_id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    pub prompt: String,
+    pub origin: HubRunOrigin,
+    pub state: HubRunState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceLink {
+    pub from_workspace: String,
+    pub to_workspace: String,
+    pub enabled: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubThreadSummary {
+    pub session_id: String,
+    pub agent_id: String,
+    pub external_thread_key: Option<String>,
+    pub title: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub approval_mode: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct HubRepo {
+    store: Store,
+}
+
+impl Store {
+    pub fn hub(&self) -> HubRepo {
+        HubRepo {
+            store: self.clone(),
+        }
+    }
+}
+
+impl HubRepo {
+    pub fn register_workspace(&self, workspace: &str) -> Result<String> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.immediate(|tx| {
+            let mut list: Vec<String> = tx
+                .query_row(
+                    "SELECT json_value FROM user_config WHERE key = ?1",
+                    [HUB_WORKSPACES_KEY],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            if !list.iter().any(|item| item == &workspace) {
+                list.push(workspace.clone());
+                let json = serde_json::to_string(&list)?;
+                let now = i64::try_from(now_millis())?;
+                tx.execute(
+                    "INSERT INTO user_config (key, json_value, updated_at_ms)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET
+                         json_value = excluded.json_value,
+                         updated_at_ms = excluded.updated_at_ms",
+                    params![HUB_WORKSPACES_KEY, json, now],
+                )?;
+            }
+            Ok(workspace)
+        })
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<String>> {
+        let registered: Vec<String> = self
+            .store
+            .config()
+            .get::<Vec<String>>(HUB_WORKSPACES_KEY)?
+            .unwrap_or_default();
+        self.store.read(|conn| {
+            let mut set = BTreeSet::new();
+            for item in registered {
+                if !item.trim().is_empty() {
+                    set.insert(item);
+                }
+            }
+            let mut stmt = conn.prepare("SELECT DISTINCT workspace FROM hub_agents")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                set.insert(row?);
+            }
+            Ok(set.into_iter().collect())
+        })
+    }
+
+    pub fn create_agent(&self, draft: &NewHubAgent) -> Result<HubAgent> {
+        let name = normalize_nonempty(&draft.name, "agent name")?;
+        let workspace = normalize_workspace(&draft.workspace)?;
+        let approval_mode = normalize_nonempty(&draft.approval_mode, "approval mode")?;
+        let id = new_id()?;
+        let now = now_millis();
+        let allowed_tools_json = draft
+            .allowed_tools
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let max_concurrency = draft.max_concurrency.map(i64::from);
+        let run_deadline_secs = i64::try_from(draft.run_deadline_secs)?;
+        let ts = i64::try_from(now)?;
+
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_agents (
+                    id, name, workspace, agent_definition, instructions, provider, model,
+                    approval_mode, tool_profile, allowed_tools_json, permissions_yaml,
+                    workspace_isolation, run_deadline_secs, max_cost_usd, max_concurrency,
+                    role, managed_by, notify_manager, state, created_at_ms, updated_at_ms
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                    ?8, ?9, ?10, ?11,
+                    ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20, ?21
+                 )",
+                params![
+                    id,
+                    name,
+                    workspace,
+                    draft.agent_definition,
+                    draft.instructions,
+                    draft.provider,
+                    draft.model,
+                    approval_mode,
+                    draft.tool_profile.as_str(),
+                    allowed_tools_json,
+                    draft.permissions_yaml,
+                    draft.workspace_isolation.as_str(),
+                    run_deadline_secs,
+                    draft.max_cost_usd,
+                    max_concurrency,
+                    draft.role.as_str(),
+                    draft.managed_by,
+                    draft.notify_manager.as_str(),
+                    draft.state.as_str(),
+                    ts,
+                    ts,
+                ],
+            )
+            .context("insert hub_agents row")?;
+            Ok(())
+        })?;
+
+        self.register_workspace(&workspace)?;
+        self.get_agent(&id)?
+            .ok_or_else(|| anyhow::anyhow!("created agent {id} vanished"))
+    }
+
+    pub fn get_agent(&self, id: &str) -> Result<Option<HubAgent>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {AGENT_COLUMNS} FROM hub_agents WHERE id = ?1"),
+                [id],
+                agent_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn get_agent_by_name(&self, name: &str) -> Result<Option<HubAgent>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {AGENT_COLUMNS} FROM hub_agents WHERE name = ?1"),
+                [name],
+                agent_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn active_orchestrator_for_workspace(&self, workspace: &str) -> Result<Option<HubAgent>> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents
+                     WHERE workspace = ?1 AND role = 'orchestrator' AND state = 'active'
+                     LIMIT 1"
+                ),
+                [workspace],
+                agent_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_agents(&self, workspace: Option<&str>) -> Result<Vec<HubAgent>> {
+        let workspace = workspace.map(normalize_workspace).transpose()?;
+        self.store.read(|conn| {
+            let sql = match &workspace {
+                Some(_) => {
+                    format!(
+                        "SELECT {AGENT_COLUMNS} FROM hub_agents WHERE workspace = ?1
+                         ORDER BY CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                    )
+                }
+                None => {
+                    format!(
+                        "SELECT {AGENT_COLUMNS} FROM hub_agents
+                         ORDER BY workspace, CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                    )
+                }
+            };
+            let mut stmt = conn.prepare(&sql)?;
+            let mut out = Vec::new();
+            if let Some(ws) = &workspace {
+                let rows = stmt.query_map([ws], agent_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            } else {
+                let rows = stmt.query_map([], agent_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn update_agent(&self, id: &str, patch: &HubAgentPatch) -> Result<Option<HubAgent>> {
+        let Some(mut current) = self.get_agent(id)? else {
+            return Ok(None);
+        };
+        if let Some(name) = &patch.name {
+            current.name = normalize_nonempty(name, "agent name")?;
+        }
+        if let Some(def) = &patch.agent_definition {
+            current.agent_definition = def.clone();
+        }
+        if let Some(inst) = &patch.instructions {
+            current.instructions = inst.clone();
+        }
+        if let Some(provider) = &patch.provider {
+            current.provider = provider.clone();
+        }
+        if let Some(model) = &patch.model {
+            current.model = model.clone();
+        }
+        if let Some(mode) = &patch.approval_mode {
+            current.approval_mode = normalize_nonempty(mode, "approval mode")?;
+        }
+        if let Some(profile) = patch.tool_profile {
+            current.tool_profile = profile;
+        }
+        if let Some(tools) = &patch.allowed_tools {
+            current.allowed_tools = tools.clone();
+        }
+        if let Some(perms) = &patch.permissions_yaml {
+            current.permissions_yaml = perms.clone();
+        }
+        if let Some(isolation) = patch.workspace_isolation {
+            current.workspace_isolation = isolation;
+        }
+        if let Some(notify) = patch.notify_manager {
+            current.notify_manager = notify;
+        }
+        if let Some(deadline) = patch.run_deadline_secs {
+            current.run_deadline_secs = deadline;
+        }
+        if let Some(cost) = patch.max_cost_usd {
+            current.max_cost_usd = cost;
+        }
+        if let Some(conc) = patch.max_concurrency {
+            current.max_concurrency = conc;
+        }
+        if let Some(state) = patch.state {
+            current.state = state;
+        }
+        current.updated_at_ms = now_millis();
+
+        let allowed_tools_json = current
+            .allowed_tools
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let max_concurrency = current.max_concurrency.map(i64::from);
+        let run_deadline_secs = i64::try_from(current.run_deadline_secs)?;
+        let updated = i64::try_from(current.updated_at_ms)?;
+
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_agents SET
+                    name = ?2, agent_definition = ?3, instructions = ?4, provider = ?5,
+                    model = ?6, approval_mode = ?7, tool_profile = ?8, allowed_tools_json = ?9,
+                    permissions_yaml = ?10, workspace_isolation = ?11, run_deadline_secs = ?12,
+                    max_cost_usd = ?13, max_concurrency = ?14, notify_manager = ?15,
+                    state = ?16, updated_at_ms = ?17
+                 WHERE id = ?1",
+                params![
+                    id,
+                    current.name,
+                    current.agent_definition,
+                    current.instructions,
+                    current.provider,
+                    current.model,
+                    current.approval_mode,
+                    current.tool_profile.as_str(),
+                    allowed_tools_json,
+                    current.permissions_yaml,
+                    current.workspace_isolation.as_str(),
+                    run_deadline_secs,
+                    current.max_cost_usd,
+                    max_concurrency,
+                    current.notify_manager.as_str(),
+                    current.state.as_str(),
+                    updated,
+                ],
+            )?;
+            Ok(())
+        })?;
+
+        Ok(Some(current))
+    }
+
+    pub fn set_agent_state(&self, id: &str, state: HubAgentState) -> Result<Option<HubAgent>> {
+        self.update_agent(
+            id,
+            &HubAgentPatch {
+                state: Some(state),
+                ..HubAgentPatch::default()
+            },
+        )
+    }
+
+    pub fn delete_agent(&self, id: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let exists: Option<String> = tx
+                .query_row("SELECT id FROM hub_agents WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if exists.is_none() {
+                return Ok(false);
+            }
+            tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [id])?;
+            tx.execute("DELETE FROM hub_triggers WHERE agent_id = ?1", [id])?;
+            tx.execute("DELETE FROM hub_tasks WHERE orchestrator_id = ?1", [id])?;
+            tx.execute("DELETE FROM sessions WHERE agent_id = ?1", [id])?;
+            let deleted = tx.execute("DELETE FROM hub_agents WHERE id = ?1", [id])?;
+            Ok(deleted != 0)
+        })
+    }
+
+    pub fn is_session_owned_by_agent(&self, session_id: &str) -> Result<bool> {
+        Ok(self.session_owner(session_id)?.is_some())
+    }
+
+    pub fn session_owner(&self, session_id: &str) -> Result<Option<String>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT agent_id FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|opt| opt.flatten())
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn attach_session_to_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        external_thread_key: Option<&str>,
+    ) -> Result<()> {
+        self.store.immediate(|tx| {
+            let updated = tx.execute(
+                "UPDATE sessions SET agent_id = ?2, external_thread_key = ?3 WHERE id = ?1",
+                params![session_id, agent_id, external_thread_key],
+            )?;
+            ensure!(updated != 0, "session {session_id} not found");
+            Ok(())
+        })
+    }
+
+    pub fn default_thread_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        self.default_thread_for_agent_in(agent_id, None)
+    }
+
+    pub fn default_thread_for_agent_in(
+        &self,
+        agent_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<Option<String>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id FROM sessions
+                 WHERE agent_id = ?1 AND external_thread_key IS NULL AND (?2 IS NULL OR cwd = ?2)
+                 ORDER BY updated_at_ms DESC, id
+                 LIMIT 1",
+                params![agent_id, cwd],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn find_thread_by_key(&self, agent_id: &str, thread_key: &str) -> Result<Option<String>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id FROM sessions
+                 WHERE agent_id = ?1 AND external_thread_key = ?2
+                 LIMIT 1",
+                params![agent_id, thread_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_agent_threads(&self, agent_id: &str) -> Result<Vec<HubThreadSummary>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, agent_id, external_thread_key, title, provider, model, approval_mode,
+                        created_at_ms, updated_at_ms
+                 FROM sessions
+                 WHERE agent_id = ?1
+                 ORDER BY updated_at_ms DESC, id",
+            )?;
+            let rows = stmt.query_map([agent_id], |row| {
+                Ok(HubThreadSummary {
+                    session_id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    external_thread_key: row.get(2)?,
+                    title: row.get(3)?,
+                    provider: row.get(4)?,
+                    model: row.get(5)?,
+                    approval_mode: row.get(6)?,
+                    created_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+                    updated_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn delete_thread(&self, session_id: &str) -> Result<bool> {
+        let sid = normalize_nonempty(session_id, "session id")?;
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [sid])? > 0))
+    }
+
+    pub fn update_thread_model(&self, session_id: &str, provider: &str, model: &str) -> Result<()> {
+        let sid = normalize_nonempty(session_id, "session id")?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE sessions SET provider = ?1, model = ?2, updated_at_ms = ?3 WHERE id = ?4",
+                rusqlite::params![provider, model, i64::try_from(now_millis())?, sid],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn create_run(&self, draft: &NewHubRun) -> Result<HubRun> {
+        let id = new_id()?;
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_runs (
+                    id, agent_id, trigger_id, task_id, parent_run_id, session_id,
+                    prompt, origin, state, started_at_ms, last_event_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    draft.agent_id,
+                    draft.trigger_id,
+                    draft.task_id,
+                    draft.parent_run_id,
+                    draft.session_id,
+                    draft.prompt,
+                    draft.origin.as_str(),
+                    draft.state.as_str(),
+                    ts,
+                    ts,
+                ],
+            )?;
+            Ok(())
+        })?;
+        self.get_run(&id)?
+            .ok_or_else(|| anyhow::anyhow!("created run {id} vanished"))
+    }
+
+    pub fn update_run_prompt(&self, id: &str, prompt: &str) -> Result<bool> {
+        let updated = self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET prompt = ?2 WHERE id = ?1",
+                params![id, prompt],
+            )
+            .map_err(Into::into)
+        })?;
+        Ok(updated > 0)
+    }
+
+    pub fn update_run_state(
+        &self,
+        id: &str,
+        state: HubRunState,
+        parked_reason: Option<HubParkedReason>,
+        est_cost_usd: Option<f64>,
+        error: Option<&str>,
+    ) -> Result<Option<HubRun>> {
+        let now = i64::try_from(now_millis())?;
+        let ended_at = matches!(
+            state,
+            HubRunState::Done
+                | HubRunState::Failed
+                | HubRunState::Cancelled
+                | HubRunState::Interrupted
+        )
+        .then_some(now);
+        let updated = self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET
+                    state = ?2,
+                    parked_reason = ?3,
+                    ended_at_ms = COALESCE(?4, ended_at_ms),
+                    last_event_at_ms = ?5,
+                    est_cost_usd = COALESCE(?6, est_cost_usd),
+                    error = COALESCE(?7, error)
+                 WHERE id = ?1",
+                params![
+                    id,
+                    state.as_str(),
+                    parked_reason.map(HubParkedReason::as_str),
+                    ended_at,
+                    now,
+                    est_cost_usd,
+                    error,
+                ],
+            )
+            .map_err(Into::into)
+        })?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.get_run(id)
+    }
+
+    pub fn get_run(&self, id: &str) -> Result<Option<HubRun>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {RUN_COLUMNS} FROM hub_runs WHERE id = ?1"),
+                [id],
+                run_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_runs(
+        &self,
+        workspace: Option<&str>,
+        agent_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<HubRun>> {
+        let workspace = workspace.map(normalize_workspace).transpose()?;
+        let limit = i64::try_from(limit.clamp(1, 500))?;
+        self.store.read(|conn| {
+            let mut out = Vec::new();
+            match (workspace.as_deref(), agent_id) {
+                (Some(ws), Some(aid)) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {RUN_PREFIXED_COLUMNS} FROM hub_runs r
+                         JOIN hub_agents a ON a.id = r.agent_id
+                         WHERE a.workspace = ?1 AND r.agent_id = ?2
+                         ORDER BY r.started_at_ms DESC, r.id LIMIT ?3"
+                    ))?;
+                    let rows = stmt.query_map(params![ws, aid, limit], run_row)?;
+                    for row in rows {
+                        out.push(row?);
+                    }
+                }
+                (Some(ws), None) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {RUN_PREFIXED_COLUMNS} FROM hub_runs r
+                         JOIN hub_agents a ON a.id = r.agent_id
+                         WHERE a.workspace = ?1
+                         ORDER BY r.started_at_ms DESC, r.id LIMIT ?2"
+                    ))?;
+                    let rows = stmt.query_map(params![ws, limit], run_row)?;
+                    for row in rows {
+                        out.push(row?);
+                    }
+                }
+                (None, Some(aid)) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {RUN_COLUMNS} FROM hub_runs
+                         WHERE agent_id = ?1
+                         ORDER BY started_at_ms DESC, id LIMIT ?2"
+                    ))?;
+                    let rows = stmt.query_map(params![aid, limit], run_row)?;
+                    for row in rows {
+                        out.push(row?);
+                    }
+                }
+                (None, None) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {RUN_COLUMNS} FROM hub_runs
+                         ORDER BY started_at_ms DESC, id LIMIT ?1"
+                    ))?;
+                    let rows = stmt.query_map(params![limit], run_row)?;
+                    for row in rows {
+                        out.push(row?);
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn list_runs_by_states(&self, states: &[HubRunState]) -> Result<Vec<HubRun>> {
+        if states.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=states.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM hub_runs
+             WHERE state IN ({placeholders})
+             ORDER BY started_at_ms DESC, id"
+        );
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let values: Vec<&str> = states.iter().map(|state| state.as_str()).collect();
+            let rows = stmt.query_map(rusqlite::params_from_iter(values), run_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn reconcile_interrupted_runs(&self, error: &str) -> Result<Vec<HubRun>> {
+        let now = i64::try_from(now_millis())?;
+        self.store.immediate(|tx| {
+            let mut select = tx.prepare(
+                "SELECT id FROM hub_runs
+                 WHERE state IN ('running', 'parked')
+                 ORDER BY started_at_ms, id",
+            )?;
+            let ids = select
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(select);
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            tx.execute(
+                "UPDATE hub_runs SET
+                    state = 'interrupted',
+                    parked_reason = NULL,
+                    ended_at_ms = ?1,
+                    last_event_at_ms = ?1,
+                    error = ?2
+                 WHERE state IN ('running', 'parked')",
+                params![now, error],
+            )?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let run = tx.query_row(
+                    &format!("SELECT {RUN_COLUMNS} FROM hub_runs WHERE id = ?1"),
+                    [&id],
+                    run_row,
+                )?;
+                out.push(run);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn list_queued_runs(&self) -> Result<Vec<HubRun>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {RUN_COLUMNS} FROM hub_runs WHERE state = 'queued'
+                 ORDER BY started_at_ms, id"
+            ))?;
+            let rows = stmt.query_map([], run_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn touch_run_event(&self, id: &str, est_cost_usd: Option<f64>) -> Result<()> {
+        let now = i64::try_from(now_millis())?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET
+                    last_event_at_ms = ?2,
+                    est_cost_usd = COALESCE(?3, est_cost_usd)
+                 WHERE id = ?1",
+                params![id, now, est_cost_usd],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn latest_run_for_session(&self, session_id: &str) -> Result<Option<HubRun>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM hub_runs
+                     WHERE session_id = ?1
+                     ORDER BY started_at_ms DESC, id DESC LIMIT 1"
+                ),
+                [session_id],
+                run_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_all_agent_sessions(&self) -> Result<Vec<(String, String, String)>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT s.id, a.id, a.workspace
+                 FROM sessions s
+                 JOIN hub_agents a ON a.id = s.agent_id
+                 ORDER BY s.updated_at_ms DESC, s.id",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn create_trigger(&self, draft: &NewHubTrigger) -> Result<HubTrigger> {
+        let id = new_id()?;
+        let spec = if draft.kind == HubTriggerKind::Webhook {
+            id.as_str()
+        } else {
+            draft.spec.as_str()
+        };
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        let next_fire = draft.next_fire_ms.map(i64::try_from).transpose()?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_triggers (
+                    id, agent_id, kind, spec, auth_mode, prompt, enabled,
+                    next_fire_ms, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id,
+                    draft.agent_id,
+                    draft.kind.as_str(),
+                    spec,
+                    draft.auth_mode.as_str(),
+                    draft.prompt,
+                    i64::from(draft.enabled),
+                    next_fire,
+                    ts,
+                    ts,
+                ],
+            )?;
+            Ok(())
+        })?;
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {TRIGGER_COLUMNS} FROM hub_triggers WHERE id = ?1"),
+                [&id],
+                trigger_row,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_triggers(&self, agent_id: Option<&str>) -> Result<Vec<HubTrigger>> {
+        self.store.read(|conn| {
+            let mut out = Vec::new();
+            if let Some(aid) = agent_id {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {TRIGGER_COLUMNS} FROM hub_triggers WHERE agent_id = ?1 ORDER BY created_at_ms"
+                ))?;
+                let rows = stmt.query_map([aid], trigger_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {TRIGGER_COLUMNS} FROM hub_triggers ORDER BY created_at_ms"
+                ))?;
+                let rows = stmt.query_map([], trigger_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn get_trigger(&self, id: &str) -> Result<Option<HubTrigger>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {TRIGGER_COLUMNS} FROM hub_triggers WHERE id = ?1"),
+                [id],
+                trigger_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_triggers_for_workspace(&self, workspace: &str) -> Result<Vec<HubTrigger>> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRIGGER_PREFIXED_COLUMNS} FROM hub_triggers t
+                 JOIN hub_agents a ON a.id = t.agent_id
+                 WHERE a.workspace = ?1
+                 ORDER BY t.created_at_ms, t.id"
+            ))?;
+            let rows = stmt.query_map([workspace], trigger_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn set_trigger_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        next_fire_ms: Option<u64>,
+    ) -> Result<Option<HubTrigger>> {
+        let now = i64::try_from(now_millis())?;
+        let next_fire = next_fire_ms.map(i64::try_from).transpose()?;
+        let updated = self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_triggers SET
+                    enabled = ?2,
+                    next_fire_ms = COALESCE(?3, next_fire_ms),
+                    updated_at_ms = ?4
+                 WHERE id = ?1",
+                params![id, i64::from(enabled), next_fire, now],
+            )
+            .map_err(Into::into)
+        })?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.get_trigger(id)
+    }
+
+    pub fn delete_trigger(&self, id: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET trigger_id = NULL WHERE trigger_id = ?1",
+                [id],
+            )?;
+            let deleted = tx.execute("DELETE FROM hub_triggers WHERE id = ?1", [id])?;
+            Ok(deleted != 0)
+        })
+    }
+
+    pub fn list_due_schedule_triggers(&self, now_ms: u64) -> Result<Vec<HubTrigger>> {
+        let now = i64::try_from(now_ms)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRIGGER_COLUMNS} FROM hub_triggers
+                 WHERE kind = 'schedule' AND next_fire_ms IS NOT NULL AND next_fire_ms <= ?1
+                 ORDER BY next_fire_ms ASC, id"
+            ))?;
+            let rows = stmt.query_map([now], trigger_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn claim_schedule_trigger(
+        &self,
+        trigger_id: &str,
+        expected_next_fire_ms: u64,
+        new_next_fire_ms: u64,
+        session_id: Option<&str>,
+    ) -> Result<Option<ClaimedScheduleTrigger>> {
+        let now_u64 = now_millis();
+        let now = i64::try_from(now_u64)?;
+        let expected = i64::try_from(expected_next_fire_ms)?;
+        let new_next = i64::try_from(new_next_fire_ms)?;
+
+        self.store.immediate(|tx| {
+            let row_opt: Option<(HubTrigger, String)> = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TRIGGER_PREFIXED_COLUMNS}, a.state
+                         FROM hub_triggers t
+                         JOIN hub_agents a ON a.id = t.agent_id
+                         WHERE t.id = ?1 AND t.kind = 'schedule' AND t.next_fire_ms = ?2"
+                    ),
+                    params![trigger_id, expected],
+                    |row| Ok((trigger_row(row)?, row.get(10)?)),
+                )
+                .optional()?;
+            let Some((mut trigger, agent_state_raw)) = row_opt else {
+                return Ok(None);
+            };
+            let updated = tx.execute(
+                "UPDATE hub_triggers
+                 SET next_fire_ms = ?2, updated_at_ms = ?3
+                 WHERE id = ?1 AND next_fire_ms = ?4",
+                params![trigger_id, new_next, now, expected],
+            )?;
+            if updated == 0 {
+                return Ok(None);
+            }
+            trigger.next_fire_ms = Some(new_next_fire_ms);
+            trigger.updated_at_ms = now_u64;
+            let run =
+                if trigger.enabled
+                    && HubAgentState::parse(&agent_state_raw)? == HubAgentState::Active
+                {
+                    let session_id =
+                        session_id.context("active schedule requires a prepared session")?;
+                    let id = new_id()?;
+                    let inserted = tx.execute(
+                    "INSERT INTO hub_runs (id, agent_id, trigger_id, session_id, prompt, origin,
+                                           state, started_at_ms, last_event_at_ms)
+                     SELECT ?1, agent_id, ?2, id, ?3, 'schedule', 'queued', ?4, ?4
+                     FROM sessions WHERE id = ?5 AND agent_id = ?6",
+                    params![id, trigger.id, trigger.prompt, now, session_id, trigger.agent_id],
+                )?;
+                    ensure!(
+                        inserted == 1,
+                        "scheduled session is not owned by the trigger's agent"
+                    );
+                    Some(tx.query_row(
+                        &format!("SELECT {RUN_COLUMNS} FROM hub_runs WHERE id = ?1"),
+                        [&id],
+                        run_row,
+                    )?)
+                } else {
+                    None
+                };
+            Ok(Some(ClaimedScheduleTrigger { trigger, run }))
+        })
+    }
+
+    pub fn create_task(&self, draft: &NewHubTask) -> Result<HubTask> {
+        let workspace = normalize_workspace(&draft.workspace)?;
+        let title = normalize_nonempty(&draft.title, "task title")?;
+        let id = new_id()?;
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_tasks (
+                    id, workspace, orchestrator_id, title, goal, status,
+                    assigned_agent_id, active_run_id, summary, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    workspace,
+                    draft.orchestrator_id,
+                    title,
+                    draft.goal,
+                    draft.status.as_str(),
+                    draft.assigned_agent_id,
+                    draft.active_run_id,
+                    draft.summary,
+                    ts,
+                    ts,
+                ],
+            )?;
+            Ok(())
+        })?;
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM hub_tasks WHERE id = ?1"),
+                [&id],
+                task_row,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_tasks(&self, workspace: &str) -> Result<Vec<HubTask>> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM hub_tasks
+                 WHERE workspace = ?1 ORDER BY updated_at_ms DESC, id"
+            ))?;
+            let rows = stmt.query_map([workspace], task_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn get_task(&self, id: &str) -> Result<Option<HubTask>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM hub_tasks WHERE id = ?1"),
+                [id],
+                task_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn update_task(&self, id: &str, patch: &HubTaskPatch) -> Result<Option<HubTask>> {
+        let Some(mut current) = self.get_task(id)? else {
+            return Ok(None);
+        };
+        if let Some(title) = &patch.title {
+            current.title = normalize_nonempty(title, "task title")?;
+        }
+        if let Some(goal) = &patch.goal {
+            current.goal = goal.clone();
+        }
+        if let Some(status) = patch.status {
+            current.status = status;
+        }
+        if let Some(agent_id) = &patch.assigned_agent_id {
+            current.assigned_agent_id = agent_id.clone();
+        }
+        if let Some(run_id) = &patch.active_run_id {
+            current.active_run_id = run_id.clone();
+        }
+        if let Some(summary) = &patch.summary {
+            current.summary = summary.clone();
+        }
+        let now = i64::try_from(now_millis())?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_tasks SET
+                    title = ?2, goal = ?3, status = ?4, assigned_agent_id = ?5,
+                    active_run_id = ?6, summary = ?7, updated_at_ms = ?8
+                 WHERE id = ?1",
+                params![
+                    id,
+                    current.title,
+                    current.goal,
+                    current.status.as_str(),
+                    current.assigned_agent_id,
+                    current.active_run_id,
+                    current.summary,
+                    now,
+                ],
+            )?;
+            Ok(())
+        })?;
+        self.get_task(id)
+    }
+
+    pub fn set_workspace_link(
+        &self,
+        from_workspace: &str,
+        to_workspace: &str,
+        enabled: bool,
+    ) -> Result<HubWorkspaceLink> {
+        let from_workspace = normalize_workspace(from_workspace)?;
+        let to_workspace = normalize_workspace(to_workspace)?;
+        ensure!(
+            from_workspace != to_workspace,
+            "workspace link cannot target the same workspace"
+        );
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_workspace_links (from_workspace, to_workspace, enabled, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(from_workspace, to_workspace) DO UPDATE SET enabled = excluded.enabled",
+                params![from_workspace, to_workspace, i64::from(enabled), ts],
+            )?;
+            Ok(())
+        })?;
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT from_workspace, to_workspace, enabled, created_at_ms
+                 FROM hub_workspace_links WHERE from_workspace = ?1 AND to_workspace = ?2",
+                params![from_workspace, to_workspace],
+                link_row,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_workspace_links(&self) -> Result<Vec<HubWorkspaceLink>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT from_workspace, to_workspace, enabled, created_at_ms
+                 FROM hub_workspace_links ORDER BY from_workspace, to_workspace",
+            )?;
+            let rows = stmt.query_map([], link_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn is_workspace_link_enabled(
+        &self,
+        from_workspace: &str,
+        to_workspace: &str,
+    ) -> Result<bool> {
+        let from_workspace = normalize_workspace(from_workspace)?;
+        let to_workspace = normalize_workspace(to_workspace)?;
+        self.store.read(|conn| {
+            let enabled: Option<i64> = conn
+                .query_row(
+                    "SELECT enabled FROM hub_workspace_links
+                     WHERE from_workspace = ?1 AND to_workspace = ?2",
+                    params![from_workspace, to_workspace],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(enabled.is_some_and(|v| v != 0))
+        })
+    }
+
+    pub fn delete_workspace_link(&self, from_workspace: &str, to_workspace: &str) -> Result<bool> {
+        let from_workspace = normalize_workspace(from_workspace)?;
+        let to_workspace = normalize_workspace(to_workspace)?;
+        self.store.immediate(|tx| {
+            let removed = tx.execute(
+                "DELETE FROM hub_workspace_links
+                 WHERE from_workspace = ?1 AND to_workspace = ?2",
+                params![from_workspace, to_workspace],
+            )?;
+            Ok(removed > 0)
+        })
+    }
+}
+
+const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
+    instructions, provider, model, approval_mode, tool_profile, allowed_tools_json, \
+    permissions_yaml, workspace_isolation, notify_manager, run_deadline_secs, max_cost_usd, \
+    max_concurrency, created_at_ms, updated_at_ms";
+
+const TRIGGER_COLUMNS: &str = "id, agent_id, kind, spec, auth_mode, prompt, enabled, \
+    next_fire_ms, created_at_ms, updated_at_ms";
+
+const TRIGGER_PREFIXED_COLUMNS: &str = "t.id, t.agent_id, t.kind, t.spec, t.auth_mode, \
+    t.prompt, t.enabled, t.next_fire_ms, t.created_at_ms, t.updated_at_ms";
+
+const TASK_COLUMNS: &str = "id, workspace, orchestrator_id, title, goal, status, \
+    assigned_agent_id, active_run_id, summary, created_at_ms, updated_at_ms";
+
+const RUN_COLUMNS: &str = "id, agent_id, trigger_id, task_id, parent_run_id, session_id, \
+    prompt, origin, state, parked_reason, started_at_ms, ended_at_ms, last_event_at_ms, \
+    est_cost_usd, error";
+
+const RUN_PREFIXED_COLUMNS: &str = "r.id, r.agent_id, r.trigger_id, r.task_id, r.parent_run_id, \
+    r.session_id, r.prompt, r.origin, r.state, r.parked_reason, r.started_at_ms, r.ended_at_ms, \
+    r.last_event_at_ms, r.est_cost_usd, r.error";
+
+fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        col,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            err.to_string(),
+        )),
+    )
+}
+
+fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
+    let role_raw: String = row.get(3)?;
+    let state_raw: String = row.get(4)?;
+    let profile_raw: String = row.get(11)?;
+    let allowed_raw: Option<String> = row.get(12)?;
+    let iso_raw: String = row.get(14)?;
+    let notify_raw: String = row.get(15)?;
+    let allowed_tools = allowed_raw
+        .map(|json| serde_json::from_str::<Vec<String>>(&json))
+        .transpose()
+        .map_err(|err| sql_conv_error(12, err.into()))?;
+
+    Ok(HubAgent {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        workspace: row.get(2)?,
+        role: HubAgentRole::parse(&role_raw).map_err(|err| sql_conv_error(3, err))?,
+        state: HubAgentState::parse(&state_raw).map_err(|err| sql_conv_error(4, err))?,
+        managed_by: row.get(5)?,
+        agent_definition: row.get(6)?,
+        instructions: row.get(7)?,
+        provider: row.get(8)?,
+        model: row.get(9)?,
+        approval_mode: row.get(10)?,
+        tool_profile: HubToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(11, err))?,
+        allowed_tools,
+        permissions_yaml: row.get(13)?,
+        workspace_isolation: HubWorkspaceIsolation::parse(&iso_raw)
+            .map_err(|err| sql_conv_error(14, err))?,
+        notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(15, err))?,
+        run_deadline_secs: u64::try_from(row.get::<_, i64>(16)?).unwrap_or(0),
+        max_cost_usd: row.get(17)?,
+        max_concurrency: row
+            .get::<_, Option<i64>>(18)?
+            .and_then(|v| u32::try_from(v).ok()),
+        created_at_ms: u64::try_from(row.get::<_, i64>(19)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(20)?).unwrap_or(0),
+    })
+}
+
+fn trigger_row(row: &Row<'_>) -> rusqlite::Result<HubTrigger> {
+    let kind_raw: String = row.get(2)?;
+    let auth_raw: String = row.get(4)?;
+    Ok(HubTrigger {
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        kind: HubTriggerKind::parse(&kind_raw).map_err(|err| sql_conv_error(2, err))?,
+        spec: row.get(3)?,
+        auth_mode: HubWebhookAuthMode::parse(&auth_raw).map_err(|err| sql_conv_error(4, err))?,
+        prompt: row.get(5)?,
+        enabled: row.get::<_, i64>(6)? != 0,
+        next_fire_ms: row
+            .get::<_, Option<i64>>(7)?
+            .and_then(|v| u64::try_from(v).ok()),
+        created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+    })
+}
+
+fn task_row(row: &Row<'_>) -> rusqlite::Result<HubTask> {
+    let status_raw: String = row.get(5)?;
+    Ok(HubTask {
+        id: row.get(0)?,
+        workspace: row.get(1)?,
+        orchestrator_id: row.get(2)?,
+        title: row.get(3)?,
+        goal: row.get(4)?,
+        status: HubTaskStatus::parse(&status_raw).map_err(|err| sql_conv_error(5, err))?,
+        assigned_agent_id: row.get(6)?,
+        active_run_id: row.get(7)?,
+        summary: row.get(8)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+    })
+}
+
+fn run_row(row: &Row<'_>) -> rusqlite::Result<HubRun> {
+    let origin_raw: String = row.get(7)?;
+    let state_raw: String = row.get(8)?;
+    let parked_raw: Option<String> = row.get(9)?;
+    let parked_reason = parked_raw
+        .as_deref()
+        .map(HubParkedReason::parse)
+        .transpose()
+        .map_err(|err| sql_conv_error(9, err))?;
+
+    Ok(HubRun {
+        id: row.get(0)?,
+        agent_id: row.get(1)?,
+        trigger_id: row.get(2)?,
+        task_id: row.get(3)?,
+        parent_run_id: row.get(4)?,
+        session_id: row.get(5)?,
+        prompt: row.get(6)?,
+        origin: HubRunOrigin::parse(&origin_raw).map_err(|err| sql_conv_error(7, err))?,
+        state: HubRunState::parse(&state_raw).map_err(|err| sql_conv_error(8, err))?,
+        parked_reason,
+        started_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+        ended_at_ms: row
+            .get::<_, Option<i64>>(11)?
+            .and_then(|v| u64::try_from(v).ok()),
+        last_event_at_ms: row
+            .get::<_, Option<i64>>(12)?
+            .and_then(|v| u64::try_from(v).ok()),
+        est_cost_usd: row.get(13)?,
+        error: row.get(14)?,
+    })
+}
+
+fn link_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspaceLink> {
+    Ok(HubWorkspaceLink {
+        from_workspace: row.get(0)?,
+        to_workspace: row.get(1)?,
+        enabled: row.get::<_, i64>(2)? != 0,
+        created_at_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+    })
+}
+
+fn normalize_nonempty(value: &str, label: &str) -> Result<String> {
+    let trimmed = value.trim();
+    ensure!(!trimmed.is_empty(), "{label} is empty");
+    Ok(trimmed.to_string())
+}
+
+fn normalize_workspace(workspace: &str) -> Result<String> {
+    let trimmed = workspace.trim();
+    ensure!(!trimmed.is_empty(), "workspace path is empty");
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        Ok("/".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+pub fn new_hub_thread_key() -> Result<String> {
+    new_id()
+}
+
+fn new_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("could not generate hub id"))?;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}

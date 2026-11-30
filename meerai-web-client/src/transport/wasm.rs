@@ -55,8 +55,9 @@ struct EventSourceSlot {
 
 #[derive(Clone)]
 pub struct WasmTransport {
-    handle: StoreHandle,
+    pub(super) handle: StoreHandle,
     slot: Rc<RefCell<EventSourceSlot>>,
+    _hub_slot: Rc<RefCell<super::hub_wasm::HubEventSlot>>,
 }
 
 impl WasmTransport {
@@ -66,9 +67,12 @@ impl WasmTransport {
             _on_message: None,
             _on_error: None,
         }));
+        let hub_slot = super::hub_wasm::HubEventSlot::new();
+        super::hub_wasm::connect_hub(handle, hub_slot.clone());
         let transport = Self {
             handle,
             slot: slot.clone(),
+            _hub_slot: hub_slot,
         };
         spawn_bootstrap(handle, slot, true);
         transport
@@ -1477,7 +1481,7 @@ fn set_error(handle: &StoreHandle, message: String) {
     });
 }
 
-async fn session_request(
+pub(super) async fn session_request(
     method: &str,
     path: &str,
     payload: Option<&str>,
@@ -1591,7 +1595,7 @@ fn format_api_error(status: u16, body: &str) -> String {
     }
 }
 
-fn encode_query_component(raw: &str) -> String {
+pub(super) fn encode_query_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         match b {

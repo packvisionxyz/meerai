@@ -184,6 +184,7 @@ pub(super) fn help_modal(store: StoreHandle) -> AnyView {
             <h3>"Browser Shortcuts"</h3>
             <div class="help-list">
                 <div class="help-row"><code>"Alt+K"</code><span>"Command palette"</span></div>
+                <div class="help-row"><code>"Alt+1 / Alt+2"</code><span>"Switch to Harness / Hub mode"</span></div>
                 <div class="help-row"><code>"Alt+A"</code><span>"Focus composer"</span></div>
                 <div class="help-row"><code>"Alt+[ / Alt+]"</code><span>"Previous / next tab"</span></div>
                 <div class="help-row"><code>"Alt+Shift+[ / ]"</code><span>"Move tab left / right"</span></div>

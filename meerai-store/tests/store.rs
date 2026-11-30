@@ -42,7 +42,7 @@ fn typed_config_persists_and_upserts() -> Result<()> {
 }
 
 #[test]
-fn initializes_v2_and_refuses_unknown_versions() -> Result<()> {
+fn initializes_v3_and_refuses_unknown_versions() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");
     let store = Store::open(&path)?;
@@ -50,7 +50,7 @@ fn initializes_v2_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 2),
+            ("user_version", 3),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_v2_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "2");
+        assert_eq!(version, "3");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -77,11 +77,25 @@ fn initializes_v2_and_refuses_unknown_versions() -> Result<()> {
 }
 
 #[test]
-fn migrates_v1_sessions_to_v2_with_a_provider_column() -> Result<()> {
+fn migrates_v1_sessions_to_v3_with_provider_and_hub_columns() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
+    for table in [
+        "hub_workspace_links",
+        "hub_runs",
+        "hub_tasks",
+        "hub_triggers",
+        "hub_agents",
+    ] {
+        conn.execute(&format!("DROP TABLE {table}"), [])?;
+    }
+    conn.execute("DROP INDEX usage_ledger_by_agent_time", [])?;
+    conn.execute("DROP INDEX sessions_by_agent", [])?;
+    conn.execute("DROP INDEX sessions_by_agent_thread_key", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN external_thread_key", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN agent_id", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN provider", [])?;
     conn.pragma_update(None, "user_version", 1)?;
     conn.execute(
@@ -92,8 +106,49 @@ fn migrates_v1_sessions_to_v2_with_a_provider_column() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 2);
-        conn.execute("SELECT provider FROM sessions LIMIT 0", [])?;
+        assert_eq!(version, 3);
+        conn.execute(
+            "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
+            [],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn migrates_v2_to_v3_with_hub_tables() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("store.db");
+    drop(Store::open(&path)?);
+    let conn = Connection::open(&path)?;
+    for table in [
+        "hub_workspace_links",
+        "hub_runs",
+        "hub_tasks",
+        "hub_triggers",
+        "hub_agents",
+    ] {
+        conn.execute(&format!("DROP TABLE {table}"), [])?;
+    }
+    conn.execute("DROP INDEX usage_ledger_by_agent_time", [])?;
+    conn.execute("DROP INDEX sessions_by_agent", [])?;
+    conn.execute("DROP INDEX sessions_by_agent_thread_key", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN external_thread_key", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN agent_id", [])?;
+    conn.pragma_update(None, "user_version", 2)?;
+    conn.execute(
+        "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+    let store = Store::open(&path)?;
+    store.read(|conn| {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 3);
+        conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
+        conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
+        conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
         Ok(())
     })?;
     Ok(())
@@ -278,5 +333,517 @@ fn simultaneous_first_opens_initialize_once() -> Result<()> {
     for i in 0..4 {
         assert_eq!(config.get::<i32>(&i.to_string())?, Some(i));
     }
+    Ok(())
+}
+
+#[test]
+fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomically() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+
+    let draft_orch = |name: &str, workspace: &str| NewHubAgent {
+        name: name.into(),
+        workspace: workspace.into(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: Some("Manage this business".into()),
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 1800,
+        max_cost_usd: Some(5.0),
+        max_concurrency: None,
+    };
+
+    let orch_a = hub.create_agent(&draft_orch("orch-a", "/tmp/biz-a/"))?;
+    assert_eq!(orch_a.workspace, "/tmp/biz-a");
+
+    // Second active orchestrator in same workspace is rejected by partial unique index.
+    assert!(
+        hub.create_agent(&draft_orch("orch-a2", "/tmp/biz-a"))
+            .is_err()
+    );
+
+    // Active orchestrator in workspace B succeeds.
+    let orch_b = hub.create_agent(&draft_orch("orch-b", "/tmp/biz-b"))?;
+    assert_eq!(hub.list_workspaces()?, vec!["/tmp/biz-a", "/tmp/biz-b"]);
+
+    // Pausing orch-a allows creating a new active orchestrator in workspace A.
+    hub.set_agent_state(&orch_a.id, HubAgentState::Paused)?;
+    let orch_a2 = hub.create_agent(&draft_orch("orch-a2", "/tmp/biz-a"))?;
+
+    // Worker, session, and run lifecycle.
+    let worker = hub.create_agent(&NewHubAgent {
+        name: "fb-support".into(),
+        workspace: "/tmp/biz-a".into(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: Some(orch_a2.id.clone()),
+        agent_definition: Some("fb-support".into()),
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: Some(vec!["mcp__fb__*".into()]),
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 300,
+        max_cost_usd: Some(1.0),
+        max_concurrency: Some(2),
+    })?;
+
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('sess-1', '/tmp/biz-a', '/tmp/biz-a', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("sess-1", &worker.id, Some("fb:page:u1"))?;
+    assert!(hub.is_session_owned_by_agent("sess-1")?);
+    assert_eq!(hub.list_agent_threads(&worker.id)?.len(), 1);
+
+    let run = hub.create_run(&NewHubRun {
+        agent_id: worker.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "sess-1".into(),
+        prompt: "Hello customer".into(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Queued,
+    })?;
+    let updated = hub
+        .update_run_state(&run.id, HubRunState::Done, None, Some(0.02), None)?
+        .expect("run should exist");
+    assert_eq!(updated.state, HubRunState::Done);
+    assert!(updated.ended_at_ms.is_some());
+    assert_eq!(hub.list_runs(Some("/tmp/biz-a"), None, 10)?.len(), 1);
+
+    // Deleting worker removes its runs and sessions atomically.
+    assert!(hub.delete_agent(&worker.id)?);
+    assert!(hub.get_agent(&worker.id)?.is_none());
+    assert!(hub.get_run(&run.id)?.is_none());
+    assert!(!hub.is_session_owned_by_agent("sess-1")?);
+    assert!(hub.get_agent(&orch_b.id)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRunOrigin, HubRunState,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, UsageEntry,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".into(),
+        workspace: "/tmp/biz-c".into(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 600,
+        max_cost_usd: Some(2.0),
+        max_concurrency: None,
+    })?;
+
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('s-a', '/tmp/biz-c', '/tmp/biz-c', 1, 10)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("s-a", &agent.id, None)?;
+    assert_eq!(
+        hub.list_all_agent_sessions()?,
+        vec![(
+            "s-a".to_string(),
+            agent.id.clone(),
+            "/tmp/biz-c".to_string()
+        )]
+    );
+
+    store.usage().record(&UsageEntry {
+        session_id: "s-a".into(),
+        parent_session_id: None,
+        turn_id: None,
+        agent_id: Some(agent.id.clone()),
+        task_type: None,
+        provider: "openai".into(),
+        model: "gpt".into(),
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        cached_tokens: 0,
+        est_cost_usd: Some(1.25),
+        ts_ms: 5,
+    })?;
+    assert!((store.usage().total_cost_by_agent(&agent.id)? - 1.25).abs() < 1e-9);
+
+    let r_parked = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "s-a".into(),
+        prompt: "first".into(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Queued,
+    })?;
+    hub.update_run_state(
+        &r_parked.id,
+        HubRunState::Parked,
+        Some(HubParkedReason::Approval),
+        None,
+        None,
+    )?;
+    let r_done = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "s-a".into(),
+        prompt: "done".into(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+
+    let r_queued = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "s-a".into(),
+        prompt: "waiting to dispatch".into(),
+        origin: HubRunOrigin::Schedule,
+        state: HubRunState::Queued,
+    })?;
+    let reconciled = hub.reconcile_interrupted_runs("interrupted by hub restart")?;
+    assert_eq!(reconciled.len(), 1);
+    assert_eq!(reconciled[0].id, r_parked.id);
+    assert_eq!(reconciled[0].state, HubRunState::Interrupted);
+    assert_eq!(reconciled[0].parked_reason, None);
+    assert_eq!(
+        reconciled[0].error.as_deref(),
+        Some("interrupted by hub restart")
+    );
+    assert_eq!(
+        hub.get_run(&r_queued.id)?.expect("queued run").state,
+        HubRunState::Queued,
+        "a queued run has no in-memory future to lose, so it must survive a restart"
+    );
+    assert_eq!(hub.list_queued_runs()?.len(), 1);
+    assert_eq!(
+        hub.get_run(&r_done.id)?.expect("done run").state,
+        HubRunState::Done
+    );
+    assert_eq!(
+        hub.list_runs_by_states(&[HubRunState::Interrupted])?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
+        HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("sched.db"))?;
+    let hub = store.hub();
+
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "cron-bot".into(),
+        workspace: "/tmp/biz-s".into(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Readonly,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        max_concurrency: None,
+    })?;
+
+    let trig = hub.create_trigger(&NewHubTrigger {
+        agent_id: agent.id.clone(),
+        kind: HubTriggerKind::Schedule,
+        spec: "every 1m".into(),
+        auth_mode: HubWebhookAuthMode::Bearer,
+        prompt: "Check CI".into(),
+        enabled: true,
+        next_fire_ms: Some(1_000),
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, agent_id, created_at_ms, updated_at_ms)
+             VALUES ('sched-ses', ?1, ?1, ?2, 1, 1)",
+            rusqlite::params![agent.workspace, agent.id],
+        )?;
+        Ok(())
+    })?;
+
+    assert_eq!(hub.list_due_schedule_triggers(999)?.len(), 0);
+    assert_eq!(hub.list_due_schedule_triggers(1_000)?.len(), 1);
+
+    let first = hub
+        .claim_schedule_trigger(&trig.id, 1_000, 61_000, Some("sched-ses"))?
+        .expect("first claim succeeds");
+    let first_run = first.run.clone().expect("an active agent queues one run");
+    assert_eq!(first_run.state, HubRunState::Queued);
+    assert_eq!(first_run.origin, HubRunOrigin::Schedule);
+    assert_eq!(first_run.trigger_id.as_deref(), Some(trig.id.as_str()));
+    assert_eq!(first_run.session_id, "sched-ses");
+    assert_eq!(first_run.prompt, "Check CI");
+    assert_eq!(first.trigger.next_fire_ms, Some(61_000));
+
+    assert!(
+        hub.claim_schedule_trigger(&trig.id, 1_000, 61_000, Some("sched-ses"))?
+            .is_none()
+    );
+
+    hub.set_agent_state(&agent.id, HubAgentState::Paused)?;
+    let second = hub
+        .claim_schedule_trigger(&trig.id, 61_000, 121_000, None)?
+        .expect("paused agent claim still advances");
+    assert!(second.run.is_none(), "a paused agent must not queue a run");
+    assert_eq!(second.trigger.next_fire_ms, Some(121_000));
+
+    hub.set_agent_state(&agent.id, HubAgentState::Active)?;
+    hub.set_trigger_enabled(&trig.id, false, None)?;
+    let third = hub
+        .claim_schedule_trigger(&trig.id, 121_000, 181_000, None)?
+        .expect("disabled trigger claim still advances");
+    assert!(
+        third.run.is_none(),
+        "a disabled trigger must not queue a run"
+    );
+    assert_eq!(third.trigger.next_fire_ms, Some(181_000));
+
+    assert_eq!(hub.list_triggers_for_workspace("/tmp/biz-s")?.len(), 1);
+    assert!(hub.delete_trigger(&trig.id)?);
+    assert!(hub.get_trigger(&trig.id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubTriggerKind,
+        HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+
+    let orch = hub.create_agent(&NewHubAgent {
+        name: "orch-main".into(),
+        workspace: "/tmp/biz-w".into(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 600,
+        max_cost_usd: None,
+        max_concurrency: None,
+    })?;
+    let worker = hub.create_agent(&NewHubAgent {
+        name: "fb-support".into(),
+        workspace: "/tmp/biz-w".into(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: Some(orch.id.clone()),
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        max_concurrency: Some(2),
+    })?;
+
+    assert_eq!(
+        hub.active_orchestrator_for_workspace("/tmp/biz-w/")?
+            .map(|a| a.id),
+        Some(orch.id.clone())
+    );
+    hub.set_agent_state(&orch.id, HubAgentState::Paused)?;
+    assert!(
+        hub.active_orchestrator_for_workspace("/tmp/biz-w")?
+            .is_none()
+    );
+
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('ses-u1', '/tmp/biz-w', '/tmp/biz-w', 1, 1),
+                    ('ses-u2', '/tmp/biz-w', '/tmp/biz-w', 2, 2)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("ses-u1", &worker.id, Some("fb:user-1"))?;
+    hub.attach_session_to_agent("ses-u2", &worker.id, Some("fb:user-2"))?;
+    assert_eq!(
+        hub.find_thread_by_key(&worker.id, "fb:user-1")?.as_deref(),
+        Some("ses-u1")
+    );
+    assert_eq!(
+        hub.find_thread_by_key(&worker.id, "fb:user-2")?.as_deref(),
+        Some("ses-u2")
+    );
+    assert!(hub.find_thread_by_key(&worker.id, "fb:user-3")?.is_none());
+
+    let webhook = hub.create_trigger(&NewHubTrigger {
+        agent_id: worker.id.clone(),
+        kind: HubTriggerKind::Webhook,
+        spec: "should-never-keep-secret".into(),
+        auth_mode: HubWebhookAuthMode::HmacSha256,
+        prompt: "Reply politely".into(),
+        enabled: true,
+        next_fire_ms: None,
+    })?;
+    assert_eq!(webhook.spec, webhook.id);
+    assert_eq!(webhook.auth_mode, HubWebhookAuthMode::HmacSha256);
+    Ok(())
+}
+
+#[test]
+fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
+    use meerai_store::{
+        HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubTaskPatch, HubTaskStatus,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubTask,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+
+    let orch = hub.create_agent(&NewHubAgent {
+        name: "orch-main".into(),
+        workspace: "/tmp/biz-a".into(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".into(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 600,
+        max_cost_usd: None,
+        max_concurrency: None,
+    })?;
+    let updated_agent = hub
+        .update_agent(
+            &orch.id,
+            &HubAgentPatch {
+                instructions: Some(Some("Keep orders green".into())),
+                max_cost_usd: Some(Some(5.0)),
+                ..Default::default()
+            },
+        )?
+        .expect("agent exists");
+    assert_eq!(
+        updated_agent.instructions.as_deref(),
+        Some("Keep orders green")
+    );
+    assert_eq!(updated_agent.max_cost_usd, Some(5.0));
+
+    let task = hub.create_task(&NewHubTask {
+        workspace: "/tmp/biz-a".into(),
+        orchestrator_id: orch.id.clone(),
+        title: "Ship Q4 page".into(),
+        goal: "Launch updated landing page".into(),
+        status: HubTaskStatus::Open,
+        assigned_agent_id: None,
+        active_run_id: None,
+        summary: None,
+    })?;
+    let updated_task = hub
+        .update_task(
+            &task.id,
+            &HubTaskPatch {
+                status: Some(HubTaskStatus::InProgress),
+                assigned_agent_id: Some(Some(orch.id.clone())),
+                summary: Some(Some("Started draft".into())),
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(updated_task.status, HubTaskStatus::InProgress);
+    assert_eq!(
+        hub.get_task(&task.id)?.and_then(|t| t.summary).as_deref(),
+        Some("Started draft")
+    );
+
+    assert!(!hub.is_workspace_link_enabled("/tmp/biz-a", "/tmp/biz-b")?);
+    hub.set_workspace_link("/tmp/biz-a/", "/tmp/biz-b/", true)?;
+    assert!(hub.is_workspace_link_enabled("/tmp/biz-a", "/tmp/biz-b")?);
+    assert!(hub.delete_workspace_link("/tmp/biz-a", "/tmp/biz-b")?);
+    assert!(!hub.is_workspace_link_enabled("/tmp/biz-a", "/tmp/biz-b")?);
     Ok(())
 }

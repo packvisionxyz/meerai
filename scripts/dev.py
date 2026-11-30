@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch the workspace, rebuild, and restart `meerai serve` only after a green build.
+"""Watch the workspace, rebuild, and restart `meerai web` only after a green build.
 
 Runs under watchexec. File changes arrive as SIGHUP; each one schedules a rebuild. A failed
 build leaves the running server untouched, so the browser tab keeps its connection.
@@ -138,7 +138,7 @@ class Supervisor:
         self.running = False
 
     def child_command(self) -> list[str]:
-        command = [str(BIN), "serve"]
+        command = [str(BIN), "web"]
         if self.resume:
             command.append("--continue")
         return command + self.args.serve_args

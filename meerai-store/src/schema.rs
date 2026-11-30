@@ -1,14 +1,14 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
     let current = version(conn)?;
     if current == VERSION {
         return Ok(());
     }
-    if current != 0 && current != 1 {
+    if current != 0 && current != 1 && current != 2 {
         bail!("unsupported SQLite store schema version {current} (expected {VERSION})");
     }
 
@@ -20,11 +20,20 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
                 .context("initialize SQLite store schema")?;
             tx.execute_batch(include_str!("v2.sql"))
                 .context("migrate SQLite store schema to v2")?;
+            tx.execute_batch(include_str!("v3.sql"))
+                .context("migrate SQLite store schema to v3")?;
             record_version(&tx)?;
         }
         1 => {
             tx.execute_batch(include_str!("v2.sql"))
                 .context("migrate SQLite store schema to v2")?;
+            tx.execute_batch(include_str!("v3.sql"))
+                .context("migrate SQLite store schema to v3")?;
+            record_version(&tx)?;
+        }
+        2 => {
+            tx.execute_batch(include_str!("v3.sql"))
+                .context("migrate SQLite store schema to v3")?;
             record_version(&tx)?;
         }
         other => bail!("unsupported SQLite store schema version {other} (expected {VERSION})"),

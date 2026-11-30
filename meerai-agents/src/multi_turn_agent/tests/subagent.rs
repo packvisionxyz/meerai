@@ -1451,3 +1451,113 @@ async fn manual_subagent_spawn_emits_items_and_clamps_plan_mode() {
     );
     assert_eq!(completed, Some(ItemStatus::Succeeded));
 }
+
+#[tokio::test]
+async fn subagent_can_override_provider_and_model_for_child_llm() {
+    use crate::subagent::SubagentToolset;
+
+    struct RecordingStreamer {
+        calls: Mutex<Vec<(Option<String>, String)>>,
+        turns: Mutex<VecDeque<Vec<ChatStreamEvent>>>,
+    }
+
+    #[async_trait]
+    impl ChatStreamer for RecordingStreamer {
+        async fn stream_chat(
+            &self,
+            provider: Option<&str>,
+            model: &str,
+            _request: ChatRequest,
+            _options: &ChatOptions,
+        ) -> Result<BoxedChatStream> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((provider.map(str::to_string), model.to_string()));
+            let events = self
+                .turns
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra turn");
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    let parent_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![
+            ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "subagent-run".to_string(),
+                fn_arguments: serde_json::json!({
+                    "agent": "explore",
+                    "task": "check repo",
+                    "provider": "anthropic",
+                    "model": "claude-sonnet-4-5"
+                }),
+                thought_signatures: None,
+            },
+            ToolCall {
+                call_id: "c2".to_string(),
+                fn_name: "subagent-run".to_string(),
+                fn_arguments: serde_json::json!({
+                    "agent": "explore",
+                    "task": "check again",
+                    "model": "gemini::gemini-2.5-pro"
+                }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(text_end("parent done"))],
+    ]));
+
+    let child_streamer = Arc::new(RecordingStreamer {
+        calls: Mutex::new(Vec::new()),
+        turns: Mutex::new(VecDeque::from([
+            vec![ChatStreamEvent::End(text_end("anthropic done"))],
+            vec![ChatStreamEvent::End(text_end("gemini done"))],
+        ])),
+    });
+
+    let session = memory_session();
+    let mut agent = harness_agent(
+        parent_streamer,
+        vec![],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    agent.set_provider("openai");
+    agent.add_tool(SubagentToolset::new(
+        child_streamer.clone(),
+        agent.model_handle(),
+        mock_tool_factory(),
+    ));
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("run two models".to_string()))
+        .unwrap();
+
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+
+    let calls = child_streamer.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                Some("anthropic".to_string()),
+                "anthropic::claude-sonnet-4-5".to_string()
+            ),
+            (
+                Some("gemini".to_string()),
+                "gemini::gemini-2.5-pro".to_string()
+            ),
+        ]
+    );
+}

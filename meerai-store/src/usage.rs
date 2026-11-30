@@ -98,6 +98,17 @@ impl UsageRepo {
         })
     }
 
+    pub fn total_cost_by_agent(&self, agent_id: &str) -> Result<f64> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(est_cost_usd), 0.0) FROM usage_ledger WHERE agent_id = ?1",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })
+    }
+
     pub fn now_ms() -> u64 {
         now_millis()
     }
@@ -146,5 +157,46 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].prompt_tokens, 20);
         assert!((repo.total_cost("s1").unwrap().unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn totals_cost_by_agent_across_sessions() {
+        let store = Store::open(":memory:").unwrap();
+        store
+            .immediate(|tx| {
+                tx.execute(
+                    "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                     VALUES ('s1', '/w', '/w', 0, 0), ('s2', '/w', '/w', 0, 0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let repo = store.usage();
+        for (sid, agent, cost) in [
+            ("s1", Some("agent-a"), Some(0.4)),
+            ("s2", Some("agent-a"), Some(0.65)),
+            ("s2", Some("agent-b"), Some(2.0)),
+            ("s1", None, Some(5.0)),
+        ] {
+            repo.record(&UsageEntry {
+                session_id: sid.to_string(),
+                parent_session_id: None,
+                turn_id: None,
+                agent_id: agent.map(str::to_string),
+                task_type: None,
+                provider: "openai".to_string(),
+                model: "gpt".to_string(),
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                cached_tokens: 0,
+                est_cost_usd: cost,
+                ts_ms: 1,
+            })
+            .unwrap();
+        }
+        assert!((repo.total_cost_by_agent("agent-a").unwrap() - 1.05).abs() < 1e-9);
+        assert!((repo.total_cost_by_agent("agent-b").unwrap() - 2.0).abs() < 1e-9);
+        assert!((repo.total_cost_by_agent("missing").unwrap() - 0.0).abs() < 1e-9);
     }
 }

@@ -898,6 +898,7 @@ fn turn_deadline_comparison_uses_elapsed_seconds() {
         0,
         started + Duration::from_secs(3_600)
     ));
+    assert_eq!(remaining_turn_budget(started, 0), None);
 
     assert_eq!(provider_backoff_after(1), Duration::from_millis(250));
     assert_eq!(provider_backoff_after(2), Duration::from_millis(500));

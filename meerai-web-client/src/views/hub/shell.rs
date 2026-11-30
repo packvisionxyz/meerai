@@ -1,0 +1,263 @@
+use leptos::prelude::*;
+use leptos::tachys::view::any_view::AnyView;
+
+use crate::state::{
+    HubConfigSection, HubTab, hub_badge_count, open_hub_config, select_hub_tab,
+    select_hub_workspace,
+};
+use crate::store::StoreHandle;
+
+use super::{chat, inbox, runs, settings, tasks, triggers, workers};
+
+#[component]
+pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
+    let tab_memo = Memo::new(move |_| store.with(|s| s.hub.tab));
+    let badge_memo = Memo::new(move |_| store.with(hub_badge_count));
+    let connected_memo = Memo::new(move |_| store.with(|s| s.hub.connected));
+    let banner_memo =
+        Memo::new(move |_| store.with(|s| (s.hub.error.clone(), s.hub.notice.clone())));
+
+    view! {
+        <div class="hub-shell">
+            <WorkspaceRail store=store />
+            <div class="hub-main">
+                <nav class="hub-tabs" role="tablist" aria-label="Hub sections">
+                    {HubTab::ALL.into_iter().map(|tab| {
+                        let is_ops = tab == HubTab::Ops;
+                        view! {
+                            <button
+                                type="button"
+                                class="hub-tab"
+                                class:active=move || tab_memo.get() == tab
+                                role="tab"
+                                title=tab.hint()
+                                aria-selected=move || (tab_memo.get() == tab).to_string()
+                                on:click=move |_| {
+                                    store.update(|s| select_hub_tab(s, tab));
+                                    refresh_for_tab(store, tab);
+                                }
+                            >
+                                <span>{tab.label()}</span>
+                                {(is_ops && badge_memo.get() > 0).then(|| view! {
+                                    <span class="hub-tab-count">{badge_memo.get()}</span>
+                                })}
+                            </button>
+                        }
+                    }).collect_view()}
+                    <div class="hub-tabs-spacer"></div>
+                    <span
+                        class="hub-stream-pill"
+                        class:ok=move || connected_memo.get()
+                        title="Server-sent events carry live Hub updates"
+                    >
+                        {move || if connected_memo.get() { "Live" } else { "Reconnecting" }}
+                    </span>
+                </nav>
+
+                {move || {
+                    let (error, notice) = banner_memo.get();
+                    if error.is_none() && notice.is_none() {
+                        return view! { <span></span> }.into_any();
+                    }
+                    view! {
+                        <div class="hub-banners">
+                            {error.map(|msg| view! {
+                                <div class="hub-banner error" role="alert">
+                                    <span>{msg}</span>
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| store.update(|s| s.hub.error = None)
+                                    >
+                                        "Dismiss"
+                                    </button>
+                                </div>
+                            })}
+                            {notice.map(|msg| view! {
+                                <div class="hub-banner info">
+                                    <span>{msg}</span>
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| store.update(|s| s.hub.notice = None)
+                                    >
+                                        "Dismiss"
+                                    </button>
+                                </div>
+                            })}
+                        </div>
+                    }
+                    .into_any()
+                }}
+
+                <div class="hub-body">
+                    {move || match tab_memo.get() {
+                        HubTab::Chat => view! { <chat::HubChatView store=store /> }.into_any(),
+                        HubTab::Team => view! { <workers::HubWorkersView store=store /> }.into_any(),
+                        HubTab::Work => merged_work(store),
+                        HubTab::Triggers => view! { <triggers::HubTriggersView store=store /> }.into_any(),
+                        HubTab::Ops => view! { <inbox::HubInboxView store=store /> }.into_any(),
+                        HubTab::Settings => view! { <settings::HubSettingsView store=store /> }.into_any(),
+                    }}
+                </div>
+            </div>
+        </div>
+    }
+}
+
+fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
+    let Some(transport) = crate::transport::current() else {
+        return;
+    };
+    match tab {
+        HubTab::Chat => transport.hub_refresh_workspace_scoped(),
+        HubTab::Team => {
+            let ws = store.with(|s| s.hub.selected_workspace.clone());
+            transport.hub_fetch_agents(ws);
+            transport.hub_fetch_providers();
+        }
+        HubTab::Work => {
+            let ws = store.with(|s| s.hub.selected_workspace.clone());
+            transport.hub_fetch_tasks(ws.clone());
+            transport.hub_fetch_runs(ws, None);
+        }
+        HubTab::Triggers => {
+            let ws = store.with(|s| s.hub.selected_workspace.clone());
+            transport.hub_fetch_triggers(ws);
+        }
+        HubTab::Ops => {
+            let ws = store.with(|s| s.hub.selected_workspace.clone());
+            transport.hub_fetch_inbox(ws);
+            transport.hub_fetch_notifications();
+        }
+        HubTab::Settings => {
+            transport.hub_fetch_providers();
+            transport.hub_fetch_links();
+            transport.hub_refresh_workspace_scoped();
+        }
+    }
+}
+
+fn merged_work(store: StoreHandle) -> AnyView {
+    view! {
+        <div class="hub-section">
+            <div class="hub-section-head">
+                <div>
+                    <h3>"Work"</h3>
+                    <p class="hub-muted">
+                        "Durable task board for this workspace, and the run history that carries it out."
+                    </p>
+                </div>
+            </div>
+            <tasks::HubTasksSection store=store />
+            <runs::HubRunsSection store=store />
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn WorkspaceRail(store: StoreHandle) -> impl IntoView {
+    let rail_memo = Memo::new(move |_| {
+        store.with(|s| {
+            (
+                s.hub.workspaces.clone(),
+                s.hub.selected_workspace.clone(),
+                s.hub.providers.clone(),
+            )
+        })
+    });
+
+    view! {
+        <aside class="hub-rail" aria-label="Hub workspaces">
+            <div class="hub-rail-head">
+                <h2>"Workspaces"</h2>
+                <button
+                    type="button"
+                    class="btn small primary"
+                    title="Register a workspace directory with the Hub"
+                    on:click=move |_| store.update(|s| {
+                        open_hub_config(s, Some(HubConfigSection::Workspace));
+                    })
+                >
+                    "Add"
+                </button>
+            </div>
+
+            {move || {
+                let (workspaces, selected, _providers) = rail_memo.get();
+                if workspaces.is_empty() {
+                    return view! {
+                        <div class="hub-rail-empty">
+                            <p>"No workspaces yet."</p>
+                            <p class="hub-muted">
+                                "Add a directory to give the Hub a workspace. It gets one orchestrator automatically."
+                            </p>
+                        </div>
+                    }.into_any();
+                }
+                view! {
+                    <div class="hub-workspace-list" role="list">
+                        {workspaces.iter().map(|ws| {
+                            let ws_path = ws.workspace.clone();
+                            let click_path = ws.workspace.clone();
+                            let is_active = selected.as_deref() == Some(ws_path.as_str());
+                            let short = short_workspace_name(&ws_path);
+                            view! {
+                                <button
+                                    type="button"
+                                    class="hub-ws-item"
+                                    class:active=is_active
+                                    role="listitem"
+                                    title=ws_path
+                                    on:click=move |_| {
+                                        store.update(|s| select_hub_workspace(s, click_path.clone()));
+                                        if let Some(transport) = crate::transport::current() {
+                                            transport.hub_refresh_workspace_scoped();
+                                        }
+                                    }
+                                >
+                                    <div class="hub-ws-row">
+                                        <span class="hub-ws-title">{short}</span>
+                                        {(ws.running_runs > 0).then(|| view! {
+                                            <span class="hub-dot running" title="Runs in progress"></span>
+                                        })}
+                                        {(ws.failed_runs > 0).then(|| view! {
+                                            <span class="hub-dot failed" title="Failed runs"></span>
+                                        })}
+                                    </div>
+                                    <div class="hub-ws-meta">
+                                        <span>{worker_label(ws.worker_count)}</span>
+                                        {(ws.running_runs > 0).then(|| view! {
+                                            <span>{format!("{} running", ws.running_runs)}</span>
+                                        })}
+                                        {(ws.failed_runs > 0).then(|| view! {
+                                            <span>{format!("{} failed", ws.failed_runs)}</span>
+                                        })}
+                                    </div>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any()
+            }}
+        </aside>
+    }
+}
+
+fn worker_label(count: usize) -> String {
+    if count == 1 {
+        "1 worker".to_owned()
+    } else {
+        format!("{count} workers")
+    }
+}
+
+fn short_workspace_name(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}

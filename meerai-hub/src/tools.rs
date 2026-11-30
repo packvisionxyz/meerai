@@ -1,0 +1,992 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use meerai_agents::RewindScope;
+use meerai_core::{
+    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
+};
+use meerai_session::QuestionAnswer;
+use meerai_store::{
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubTaskStatus,
+    HubToolProfile, HubTriggerKind, HubWorkspaceIsolation,
+};
+use serde::Deserialize;
+
+use crate::discovery::canonicalize_workspace;
+use crate::dto::{
+    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
+    CreateTriggerRequest, UpsertTaskRequest,
+};
+use crate::error::HubError;
+use crate::runner::{HubRunner, clamp_approval_mode};
+
+const TOOLSET_NAME: &str = "hub";
+
+const TOOL_AGENT_CREATE: &str = "hub-agent_create";
+const TOOL_AGENT_UPDATE: &str = "hub-agent_update";
+const TOOL_AGENT_REMOVE: &str = "hub-agent_remove";
+const TOOL_TRIGGER_SET: &str = "hub-trigger_set";
+const TOOL_TRIGGER_REMOVE: &str = "hub-trigger_remove";
+const TOOL_TASK_UPSERT: &str = "hub-task_upsert";
+const TOOL_TASK_LIST: &str = "hub-task_list";
+const TOOL_ASSIGN: &str = "hub-assign";
+const TOOL_OBSERVE: &str = "hub-observe";
+const TOOL_FOLLOW: &str = "hub-follow";
+const TOOL_AMEND: &str = "hub-amend";
+const TOOL_CONTINUE: &str = "hub-continue";
+const TOOL_REWIND: &str = "hub-rewind";
+const TOOL_ANSWER_QUESTION: &str = "hub-answer_question";
+const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
+const TOOL_STOP: &str = "hub-stop";
+const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
+
+pub struct HubManagerToolset {
+    runner: Arc<HubRunner>,
+    orchestrator_id: String,
+}
+
+impl HubManagerToolset {
+    pub fn new(runner: Arc<HubRunner>, orchestrator_id: String) -> Self {
+        Self {
+            runner,
+            orchestrator_id,
+        }
+    }
+
+    fn load_orchestrator(&self) -> Result<HubAgent, ToolError> {
+        let hub = self.runner.store().hub();
+        let agent = hub
+            .get_agent(&self.orchestrator_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err("orchestrator no longer exists".to_string()))?;
+        if agent.role != HubAgentRole::Orchestrator || agent.state != HubAgentState::Active {
+            return Err(tool_err(
+                "403 forbidden: hub-* tools require an active orchestrator".to_string(),
+            ));
+        }
+        Ok(agent)
+    }
+
+    fn check_subordinate_workspace(
+        orch: &HubAgent,
+        workspace: Option<&str>,
+    ) -> Result<String, ToolError> {
+        let Some(raw) = workspace.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(orch.workspace.clone());
+        };
+        let target = if Path::new(raw).exists() {
+            canonicalize_workspace(Path::new(raw)).map_err(|e| tool_err(e.to_string()))?
+        } else {
+            raw.trim_end_matches(['/', '\\']).to_string()
+        };
+        let orch_path = Path::new(&orch.workspace);
+        let target_path = Path::new(&target);
+        if target == orch.workspace || target_path.starts_with(orch_path) {
+            Ok(target)
+        } else {
+            Err(tool_err(format!(
+                "403 forbidden: workspace {target} is outside orchestrator workspace {}",
+                orch.workspace
+            )))
+        }
+    }
+
+    fn load_worker_in_workspace(
+        &self,
+        orch: &HubAgent,
+        agent_id: &str,
+    ) -> Result<HubAgent, ToolError> {
+        let agent = self
+            .runner
+            .store()
+            .hub()
+            .get_agent(agent_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("agent {agent_id} not found")))?;
+        if agent.workspace != orch.workspace {
+            return Err(tool_err(
+                "403 forbidden: cross-workspace access denied".to_string(),
+            ));
+        }
+        if agent.role != HubAgentRole::Worker {
+            return Err(tool_err("target must be a subordinate worker".to_string()));
+        }
+        Ok(agent)
+    }
+
+    fn create_clamped_worker(
+        &self,
+        orch: &HubAgent,
+        req: WorkerCreateArgs,
+    ) -> Result<HubAgent, ToolError> {
+        let workspace = Self::check_subordinate_workspace(orch, req.workspace.as_deref())?;
+        let hub = self.runner.store().hub();
+        let existing_workers = hub
+            .list_agents(Some(&orch.workspace))
+            .map_err(|e| tool_err(e.to_string()))?
+            .into_iter()
+            .filter(|a| a.role == HubAgentRole::Worker)
+            .count();
+        let max_workers = self.runner.runtime().max_workers;
+        if existing_workers >= max_workers {
+            return Err(tool_err(format!(
+                "workspace worker limit reached ({existing_workers} / {max_workers})"
+            )));
+        }
+
+        let spent = self
+            .runner
+            .store()
+            .usage()
+            .total_cost_by_agent(&orch.id)
+            .map_err(|e| tool_err(e.to_string()))?;
+        let tool_profile = clamp_tool_profile(
+            req.tool_profile.unwrap_or(HubToolProfile::Full),
+            orch.tool_profile,
+        );
+        let approval_mode = clamp_approval_mode(
+            req.approval_mode.as_deref().unwrap_or(&orch.approval_mode),
+            &orch.approval_mode,
+        );
+        let approval_mode = if tool_profile == HubToolProfile::Readonly {
+            "plan".to_string()
+        } else {
+            approval_mode
+        };
+        let max_cost_usd = clamp_budget(req.max_cost_usd, orch.max_cost_usd, spent);
+
+        self.runner
+            .create_agent(CreateAgentRequest {
+                name: req.name,
+                workspace,
+                role: HubAgentRole::Worker,
+                agent_definition: req.definition,
+                instructions: req.instructions,
+                provider: req
+                    .provider
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty()),
+                model: req.model,
+                approval_mode,
+                tool_profile,
+                allowed_tools: req.allowed_tools,
+                permissions_yaml: req.permissions_yaml,
+                workspace_isolation: req
+                    .workspace_isolation
+                    .unwrap_or(HubWorkspaceIsolation::SharedLock),
+                notify_manager: req.notify_manager.unwrap_or(HubNotifyMode::Always),
+                run_deadline_secs: req.run_deadline_secs.unwrap_or(1_800),
+                max_cost_usd,
+                max_concurrency: req.max_concurrency,
+            })
+            .map_err(hub_err)
+    }
+
+    async fn handle_agent_create(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        let orch = self.load_orchestrator()?;
+        let req: WorkerCreateArgs = parse_args(args)?;
+        let created = self.create_clamped_worker(&orch, req)?;
+        json_out(&created)
+    }
+
+    async fn handle_agent_update(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+            #[serde(default)]
+            definition: Option<Option<String>>,
+            #[serde(default)]
+            instructions: Option<Option<String>>,
+            #[serde(default)]
+            provider: Option<Option<String>>,
+            #[serde(default)]
+            model: Option<Option<String>>,
+            #[serde(default)]
+            approval_mode: Option<String>,
+            #[serde(default)]
+            tool_profile: Option<HubToolProfile>,
+            #[serde(default)]
+            allowed_tools: Option<Option<Vec<String>>>,
+            #[serde(default)]
+            permissions_yaml: Option<Option<String>>,
+            #[serde(default)]
+            workspace_isolation: Option<HubWorkspaceIsolation>,
+            #[serde(default)]
+            notify_manager: Option<HubNotifyMode>,
+            #[serde(default)]
+            max_cost_usd: Option<Option<f64>>,
+            #[serde(default)]
+            run_deadline_secs: Option<u64>,
+            #[serde(default)]
+            state: Option<HubAgentState>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let target = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        let spent = self
+            .runner
+            .store()
+            .usage()
+            .total_cost_by_agent(&orch.id)
+            .map_err(|e| tool_err(e.to_string()))?;
+        let clamped_profile = req
+            .tool_profile
+            .map(|p| clamp_tool_profile(p, orch.tool_profile));
+        let effective_profile = clamped_profile.unwrap_or(target.tool_profile);
+        let clamped_mode = req.approval_mode.map(|m| {
+            let clamped = clamp_approval_mode(&m, &orch.approval_mode);
+            if effective_profile == HubToolProfile::Readonly {
+                "plan".to_string()
+            } else {
+                clamped
+            }
+        });
+        let clamped_cost = req
+            .max_cost_usd
+            .map(|opt| clamp_budget(opt, orch.max_cost_usd, spent));
+
+        let updated = self
+            .runner
+            .store()
+            .hub()
+            .update_agent(
+                &req.agent_id,
+                &HubAgentPatch {
+                    name: None,
+                    agent_definition: req.definition,
+                    instructions: req.instructions,
+                    provider: req
+                        .provider
+                        .map(|opt| opt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())),
+                    model: req.model,
+                    approval_mode: clamped_mode,
+                    tool_profile: clamped_profile,
+                    allowed_tools: req.allowed_tools,
+                    permissions_yaml: req.permissions_yaml,
+                    workspace_isolation: req.workspace_isolation,
+                    notify_manager: req.notify_manager,
+                    run_deadline_secs: req.run_deadline_secs,
+                    max_cost_usd: clamped_cost,
+                    max_concurrency: None,
+                    state: req.state,
+                },
+            )
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("agent {} not found", req.agent_id)))?;
+        json_out(&updated)
+    }
+
+    async fn handle_agent_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let _ = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        self.runner
+            .delete_agent(&req.agent_id)
+            .await
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({ "deleted": true, "agent_id": req.agent_id }))
+    }
+
+    async fn handle_trigger_set(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            trigger_id: Option<String>,
+            spec: String,
+            prompt: String,
+            #[serde(default = "default_true")]
+            enabled: bool,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        if let Some(kind) = req.kind.as_deref()
+            && !kind.trim().eq_ignore_ascii_case("schedule")
+        {
+            return Err(tool_err(
+                "403 forbidden: orchestrator may manage schedule triggers only (no webhooks)"
+                    .to_string(),
+            ));
+        }
+        let _ = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        if let Some(tid) = req.trigger_id {
+            let existing = self
+                .runner
+                .store()
+                .hub()
+                .get_trigger(&tid)
+                .map_err(|e| tool_err(e.to_string()))?
+                .ok_or_else(|| tool_err(format!("trigger {tid} not found")))?;
+            if existing.kind != HubTriggerKind::Schedule {
+                return Err(tool_err(
+                    "403 forbidden: cannot toggle webhook triggers".to_string(),
+                ));
+            }
+            let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+            let updated = self
+                .runner
+                .set_trigger_enabled(&tid, req.enabled)
+                .map_err(hub_err)?;
+            return json_out(&updated);
+        }
+        let created = self
+            .runner
+            .create_trigger(CreateTriggerRequest {
+                agent_id: req.agent_id,
+                kind: HubTriggerKind::Schedule,
+                spec: req.spec,
+                prompt: req.prompt,
+                enabled: req.enabled,
+                auth_mode: None,
+            })
+            .map_err(hub_err)?;
+        json_out(&created.trigger)
+    }
+
+    async fn handle_trigger_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            trigger_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let existing = self
+            .runner
+            .store()
+            .hub()
+            .get_trigger(&req.trigger_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("trigger {} not found", req.trigger_id)))?;
+        if existing.kind != HubTriggerKind::Schedule {
+            return Err(tool_err(
+                "403 forbidden: orchestrator cannot remove webhook triggers".to_string(),
+            ));
+        }
+        let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+        self.runner
+            .delete_trigger(&req.trigger_id)
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({ "deleted": true, "trigger_id": req.trigger_id }))
+    }
+
+    async fn handle_task_upsert(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            id: Option<String>,
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            goal: String,
+            #[serde(default)]
+            status: Option<HubTaskStatus>,
+            #[serde(default)]
+            assigned_agent_id: Option<Option<String>>,
+            #[serde(default)]
+            active_run_id: Option<Option<String>>,
+            #[serde(default)]
+            summary: Option<Option<String>>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let task = self
+            .runner
+            .upsert_task(UpsertTaskRequest {
+                id: req.id,
+                workspace: orch.workspace,
+                title: req.title,
+                goal: req.goal,
+                status: req.status,
+                assigned_agent_id: req.assigned_agent_id,
+                active_run_id: req.active_run_id,
+                summary: req.summary,
+            })
+            .map_err(hub_err)?;
+        json_out(&task)
+    }
+
+    async fn handle_task_list(&self) -> Result<ToolOutput, ToolError> {
+        let orch = self.load_orchestrator()?;
+        let tasks = self.runner.list_tasks(&orch.workspace).map_err(hub_err)?;
+        json_out(&tasks)
+    }
+
+    async fn handle_assign(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            agent_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+            prompt: String,
+            #[serde(default)]
+            task_id: Option<String>,
+            #[serde(default)]
+            definition: Option<String>,
+            #[serde(default)]
+            instructions: Option<String>,
+            #[serde(default)]
+            provider: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            approval_mode: Option<String>,
+            #[serde(default)]
+            tool_profile: Option<HubToolProfile>,
+            #[serde(default)]
+            max_cost_usd: Option<f64>,
+            #[serde(default)]
+            notify_manager: Option<HubNotifyMode>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let hub = self.runner.store().hub();
+
+        let target = if let Some(aid) = req.agent_id.as_deref() {
+            self.load_worker_in_workspace(&orch, aid)?
+        } else if let Some(name) = req.name.as_deref() {
+            let existing = hub
+                .list_agents(Some(&orch.workspace))
+                .map_err(|e| tool_err(e.to_string()))?
+                .into_iter()
+                .find(|a| a.name == name);
+            match existing {
+                Some(agent) => {
+                    if agent.role != HubAgentRole::Worker {
+                        return Err(tool_err(
+                            "cannot assign worker work to orchestrator".to_string(),
+                        ));
+                    }
+                    agent
+                }
+                None => self.create_clamped_worker(
+                    &orch,
+                    WorkerCreateArgs {
+                        name: name.to_string(),
+                        workspace: Some(orch.workspace.clone()),
+                        definition: req.definition,
+                        instructions: req.instructions,
+                        provider: req.provider,
+                        model: req.model,
+                        approval_mode: req.approval_mode,
+                        tool_profile: req.tool_profile,
+                        allowed_tools: None,
+                        permissions_yaml: None,
+                        workspace_isolation: None,
+                        notify_manager: req.notify_manager,
+                        max_cost_usd: req.max_cost_usd,
+                        run_deadline_secs: None,
+                        max_concurrency: None,
+                    },
+                )?,
+            }
+        } else {
+            return Err(tool_err(
+                "hub-assign requires either agent_id or name".to_string(),
+            ));
+        };
+
+        let run = self
+            .runner
+            .run_manual(&target.id, req.prompt)
+            .await
+            .map_err(hub_err)?;
+        if let Some(tid) = req.task_id.as_deref() {
+            let _ = self.runner.upsert_task(UpsertTaskRequest {
+                id: Some(tid.to_string()),
+                workspace: orch.workspace,
+                title: String::new(),
+                goal: String::new(),
+                status: Some(HubTaskStatus::InProgress),
+                assigned_agent_id: Some(Some(target.id.clone())),
+                active_run_id: Some(Some(run.id.clone())),
+                summary: None,
+            });
+        }
+        json_out(&serde_json::json!({
+            "agent_id": target.id,
+            "run_id": run.id,
+            "session_id": run.session_id,
+            "state": run.state,
+        }))
+    }
+
+    async fn handle_observe(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            workspace: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        if !args.trim().is_empty() {
+            let req: Args = parse_args(args)?;
+            if let Some(ws) = req.workspace.as_deref() {
+                let _ = Self::check_subordinate_workspace(&orch, Some(ws))?;
+            }
+        }
+        let observed = self
+            .runner
+            .observe_workspace(&orch.workspace)
+            .map_err(hub_err)?;
+        json_out(&observed)
+    }
+
+    async fn handle_follow(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let _ = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        let report = self
+            .runner
+            .follow_worker(&req.agent_id)
+            .await
+            .map_err(hub_err)?;
+        json_out(&report)
+    }
+
+    async fn handle_amend(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            run_id: String,
+            #[serde(default)]
+            steer: Option<String>,
+            #[serde(default)]
+            approval_mode: Option<String>,
+            #[serde(default)]
+            max_session_tokens: Option<u64>,
+            #[serde(default)]
+            max_cost_usd: Option<f64>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let run = self
+            .runner
+            .amend_run(
+                &req.run_id,
+                AmendRunRequest {
+                    steer: req.steer,
+                    approval_mode: req.approval_mode,
+                    max_session_tokens: req.max_session_tokens,
+                    max_cost_usd: req.max_cost_usd,
+                },
+                Some(&orch),
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&run)
+    }
+
+    async fn handle_continue(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            run_id: String,
+            prompt: String,
+            #[serde(default)]
+            inspected: bool,
+            #[serde(default)]
+            inspection_note: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let existing_run = self
+            .runner
+            .store()
+            .hub()
+            .get_run(&req.run_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("run {} not found", req.run_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &existing_run.agent_id)?;
+        let next = self
+            .runner
+            .continue_run(
+                &req.run_id,
+                ContinueRunRequest {
+                    prompt: req.prompt,
+                    inspected: req.inspected,
+                    inspection_note: req.inspection_note,
+                },
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&next)
+    }
+
+    async fn handle_rewind(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            session_id: String,
+            turn_id: String,
+            scope: RewindScope,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let owner = self
+            .runner
+            .store()
+            .hub()
+            .session_owner(&req.session_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("hub thread {} not found", req.session_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &owner)?;
+        let restored = self
+            .runner
+            .rewind_session(&req.session_id, &req.turn_id, req.scope)
+            .await
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({ "rewound": true, "restored_prompt": restored }))
+    }
+
+    async fn handle_answer_question(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            session_id: String,
+            request_id: String,
+            answers: Vec<QuestionAnswer>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let owner = self
+            .runner
+            .store()
+            .hub()
+            .session_owner(&req.session_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("hub thread {} not found", req.session_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &owner)?;
+        let resp = self
+            .runner
+            .answer_inbox_question(
+                &req.session_id,
+                &req.request_id,
+                AnswerQuestionRequest {
+                    answers: Some(req.answers),
+                    rerun: false,
+                    prompt: None,
+                },
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&resp)
+    }
+
+    async fn handle_escalate_question(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            session_id: String,
+            request_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let owner = self
+            .runner
+            .store()
+            .hub()
+            .session_owner(&req.session_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("hub thread {} not found", req.session_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &owner)?;
+        self.runner
+            .supervisor()
+            .escalate_question(&req.session_id, &req.request_id);
+        json_out(&serde_json::json!({ "escalated": true }))
+    }
+
+    async fn handle_stop(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            run_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let run = self
+            .runner
+            .store()
+            .hub()
+            .get_run(&req.run_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("run {} not found", req.run_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &run.agent_id)?;
+        let stopped = self.runner.stop_run(&req.run_id).map_err(hub_err)?;
+        json_out(&stopped)
+    }
+
+    async fn handle_message_orchestrator(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            target_workspace: String,
+            #[serde(default)]
+            subject: String,
+            message: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let depth = self.runner.supervisor().active_chain_depth(&orch.id);
+        let run = self
+            .runner
+            .message_orchestrator(
+                &orch.workspace,
+                &req.target_workspace,
+                &req.subject,
+                &req.message,
+                depth,
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&run)
+    }
+}
+
+#[async_trait]
+impl Toolset for HubManagerToolset {
+    fn name(&self) -> String {
+        TOOLSET_NAME.to_string()
+    }
+
+    fn definition(&self) -> Vec<ToolDefinition> {
+        vec![
+            def(
+                TOOL_AGENT_CREATE,
+                "Create a persistent worker in this workspace.",
+                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
+            ),
+            def(
+                TOOL_AGENT_UPDATE,
+                "Update a subordinate worker configuration or state.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]}},"required":["agent_id"]}),
+            ),
+            def(
+                TOOL_AGENT_REMOVE,
+                "Delete a subordinate worker.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"]}),
+            ),
+            def(
+                TOOL_TRIGGER_SET,
+                "Create or toggle a schedule trigger on a worker (no webhooks).",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":["agent_id","spec","prompt"]}),
+            ),
+            def(
+                TOOL_TRIGGER_REMOVE,
+                "Delete a worker schedule trigger.",
+                serde_json::json!({"type":"object","properties":{"trigger_id":{"type":"string"}},"required":["trigger_id"]}),
+            ),
+            def(
+                TOOL_TASK_UPSERT,
+                "Create or update a workspace task in hub_tasks.",
+                serde_json::json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"goal":{"type":"string"},"status":{"type":"string"},"assigned_agent_id":{"type":["string","null"]},"active_run_id":{"type":["string","null"]},"summary":{"type":["string","null"]}}}),
+            ),
+            def(
+                TOOL_TASK_LIST,
+                "List workspace tasks in hub_tasks.",
+                serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_ASSIGN,
+                "Enqueue a prompt run on an existing or newly created worker immediately.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"task_id":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"max_cost_usd":{"type":"number"}},"required":["prompt"]}),
+            ),
+            def(
+                TOOL_OBSERVE,
+                "Observe agents, tasks, runs, and triggers in this workspace.",
+                serde_json::json!({"type":"object","properties":{"workspace":{"type":"string"}}}),
+            ),
+            def(
+                TOOL_FOLLOW,
+                "Read bounded tail output of a worker thread.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"]}),
+            ),
+            def(
+                TOOL_AMEND,
+                "Steer, change approval_mode, or adjust budget of a running worker.",
+                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"steer":{"type":"string"},"approval_mode":{"type":"string"},"max_session_tokens":{"type":"integer"},"max_cost_usd":{"type":"number"}},"required":["run_id"]}),
+            ),
+            def(
+                TOOL_CONTINUE,
+                "Resume an interrupted, cancelled, or failed worker run on its thread.",
+                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"prompt":{"type":"string"},"inspected":{"type":"boolean"},"inspection_note":{"type":"string"}},"required":["run_id","prompt"]}),
+            ),
+            def(
+                TOOL_REWIND,
+                "Rewind workspace file edits on a worker thread.",
+                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"scope":{"type":"string"}},"required":["session_id","turn_id","scope"]}),
+            ),
+            def(
+                TOOL_ANSWER_QUESTION,
+                "Answer a parked worker question (never approvals).",
+                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"request_id":{"type":"string"},"answers":{"type":"array","items":{"type":"object"}}},"required":["session_id","request_id","answers"]}),
+            ),
+            def(
+                TOOL_ESCALATE_QUESTION,
+                "Escalate a worker question to the operator inbox.",
+                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"request_id":{"type":"string"}},"required":["session_id","request_id"]}),
+            ),
+            def(
+                TOOL_STOP,
+                "Cancel an active or queued worker run.",
+                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
+            ),
+            def(
+                TOOL_MESSAGE_ORCHESTRATOR,
+                "Send a bounded message to another workspace orchestrator over an enabled link.",
+                serde_json::json!({"type":"object","properties":{"target_workspace":{"type":"string"},"subject":{"type":"string"},"message":{"type":"string"}},"required":["target_workspace","message"]}),
+            ),
+        ]
+    }
+
+    fn contain(&self, fn_name: &str) -> bool {
+        matches!(
+            fn_name,
+            TOOL_AGENT_CREATE
+                | TOOL_AGENT_UPDATE
+                | TOOL_AGENT_REMOVE
+                | TOOL_TRIGGER_SET
+                | TOOL_TRIGGER_REMOVE
+                | TOOL_TASK_UPSERT
+                | TOOL_TASK_LIST
+                | TOOL_ASSIGN
+                | TOOL_OBSERVE
+                | TOOL_FOLLOW
+                | TOOL_AMEND
+                | TOOL_CONTINUE
+                | TOOL_REWIND
+                | TOOL_ANSWER_QUESTION
+                | TOOL_ESCALATE_QUESTION
+                | TOOL_STOP
+                | TOOL_MESSAGE_ORCHESTRATOR
+        )
+    }
+
+    fn effect_of(&self, fn_name: &str) -> EffectClass {
+        match fn_name {
+            TOOL_TASK_LIST | TOOL_OBSERVE | TOOL_FOLLOW => EffectClass::Read,
+            TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
+            _ => EffectClass::Write,
+        }
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        let _ = fn_name;
+        None
+    }
+
+    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        match fn_name {
+            TOOL_AGENT_CREATE => self.handle_agent_create(args).await,
+            TOOL_AGENT_UPDATE => self.handle_agent_update(args).await,
+            TOOL_AGENT_REMOVE => self.handle_agent_remove(args).await,
+            TOOL_TRIGGER_SET => self.handle_trigger_set(args).await,
+            TOOL_TRIGGER_REMOVE => self.handle_trigger_remove(args).await,
+            TOOL_TASK_UPSERT => self.handle_task_upsert(args).await,
+            TOOL_TASK_LIST => self.handle_task_list().await,
+            TOOL_ASSIGN => self.handle_assign(args).await,
+            TOOL_OBSERVE => self.handle_observe(args).await,
+            TOOL_FOLLOW => self.handle_follow(args).await,
+            TOOL_AMEND => self.handle_amend(args).await,
+            TOOL_CONTINUE => self.handle_continue(args).await,
+            TOOL_REWIND => self.handle_rewind(args).await,
+            TOOL_ANSWER_QUESTION => self.handle_answer_question(args).await,
+            TOOL_ESCALATE_QUESTION => self.handle_escalate_question(args).await,
+            TOOL_STOP => self.handle_stop(args).await,
+            TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
+            other => Err(ToolError::InvalidFunctionName(other.to_string())),
+        }
+    }
+}
+
+pub fn clamp_tool_profile(requested: HubToolProfile, ceiling: HubToolProfile) -> HubToolProfile {
+    let rank = |profile: HubToolProfile| match profile {
+        HubToolProfile::Readonly => 0u8,
+        HubToolProfile::Support => 1,
+        HubToolProfile::Content => 2,
+        HubToolProfile::Full => 3,
+    };
+    if rank(requested) <= rank(ceiling) {
+        requested
+    } else {
+        ceiling
+    }
+}
+
+pub fn clamp_budget(requested: Option<f64>, orch_cap: Option<f64>, orch_spent: f64) -> Option<f64> {
+    match orch_cap {
+        Some(cap) => {
+            let remaining = (cap - orch_spent).max(0.0);
+            Some(requested.map_or(remaining, |req| req.max(0.0).min(remaining)))
+        }
+        None => requested.map(|req| req.max(0.0)),
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkerCreateArgs {
+    name: String,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    definition: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    approval_mode: Option<String>,
+    #[serde(default)]
+    tool_profile: Option<HubToolProfile>,
+    #[serde(default)]
+    allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    permissions_yaml: Option<String>,
+    #[serde(default)]
+    workspace_isolation: Option<HubWorkspaceIsolation>,
+    #[serde(default)]
+    notify_manager: Option<HubNotifyMode>,
+    #[serde(default)]
+    max_cost_usd: Option<f64>,
+    #[serde(default)]
+    run_deadline_secs: Option<u64>,
+    #[serde(default)]
+    max_concurrency: Option<u32>,
+}
+
+fn def(name: &str, description: &str, parameters: serde_json::Value) -> ToolDefinition {
+    ToolDefinition {
+        r#type: "function".to_string(),
+        name: name.to_string(),
+        description: description.to_string(),
+        parameters,
+    }
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(args: &str) -> Result<T, ToolError> {
+    serde_json::from_str(args).map_err(ToolError::WrongArguments)
+}
+
+fn json_out<T: serde::Serialize>(value: &T) -> Result<ToolOutput, ToolError> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| tool_err(e.to_string()))?;
+    Ok(ToolOutput::Text(text))
+}
+
+fn tool_err(msg: impl Into<String>) -> ToolError {
+    ToolError::Unknown(anyhow::anyhow!(msg.into()))
+}
+
+fn hub_err(err: HubError) -> ToolError {
+    match err {
+        HubError::Forbidden(msg) => tool_err(format!("403 forbidden: {msg}")),
+        other => tool_err(other.to_string()),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}

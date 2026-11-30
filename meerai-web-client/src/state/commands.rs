@@ -494,14 +494,6 @@ pub fn execute_slash_command(state: &mut AppState, raw: &str) {
                 set_status_notice(state, msg);
             }
         }
-        "/serve" => {
-            let msg = "Host web server is already serving this browser UI.";
-            if let Some(tab) = state.active_tab_mut() {
-                push_local_system(tab, msg.to_owned());
-            } else {
-                set_status_notice(state, msg);
-            }
-        }
         _ => {
             state.error_banner = Some(format!(
                 "Unknown command: {cmd}. Type /help for available commands."

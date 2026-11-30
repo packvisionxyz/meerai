@@ -271,6 +271,32 @@ pub struct SessionSettings {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_runs: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_workers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chain_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_max_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_stale_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warn_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_check_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_compact_watermark_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_after_turns: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_window_entries: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications_enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HooksSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -430,6 +456,8 @@ pub struct AppSettings {
     pub theme: Option<ThemeSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubSettings>,
 }
 
 impl AppSettings {
@@ -1023,6 +1051,33 @@ providers:
         let plain: AppSettings = serde_yaml::from_str("active_provider: openrouter\n").unwrap();
         assert_eq!(plain.hooks, None);
         assert!(!serde_yaml::to_string(&plain).unwrap().contains("hooks"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_settings_roundtrip_and_project_ignore() {
+        let dir = temp_dir("hub_settings");
+        let settings = AppSettings {
+            hub: Some(HubSettings {
+                max_concurrent_runs: Some(6),
+                approval_stale_secs: Some(900),
+                live_window_entries: Some(250),
+                ..HubSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+        save_settings_to(&dir, &settings).unwrap();
+        assert_eq!(load_settings_from(&dir).unwrap(), settings);
+
+        let user = settings_from_yaml("hub:\n  max_concurrent_runs: 4\n");
+        let project = settings_from_yaml("hub:\n  max_concurrent_runs: 99\n");
+        let (merged, warnings) = merge_project_settings(user, project);
+        assert_eq!(
+            merged.hub.as_ref().and_then(|h| h.max_concurrent_runs),
+            Some(4)
+        );
+        assert!(warnings.iter().any(|w| w.contains("ignoring project hub")));
 
         let _ = fs::remove_dir_all(&dir);
     }

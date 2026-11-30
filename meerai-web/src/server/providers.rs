@@ -1,7 +1,13 @@
 use super::*;
 
 pub(super) async fn handle_get_providers(state: &AppState) -> Response<RespBody> {
-    match state.opener.providers_snapshot().await {
+    handle_get_providers_with(&state.opener).await
+}
+
+pub(super) async fn handle_get_providers_with(
+    opener: &Arc<dyn SessionOpener>,
+) -> Response<RespBody> {
+    match opener.providers_snapshot().await {
         Ok(snapshot) => json_response(StatusCode::OK, &mapper::map_providers(snapshot)),
         Err(err) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -10,8 +16,18 @@ pub(super) async fn handle_get_providers(state: &AppState) -> Response<RespBody>
         ),
     }
 }
+
 pub(super) async fn handle_set_api_key(
     state: &AppState,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    handle_set_api_key_with(&state.opener, &state.registry, provider_id, req).await
+}
+
+pub(super) async fn handle_set_api_key_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
     provider_id: &str,
     req: Request<Incoming>,
 ) -> Response<RespBody> {
@@ -26,13 +42,9 @@ pub(super) async fn handle_set_api_key(
             "apiKey must not be empty",
         );
     }
-    match state
-        .opener
-        .set_api_key(provider_id, body.api_key.trim())
-        .await
-    {
+    match opener.set_api_key(provider_id, body.api_key.trim()).await {
         Ok(()) => {
-            state.registry.emit_providers_updated();
+            registry.emit_providers_updated();
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
         Err(err) => json_error(
@@ -42,13 +54,22 @@ pub(super) async fn handle_set_api_key(
         ),
     }
 }
+
 pub(super) async fn handle_remove_credential(
     state: &AppState,
     provider_id: &str,
 ) -> Response<RespBody> {
-    match state.opener.remove_credential(provider_id).await {
+    handle_remove_credential_with(&state.opener, &state.registry, provider_id).await
+}
+
+pub(super) async fn handle_remove_credential_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    provider_id: &str,
+) -> Response<RespBody> {
+    match opener.remove_credential(provider_id).await {
         Ok(()) => {
-            state.registry.emit_providers_updated();
+            registry.emit_providers_updated();
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
         Err(err) => json_error(
@@ -58,8 +79,18 @@ pub(super) async fn handle_remove_credential(
         ),
     }
 }
+
 pub(super) async fn handle_set_base_url(
     state: &AppState,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    handle_set_base_url_with(&state.opener, &state.registry, provider_id, req).await
+}
+
+pub(super) async fn handle_set_base_url_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
     provider_id: &str,
     req: Request<Incoming>,
 ) -> Response<RespBody> {
@@ -67,13 +98,12 @@ pub(super) async fn handle_set_base_url(
         Ok(req) => req,
         Err(resp) => return resp,
     };
-    match state
-        .opener
+    match opener
         .set_provider_base_url(provider_id, body.base_url)
         .await
     {
         Ok(()) => {
-            state.registry.emit_providers_updated();
+            registry.emit_providers_updated();
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
         Err(err) => json_error(
@@ -83,11 +113,21 @@ pub(super) async fn handle_set_base_url(
         ),
     }
 }
+
 pub(super) async fn handle_chatgpt_start(
     state: &Arc<AppState>,
     provider_id: &str,
 ) -> Response<RespBody> {
-    let login = match state.opener.start_chatgpt_login(provider_id).await {
+    handle_chatgpt_start_with(state, &state.opener, &state.registry, provider_id).await
+}
+
+pub(super) async fn handle_chatgpt_start_with(
+    state: &Arc<AppState>,
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    provider_id: &str,
+) -> Response<RespBody> {
+    let login = match opener.start_chatgpt_login(provider_id).await {
         Ok(login) => login,
         Err(err) => {
             return json_error(
@@ -110,19 +150,19 @@ pub(super) async fn handle_chatgpt_start(
                 provider_id: provider_id.to_string(),
                 paste_tx: login.paste_tx,
                 cancel_tx: Some(login.cancel_tx),
+                registry: Arc::clone(registry),
             },
         );
     }
 
-    state
-        .registry
-        .emit_chatgpt_login(ChatGptLoginStatus::Started {
-            attempt_id: attempt_id.clone(),
-            provider_id: provider_id.to_string(),
-            url: url.clone(),
-        });
+    registry.emit_chatgpt_login(ChatGptLoginStatus::Started {
+        attempt_id: attempt_id.clone(),
+        provider_id: provider_id.to_string(),
+        url: url.clone(),
+    });
 
     let state_bg = Arc::clone(state);
+    let registry_bg = Arc::clone(registry);
     let attempt_bg = attempt_id.clone();
     let provider_bg = provider_id.to_string();
     tokio::spawn(async move {
@@ -138,31 +178,25 @@ pub(super) async fn handle_chatgpt_start(
         }
         match res {
             Ok(Ok(outcome)) => {
-                state_bg
-                    .registry
-                    .emit_chatgpt_login(ChatGptLoginStatus::Completed {
-                        attempt_id: attempt_bg,
-                        provider_id: outcome.provider_id,
-                        account: outcome.account,
-                    });
-                state_bg.registry.emit_providers_updated();
+                registry_bg.emit_chatgpt_login(ChatGptLoginStatus::Completed {
+                    attempt_id: attempt_bg,
+                    provider_id: outcome.provider_id,
+                    account: outcome.account,
+                });
+                registry_bg.emit_providers_updated();
             }
             Ok(Err(err)) => {
-                state_bg
-                    .registry
-                    .emit_chatgpt_login(ChatGptLoginStatus::Failed {
-                        attempt_id: attempt_bg,
-                        provider_id: provider_bg,
-                        message: err.to_string(),
-                    });
+                registry_bg.emit_chatgpt_login(ChatGptLoginStatus::Failed {
+                    attempt_id: attempt_bg,
+                    provider_id: provider_bg,
+                    message: err.to_string(),
+                });
             }
             Err(_) => {
-                state_bg
-                    .registry
-                    .emit_chatgpt_login(ChatGptLoginStatus::Cancelled {
-                        attempt_id: attempt_bg,
-                        provider_id: provider_bg,
-                    });
+                registry_bg.emit_chatgpt_login(ChatGptLoginStatus::Cancelled {
+                    attempt_id: attempt_bg,
+                    provider_id: provider_bg,
+                });
             }
         }
     });
@@ -176,6 +210,7 @@ pub(super) async fn handle_chatgpt_start(
         },
     )
 }
+
 pub(super) async fn handle_chatgpt_paste(
     state: &AppState,
     provider_id: &str,
@@ -215,12 +250,13 @@ pub(super) async fn handle_chatgpt_paste(
     }
     json_response(StatusCode::OK, &serde_json::json!({ "accepted": true }))
 }
+
 pub(super) fn handle_chatgpt_cancel(
     state: &AppState,
     provider_id: &str,
     attempt_id: &str,
 ) -> Response<RespBody> {
-    let cancel_tx = {
+    let removed = {
         let Ok(mut guard) = state.oauth_attempts.lock() else {
             return internal_error("oauth attempt registry was poisoned");
         };
@@ -240,16 +276,36 @@ pub(super) fn handle_chatgpt_cancel(
         }
         guard
             .remove(attempt_id)
-            .and_then(|mut entry| entry.cancel_tx.take())
+            .map(|mut entry| (entry.cancel_tx.take(), entry.registry))
     };
-    if let Some(tx) = cancel_tx {
-        let _ = tx.send(());
-    }
-    state
-        .registry
-        .emit_chatgpt_login(ChatGptLoginStatus::Cancelled {
+    if let Some((cancel_tx, registry)) = removed {
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(());
+        }
+        registry.emit_chatgpt_login(ChatGptLoginStatus::Cancelled {
             attempt_id: attempt_id.to_string(),
             provider_id: provider_id.to_string(),
         });
+    }
     json_response(StatusCode::OK, &serde_json::json!({ "cancelled": true }))
+}
+
+pub(super) async fn handle_reset_vault_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+) -> Response<RespBody> {
+    match opener.reset_vault().await {
+        Ok(cleared) => {
+            registry.emit_providers_updated();
+            json_response(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "cleared": cleared }),
+            )
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
 }

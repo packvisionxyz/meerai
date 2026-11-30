@@ -35,6 +35,10 @@ impl SessionRegistry {
                     request_id: request_id.clone(),
                 },
             );
+            state.emit_lifecycle(SessionLifecycleEvent::ApprovalResolved {
+                session_id: session_id.clone(),
+                request_id: request_id.clone(),
+            });
             if let Some(session) = updated {
                 state.push_event(
                     &self.inner.broadcast_tx,
@@ -111,6 +115,10 @@ impl SessionRegistry {
                         request_id: request_id.clone(),
                     },
                 );
+                state.emit_lifecycle(SessionLifecycleEvent::QuestionResolved {
+                    session_id: session_id.clone(),
+                    request_id: request_id.clone(),
+                });
                 if let Some(session) = updated_summary {
                     state.push_event(
                         &self.inner.broadcast_tx,

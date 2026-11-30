@@ -70,6 +70,31 @@ impl SessionRegistry {
             .send(AgentCommand::SetPermissionMode(mode))
             .map_err(|_| HostError::WorkerClosed)
     }
+    pub fn set_budget(
+        &self,
+        session_id: &SessionId,
+        max_session_tokens: Option<u64>,
+        max_cost_usd: Option<f64>,
+    ) -> Result<(), HostError> {
+        let cmd_tx = {
+            let state = self.lock_state()?;
+            let Some(record) = state.sessions.get(session_id) else {
+                return Err(HostError::SessionNotFound(session_id.clone()));
+            };
+            if record.is_acp() {
+                return Err(HostError::UnsupportedBackend(
+                    "changing budget is not supported for ACP sessions".to_string(),
+                ));
+            }
+            record.cmd_tx.clone()
+        };
+        cmd_tx
+            .send(AgentCommand::SetBudget {
+                max_session_tokens,
+                max_cost_usd,
+            })
+            .map_err(|_| HostError::WorkerClosed)
+    }
     pub fn apply_agent(
         &self,
         session_id: &SessionId,

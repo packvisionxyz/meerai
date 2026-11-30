@@ -6,9 +6,10 @@ pub mod transport;
 pub mod store;
 
 pub use state::{
-    ActiveModal, AppState, CompletionKind, ConnectionState, EventEffect, MentionCategory,
-    SessionTabState, SettingsFormState, SettingsSection, TranscriptBlock, apply_created_session,
-    apply_snapshot, apply_view_event,
+    ActiveModal, AppMode, AppState, CompletionKind, ConnectionState, EventEffect, HubSseAction,
+    HubState, HubTab, MentionCategory, SessionTabState, SettingsFormState, SettingsSection,
+    TranscriptBlock, apply_created_session, apply_snapshot, apply_view_event, set_app_mode,
+    toggle_hub_mode,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +29,11 @@ pub fn start() {
 
     use wasm_bindgen::JsCast;
 
-    let store = store::StoreHandle::new(AppState::default());
+    let mut initial = AppState::default();
+    if let Some(pathname) = web_sys::window().and_then(|w| w.location().pathname().ok()) {
+        initial.app_mode = AppMode::from_pathname(&pathname);
+    }
+    let store = store::StoreHandle::new(initial);
     let transport = transport::TransportClient::connect(store);
     transport::set_current(Some(transport));
     let mount = web_sys::window()
@@ -1445,5 +1450,54 @@ mod vault_command_tests {
         let mut state = AppState::default();
         crate::state::execute_slash_command(&mut state, "/vault-reset");
         assert!(matches!(state.modal, Some(ActiveModal::VaultReset { .. })));
+    }
+}
+
+#[cfg(test)]
+mod hub_mode_tests {
+    use super::*;
+
+    #[test]
+    fn mode_toggle_round_trips() {
+        let mut state = AppState::default();
+        assert!(!state.app_mode.is_hub());
+
+        toggle_hub_mode(&mut state);
+        assert!(state.app_mode.is_hub());
+        assert!(state.status_notice.as_deref().unwrap_or("").contains("Hub"));
+
+        toggle_hub_mode(&mut state);
+        assert!(!state.app_mode.is_hub());
+        assert!(
+            state
+                .status_notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("Agent")
+        );
+    }
+
+    #[test]
+    fn entering_hub_mode_clears_modal_and_banner() {
+        let mut state = AppState {
+            modal: Some(ActiveModal::Help),
+            error_banner: Some("boom".to_owned()),
+            ..Default::default()
+        };
+
+        toggle_hub_mode(&mut state);
+
+        assert!(state.modal.is_none(), "hub mode closes agent modals");
+        assert!(state.error_banner.is_none(), "hub mode clears the banner");
+    }
+
+    #[test]
+    fn leaving_hub_mode_keeps_agent_state() {
+        let mut state = AppState::default();
+        state.draft.set_text("unfinished prompt");
+        toggle_hub_mode(&mut state);
+        toggle_hub_mode(&mut state);
+
+        assert_eq!(state.draft.text(), "unfinished prompt");
     }
 }

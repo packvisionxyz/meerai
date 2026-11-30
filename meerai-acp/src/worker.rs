@@ -124,6 +124,7 @@ async fn run(
                     | AgentCommand::SetModel { .. }
                     | AgentCommand::SetPlanUsage { .. }
                     | AgentCommand::SetPermissionMode(_)
+                    | AgentCommand::SetBudget { .. }
                     | AgentCommand::Compact { .. }
                     | AgentCommand::SetProjectionOverrides { .. }
                     | AgentCommand::SetTurnPinned { .. }

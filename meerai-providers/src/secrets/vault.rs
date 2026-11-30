@@ -23,6 +23,18 @@ const SERVICE: &str = "meerai";
 type Dek = Zeroizing<[u8; 32]>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultResetCounts {
+    pub providers: usize,
+    pub webhooks: usize,
+}
+
+impl VaultResetCounts {
+    pub fn total(self) -> usize {
+        self.providers + self.webhooks
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultMode {
     Uninitialized,
     Keychain,
@@ -30,7 +42,7 @@ pub enum VaultMode {
 }
 
 enum KeySource {
-    Environment,
+    Environment(&'static str),
     Passphrase(Zeroizing<String>),
     Keychain(Box<dyn KeychainBackend>),
 }
@@ -69,7 +81,11 @@ impl std::fmt::Debug for VaultSecretStore {
 
 impl VaultSecretStore {
     pub fn new(store: Store) -> Self {
-        Self::configured(store, KeySource::Environment)
+        Self::configured(store, KeySource::Environment(PASSPHRASE_ENV))
+    }
+
+    pub fn with_passphrase_env(store: Store, env_name: &'static str) -> Self {
+        Self::configured(store, KeySource::Environment(env_name))
     }
 
     pub fn with_passphrase(store: Store, passphrase: Zeroizing<String>) -> Self {
@@ -81,8 +97,12 @@ impl VaultSecretStore {
     }
 
     pub fn reset(&self) -> Result<usize> {
+        Ok(self.reset_detailed()?.total())
+    }
+
+    pub fn reset_detailed(&self) -> Result<VaultResetCounts> {
         let store = self.database()?;
-        let removed = store.immediate(|tx| {
+        let counts = store.immediate(|tx| {
             let encoded: Option<String> = tx
                 .query_row("SELECT value FROM meta WHERE key = ?1", [KEY_META], |row| {
                     row.get(0)
@@ -95,19 +115,27 @@ impl VaultSecretStore {
                     .delete_secret(SERVICE, &account(&id))
                     .map_err(|error| anyhow!("could not delete native vault key: {error}"))?;
             }
+            let webhooks: usize = tx.query_row(
+                "SELECT COUNT(*) FROM vault_secrets WHERE kind = 'webhook'",
+                [],
+                |row| row.get(0),
+            )?;
             let removed = tx.execute("DELETE FROM vault_secrets", [])?;
             tx.execute(
                 "DELETE FROM meta WHERE key IN (?1, ?2)",
                 params![INITIALIZED, KEY_META],
             )?;
             self.initialize(tx)?;
-            Ok(removed)
+            Ok(VaultResetCounts {
+                providers: removed.saturating_sub(webhooks),
+                webhooks,
+            })
         })?;
         *self
             .cache
             .lock()
             .map_err(|_| anyhow!("vault key cache lock poisoned"))? = None;
-        Ok(removed)
+        Ok(counts)
     }
 
     pub fn stored_mode(store: &Store) -> Result<VaultMode> {
@@ -143,20 +171,22 @@ impl VaultSecretStore {
 
     fn kek(&self, salt: &[u8; 16]) -> Result<Dek> {
         let env;
+        let mut env_name = PASSPHRASE_ENV;
         let passphrase = match &self.source {
             KeySource::Passphrase(passphrase) => passphrase,
-            KeySource::Environment => {
-                env =
-                    Zeroizing::new(std::env::var(PASSPHRASE_ENV).map_err(|_| {
-                        anyhow!("set {PASSPHRASE_ENV} to unlock the credential vault")
-                    })?);
+            KeySource::Environment(var) => {
+                env_name = var;
+                env = Zeroizing::new(
+                    std::env::var(var)
+                        .map_err(|_| anyhow!("set {var} to unlock the credential vault"))?,
+                );
                 &env
             }
             KeySource::Keychain(_) => bail!("credential vault requires its original passphrase"),
         };
         ensure!(
             !passphrase.trim().is_empty(),
-            "set a non-empty {PASSPHRASE_ENV} to unlock the credential vault"
+            "set a non-empty {env_name} to unlock the credential vault"
         );
         let mut key = Zeroizing::new([0; 32]);
         let params = Params::new(64 * 1024, 3, 1, Some(32))
@@ -172,7 +202,7 @@ impl VaultSecretStore {
         fill(&mut *dek)?;
         let nonce = random()?;
         let envelope = match &self.source {
-            KeySource::Environment | KeySource::Passphrase(_) => {
+            KeySource::Environment(_) | KeySource::Passphrase(_) => {
                 let salt = random()?;
                 let kek = self.kek(&salt)?;
                 Envelope::Passphrase {
@@ -391,12 +421,14 @@ fn account(id: &[u8; 16]) -> String {
 enum Entry<'a> {
     Api(std::borrow::Cow<'a, str>),
     OAuth(std::borrow::Cow<'a, OAuthCredential>),
+    Webhook(std::borrow::Cow<'a, str>),
 }
 
 fn db_kind(kind: CredentialKind) -> &'static str {
     match kind {
         CredentialKind::ApiKey => "api",
         CredentialKind::OAuth => "oauth",
+        CredentialKind::Webhook => "webhook",
     }
 }
 
@@ -414,6 +446,7 @@ fn decode_row(key: &Dek, provider: &str, row: &Row<'_>, offset: usize) -> Result
     {
         Entry::Api(key) => Credential::ApiKey(key.into_owned()),
         Entry::OAuth(oauth) => Credential::OAuth(oauth.into_owned()),
+        Entry::Webhook(token) => Credential::Webhook(token.into_owned()),
     };
     ensure!(
         db_kind(credential.kind()) == kind,
@@ -444,6 +477,10 @@ fn write_entry(
             Entry::Api(key.trim().into())
         }
         Credential::OAuth(oauth) => Entry::OAuth(std::borrow::Cow::Borrowed(oauth)),
+        Credential::Webhook(token) => {
+            ensure!(!token.trim().is_empty(), "webhook token cannot be empty");
+            Entry::Webhook(token.trim().into())
+        }
     };
     let clear = Zeroizing::new(
         serde_json::to_vec(&entry).map_err(|_| anyhow!("could not encode credential"))?,
@@ -464,7 +501,7 @@ impl SecretStore for VaultSecretStore {
             .read_credential(provider)?
             .and_then(|credential| match credential {
                 Credential::ApiKey(key) => Some(key),
-                Credential::OAuth(_) => None,
+                Credential::OAuth(_) | Credential::Webhook(_) => None,
             }))
     }
 
@@ -497,6 +534,10 @@ impl SecretStore for VaultSecretStore {
         ensure!(
             !matches!(credential, Credential::ApiKey(key) if key.trim().is_empty()),
             "API key cannot be empty"
+        );
+        ensure!(
+            !matches!(credential, Credential::Webhook(token) if token.trim().is_empty()),
+            "webhook token cannot be empty"
         );
         self.database()?.immediate(|tx| {
             let key = self
@@ -703,5 +744,120 @@ mod tests {
         let wrong =
             VaultSecretStore::with_passphrase(store, Zeroizing::new("different".to_string()));
         assert!(wrong.get_key("openai").is_err());
+    }
+
+    #[test]
+    fn webhook_tokens_round_trip_hide_from_providers_and_report_reset_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("vault.db")).unwrap();
+        let vault = VaultSecretStore::with_passphrase(
+            store.clone(),
+            Zeroizing::new("test passphrase".to_string()),
+        );
+        vault.set_key("openai", "sk-test").unwrap();
+        vault
+            .write_credential("hub:webhook:trg-1", &Credential::Webhook("tok-1".into()))
+            .unwrap();
+        vault
+            .write_credential("hub:webhook:trg-2", &Credential::Webhook("tok-2".into()))
+            .unwrap();
+
+        let kind: String = store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT kind FROM vault_secrets WHERE provider_id = 'hub:webhook:trg-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(kind, "webhook");
+        assert_eq!(vault.list_providers().unwrap(), vec!["openai".to_string()]);
+        assert_eq!(
+            vault
+                .read_credential("hub:webhook:trg-1")
+                .unwrap()
+                .and_then(|c| c.webhook().map(str::to_string)),
+            Some("tok-1".to_string())
+        );
+
+        let counts = vault.reset_detailed().unwrap();
+        assert_eq!(
+            counts,
+            VaultResetCounts {
+                providers: 1,
+                webhooks: 2,
+            }
+        );
+        assert!(
+            vault
+                .read_credential("hub:webhook:trg-1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn separate_stores_with_shared_keychain_keep_credentials_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_store = Store::open(dir.path().join("agent.db")).unwrap();
+        let hub_store = Store::open(dir.path().join("hub.db")).unwrap();
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            (String, String),
+            String,
+        >::new()));
+
+        #[derive(Clone, Debug)]
+        struct SharedKeychain(
+            std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String), String>>>,
+        );
+
+        impl KeychainBackend for SharedKeychain {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn get_secret(&self, service: &str, account: &str) -> Result<Option<String>> {
+                Ok(self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get(&(service.to_string(), account.to_string()))
+                    .cloned())
+            }
+            fn set_secret(&self, service: &str, account: &str, secret: &str) -> Result<()> {
+                self.0.lock().unwrap().insert(
+                    (service.to_string(), account.to_string()),
+                    secret.to_string(),
+                );
+                Ok(())
+            }
+            fn delete_secret(&self, service: &str, account: &str) -> Result<()> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .remove(&(service.to_string(), account.to_string()));
+                Ok(())
+            }
+        }
+
+        let agent_vault =
+            VaultSecretStore::with_keychain(agent_store, Box::new(SharedKeychain(shared.clone())));
+        let hub_vault =
+            VaultSecretStore::with_keychain(hub_store, Box::new(SharedKeychain(shared)));
+
+        agent_vault.set_key("openai", "sk-agent").unwrap();
+        hub_vault.set_key("anthropic", "sk-hub").unwrap();
+
+        assert_eq!(
+            agent_vault.get_key("openai").unwrap().as_deref(),
+            Some("sk-agent")
+        );
+        assert_eq!(agent_vault.get_key("anthropic").unwrap(), None);
+        assert_eq!(
+            hub_vault.get_key("anthropic").unwrap().as_deref(),
+            Some("sk-hub")
+        );
+        assert_eq!(hub_vault.get_key("openai").unwrap(), None);
     }
 }

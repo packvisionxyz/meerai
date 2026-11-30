@@ -16,10 +16,8 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
         area,
     );
     app.runs_hits.clear();
-    app.web_server_hit = None;
     app.mcp_hit = None;
     let mut runs_hits: Vec<(Rect, RunKind)> = Vec::new();
-    let mut web_server_hit: Option<Rect> = None;
     let mut mcp_hit: Option<Rect> = None;
     let mut triggers: Vec<(usize, StatusHitKind)> = Vec::new();
     let tab = app.tab();
@@ -78,18 +76,6 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
             runs_hits.push((Rect::new(x, area.y, width, 1), kind));
             triggers.push((spans.len(), StatusHitKind::Run(kind)));
             spans.push(Span::styled(label, Style::default().fg(color)));
-        }
-    }
-
-    if let Some(server) = app.web_server.clone() {
-        let label = format!(" · web :{}", server.port);
-        let offset: usize = spans.iter().map(|span| span.content.chars().count()).sum();
-        let width = label.chars().count() as u16;
-        let x = area.x.saturating_add(offset as u16);
-        if x.saturating_add(width) <= area.x.saturating_add(area.width) {
-            web_server_hit = Some(Rect::new(x, area.y, width, 1));
-            triggers.push((spans.len(), StatusHitKind::WebServer));
-            spans.push(Span::styled(label, Style::default().fg(theme::p().accent)));
         }
     }
 
@@ -164,7 +150,6 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
     }
 
     app.runs_hits = runs_hits;
-    app.web_server_hit = web_server_hit;
     app.mcp_hit = mcp_hit;
     let hovered_status = app.hovered_status;
     let spans: Vec<Span<'static>> = spans

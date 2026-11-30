@@ -53,6 +53,12 @@ impl RoutingCoordinator {
         coordinator
     }
 
+    pub fn from_settings_without_cap(settings: &RoutingSettings, global_limit: usize) -> Self {
+        let coordinator = Self::new(global_limit);
+        coordinator.set_provider_limits(settings);
+        coordinator
+    }
+
     pub fn set_provider_limits(&self, settings: &RoutingSettings) {
         let mut permits = self
             .providers
@@ -204,6 +210,9 @@ mod tests {
         };
         let coordinator = RoutingCoordinator::from_settings(&settings, 4);
         assert_eq!(coordinator.cap(), Some(2.5));
+
+        let no_cap = RoutingCoordinator::from_settings_without_cap(&settings, 4);
+        assert_eq!(no_cap.cap(), None);
     }
 
     #[tokio::test]

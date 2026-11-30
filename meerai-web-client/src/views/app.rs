@@ -10,7 +10,7 @@ use crate::state::{ConnectionState, SlashCommandSpec};
 use crate::store::StoreHandle;
 use crate::theme::{BrowserTheme, UiTheme};
 
-use super::{header, modals, sessions, sidebar, transcript};
+use super::{header, hub, modals, sessions, sidebar, transcript};
 
 #[component]
 pub fn BrandMark() -> impl IntoView {
@@ -92,6 +92,7 @@ pub fn App(store: StoreHandle) -> impl IntoView {
         (theme.get() == BrowserTheme::Host)
             .then(|| store.with(|s| UiTheme::resolve(&s.host_info.settings.theme).vars))
     });
+    let hub_mode_active = Memo::new(move |_| store.with(|s| s.app_mode.is_hub()));
     let sidebar_open =
         Memo::new(move |_| store.with(|s| s.sidebar_open && !s.session_panel.narrow_open()));
 
@@ -100,18 +101,27 @@ pub fn App(store: StoreHandle) -> impl IntoView {
             <header::TopBar store=store />
             <header::BannerStack store=store />
             <div class="workspace">
-                <sessions::SessionPanel store=store />
-                <main class="workspace-main" aria-label="Conversation" inert=move || sessions::background_inert(store)>
-                    <transcript::Transcript store=store />
-                    <super::composer::Composer store=store />
-                </main>
-                <Show when=move || sidebar_open.get()>
+                <Show when=move || hub_mode_active.get()>
+                    <hub::HubWorkspace store=store />
+                </Show>
+                <Show when=move || !hub_mode_active.get()>
+                    <sessions::SessionPanel store=store />
+                    <main class="workspace-main" aria-label="Conversation">
+                        <div class="transcript-shell">
+                            <transcript::Transcript store=store />
+                        </div>
+                        <super::composer::Composer store=store />
+                    </main>
+                </Show>
+                <Show when=move || sidebar_open.get() && !hub_mode_active.get()>
                     <div
                         class="sidebar-scrim"
                         on:click=move |_| store.update(|s| s.sidebar_open = false)
                     ></div>
                 </Show>
-                <sidebar::Sidebar store=store />
+                <Show when=move || !hub_mode_active.get()>
+                    <sidebar::Sidebar store=store />
+                </Show>
             </div>
             <header::StatusBar store=store />
             <modals::ModalLayer store=store />

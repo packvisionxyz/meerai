@@ -2643,7 +2643,9 @@ dependencies = [
  "meerai-client",
  "meerai-common",
  "meerai-core",
+ "meerai-engine",
  "meerai-host",
+ "meerai-hub",
  "meerai-mcp",
  "meerai-policy",
  "meerai-providers",
@@ -2705,6 +2707,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "meerai-engine"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "meerai-acp",
+ "meerai-agents",
+ "meerai-client",
+ "meerai-common",
+ "meerai-core",
+ "meerai-host",
+ "meerai-hub",
+ "meerai-mcp",
+ "meerai-policy",
+ "meerai-providers",
+ "meerai-session",
+ "meerai-skills",
+ "meerai-store",
+ "meerai-tools",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "meerai-host"
 version = "0.4.1"
 dependencies = [
@@ -2729,6 +2759,38 @@ dependencies = [
  "similar 3.2.1",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "meerai-hub"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "futures",
+ "getrandom 0.4.3",
+ "jiff 0.2.46",
+ "meerai-agents",
+ "meerai-client",
+ "meerai-common",
+ "meerai-core",
+ "meerai-host",
+ "meerai-mcp",
+ "meerai-policy",
+ "meerai-providers",
+ "meerai-session",
+ "meerai-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -2967,16 +3029,20 @@ dependencies = [
  "hyper",
  "hyper-util",
  "meerai-agents",
+ "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-host",
+ "meerai-hub",
  "meerai-policy",
  "meerai-session",
+ "meerai-store",
  "meerai-web-protocol",
  "mime_guess",
  "serde",
  "serde_json",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",

@@ -144,22 +144,6 @@ impl AppState {
                             *selected = 0;
                         }
                         ActiveModal::UserMessageActions { .. } => {}
-                        ActiveModal::ServeDialog {
-                            port_input,
-                            secret_input,
-                            editing_secret,
-                            error,
-                            busy,
-                        } => {
-                            if !*busy {
-                                if *editing_secret {
-                                    secret_input.insert_str(&clean);
-                                } else {
-                                    port_input.extend(clean.chars().filter(char::is_ascii_digit));
-                                }
-                                *error = None;
-                            }
-                        }
                     }
                     return true;
                 }
@@ -219,12 +203,6 @@ impl AppState {
                 StatusHitKind::Run(kind) => self.open_runs(kind),
                 StatusHitKind::Update => {
                     self.handle_slash_command("/update");
-                }
-                StatusHitKind::WebServer => {
-                    if let Some(server) = self.web_server.clone() {
-                        self.copy_text_to_clipboard(&server.url);
-                        self.status_notice = Some(format!("Copied {}", server.url));
-                    }
                 }
                 StatusHitKind::McpServers => {
                     self.modal = Some(ActiveModal::McpServers { selected: 0 });

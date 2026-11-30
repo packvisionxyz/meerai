@@ -154,6 +154,7 @@ pub struct AgentHarness {
     pub policy: PolicyEngine,
     pub config: HarnessConfig,
     pub routing: Option<Arc<RoutingCoordinator>>,
+    pub agent_id: Option<String>,
 }
 
 impl AgentHarness {
@@ -163,6 +164,7 @@ impl AgentHarness {
             policy,
             config: HarnessConfig::default(),
             routing: None,
+            agent_id: None,
         }
     }
 }

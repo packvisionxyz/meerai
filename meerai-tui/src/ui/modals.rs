@@ -46,7 +46,6 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::Question { .. } => render_chat_modal(app, frame, area, modal),
         ActiveModal::DiffView { .. }
         | ActiveModal::Search { .. }
-        | ActiveModal::ServeDialog { .. }
         | ActiveModal::RewindMenu { .. }
         | ActiveModal::Runs { .. }
         | ActiveModal::McpServers { .. }

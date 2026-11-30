@@ -16,8 +16,8 @@ path = "src/main.rs"
 
 [features]
 default = ["tui"]
-tui = ["dep:meerai-tui", "dep:meerai-host"]
-web = ["dep:meerai-web", "dep:meerai-host"]
+tui = ["dep:meerai-tui", "dep:meerai-host", "meerai-engine/host"]
+web = ["dep:meerai-web", "dep:meerai-hub", "dep:meerai-host", "meerai-engine/hub"]
 
 [dependencies]
 meerai-acp = { path = "../meerai-acp/" }
@@ -25,7 +25,9 @@ meerai-agents = { path = "../meerai-agents/" }
 meerai-client = { path = "../meerai-client/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
+meerai-engine = { path = "../meerai-engine/" }
 meerai-host = { path = "../meerai-host/", optional = true }
+meerai-hub = { path = "../meerai-hub/", optional = true }
 meerai-mcp = { path = "../meerai-mcp/" }
 meerai-policy = { path = "../meerai-policy/" }
 meerai-providers = { path = "../meerai-providers/" }

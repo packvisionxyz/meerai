@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Rust workspace for Pack Vision's terminal agent harness: eighteen library crates plus the `meerai`
-binary (built by `meerai-cli`). This file holds working rules only.
+Rust workspace for Pack Vision's terminal agent harness: twenty-two library crates plus the
+`meerai` binary (`meerai-cli`) and `meerai-web-bindgen`. This file holds working rules only.
 
 It is injected into the system prompt with a 32 KiB cap. Keep it rules-only and short. Put
 implementation detail in `docs/`, not here.
@@ -17,6 +17,7 @@ implementation detail in `docs/`, not here.
 | Local browser UI and parity | [docs/browser-ui.md](docs/browser-ui.md) |
 | Security controls and residual risk | [docs/threat-model.md](docs/threat-model.md) |
 | ACP client and trust boundary | [docs/acp.md](docs/acp.md) |
+| Long-running agent hub (hub mode of the web client) | [docs/hub.md](docs/hub.md) |
 | MCP config, trust, and policy | [README.md](README.md#mcp-servers), [docs/threat-model.md](docs/threat-model.md) §2.10 |
 
 ## Commands
@@ -123,6 +124,20 @@ make verify                                    # fmt --check + clippy + test (al
   user-facing workflow, slash command, approval/question flow, session action, and live event
   must work in both clients via `meerai-host` and `meerai-web-protocol`, without duplicating
   business logic. Update `docs/tui-design.md` and `docs/browser-ui.md` in the same change.
+- The hub is an integrated mode of `meerai web` and `meerai-web-client`. `meerai-hub` is a pure-Rust,
+  UI-agnostic engine (no HTTP, no socket, no lock, no static assets). `meerai-engine` boots shared
+  agent/hub runtimes and `meerai-web` mounts `/api/hub/` on the web server port with a single
+  `ServeAuth` gate. The webhook ingest route (`/api/hub/hooks/{id}`) bypasses `ServeAuth` and
+  authenticates only by the trigger's own secret. Never gate an external webhook on a browser session.
+- `meerai tui` (multi-instance) and `meerai web` (single-instance via `web.lock`) are the two
+  top-level UI commands. Do not reintroduce `meerai hub`, `meerai serve`, or TUI `/serve`.
+- Agent and Hub profiles keep strictly isolated config dirs (`meerai` vs `meerai/hub`), data dirs,
+  store DBs, credential vaults (`MEERAI_VAULT_PASSPHRASE` vs `MEERAI_HUB_VAULT_PASSPHRASE`), and
+  session registries. `meerai auth [--hub]` and `meerai config [--hub]` target the chosen profile.
+- Subagents and Hub workers support per-agent `provider` + `model` overrides for multi-LLM execution.
+- The TUI has no hub surface and must keep zero `meerai-hub` dependency.
+- All Hub browser views live natively in Leptos inside `meerai-web-client` (`styles/app.css` `--m-*`
+  tokens). Do not reintroduce vanilla-JS UI assets inside `meerai-hub`.
 - Rebuild the TUI transcript only when its fingerprint changes. Hover is an overlay, never a
   rebuild. Bump `transcript_version` at every transcript mutation.
 - The turn-anchor rail projects the wrapped transcript: draw it after the transcript, and never

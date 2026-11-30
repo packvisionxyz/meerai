@@ -1,0 +1,447 @@
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, Weak};
+
+use anyhow::{Context, Result};
+use meerai_agents::{DEFAULT_GLOBAL_CONCURRENCY, RoutingCoordinator};
+use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::settings::load_user_settings;
+use meerai_core::Toolset;
+use meerai_host::{SessionOpener, SessionRegistry};
+use meerai_hub::{
+    HubEngine, HubEngineConfig, HubManagerToolset, HubRunner, HubRuntimeConfig,
+    RegisterWorkspaceRequest, canonicalize_workspace,
+};
+use meerai_store::HubAgentRole;
+
+use crate::runtime::{ProfileBootConfig, ProfileRuntime, boot_profile_runtime};
+
+#[derive(Default)]
+pub struct HubBootConfig {
+    pub paths: Option<RuntimePaths>,
+    pub launch_workspace: Option<PathBuf>,
+    pub cli_provider: Option<String>,
+    pub cli_model: Option<String>,
+    pub runtime: HubRuntimeConfig,
+}
+
+pub struct HubRuntime {
+    pub profile: ProfileRuntime,
+    pub registry: Arc<SessionRegistry>,
+    pub engine: HubEngine,
+}
+
+pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
+    let paths = cfg
+        .paths
+        .unwrap_or_else(|| RuntimePaths::resolve(RuntimeProfile::Hub));
+    let workspace_root = cfg
+        .launch_workspace
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let pre_store = paths.open_store()?;
+    let routing_settings = load_user_settings(&pre_store)
+        .ok()
+        .and_then(|s| s.routing)
+        .unwrap_or_default();
+    drop(pre_store);
+
+    let shared_routing = Arc::new(RoutingCoordinator::from_settings_without_cap(
+        &routing_settings,
+        DEFAULT_GLOBAL_CONCURRENCY,
+    ));
+
+    // Break SessionHost <-> HubRunner reference cycle with a Weak handle populated once the engine boots.
+    let runner_slot: Arc<OnceLock<Weak<HubRunner>>> = Arc::new(OnceLock::new());
+    let factory_slot = Arc::clone(&runner_slot);
+    let hub_toolset_factory = Arc::new(move |agent_id: &str| -> Option<Box<dyn Toolset>> {
+        let runner = factory_slot.get()?.upgrade()?;
+        let agent = runner.store().hub().get_agent(agent_id).ok().flatten()?;
+        if agent.role == HubAgentRole::Orchestrator {
+            Some(Box::new(HubManagerToolset::new(runner, agent.id)))
+        } else {
+            None
+        }
+    });
+
+    let profile = boot_profile_runtime(ProfileBootConfig {
+        profile: RuntimeProfile::Hub,
+        paths: Some(paths),
+        workspace_root,
+        cli_provider: cfg.cli_provider,
+        cli_model: cfg.cli_model,
+        cli_mode: None,
+        cli_system: String::new(),
+        launch_definitions: String::new(),
+        agent_model: None,
+        shared_routing: Some(shared_routing),
+        hub_toolset_factory: Some(hub_toolset_factory),
+    })
+    .await?;
+
+    let store = profile
+        .store
+        .clone()
+        .context("hub runtime requires an initialized SQLite store")?;
+
+    let runtime_cfg = merge_hub_settings(&profile.settings, cfg.runtime);
+    let registry = SessionRegistry::new();
+    let engine = HubEngine::new(
+        HubEngineConfig {
+            config_dir: profile.paths.config_dir.clone(),
+            data_dir: profile.paths.data_dir.clone(),
+            runtime: runtime_cfg,
+        },
+        store,
+        Arc::clone(&profile.host) as Arc<dyn SessionOpener>,
+        Arc::clone(&registry),
+        Arc::clone(&profile.secrets),
+    )
+    .map_err(|err| anyhow::anyhow!("{err}"))?;
+
+    let _ = runner_slot.set(Arc::downgrade(engine.runner()));
+
+    if let Some(ws) = cfg.launch_workspace.as_deref()
+        && let Ok(canonical) = canonicalize_workspace(ws)
+    {
+        let already_registered = engine
+            .runner()
+            .list_workspaces()
+            .map(|list| list.iter().any(|item| item.workspace == canonical))
+            .unwrap_or(false);
+        if !already_registered {
+            let _ = engine
+                .runner()
+                .register_workspace(RegisterWorkspaceRequest {
+                    path: canonical,
+                    orchestrator_name: None,
+                    create_orchestrator: true,
+                    model: None,
+                    provider: None,
+                });
+        }
+    }
+
+    Ok(HubRuntime {
+        profile,
+        registry,
+        engine,
+    })
+}
+
+fn merge_hub_settings(
+    settings: &meerai_common::settings::AppSettings,
+    base: HubRuntimeConfig,
+) -> HubRuntimeConfig {
+    let Some(hub) = settings.hub.as_ref() else {
+        return base;
+    };
+    HubRuntimeConfig {
+        max_concurrent_runs: hub.max_concurrent_runs.unwrap_or(base.max_concurrent_runs),
+        max_workers: hub.max_workers.unwrap_or(base.max_workers),
+        max_chain_depth: hub.max_chain_depth.unwrap_or(base.max_chain_depth),
+        report_max_chars: hub.report_max_chars.unwrap_or(base.report_max_chars),
+        approval_stale_secs: hub.approval_stale_secs.unwrap_or(base.approval_stale_secs),
+        stall_warn_secs: hub.stall_warn_secs.unwrap_or(base.stall_warn_secs),
+        progress_check_secs: hub.progress_check_secs.unwrap_or(base.progress_check_secs),
+        idle_compact_watermark_pct: hub
+            .idle_compact_watermark_pct
+            .unwrap_or(base.idle_compact_watermark_pct),
+        compact_after_turns: hub.compact_after_turns.unwrap_or(base.compact_after_turns),
+        context_window_tokens: base.context_window_tokens,
+        live_window_entries: hub.live_window_entries.unwrap_or(base.live_window_entries),
+        scheduler_enabled: base.scheduler_enabled,
+        notifications_enabled: hub
+            .notifications_enabled
+            .unwrap_or(base.notifications_enabled),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agent_and_hub_runtimes_side_by_side_keep_stores_vaults_and_registries_isolated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let agent_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(tmp.path().join("cfg")),
+            Some(tmp.path().join("data")),
+            Some(tmp.path().join("data/meerai.db")),
+        );
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+
+        let agent = boot_profile_runtime(ProfileBootConfig {
+            profile: RuntimeProfile::Agent,
+            paths: Some(agent_paths),
+            workspace_root: ws.clone(),
+            cli_provider: None,
+            cli_model: None,
+            cli_mode: None,
+            cli_system: String::new(),
+            launch_definitions: String::new(),
+            agent_model: None,
+            shared_routing: None,
+            hub_toolset_factory: None,
+        })
+        .await
+        .unwrap();
+
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            launch_workspace: Some(ws.clone()),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(agent.paths.passphrase_env(), "MEERAI_VAULT_PASSPHRASE");
+        assert_eq!(
+            hub.profile.paths.passphrase_env(),
+            "MEERAI_HUB_VAULT_PASSPHRASE"
+        );
+        assert_ne!(agent.paths.db_path, hub.profile.paths.db_path);
+        assert_ne!(
+            agent.host.session_config.root,
+            hub.profile.host.session_config.root
+        );
+
+        let mut agent_cfg = agent.host.user_settings_snapshot();
+        agent_cfg.active_provider = Some("openai".into());
+        agent.host.persist_user_settings(&agent_cfg).unwrap();
+        assert_eq!(
+            hub.profile.host.user_settings_snapshot().active_provider,
+            None
+        );
+
+        let agent_reg = SessionRegistry::new();
+        let opened = SessionOpener::create_session_at(agent.host.as_ref(), &ws)
+            .await
+            .unwrap();
+        let sid = opened.session_id.clone();
+        agent_reg.register_opened(opened);
+        assert!(agent_reg.has_session(&sid));
+        assert!(!hub.registry.has_session(&sid));
+
+        let workspaces = hub.engine.runner().list_workspaces().unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert!(workspaces[0].orchestrator.is_some());
+
+        agent_reg.shutdown_all().await;
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn run_new_thread_creates_a_distinct_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            launch_workspace: Some(ws.clone()),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        let runner = hub.engine.runner();
+        let overview = runner.list_workspaces().unwrap().remove(0);
+        let orch = overview.orchestrator.expect("orchestrator");
+
+        let hub_store = runner.store().hub();
+        let before = hub_store.list_agent_threads(&orch.id).unwrap().len();
+        for _ in 0..2 {
+            runner
+                .run_new_thread(&orch.id, "hello".to_string())
+                .await
+                .unwrap();
+        }
+        let threads = hub_store.list_agent_threads(&orch.id).unwrap();
+        assert!(
+            threads.len() >= before + 2,
+            "run_new_thread must add a thread each call, got {} (before {before})",
+            threads.len()
+        );
+        let mut keys: Vec<_> = threads
+            .iter()
+            .filter_map(|t| t.external_thread_key.clone())
+            .collect();
+        let keyed = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keyed, keys.len(), "every new thread needs a unique key");
+
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_thread_removes_it_from_the_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            launch_workspace: Some(ws.clone()),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        let runner = hub.engine.runner();
+        let overview = runner.list_workspaces().unwrap().remove(0);
+        let orch = overview.orchestrator.expect("orchestrator");
+        let hub_store = runner.store().hub();
+
+        let run = runner
+            .run_new_thread(&orch.id, "hello".to_string())
+            .await
+            .unwrap();
+        let sid = run.session_id.clone();
+        assert!(hub_store.session_owner(&sid).unwrap().is_some());
+
+        runner.delete_thread(&sid).await.unwrap();
+
+        assert!(
+            hub_store.session_owner(&sid).unwrap().is_none(),
+            "deleted thread must leave the sessions table"
+        );
+        assert!(
+            runner.delete_thread(&sid).await.is_err(),
+            "second delete must 404"
+        );
+
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn updating_an_agent_provider_repoints_its_live_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            launch_workspace: Some(ws.clone()),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        let runner = hub.engine.runner();
+        let overview = runner.list_workspaces().unwrap().remove(0);
+        let orch = overview.orchestrator.expect("orchestrator");
+
+        let created = runner
+            .create_agent(meerai_hub::CreateAgentRequest {
+                name: "pin-probe".to_string(),
+                workspace: overview.workspace.clone(),
+                role: meerai_store::HubAgentRole::Worker,
+                provider: Some("openai".to_string()),
+                model: Some("gpt-5".to_string()),
+                agent_definition: None,
+                instructions: None,
+                approval_mode: "auto".to_string(),
+                tool_profile: meerai_store::HubToolProfile::Full,
+                allowed_tools: None,
+                permissions_yaml: None,
+                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                notify_manager: meerai_store::HubNotifyMode::Always,
+                run_deadline_secs: 1800,
+                max_cost_usd: None,
+                max_concurrency: None,
+            })
+            .unwrap();
+
+        let opened =
+            SessionOpener::create_hub_session(hub.profile.host.as_ref(), &ws, &created.id, 0)
+                .await
+                .unwrap();
+        let sid = opened.session_id.clone();
+        assert_eq!(opened.provider, "openai");
+        assert_eq!(opened.approval_mode, meerai_policy::ApprovalMode::Auto);
+        let missing =
+            SessionOpener::open_hub_session(hub.profile.host.as_ref(), &sid, "missing-agent", 0)
+                .await;
+        assert!(
+            missing.is_err(),
+            "a missing agent must not open a generic worker"
+        );
+        hub.registry.register_opened(opened);
+        runner
+            .store()
+            .hub()
+            .attach_session_to_agent(sid.as_str(), &created.id, None)
+            .unwrap();
+
+        runner
+            .update_agent(
+                &created.id,
+                meerai_hub::UpdateAgentRequest {
+                    provider: Some(Some("qwen-cloud".to_string())),
+                    model: Some(Some("deepseek-v4.1-flash-1017".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let summary = hub.registry.session_summary(&sid).expect("live session");
+        assert_eq!(summary.provider, "qwen-cloud");
+        assert_eq!(summary.model, "deepseek-v4.1-flash-1017");
+
+        let _ = orch;
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
+}

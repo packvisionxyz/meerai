@@ -26,6 +26,7 @@ impl SessionRegistry {
             }
 
             let entry_id = state.next_entry_id();
+            let live_window = state.live_window_entries;
             let (summary, cmd_tx) = {
                 let Some(record) = state.sessions.get_mut(session_id) else {
                     return Err(HostError::SessionNotFound(session_id.clone()));
@@ -42,6 +43,7 @@ impl SessionRegistry {
                     text: display.clone(),
                     at_ms: now_millis(),
                 });
+                record.trim_entries(live_window);
                 (record.summary.clone(), record.cmd_tx.clone())
             };
 
@@ -93,6 +95,7 @@ impl SessionRegistry {
                 return Err(HostError::WorkerClosed);
             }
             let entry_id = state.next_entry_id();
+            let live_window = state.live_window_entries;
             let Some(record) = state.sessions.get_mut(session_id) else {
                 return Err(HostError::SessionNotFound(session_id.clone()));
             };
@@ -102,6 +105,7 @@ impl SessionRegistry {
                 text: display.clone(),
                 at_ms: now_millis(),
             });
+            record.trim_entries(live_window);
             let cmd_tx = record.cmd_tx.clone();
             state.push_event(
                 &self.inner.broadcast_tx,
@@ -132,6 +136,13 @@ impl SessionRegistry {
             .map_err(|_| HostError::WorkerClosed)
     }
     pub fn compact(&self, session_id: &SessionId) -> Result<(), HostError> {
+        self.compact_with_focus(session_id, None)
+    }
+    pub fn compact_with_focus(
+        &self,
+        session_id: &SessionId,
+        focus: Option<String>,
+    ) -> Result<(), HostError> {
         let cmd_tx = {
             let state = self.lock_state()?;
             let Some(record) = state.sessions.get(session_id) else {
@@ -149,7 +160,7 @@ impl SessionRegistry {
         };
         cmd_tx
             .send(AgentCommand::Compact {
-                focus: None,
+                focus,
                 from_turn_id: None,
             })
             .map_err(|_| HostError::WorkerClosed)

@@ -1,0 +1,2130 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use meerai_agents::{TurnId, screen::screen_untrusted_text};
+use meerai_client::secrets::{Credential, MemorySecretStore, SecretStore};
+use meerai_common::settings::{AppSettings, load_user_settings};
+use meerai_core::env::now_millis;
+use meerai_host::{LiveEntry, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus};
+use meerai_policy::ApprovalMode;
+use meerai_session::{
+    ApprovalDecision, GrantScope, RequestId, SessionEvent, SessionId,
+    replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
+};
+use meerai_store::{
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubRun, HubRunOrigin,
+    HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubTask,
+    NewHubTrigger, Store,
+};
+use tokio::sync::broadcast;
+
+use crate::blueprint::import_workspace_blueprint;
+use crate::discovery::{
+    canonicalize_workspace, default_orchestrator_name, inspect_workspace,
+    trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
+};
+use crate::dto::{
+    AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse, ContinueRunRequest,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
+    HubNotificationDto, HubRuntimeConfig, HubSseEvent, InboxActionResponse, InboxItemDto,
+    InboxItemKind, RegisterWorkspaceRequest, SessionEventsResponse, TriggerCreatedResponse,
+    TrustTargetKind, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse,
+    WorkspaceLinkRequest, WorkspaceOverviewDto,
+};
+use crate::error::HubError;
+use crate::schedule::ScheduleSpec;
+use crate::scheduler::HubScheduler;
+use crate::supervisor::{HubSupervisor, ParkedInput};
+use crate::threads::open_or_create_thread;
+use crate::webhook::{
+    WebhookAuthFailure, compose_webhook_prompt, generate_webhook_token, verify_webhook_auth,
+    webhook_vault_key,
+};
+use crate::worktree::remove_agent_worktree;
+
+const DEFAULT_DEADLINE_SECS: u64 = 1_800;
+const SSE_CAPACITY: usize = 512;
+const DEFAULT_RUN_MAX_TURN_SECS: u64 = 0;
+const MAX_AUTH_FAILURE_LOG: usize = 128;
+const MAX_THREAD_KEY_CHARS: usize = 256;
+
+type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
+
+pub struct HubRunner {
+    store: Store,
+    registry: Arc<SessionRegistry>,
+    opener: Arc<dyn SessionOpener>,
+    secrets: Arc<dyn SecretStore>,
+    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    runtime: HubRuntimeConfig,
+    sse_tx: broadcast::Sender<HubSseEvent>,
+    supervisor: Arc<HubSupervisor>,
+    scheduler: Arc<HubScheduler>,
+    thread_locks: Mutex<ThreadLockMap>,
+    webhook_auth_failures: Mutex<VecDeque<String>>,
+}
+
+impl HubRunner {
+    pub fn with_config(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        config_dir: Option<PathBuf>,
+        runtime: HubRuntimeConfig,
+    ) -> Result<Arc<Self>, HubError> {
+        Self::with_secrets(
+            store,
+            registry,
+            opener,
+            Arc::new(MemorySecretStore::new()),
+            config_dir,
+            runtime,
+        )
+    }
+
+    pub fn with_secrets(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        secrets: Arc<dyn SecretStore>,
+        config_dir: Option<PathBuf>,
+        runtime: HubRuntimeConfig,
+    ) -> Result<Arc<Self>, HubError> {
+        Self::with_secrets_and_data_dir(store, registry, opener, secrets, config_dir, None, runtime)
+    }
+
+    pub fn with_secrets_and_data_dir(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        secrets: Arc<dyn SecretStore>,
+        config_dir: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        runtime: HubRuntimeConfig,
+    ) -> Result<Arc<Self>, HubError> {
+        let (sse_tx, _) = broadcast::channel(SSE_CAPACITY);
+        let supervisor = HubSupervisor::start(
+            store.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&opener),
+            sse_tx.clone(),
+            runtime.clone(),
+        );
+        supervisor.reconcile_on_startup()?;
+        supervisor.resume_queued_runs()?;
+        let scheduler = HubScheduler::new(
+            store.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&opener),
+            Arc::clone(&supervisor),
+            sse_tx.clone(),
+            data_dir.clone(),
+        );
+        scheduler.start_background(runtime.scheduler_enabled);
+        let runner = Arc::new(Self {
+            store,
+            registry,
+            opener,
+            secrets,
+            config_dir,
+            data_dir,
+            runtime,
+            sse_tx,
+            supervisor,
+            scheduler,
+            thread_locks: Mutex::new(HashMap::new()),
+            webhook_auth_failures: Mutex::new(VecDeque::new()),
+        });
+        runner.spawn_registry_forwarder();
+        Ok(runner)
+    }
+
+    pub fn recent_webhook_auth_failures(&self) -> Vec<String> {
+        self.webhook_auth_failures
+            .lock()
+            .map(|items| items.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn record_webhook_auth_failure(&self, trigger_id: &str, reason: WebhookAuthFailure) {
+        let sanitized_id: String = trigger_id
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(64)
+            .collect();
+        let line = format!(
+            "webhook auth failed: trigger_id={sanitized_id} reason={}",
+            reason.as_str()
+        );
+        eprintln!("meerai-hub: {line}");
+        if let Ok(mut log) = self.webhook_auth_failures.lock() {
+            if log.len() >= MAX_AUTH_FAILURE_LOG {
+                log.pop_front();
+            }
+            log.push_back(line);
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn registry(&self) -> &Arc<SessionRegistry> {
+        &self.registry
+    }
+
+    pub fn runtime(&self) -> &HubRuntimeConfig {
+        &self.runtime
+    }
+
+    pub fn supervisor(&self) -> &Arc<HubSupervisor> {
+        &self.supervisor
+    }
+
+    pub fn check_stalled_runs(&self, now_ms: u64) -> Vec<String> {
+        self.supervisor.check_stalled_runs(now_ms)
+    }
+
+    pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
+        self.supervisor.list_notifications()
+    }
+
+    pub fn ack_notification(&self, id: &str) -> Result<(), HubError> {
+        if self.supervisor.ack_notification(id) {
+            Ok(())
+        } else {
+            Err(HubError::NotFound(format!("notification {id} not found")))
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.scheduler.shutdown();
+        self.supervisor.shutdown();
+    }
+
+    pub async fn tick_schedules_at(&self, now_ms: u64) -> Result<Vec<HubRun>, HubError> {
+        self.scheduler.tick_at(now_ms).await
+    }
+
+    pub fn subscribe_sse(&self) -> broadcast::Receiver<HubSseEvent> {
+        self.sse_tx.subscribe()
+    }
+
+    fn emit_sse(&self, event: HubSseEvent) {
+        let _ = self.sse_tx.send(event);
+    }
+
+    fn spawn_registry_forwarder(self: &Arc<Self>) {
+        let registry = Arc::clone(&self.registry);
+        let sse_tx = self.sse_tx.clone();
+        let meerai_host::SubscribeResult::Replay { mut rx, .. } = registry.subscribe(None) else {
+            return;
+        };
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let session_id = match &ev.kind {
+                            RegistryEventKind::EntryCompleted { session_id, .. }
+                            | RegistryEventKind::EntryUpdated { session_id, .. }
+                            | RegistryEventKind::TextDelta { session_id, .. }
+                            | RegistryEventKind::ReasoningDelta { session_id, .. }
+                            | RegistryEventKind::TurnCompleted { session_id, .. } => {
+                                Some(session_id.to_string())
+                            }
+                            RegistryEventKind::SessionUpdated { session } => {
+                                Some(session.session_id.to_string())
+                            }
+                            _ => None,
+                        };
+                        if let Some(session_id) = session_id {
+                            let _ = sse_tx.send(HubSseEvent::SessionUpdated { session_id });
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    fn load_user_settings(&self) -> AppSettings {
+        load_user_settings(&self.store).unwrap_or_default()
+    }
+
+    pub fn opener(&self) -> &Arc<dyn SessionOpener> {
+        &self.opener
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<WorkspaceOverviewDto>, HubError> {
+        let hub = self.store.hub();
+        let workspaces = hub.list_workspaces()?;
+        let agents = hub.list_agents(None)?;
+        let runs = hub.list_runs(None, None, 500)?;
+        let settings = self.load_user_settings();
+
+        let mut out = Vec::with_capacity(workspaces.len());
+        for workspace in workspaces {
+            let ws_agents: Vec<&HubAgent> = agents
+                .iter()
+                .filter(|agent| agent.workspace == workspace)
+                .collect();
+            let orchestrator = ws_agents
+                .iter()
+                .find(|agent| {
+                    agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
+                })
+                .or_else(|| {
+                    ws_agents
+                        .iter()
+                        .find(|agent| agent.role == HubAgentRole::Orchestrator)
+                })
+                .copied()
+                .cloned();
+            let worker_count = ws_agents
+                .iter()
+                .filter(|agent| agent.role == HubAgentRole::Worker)
+                .count();
+            let agent_ids: std::collections::HashSet<&str> =
+                ws_agents.iter().map(|agent| agent.id.as_str()).collect();
+            let running_runs = runs
+                .iter()
+                .filter(|run| {
+                    agent_ids.contains(run.agent_id.as_str())
+                        && matches!(run.state, HubRunState::Queued | HubRunState::Running)
+                })
+                .count();
+            let failed_runs = runs
+                .iter()
+                .filter(|run| {
+                    agent_ids.contains(run.agent_id.as_str())
+                        && matches!(run.state, HubRunState::Failed | HubRunState::Interrupted)
+                })
+                .count();
+            let discovery = inspect_workspace(
+                Path::new(&workspace),
+                self.config_dir.as_deref(),
+                &settings,
+                Some(&self.store),
+            );
+            out.push(WorkspaceOverviewDto {
+                workspace,
+                orchestrator,
+                worker_count,
+                running_runs,
+                failed_runs,
+                discovery,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn register_workspace(
+        &self,
+        req: RegisterWorkspaceRequest,
+    ) -> Result<WorkspaceOverviewDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.path))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+
+        if req.create_orchestrator {
+            let existing = hub.list_agents(Some(&canonical))?;
+            let has_orch = existing
+                .iter()
+                .any(|agent| agent.role == HubAgentRole::Orchestrator);
+            if !has_orch {
+                let base_name = req
+                    .orchestrator_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_orchestrator_name(Path::new(&canonical)));
+                let name = self.unique_agent_name(&base_name)?;
+                let agent = hub.create_agent(&NewHubAgent {
+                    name,
+                    workspace: canonical.clone(),
+                    role: HubAgentRole::Orchestrator,
+                    state: HubAgentState::Active,
+                    managed_by: None,
+                    agent_definition: None,
+                    instructions: None,
+                    provider: req.provider,
+                    model: req.model,
+                    approval_mode: "ask".to_string(),
+                    tool_profile: HubToolProfile::Full,
+                    allowed_tools: None,
+                    permissions_yaml: None,
+                    workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                    notify_manager: HubNotifyMode::Always,
+                    run_deadline_secs: DEFAULT_DEADLINE_SECS,
+                    max_cost_usd: None,
+                    max_concurrency: None,
+                })?;
+                self.emit_sse(HubSseEvent::AgentUpdated { agent });
+            }
+        }
+
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.list_workspaces()?
+            .into_iter()
+            .find(|item| item.workspace == canonical)
+            .ok_or_else(|| HubError::Internal(anyhow::anyhow!("registered workspace missing")))
+    }
+
+    fn unique_agent_name(&self, base: &str) -> Result<String, HubError> {
+        let hub = self.store.hub();
+        if hub.get_agent_by_name(base)?.is_none() {
+            return Ok(base.to_string());
+        }
+        for idx in 2..=1000 {
+            let candidate = format!("{base}-{idx}");
+            if hub.get_agent_by_name(&candidate)?.is_none() {
+                return Ok(candidate);
+            }
+        }
+        Err(HubError::Conflict(format!(
+            "could not allocate unique name for {base}"
+        )))
+    }
+
+    pub fn trust_workspace(
+        &self,
+        workspace: &str,
+        kind: TrustTargetKind,
+    ) -> Result<WorkspaceOverviewDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let path = Path::new(&canonical);
+        match kind {
+            TrustTargetKind::Mcp => {
+                trust_workspace_mcp_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Hooks => {
+                trust_workspace_hooks_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+        }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.list_workspaces()?
+            .into_iter()
+            .find(|item| item.workspace == canonical)
+            .ok_or_else(|| HubError::NotFound(format!("workspace {canonical} not found")))
+    }
+
+    pub fn create_agent(&self, req: CreateAgentRequest) -> Result<HubAgent, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        if req.role == HubAgentRole::Orchestrator {
+            let existing = hub.list_agents(Some(&canonical))?;
+            if existing.iter().any(|agent| {
+                agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
+            }) {
+                return Err(HubError::Conflict(format!(
+                    "workspace {canonical} already has an active orchestrator"
+                )));
+            }
+        }
+        if hub.get_agent_by_name(req.name.trim())?.is_some() {
+            return Err(HubError::Conflict(format!(
+                "agent named '{}' already exists",
+                req.name.trim()
+            )));
+        }
+
+        let managed_by = if req.role == HubAgentRole::Worker {
+            hub.list_agents(Some(&canonical))?
+                .into_iter()
+                .find(|agent| {
+                    agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
+                })
+                .map(|agent| agent.id)
+        } else {
+            None
+        };
+
+        let agent = hub.create_agent(&NewHubAgent {
+            name: req.name,
+            workspace: canonical,
+            role: req.role,
+            state: HubAgentState::Active,
+            managed_by,
+            agent_definition: req.agent_definition,
+            instructions: req.instructions,
+            provider: req.provider,
+            model: req.model,
+            approval_mode: req.approval_mode,
+            tool_profile: req.tool_profile,
+            allowed_tools: req.allowed_tools,
+            permissions_yaml: req.permissions_yaml,
+            workspace_isolation: req.workspace_isolation,
+            notify_manager: req.notify_manager,
+            run_deadline_secs: req.run_deadline_secs,
+            max_cost_usd: req.max_cost_usd,
+            max_concurrency: req.max_concurrency,
+        })?;
+        self.emit_sse(HubSseEvent::AgentUpdated {
+            agent: agent.clone(),
+        });
+        Ok(agent)
+    }
+
+    pub fn update_agent(&self, id: &str, req: UpdateAgentRequest) -> Result<HubAgent, HubError> {
+        let hub = self.store.hub();
+        let Some(existing) = hub.get_agent(id)? else {
+            return Err(HubError::NotFound(format!("agent {id} not found")));
+        };
+        if req.state == Some(HubAgentState::Active) && existing.role == HubAgentRole::Orchestrator {
+            let peers = hub.list_agents(Some(&existing.workspace))?;
+            if peers.iter().any(|peer| {
+                peer.id != existing.id
+                    && peer.role == HubAgentRole::Orchestrator
+                    && peer.state == HubAgentState::Active
+            }) {
+                return Err(HubError::Conflict(format!(
+                    "workspace {} already has an active orchestrator",
+                    existing.workspace
+                )));
+            }
+        }
+        let provider = req
+            .provider
+            .map(|opt| opt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()));
+        let model = req
+            .model
+            .map(|opt| opt.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()));
+        let updated = hub
+            .update_agent(
+                id,
+                &HubAgentPatch {
+                    name: None,
+                    agent_definition: req.agent_definition,
+                    instructions: req.instructions,
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    approval_mode: req.approval_mode,
+                    tool_profile: req.tool_profile,
+                    allowed_tools: req.allowed_tools,
+                    permissions_yaml: req.permissions_yaml,
+                    workspace_isolation: req.workspace_isolation,
+                    notify_manager: req.notify_manager,
+                    run_deadline_secs: req.run_deadline_secs,
+                    max_cost_usd: req.max_cost_usd,
+                    max_concurrency: req.max_concurrency,
+                    state: req.state,
+                },
+            )?
+            .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
+        self.sync_live_model(&updated);
+        self.emit_sse(HubSseEvent::AgentUpdated {
+            agent: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub(crate) fn sync_live_model(&self, agent: &HubAgent) {
+        let Ok(threads) = self.store.hub().list_agent_threads(&agent.id) else {
+            return;
+        };
+        for thread in threads {
+            let sid = SessionId::from(thread.session_id.as_str());
+            if !self.registry.has_session(&sid) {
+                continue;
+            }
+            sync_thread_model(
+                self.opener.as_ref(),
+                &self.registry,
+                &sid,
+                agent.provider.as_deref().unwrap_or_default(),
+                agent.model.as_deref(),
+            );
+        }
+    }
+
+    pub fn set_agent_state(&self, id: &str, state: HubAgentState) -> Result<HubAgent, HubError> {
+        let hub = self.store.hub();
+        let Some(existing) = hub.get_agent(id)? else {
+            return Err(HubError::NotFound(format!("agent {id} not found")));
+        };
+        if state == HubAgentState::Active && existing.role == HubAgentRole::Orchestrator {
+            let peers = hub.list_agents(Some(&existing.workspace))?;
+            if peers.iter().any(|peer| {
+                peer.id != existing.id
+                    && peer.role == HubAgentRole::Orchestrator
+                    && peer.state == HubAgentState::Active
+            }) {
+                return Err(HubError::Conflict(format!(
+                    "workspace {} already has an active orchestrator",
+                    existing.workspace
+                )));
+            }
+        }
+        let updated = hub
+            .set_agent_state(id, state)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
+        self.emit_sse(HubSseEvent::AgentUpdated {
+            agent: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub async fn delete_thread(&self, session_id: &str) -> Result<(), HubError> {
+        let hub = self.store.hub();
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        let workspace = hub.get_agent(&owner)?.map(|agent| agent.workspace);
+        let sid = SessionId::from(session_id);
+        self.supervisor.remove_session_queue(&sid);
+        let _ = self.registry.close_and_wait_session(&sid).await;
+        hub.delete_thread(session_id)?;
+        let _ = self.opener.delete_session(&sid).await;
+        if let Some(workspace) = workspace {
+            self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
+        }
+        Ok(())
+    }
+
+    pub async fn delete_agent(&self, id: &str) -> Result<(), HubError> {
+        let hub = self.store.hub();
+        let Some(agent) = hub.get_agent(id)? else {
+            return Err(HubError::NotFound(format!("agent {id} not found")));
+        };
+        let threads = hub.list_agent_threads(id)?;
+        let triggers = hub.list_triggers(Some(id))?;
+        for thread in &threads {
+            let sid = SessionId::from(thread.session_id.as_str());
+            self.supervisor.remove_session_queue(&sid);
+            let _ = self.registry.close_and_wait_session(&sid).await;
+        }
+        hub.delete_agent(id)?;
+        for thread in &threads {
+            let sid = SessionId::from(thread.session_id.as_str());
+            let _ = self.opener.delete_session(&sid).await;
+        }
+        for trigger in triggers {
+            if trigger.kind == HubTriggerKind::Webhook {
+                let _ = self
+                    .secrets
+                    .delete_credential(&webhook_vault_key(&trigger.id));
+            }
+        }
+        self.emit_sse(HubSseEvent::AgentDeleted {
+            agent_id: id.to_string(),
+        });
+        if agent.workspace_isolation == HubWorkspaceIsolation::GitWorktree {
+            let base = crate::threads::thread_base_dir(self.data_dir.as_deref(), &agent.workspace);
+            remove_agent_worktree(&base, Path::new(&agent.workspace), id);
+        }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: agent.workspace,
+        });
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        Ok(())
+    }
+
+    pub fn create_trigger(
+        &self,
+        req: CreateTriggerRequest,
+    ) -> Result<TriggerCreatedResponse, HubError> {
+        let hub = self.store.hub();
+        if hub.get_agent(&req.agent_id)?.is_none() {
+            return Err(HubError::NotFound(format!(
+                "agent {} not found",
+                req.agent_id
+            )));
+        }
+        let spec_str = req.spec.trim().to_string();
+        let prompt = req.prompt.trim().to_string();
+        if req.kind == HubTriggerKind::Schedule && prompt.is_empty() {
+            return Err(HubError::BadRequest(
+                "schedule trigger prompt cannot be empty".to_string(),
+            ));
+        }
+        let next_fire_ms = match req.kind {
+            HubTriggerKind::Schedule => {
+                let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
+                Some(parsed.next_after(now_millis()).ok_or_else(|| {
+                    HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
+                })?)
+            }
+            HubTriggerKind::Webhook => None,
+        };
+        let auth_mode = match req.kind {
+            HubTriggerKind::Schedule => HubWebhookAuthMode::Bearer,
+            HubTriggerKind::Webhook => req.auth_mode.unwrap_or(HubWebhookAuthMode::Bearer),
+        };
+
+        let trigger = hub.create_trigger(&NewHubTrigger {
+            agent_id: req.agent_id,
+            kind: req.kind,
+            spec: spec_str,
+            auth_mode,
+            prompt,
+            enabled: req.enabled,
+            next_fire_ms,
+        })?;
+
+        let (webhook_token, webhook_url) = if trigger.kind == HubTriggerKind::Webhook {
+            let token = match generate_webhook_token() {
+                Ok(token) => token,
+                Err(err) => {
+                    let _ = hub.delete_trigger(&trigger.id);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.secrets.write_credential(
+                &webhook_vault_key(&trigger.id),
+                &Credential::Webhook(token.clone()),
+            ) {
+                let _ = hub.delete_trigger(&trigger.id);
+                return Err(HubError::Internal(err));
+            }
+            let url = format!("/api/hub/hooks/{}", trigger.id);
+            (Some(token), Some(url))
+        } else {
+            (None, None)
+        };
+
+        self.emit_sse(HubSseEvent::TriggerUpdated {
+            trigger: trigger.clone(),
+        });
+        Ok(TriggerCreatedResponse {
+            trigger,
+            webhook_token,
+            webhook_url,
+        })
+    }
+
+    pub fn rotate_webhook_token(&self, id: &str) -> Result<WebhookTokenResponse, HubError> {
+        let trigger = self
+            .store
+            .hub()
+            .get_trigger(id)?
+            .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+        if trigger.kind != HubTriggerKind::Webhook {
+            return Err(HubError::BadRequest(format!(
+                "trigger {id} is not a webhook trigger"
+            )));
+        }
+        let token = generate_webhook_token()?;
+        self.secrets
+            .write_credential(&webhook_vault_key(id), &Credential::Webhook(token.clone()))
+            .map_err(HubError::Internal)?;
+        self.emit_sse(HubSseEvent::TriggerUpdated {
+            trigger: trigger.clone(),
+        });
+        Ok(WebhookTokenResponse {
+            trigger_id: trigger.id.clone(),
+            auth_mode: trigger.auth_mode,
+            webhook_token: token,
+            webhook_url: format!("/api/hub/hooks/{}", trigger.id),
+        })
+    }
+
+    pub fn revoke_webhook_token(&self, id: &str) -> Result<(), HubError> {
+        let trigger = self
+            .store
+            .hub()
+            .get_trigger(id)?
+            .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+        if trigger.kind != HubTriggerKind::Webhook {
+            return Err(HubError::BadRequest(format!(
+                "trigger {id} is not a webhook trigger"
+            )));
+        }
+        self.secrets
+            .delete_credential(&webhook_vault_key(id))
+            .map_err(HubError::Internal)?;
+        self.emit_sse(HubSseEvent::TriggerUpdated { trigger });
+        Ok(())
+    }
+
+    pub fn list_triggers(
+        &self,
+        workspace: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<Vec<HubTrigger>, HubError> {
+        let hub = self.store.hub();
+        match (workspace, agent_id) {
+            (_, Some(aid)) => hub.list_triggers(Some(aid)).map_err(Into::into),
+            (Some(ws), None) => hub.list_triggers_for_workspace(ws).map_err(Into::into),
+            (None, None) => hub.list_triggers(None).map_err(Into::into),
+        }
+    }
+
+    pub fn set_trigger_enabled(&self, id: &str, enabled: bool) -> Result<HubTrigger, HubError> {
+        let hub = self.store.hub();
+        let existing = hub
+            .get_trigger(id)?
+            .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+        let now = now_millis();
+        let next_fire_ms = if enabled && existing.kind == HubTriggerKind::Schedule {
+            let needs_advance = existing.next_fire_ms.is_none_or(|ts| ts <= now);
+            if needs_advance {
+                let parsed = ScheduleSpec::parse(&existing.spec).map_err(HubError::BadRequest)?;
+                Some(parsed.next_after(now).ok_or_else(|| {
+                    HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let updated = hub
+            .set_trigger_enabled(id, enabled, next_fire_ms)?
+            .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+        self.emit_sse(HubSseEvent::TriggerUpdated {
+            trigger: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub fn delete_trigger(&self, id: &str) -> Result<(), HubError> {
+        if !self.store.hub().delete_trigger(id)? {
+            return Err(HubError::NotFound(format!("trigger {id} not found")));
+        }
+        let _ = self.secrets.delete_credential(&webhook_vault_key(id));
+        self.emit_sse(HubSseEvent::TriggerDeleted {
+            trigger_id: id.to_string(),
+        });
+        Ok(())
+    }
+
+    pub async fn ingest_webhook(
+        &self,
+        trigger_id: &str,
+        authorization: Option<&str>,
+        signature: Option<&str>,
+        raw_body: &[u8],
+    ) -> Result<(HubRun, String), HubError> {
+        let hub = self.store.hub();
+        let Some(trigger) = hub.get_trigger(trigger_id)? else {
+            self.record_webhook_auth_failure(trigger_id, WebhookAuthFailure::UnknownTrigger);
+            return Err(HubError::Unauthorized("unauthorized webhook".to_string()));
+        };
+        if trigger.kind != HubTriggerKind::Webhook {
+            self.record_webhook_auth_failure(trigger_id, WebhookAuthFailure::UnknownTrigger);
+            return Err(HubError::Unauthorized("unauthorized webhook".to_string()));
+        }
+
+        let stored = self
+            .secrets
+            .read_credential(&webhook_vault_key(trigger_id))
+            .map_err(HubError::Internal)?;
+        let Some(Credential::Webhook(expected_secret)) = stored else {
+            self.record_webhook_auth_failure(trigger_id, WebhookAuthFailure::RevokedToken);
+            return Err(HubError::Unauthorized("unauthorized webhook".to_string()));
+        };
+        if let Err(reason) = verify_webhook_auth(
+            trigger.auth_mode,
+            &expected_secret,
+            authorization,
+            signature,
+            raw_body,
+        ) {
+            self.record_webhook_auth_failure(trigger_id, reason);
+            return Err(HubError::Unauthorized("unauthorized webhook".to_string()));
+        }
+        if !trigger.enabled {
+            return Err(HubError::Conflict(format!(
+                "webhook trigger {} is disabled",
+                trigger.id
+            )));
+        }
+
+        let payload: WebhookPayload = serde_json::from_slice(raw_body)
+            .map_err(|err| HubError::BadRequest(format!("invalid JSON body: {err}")))?;
+        let prompt = payload.prompt.trim();
+        if prompt.is_empty() {
+            return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        let thread_key = match payload.thread_key {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    if trimmed.chars().count() > MAX_THREAD_KEY_CHARS
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return Err(HubError::BadRequest("invalid thread_key".to_string()));
+                    }
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+
+        let agent = hub
+            .get_agent(&trigger.agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {} not found", trigger.agent_id)))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        if let Some(cap) = agent.max_cost_usd {
+            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
+            if spent >= cap {
+                return Err(HubError::BudgetExceeded(format!(
+                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+                    agent.name
+                )));
+            }
+        }
+
+        let session_id = self
+            .ensure_session_for_agent(&agent, thread_key.as_deref())
+            .await?;
+        let final_prompt =
+            compose_webhook_prompt(&trigger.prompt, prompt, &trigger.id, thread_key.as_deref());
+        let run = self.supervisor.enqueue_run_with_trigger(
+            &agent,
+            session_id.clone(),
+            final_prompt,
+            HubRunOrigin::Webhook,
+            Some(trigger.id),
+        )?;
+        Ok((run, session_id.to_string()))
+    }
+
+    async fn ensure_session_for_agent(
+        &self,
+        agent: &HubAgent,
+        thread_key: Option<&str>,
+    ) -> Result<SessionId, HubError> {
+        let lock = {
+            let mut map = self
+                .thread_locks
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("thread lock map poisoned")))?;
+            map.entry((agent.id.clone(), thread_key.map(str::to_string)))
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
+        open_or_create_thread(
+            &self.store,
+            &self.registry,
+            &self.opener,
+            self.data_dir.as_deref(),
+            agent,
+            thread_key,
+            DEFAULT_RUN_MAX_TURN_SECS,
+        )
+        .await
+    }
+
+    pub async fn run_new_thread(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
+        let key = meerai_store::new_hub_thread_key()?;
+        self.run_in_thread(agent_id, Some(&key), prompt).await
+    }
+
+    async fn run_in_thread(
+        &self,
+        agent_id: &str,
+        thread_key: Option<&str>,
+        prompt: String,
+    ) -> Result<HubRun, HubError> {
+        let prompt = prompt.trim().to_string();
+        if prompt.is_empty() {
+            return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        let hub = self.store.hub();
+        let agent = hub
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        if let Some(cap) = agent.max_cost_usd {
+            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
+            if spent >= cap {
+                return Err(HubError::BudgetExceeded(format!(
+                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+                    agent.name
+                )));
+            }
+        }
+        let session_id = self.ensure_session_for_agent(&agent, thread_key).await?;
+        self.supervisor
+            .enqueue_run(&agent, session_id, prompt, HubRunOrigin::Manual)
+    }
+
+    pub async fn run_manual(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
+        self.run_in_thread(agent_id, None, prompt).await
+    }
+
+    pub async fn submit_session_prompt(
+        &self,
+        session_id: &str,
+        prompt: String,
+    ) -> Result<HubRun, HubError> {
+        let prompt = prompt.trim().to_string();
+        if prompt.is_empty() {
+            return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        let hub = self.store.hub();
+        let sid = SessionId::from(session_id);
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        let agent = hub
+            .get_agent(&owner)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {owner} not found")))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        if let Some(cap) = agent.max_cost_usd {
+            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
+            if spent >= cap {
+                return Err(HubError::BudgetExceeded(format!(
+                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+                    agent.name
+                )));
+            }
+        }
+        if !self.registry.has_session(&sid) {
+            let opened = self
+                .opener
+                .open_hub_session(&sid, &agent.id, DEFAULT_RUN_MAX_TURN_SECS)
+                .await?;
+            self.registry.register_opened(opened);
+        } else {
+            self.sync_live_model(&agent);
+        }
+        self.supervisor
+            .enqueue_run(&agent, sid, prompt, HubRunOrigin::Manual)
+    }
+
+    pub async fn list_inbox(
+        &self,
+        workspace_filter: Option<&str>,
+    ) -> Result<Vec<InboxItemDto>, HubError> {
+        let hub = self.store.hub();
+        let agents: HashMap<String, HubAgent> = hub
+            .list_agents(workspace_filter)?
+            .into_iter()
+            .map(|agent| (agent.id.clone(), agent))
+            .collect();
+        let sessions = hub.list_all_agent_sessions()?;
+        let now = now_millis();
+        let stale_ms = self.runtime.approval_stale_secs.saturating_mul(1_000);
+        let mut active_orch_by_ws: HashMap<String, bool> = HashMap::new();
+        let mut items = Vec::new();
+
+        for (session_id_str, agent_id, workspace) in sessions {
+            let Some(agent) = agents.get(&agent_id) else {
+                continue;
+            };
+            let worker_has_manager = agent.role == HubAgentRole::Worker
+                && *active_orch_by_ws
+                    .entry(workspace.clone())
+                    .or_insert_with(|| {
+                        hub.active_orchestrator_for_workspace(&workspace)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    });
+            let sid = SessionId::from(session_id_str.as_str());
+            let live_detail = self.registry.session_detail(&sid);
+            let latest_run = hub.latest_run_for_session(&session_id_str)?;
+            let run_id = self
+                .supervisor
+                .active_run_id(&sid)
+                .or_else(|| latest_run.as_ref().map(|run| run.id.clone()));
+            let interrupted = live_detail.is_none()
+                || latest_run
+                    .as_ref()
+                    .is_some_and(|run| run.state == HubRunState::Interrupted);
+
+            let logged = self.opener.read_session_events(&sid).await.ok();
+            let logged_unresolved = logged
+                .as_deref()
+                .map(unresolved_inputs_from_events)
+                .unwrap_or_default();
+
+            let mut seen_approvals = std::collections::HashSet::new();
+            for item in logged_unresolved.approvals {
+                let req_id = item.request_id.to_string();
+                seen_approvals.insert(req_id.clone());
+                let stale =
+                    item.created_at_ms > 0 && now.saturating_sub(item.created_at_ms) >= stale_ms;
+                items.push(InboxItemDto {
+                    kind: InboxItemKind::Approval,
+                    workspace: workspace.clone(),
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    session_id: session_id_str.clone(),
+                    run_id: run_id.clone(),
+                    request_id: req_id,
+                    created_at_ms: item.created_at_ms,
+                    stale,
+                    interrupted,
+                    approval_kind: Some(item.kind),
+                    preview: Some(item.preview),
+                    questions: None,
+                });
+            }
+            if let Some(detail) = &live_detail {
+                let fallback_ts = detail.summary.turn_started_at_ms.unwrap_or(now);
+                for req in &detail.pending_approvals {
+                    let req_id = req.request_id.to_string();
+                    if seen_approvals.insert(req_id.clone()) {
+                        let stale = now.saturating_sub(fallback_ts) >= stale_ms;
+                        items.push(InboxItemDto {
+                            kind: InboxItemKind::Approval,
+                            workspace: workspace.clone(),
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            session_id: session_id_str.clone(),
+                            run_id: run_id.clone(),
+                            request_id: req_id,
+                            created_at_ms: fallback_ts,
+                            stale,
+                            interrupted: false,
+                            approval_kind: Some(req.kind),
+                            preview: Some(req.preview.clone()),
+                            questions: None,
+                        });
+                    }
+                }
+            }
+
+            let mut seen_questions = std::collections::HashSet::new();
+            for item in logged_unresolved.questions {
+                let req_id = item.request_id.to_string();
+                seen_questions.insert(req_id.clone());
+                let stale =
+                    item.created_at_ms > 0 && now.saturating_sub(item.created_at_ms) >= stale_ms;
+                let escalated = self
+                    .supervisor
+                    .is_question_escalated(&session_id_str, &req_id);
+                if worker_has_manager && !interrupted && !stale && !escalated {
+                    continue;
+                }
+                items.push(InboxItemDto {
+                    kind: InboxItemKind::Question,
+                    workspace: workspace.clone(),
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    session_id: session_id_str.clone(),
+                    run_id: run_id.clone(),
+                    request_id: req_id,
+                    created_at_ms: item.created_at_ms,
+                    stale,
+                    interrupted,
+                    approval_kind: None,
+                    preview: None,
+                    questions: Some(item.questions),
+                });
+            }
+            if let Some(detail) = &live_detail {
+                let fallback_ts = detail.summary.turn_started_at_ms.unwrap_or(now);
+                for req in &detail.pending_questions {
+                    let req_id = req.request_id.to_string();
+                    if seen_questions.insert(req_id.clone()) {
+                        let stale = now.saturating_sub(fallback_ts) >= stale_ms;
+                        let escalated = self
+                            .supervisor
+                            .is_question_escalated(&session_id_str, &req_id);
+                        if worker_has_manager && !stale && !escalated {
+                            continue;
+                        }
+                        items.push(InboxItemDto {
+                            kind: InboxItemKind::Question,
+                            workspace: workspace.clone(),
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            session_id: session_id_str.clone(),
+                            run_id: run_id.clone(),
+                            request_id: req_id,
+                            created_at_ms: fallback_ts,
+                            stale,
+                            interrupted: false,
+                            approval_kind: None,
+                            preview: None,
+                            questions: Some(req.questions.clone()),
+                        });
+                    }
+                }
+            }
+        }
+
+        items.sort_by(|left, right| {
+            (!left.stale)
+                .cmp(&!right.stale)
+                .then_with(|| left.created_at_ms.cmp(&right.created_at_ms))
+        });
+        Ok(items)
+    }
+
+    pub async fn decide_inbox_approval(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        req: DecideApprovalRequest,
+    ) -> Result<InboxActionResponse, HubError> {
+        let hub = self.store.hub();
+        if hub.session_owner(session_id)?.is_none() {
+            return Err(HubError::NotFound(format!(
+                "hub thread {session_id} not found"
+            )));
+        }
+        let sid = SessionId::from(session_id);
+        let req_id = RequestId::from_raw(request_id);
+        let scope = match req.decision {
+            ApprovalDecision::AcceptForSession => Some(GrantScope::Session),
+            ApprovalDecision::Accept => req.scope,
+            _ => None,
+        };
+
+        let is_live_pending = self.registry.session_detail(&sid).is_some_and(|detail| {
+            detail
+                .pending_approvals
+                .iter()
+                .any(|item| item.request_id == req_id)
+        });
+
+        if is_live_pending {
+            self.supervisor
+                .queue_parked_input(&sid, ParkedInput::Approval(req_id, req.decision, scope))?;
+            return Ok(InboxActionResponse {
+                resolved: false,
+                rerun: None,
+            });
+        }
+
+        let logged = self
+            .opener
+            .read_session_events(&sid)
+            .await
+            .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
+        let pending = unresolved_inputs_from_events(&logged)
+            .approvals
+            .into_iter()
+            .find(|item| item.request_id == req_id)
+            .ok_or_else(|| HubError::NotFound(format!("approval {request_id} is not pending")))?;
+
+        self.opener
+            .append_session_event(
+                &sid,
+                SessionEvent::ApprovalDecided {
+                    request_id: req_id,
+                    decision: req.decision.clone(),
+                    scope,
+                },
+            )
+            .await?;
+
+        let rerun = if req.rerun
+            && matches!(
+                req.decision,
+                ApprovalDecision::Accept | ApprovalDecision::AcceptForSession
+            ) {
+            let prompt = req
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "Approval granted for: {}. Please continue the interrupted task.",
+                        pending.preview.title
+                    )
+                });
+            Some(self.submit_session_prompt(session_id, prompt).await?)
+        } else {
+            None
+        };
+
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        Ok(InboxActionResponse {
+            resolved: true,
+            rerun,
+        })
+    }
+
+    pub async fn answer_inbox_question(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        req: AnswerQuestionRequest,
+    ) -> Result<InboxActionResponse, HubError> {
+        let hub = self.store.hub();
+        if hub.session_owner(session_id)?.is_none() {
+            return Err(HubError::NotFound(format!(
+                "hub thread {session_id} not found"
+            )));
+        }
+        let sid = SessionId::from(session_id);
+        let req_id = RequestId::from_raw(request_id);
+
+        let is_live_pending = self.registry.session_detail(&sid).is_some_and(|detail| {
+            detail
+                .pending_questions
+                .iter()
+                .any(|item| item.request_id == req_id)
+        });
+
+        if is_live_pending {
+            self.supervisor
+                .queue_parked_input(&sid, ParkedInput::Question(req_id, req.answers))?;
+            return Ok(InboxActionResponse {
+                resolved: false,
+                rerun: None,
+            });
+        }
+
+        let logged = self
+            .opener
+            .read_session_events(&sid)
+            .await
+            .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
+        let exists = unresolved_inputs_from_events(&logged)
+            .questions
+            .iter()
+            .any(|item| item.request_id == req_id);
+        if !exists {
+            return Err(HubError::NotFound(format!(
+                "question {request_id} is not pending"
+            )));
+        }
+
+        self.opener
+            .append_session_event(
+                &sid,
+                SessionEvent::QuestionAnswered {
+                    request_id: req_id,
+                    answers: req.answers.clone(),
+                },
+            )
+            .await?;
+
+        let rerun = if req.rerun && req.answers.is_some() {
+            let prompt = req
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    "Question answered by operator. Please continue the interrupted task."
+                        .to_string()
+                });
+            Some(self.submit_session_prompt(session_id, prompt).await?)
+        } else {
+            None
+        };
+
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        Ok(InboxActionResponse {
+            resolved: true,
+            rerun,
+        })
+    }
+
+    pub async fn session_events(
+        &self,
+        session_id: &str,
+        before: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<SessionEventsResponse, HubError> {
+        let sid = SessionId::from(session_id);
+        let page_limit = limit
+            .unwrap_or(self.runtime.live_window_entries)
+            .clamp(1, 500);
+        let live_detail = self.registry.session_detail(&sid);
+        if before.is_none()
+            && let Some(detail) = live_detail.clone()
+        {
+            let total_entries = detail.dropped_entries + detail.entries.len();
+            let has_more = detail.dropped_entries > 0;
+            let next_before = has_more.then_some(detail.dropped_entries);
+            return Ok(SessionEventsResponse {
+                session_id: session_id.to_string(),
+                live: true,
+                status: detail.summary.status,
+                provider: Some(detail.summary.provider.clone()),
+                model: Some(detail.summary.model.clone()),
+                entries: detail.entries,
+                streaming_text: detail.streaming_text,
+                streaming_reasoning: detail.streaming_reasoning,
+                total_entries,
+                has_more,
+                next_before,
+            });
+        }
+        let logged = self
+            .opener
+            .read_session_events(&sid)
+            .await
+            .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
+        let replayed = replay_from_events(&logged);
+        let all_entries: Vec<LiveEntry> = replayed
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| replay_entry_to_live(idx, entry))
+            .collect();
+        let total_entries = all_entries.len();
+        let end = before.unwrap_or(total_entries).min(total_entries);
+        let start = end.saturating_sub(page_limit);
+        let entries = all_entries
+            .into_iter()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect();
+        let has_more = start > 0;
+        let next_before = has_more.then_some(start);
+        Ok(SessionEventsResponse {
+            session_id: session_id.to_string(),
+            live: live_detail.is_some(),
+            status: live_detail
+                .as_ref()
+                .map(|d| d.summary.status)
+                .unwrap_or(SessionStatus::Idle),
+            provider: live_detail.as_ref().map(|d| d.summary.provider.clone()),
+            model: live_detail.as_ref().map(|d| d.summary.model.clone()),
+            entries,
+            streaming_text: live_detail
+                .as_ref()
+                .map(|d| d.streaming_text.clone())
+                .unwrap_or_default(),
+            streaming_reasoning: live_detail
+                .map(|d| d.streaming_reasoning)
+                .unwrap_or_default(),
+            total_entries,
+            has_more,
+            next_before,
+        })
+    }
+
+    pub fn list_tasks(&self, workspace: &str) -> Result<Vec<HubTask>, HubError> {
+        let ws = canonicalize_or_normalize(workspace)?;
+        self.store.hub().list_tasks(&ws).map_err(Into::into)
+    }
+
+    pub fn upsert_task(&self, req: UpsertTaskRequest) -> Result<HubTask, HubError> {
+        let hub = self.store.hub();
+        let ws = canonicalize_or_normalize(&req.workspace)?;
+        let task = if let Some(id) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let existing = hub
+                .get_task(id)?
+                .ok_or_else(|| HubError::NotFound(format!("task {id} not found")))?;
+            if existing.workspace != ws {
+                return Err(HubError::Forbidden(
+                    "cross-workspace task mutation denied".to_string(),
+                ));
+            }
+            let title = (!req.title.trim().is_empty()).then(|| req.title.trim().to_string());
+            let goal = (!req.goal.trim().is_empty()).then(|| req.goal.trim().to_string());
+            hub.update_task(
+                id,
+                &HubTaskPatch {
+                    title,
+                    goal,
+                    status: req.status,
+                    assigned_agent_id: req.assigned_agent_id,
+                    active_run_id: req.active_run_id,
+                    summary: req.summary,
+                },
+            )?
+            .ok_or_else(|| HubError::NotFound(format!("task {id} not found")))?
+        } else {
+            let orch = hub
+                .active_orchestrator_for_workspace(&ws)?
+                .ok_or_else(|| HubError::NotFound(format!("no active orchestrator for {ws}")))?;
+            hub.create_task(&NewHubTask {
+                workspace: ws,
+                orchestrator_id: orch.id,
+                title: req.title,
+                goal: req.goal,
+                status: req.status.unwrap_or(HubTaskStatus::Open),
+                assigned_agent_id: req.assigned_agent_id.flatten(),
+                active_run_id: req.active_run_id.flatten(),
+                summary: req.summary.flatten(),
+            })?
+        };
+        self.emit_sse(HubSseEvent::TaskUpdated { task: task.clone() });
+        Ok(task)
+    }
+
+    pub fn list_workspace_links(&self) -> Result<Vec<HubWorkspaceLink>, HubError> {
+        self.store.hub().list_workspace_links().map_err(Into::into)
+    }
+
+    pub fn set_workspace_link(
+        &self,
+        req: WorkspaceLinkRequest,
+    ) -> Result<HubWorkspaceLink, HubError> {
+        let from_ws = canonicalize_or_normalize(&req.from_workspace)?;
+        let to_ws = canonicalize_or_normalize(&req.to_workspace)?;
+        let link = self
+            .store
+            .hub()
+            .set_workspace_link(&from_ws, &to_ws, req.enabled)?;
+        self.emit_sse(HubSseEvent::WorkspaceLinksUpdated);
+        Ok(link)
+    }
+
+    pub fn delete_workspace_link(&self, req: DeleteWorkspaceLinkRequest) -> Result<bool, HubError> {
+        let from_ws = canonicalize_or_normalize(&req.from_workspace)?;
+        let to_ws = canonicalize_or_normalize(&req.to_workspace)?;
+        let deleted = self.store.hub().delete_workspace_link(&from_ws, &to_ws)?;
+        self.emit_sse(HubSseEvent::WorkspaceLinksUpdated);
+        Ok(deleted)
+    }
+
+    pub fn import_blueprint(&self, workspace: &str) -> Result<BlueprintImportResponse, HubError> {
+        let ws = canonicalize_or_normalize(workspace)?;
+        let resp = import_workspace_blueprint(&self.store, Path::new(&ws))?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: resp.workspace.clone(),
+        });
+        Ok(resp)
+    }
+
+    pub async fn compact_session(
+        &self,
+        session_id: &str,
+        focus: Option<String>,
+    ) -> Result<(), HubError> {
+        let hub = self.store.hub();
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        let sid = SessionId::from(session_id);
+        if !self.registry.has_session(&sid) {
+            let opened = self
+                .opener
+                .open_hub_session(&sid, &owner, DEFAULT_RUN_MAX_TURN_SECS)
+                .await?;
+            self.registry.register_opened(opened);
+        }
+        self.registry
+            .compact_with_focus(&sid, focus)
+            .map_err(|err| HubError::Conflict(err.to_string()))
+    }
+
+    pub async fn rewind_session(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        scope: meerai_agents::RewindScope,
+    ) -> Result<Option<String>, HubError> {
+        let hub = self.store.hub();
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        let sid = SessionId::from(session_id);
+        if !self.registry.has_session(&sid) {
+            let opened = self
+                .opener
+                .open_hub_session(&sid, &owner, DEFAULT_RUN_MAX_TURN_SECS)
+                .await?;
+            self.registry.register_opened(opened);
+        }
+        self.registry
+            .rewind(&sid, TurnId::from(turn_id), scope)
+            .map_err(|err| HubError::Conflict(err.to_string()))
+    }
+
+    fn open_live_thread(&self, session_id: &str) -> Result<(SessionId, String), HubError> {
+        let hub = self.store.hub();
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        Ok((SessionId::from(session_id), owner))
+    }
+
+    async fn ensure_live_thread(&self, sid: &SessionId, owner: &str) -> Result<(), HubError> {
+        if self.registry.has_session(sid) {
+            return Ok(());
+        }
+        let opened = self
+            .opener
+            .open_hub_session(sid, owner, DEFAULT_RUN_MAX_TURN_SECS)
+            .await?;
+        self.registry.register_opened(opened);
+        Ok(())
+    }
+
+    pub fn cancel_thread(&self, session_id: &str) -> Result<(), HubError> {
+        let (sid, _) = self.open_live_thread(session_id)?;
+        self.registry
+            .cancel_turn(&sid)
+            .map_err(|err| HubError::Conflict(err.to_string()))
+    }
+
+    pub async fn set_session_model(
+        &self,
+        session_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), HubError> {
+        let provider = provider.trim();
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HubError::BadRequest("model id is empty".to_string()));
+        }
+        let (sid, owner) = self.open_live_thread(session_id)?;
+        self.ensure_live_thread(&sid, &owner).await?;
+        let resolved = self
+            .opener
+            .select_model(provider, model)
+            .await
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        self.registry
+            .set_model(
+                &sid,
+                resolved.provider.clone(),
+                resolved.display_model.clone(),
+                resolved.command_model,
+                resolved.context_window_tokens,
+                resolved.effort_levels,
+            )
+            .map_err(|err| HubError::Conflict(err.to_string()))?;
+        let _ = self.store.hub().update_thread_model(
+            session_id,
+            &resolved.provider,
+            &resolved.display_model,
+        );
+        if let Ok(Some(mut agent)) = self.store.hub().get_agent(&owner) {
+            agent.provider = Some(resolved.provider);
+            agent.model = Some(resolved.display_model);
+            let _ = self.store.hub().update_agent(
+                &owner,
+                &meerai_store::HubAgentPatch {
+                    provider: Some(agent.provider.clone()),
+                    model: Some(agent.model.clone()),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), HubError> {
+        let (sid, owner) = self.open_live_thread(session_id)?;
+        self.ensure_live_thread(&sid, &owner).await?;
+        let requested = ApprovalMode::parse(mode)
+            .ok_or_else(|| HubError::BadRequest(format!("invalid approval mode: {mode}")))?;
+        let agent = self
+            .store
+            .hub()
+            .get_agent(&owner)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {owner} not found")))?;
+        if agent.tool_profile == HubToolProfile::Readonly && requested != ApprovalMode::Plan {
+            return Err(HubError::BadRequest(
+                "readonly profile requires plan mode".to_string(),
+            ));
+        }
+        if let Some(ceiling) = ApprovalMode::parse(&agent.approval_mode)
+            && !mode_within(requested, ceiling)
+        {
+            return Err(HubError::Forbidden(format!(
+                "mode '{}' exceeds the agent ceiling '{}'",
+                requested.label(),
+                ceiling.label()
+            )));
+        }
+        self.registry
+            .set_approval_mode(&sid, requested)
+            .map_err(|err| HubError::Conflict(err.to_string()))?;
+        self.store.hub().update_agent(
+            &owner,
+            &HubAgentPatch {
+                approval_mode: Some(requested.label().to_string()),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn stop_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+        let _ = self
+            .store
+            .hub()
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        self.supervisor.cancel_run(run_id)
+    }
+
+    pub async fn amend_run(
+        &self,
+        run_id: &str,
+        mut req: AmendRunRequest,
+        ceiling: Option<&HubAgent>,
+    ) -> Result<HubRun, HubError> {
+        let hub = self.store.hub();
+        let run = hub
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        let agent = hub
+            .get_agent(&run.agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
+        if let Some(orch) = ceiling {
+            if agent.workspace != orch.workspace {
+                return Err(HubError::Forbidden(
+                    "cross-workspace amend denied".to_string(),
+                ));
+            }
+            if let Some(requested_mode) = req.approval_mode.take() {
+                req.approval_mode = Some(clamp_approval_mode(&requested_mode, &orch.approval_mode));
+            }
+            if let Some(cap) = orch.max_cost_usd {
+                let spent = self.store.usage().total_cost_by_agent(&orch.id)?;
+                let remaining = (cap - spent).max(0.0);
+                if let Some(requested_budget) = req.max_cost_usd {
+                    req.max_cost_usd = Some(requested_budget.max(0.0).min(remaining));
+                }
+            }
+        }
+        if !matches!(
+            run.state,
+            HubRunState::Queued | HubRunState::Running | HubRunState::Parked
+        ) {
+            return Err(HubError::Conflict(format!(
+                "run {run_id} is not active ({})",
+                run.state.as_str()
+            )));
+        }
+
+        let sid = SessionId::from(run.session_id.as_str());
+        if let Some(steer) = req
+            .steer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.registry
+                .steer_prompt(&sid, steer.to_string(), None)
+                .map_err(|err| HubError::Conflict(err.to_string()))?;
+        }
+        if let Some(mode_str) = req.approval_mode.as_deref() {
+            let mode = ApprovalMode::parse(mode_str).ok_or_else(|| {
+                HubError::BadRequest(format!("invalid approval mode: {mode_str}"))
+            })?;
+            if agent.tool_profile == HubToolProfile::Readonly && mode != ApprovalMode::Plan {
+                return Err(HubError::BadRequest(
+                    "readonly profile requires plan mode".to_string(),
+                ));
+            }
+            if self.registry.has_session(&sid) {
+                self.registry
+                    .set_approval_mode(&sid, mode)
+                    .map_err(|err| HubError::Conflict(err.to_string()))?;
+            }
+            hub.update_agent(
+                &agent.id,
+                &HubAgentPatch {
+                    approval_mode: Some(mode.label().to_string()),
+                    ..Default::default()
+                },
+            )?;
+        }
+        if req.max_session_tokens.is_some() || req.max_cost_usd.is_some() {
+            if self.registry.has_session(&sid) {
+                self.registry
+                    .set_budget(&sid, req.max_session_tokens, req.max_cost_usd)
+                    .map_err(|err| HubError::Conflict(err.to_string()))?;
+            }
+            self.supervisor.update_active_budget(&sid, req.max_cost_usd);
+            if let Some(cost) = req.max_cost_usd {
+                hub.update_agent(
+                    &agent.id,
+                    &HubAgentPatch {
+                        max_cost_usd: Some(Some(cost)),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        hub.get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))
+    }
+
+    pub async fn continue_run(
+        &self,
+        run_id: &str,
+        req: ContinueRunRequest,
+    ) -> Result<HubRun, HubError> {
+        let prompt = req.prompt.trim().to_string();
+        if prompt.is_empty() {
+            return Err(HubError::BadRequest(
+                "continuation prompt is empty".to_string(),
+            ));
+        }
+        let hub = self.store.hub();
+        let run = hub
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        if !matches!(
+            run.state,
+            HubRunState::Interrupted | HubRunState::Cancelled | HubRunState::Failed
+        ) {
+            return Err(HubError::Conflict(format!(
+                "only interrupted, cancelled, or failed runs can be continued (got {})",
+                run.state.as_str()
+            )));
+        }
+        let agent = hub
+            .get_agent(&run.agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
+
+        let sid = SessionId::from(run.session_id.as_str());
+        let events = self
+            .opener
+            .read_session_events(&sid)
+            .await
+            .unwrap_or_default();
+        if last_turn_has_mutating_or_external_calls(&events) {
+            let has_note = req
+                .inspection_note
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if !req.inspected || !has_note {
+                return Err(HubError::BadRequest(
+                    "run executed write or external tool calls; verify state and set inspected=true with inspection_note before continuing"
+                        .to_string(),
+                ));
+            }
+        }
+
+        if !self.registry.has_session(&sid) {
+            let opened = self
+                .opener
+                .open_hub_session(&sid, &agent.id, DEFAULT_RUN_MAX_TURN_SECS)
+                .await?;
+            self.registry.register_opened(opened);
+        }
+        let full_prompt = match req
+            .inspection_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
+            None => prompt,
+        };
+        self.supervisor.enqueue_run_full(
+            &agent,
+            sid,
+            full_prompt,
+            HubRunOrigin::Manual,
+            None,
+            Some(run.id),
+        )
+    }
+
+    pub async fn follow_worker(&self, agent_id: &str) -> Result<serde_json::Value, HubError> {
+        let hub = self.store.hub();
+        let agent = hub
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        let runs = hub.list_runs(None, Some(&agent.id), 1)?;
+        let latest_run = runs.first();
+        let session_id = latest_run
+            .map(|r| r.session_id.clone())
+            .or_else(|| hub.default_thread_for_agent(&agent.id).ok().flatten())
+            .ok_or_else(|| HubError::NotFound(format!("no thread for agent {agent_id}")))?;
+
+        let sid = SessionId::from(session_id.as_str());
+        let mut full_text = String::new();
+        let logged = self
+            .opener
+            .read_session_events(&sid)
+            .await
+            .unwrap_or_default();
+        if !logged.is_empty() {
+            let replayed = replay_from_events(&logged);
+            if let Some(last) = replayed.iter().rev().find_map(|entry| match entry {
+                ReplayEntry::Assistant { text, .. } if !text.trim().is_empty() => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            }) {
+                full_text = last.to_string();
+            }
+        }
+        if full_text.is_empty()
+            && let Some(detail) = self.registry.session_detail(&sid)
+        {
+            full_text = detail
+                .entries
+                .iter()
+                .rev()
+                .find_map(|entry| match entry {
+                    LiveEntry::Assistant { text, .. } if !text.trim().is_empty() => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(detail.streaming_text);
+        }
+
+        let max_chars = self.runtime.report_max_chars;
+        let total_chars = full_text.chars().count();
+        let truncated = total_chars > max_chars;
+        let tail = if truncated {
+            let skip = total_chars.saturating_sub(max_chars);
+            full_text.chars().skip(skip).collect()
+        } else {
+            full_text
+        };
+
+        Ok(serde_json::json!({
+            "agent_id": agent.id,
+            "session_id": session_id,
+            "run_id": latest_run.map(|r| r.id.clone()),
+            "total_chars": total_chars,
+            "truncated": truncated,
+            "tail": tail,
+        }))
+    }
+
+    pub fn observe_workspace(&self, workspace: &str) -> Result<serde_json::Value, HubError> {
+        let hub = self.store.hub();
+        let ws = canonicalize_or_normalize(workspace)?;
+        let agents = hub.list_agents(Some(&ws))?;
+        let tasks = hub.list_tasks(&ws)?;
+        let runs = hub.list_runs(Some(&ws), None, 25)?;
+        let triggers = hub.list_triggers_for_workspace(&ws)?;
+        Ok(serde_json::json!({
+            "workspace": ws,
+            "agents": agents,
+            "tasks": tasks,
+            "runs": runs,
+            "triggers": triggers,
+        }))
+    }
+
+    pub async fn message_orchestrator(
+        &self,
+        from_workspace: &str,
+        target_workspace: &str,
+        subject: &str,
+        message: &str,
+        caller_chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
+        let from_ws = canonicalize_or_normalize(from_workspace)?;
+        let to_ws = canonicalize_or_normalize(target_workspace)?;
+        if from_ws == to_ws {
+            return Err(HubError::BadRequest(
+                "target_workspace must differ from caller workspace".to_string(),
+            ));
+        }
+        let hub = self.store.hub();
+        if !hub.is_workspace_link_enabled(&from_ws, &to_ws)? {
+            return Err(HubError::Forbidden(format!(
+                "no enabled workspace link from {from_ws} to {to_ws}"
+            )));
+        }
+        if caller_chain_depth.saturating_add(1) > self.runtime.max_chain_depth {
+            return Err(HubError::Conflict(format!(
+                "max_chain_depth ({}) exceeded",
+                self.runtime.max_chain_depth
+            )));
+        }
+        let clipped: String = message
+            .chars()
+            .take(self.runtime.report_max_chars)
+            .collect();
+        let source = format!("workspace:{from_ws}");
+        let screened = screen_untrusted_text(&source, &clipped);
+        let subj = subject.trim();
+        let formatted = if subj.is_empty() {
+            format!("[Message from orchestrator at {from_ws}]\n{screened}")
+        } else {
+            format!("[Message from orchestrator at {from_ws} | subject: {subj}]\n{screened}")
+        };
+        self.supervisor
+            .enqueue_coalesced_wakeup(
+                &to_ws,
+                None,
+                caller_chain_depth.saturating_add(1),
+                &formatted,
+            )
+            .await
+            .ok_or_else(|| {
+                HubError::NotFound(format!("no active orchestrator in workspace {to_ws}"))
+            })
+    }
+}
+
+pub(crate) fn clamp_approval_mode(requested: &str, ceiling: &str) -> String {
+    let rank = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+        "plan" => 0u8,
+        "ask" => 1,
+        "auto" => 2,
+        _ => 1,
+    };
+    match rank(requested).min(rank(ceiling)) {
+        0 => "plan".to_string(),
+        2 => "auto".to_string(),
+        _ => "ask".to_string(),
+    }
+}
+
+pub(crate) fn sync_thread_model(
+    opener: &dyn meerai_host::SessionOpener,
+    registry: &meerai_host::SessionRegistry,
+    sid: &SessionId,
+    provider: &str,
+    model: Option<&str>,
+) {
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return;
+    };
+    let Ok(selection) = opener.resolve_model_selection(provider, model) else {
+        return;
+    };
+    let _ = registry.set_model(
+        sid,
+        selection.provider,
+        selection.display_model,
+        selection.command_model,
+        selection.context_window_tokens,
+        selection.effort_levels,
+    );
+}
+
+fn mode_within(requested: ApprovalMode, ceiling: ApprovalMode) -> bool {
+    let rank = |mode: ApprovalMode| match mode {
+        ApprovalMode::Plan => 0u8,
+        ApprovalMode::Ask => 1,
+        ApprovalMode::Auto => 2,
+    };
+    rank(requested) <= rank(ceiling)
+}
+
+fn canonicalize_or_normalize(workspace: &str) -> Result<String, HubError> {
+    let path = Path::new(workspace);
+    if path.exists() {
+        canonicalize_workspace(path).map_err(|err| HubError::BadRequest(err.to_string()))
+    } else {
+        let trimmed = workspace.trim().trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            Err(HubError::BadRequest("workspace path is empty".to_string()))
+        } else {
+            Ok(trimmed.to_string())
+        }
+    }
+}
+
+fn last_turn_has_mutating_or_external_calls(events: &[meerai_session::LoggedEvent]) -> bool {
+    let start_idx = events
+        .iter()
+        .rposition(|item| matches!(item.event, SessionEvent::TurnStarted { .. }))
+        .unwrap_or(0);
+    events[start_idx..].iter().any(|item| match &item.event {
+        SessionEvent::ToolCall { name, .. } => !is_read_only_tool_name(name),
+        _ => false,
+    })
+}
+
+fn is_read_only_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "code-read_file"
+            | "code-list_dir"
+            | "code-grep"
+            | "code-glob"
+            | "read_file"
+            | "list_dir"
+            | "grep"
+            | "glob"
+            | "retrieval-repo_map"
+            | "lsp-go_to_definition"
+            | "lsp-find_references"
+            | "lsp-get_diagnostics"
+            | "memory-search"
+            | "skill-load"
+            | "hub-observe"
+            | "hub-follow"
+            | "hub-task_list"
+    )
+}
+
+fn replay_entry_to_live(idx: usize, entry: ReplayEntry) -> LiveEntry {
+    let id = format!("replay-{idx}");
+    match entry {
+        ReplayEntry::User { text, at_ms } => LiveEntry::User {
+            id,
+            turn_id: None,
+            text,
+            at_ms,
+        },
+        ReplayEntry::Assistant {
+            text,
+            reasoning,
+            at_ms,
+        } => LiveEntry::Assistant {
+            id,
+            text,
+            reasoning,
+            at_ms,
+        },
+        ReplayEntry::ToolCall(tc) => LiveEntry::ToolCall {
+            id: tc.call_id,
+            name: tc.name,
+            args: tc.args,
+            status: replay_status_str(tc.status).to_string(),
+            output: tc.output,
+            edit_diff: None,
+        },
+        ReplayEntry::Subagent(sub) => LiveEntry::Subagent {
+            id: sub.id,
+            name: sub.name,
+            agent: sub.agent,
+            status: replay_status_str(sub.status).to_string(),
+            report: sub.report,
+            child_session_id: sub.child_session_id,
+            model: None,
+            approval_mode: ApprovalMode::Ask.label().to_string(),
+            steps_used: 0,
+            max_steps: 0,
+            usage: Default::default(),
+            est_cost_usd: None,
+            active_tool: None,
+        },
+        ReplayEntry::Question(q) => LiveEntry::Question {
+            id: q.request_id,
+            questions: q.questions,
+            answers: q.answers,
+            resolved: q.resolved,
+        },
+        ReplayEntry::System { text } => LiveEntry::System { id, text },
+    }
+}
+
+fn replay_status_str(status: ToolCallStatus) -> &'static str {
+    match status {
+        ToolCallStatus::Proposed => "proposed",
+        ToolCallStatus::Running => "running",
+        ToolCallStatus::Succeeded => "succeeded",
+        ToolCallStatus::Failed => "failed",
+        ToolCallStatus::Stopped => "stopped",
+        ToolCallStatus::Cancelled => "cancelled",
+    }
+}

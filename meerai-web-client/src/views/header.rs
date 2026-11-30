@@ -8,9 +8,10 @@ use wasm_bindgen::closure::Closure;
 
 use crate::keymap::open_command_palette;
 use crate::state::{
-    ActiveModal, ConnectionState, SettingsSection, activate_and_switch_session, detach_tab_view,
-    format_duration_ms, move_tab_to, open_diff_modal, open_provider_select, open_search_modal,
-    open_settings, reopen_pending_request, set_status_notice,
+    ActiveModal, AppMode, ConnectionState, SettingsSection, activate_and_switch_session,
+    detach_tab_view, format_duration_ms, hub_badge_count, move_tab_to, open_diff_modal,
+    open_provider_select, open_search_modal, open_settings, reopen_pending_request, set_app_mode,
+    set_status_notice,
 };
 use crate::store::StoreHandle;
 
@@ -42,24 +43,29 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
         })
     });
 
+    let hub_active = Memo::new(move |_| store.with(|s| s.app_mode.is_hub()));
+
     view! {
         <header class="topbar" inert=move || sessions::background_inert(store)>
             <div class="topbar-left">
-                <button
-                    id="sessions-toggle"
-                    class="icon-action"
-                    class:active=move || store.with(|s| s.session_panel.open)
-                    aria-expanded=move || store.with(|s| s.session_panel.open).to_string()
-                    title="Sessions (Alt+S)"
-                    aria-label="Toggle sessions"
-                    on:click=move |_| sessions::toggle(store)
-                >
-                    <IconSidebarLeft />
-                </button>
+                <Show when=move || !hub_active.get()>
+                    <button
+                        id="sessions-toggle"
+                        class="icon-action"
+                        class:active=move || store.with(|s| s.session_panel.open)
+                        aria-expanded=move || store.with(|s| s.session_panel.open).to_string()
+                        title="Sessions (Alt+S)"
+                        aria-label="Toggle sessions"
+                        on:click=move |_| sessions::toggle(store)
+                    >
+                        <IconSidebarLeft />
+                    </button>
+                </Show>
                 <div class="brand">
                     <BrandMark />
                     <span class="brand-mark">"meerai"</span>
                 </div>
+                <ModeSwitcher store=store />
             </div>
             <div class="topbar-center">
                 {move || {
@@ -70,10 +76,35 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                         .unwrap_or_else(|| "New session".to_owned());
                     view! { <h1 class="sr-only">{title}</h1> }
                 }}
-                <TabStrip store=store />
+                <Show when=move || !hub_active.get()>
+                    <TabStrip store=store />
+                </Show>
             </div>
             <div class="topbar-actions">
                 {move || {
+                    if hub_active.get() {
+                        return view! {
+                            <>
+                                <button
+                                    class="icon-action"
+                                    title="Hub configuration (theme, providers, orchestrator)"
+                                    aria-label="Hub configuration"
+                                    on:click=move |_| store.update(|s| crate::state::open_hub_config(s, None))
+                                >
+                                    <IconSettings />
+                                </button>
+                                <button
+                                    class="icon-action"
+                                    title="Help (?)"
+                                    aria-label="Help"
+                                    on:click=move |_| store.update(|s| s.modal = Some(ActiveModal::Help))
+                                >
+                                    <IconHelp />
+                                </button>
+                            </>
+                        }
+                        .into_any();
+                    }
                     let (session, change_count, update_available, install_hint, pending_count, modal_open) =
                         topbar_info.get();
                     let acp_preset = session.as_ref().and_then(|s| match &s.backend {
@@ -179,9 +210,56 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                             </button>
                         </>
                     }
+                    .into_any()
                 }}
             </div>
         </header>
+    }
+}
+
+#[component]
+pub fn ModeSwitcher(store: StoreHandle) -> impl IntoView {
+    let mode = Memo::new(move |_| store.with(|s| s.app_mode));
+    let badge = Memo::new(move |_| store.with(hub_badge_count));
+
+    view! {
+        <div class="mode-switcher" role="tablist" aria-label="Runtime mode">
+            <button
+                class="mode-tab"
+                class:active=move || !mode.get().is_hub()
+                role="tab"
+                aria-selected=move || (!mode.get().is_hub()).to_string()
+                title="Agent sessions (Alt+1)"
+                on:click=move |_| {
+                    store.update_with_effects(|s, tx| {
+                        let _ = set_app_mode(s, AppMode::Agent, Some(tx));
+                    });
+                }
+            >
+                "Agent"
+            </button>
+            <button
+                class="mode-tab"
+                class:active=move || mode.get().is_hub()
+                role="tab"
+                aria-selected=move || mode.get().is_hub().to_string()
+                title="Hub workspace (Alt+2)"
+                on:click=move |_| {
+                    let mut entered = false;
+                    store.update_with_effects(|s, tx| {
+                        entered = set_app_mode(s, AppMode::Hub, Some(tx));
+                    });
+                    if entered && let Some(transport) = crate::transport::current() {
+                        transport.hub_refresh_all();
+                    }
+                }
+            >
+                <span>"Hub"</span>
+                {move || (badge.get() > 0).then(|| view! {
+                    <span class="action-count">{badge.get()}</span>
+                })}
+            </button>
+        </div>
     }
 }
 

@@ -533,6 +533,13 @@ impl MultiTurnAgent {
         self.tools.extend(tools);
     }
 
+    pub fn registered_tool_names(&self) -> Vec<String> {
+        self.tools
+            .iter()
+            .flat_map(|toolset| toolset.definition().into_iter().map(|def| def.name))
+            .collect()
+    }
+
     pub fn add_interceptor(&mut self, interceptor: impl crate::intercept::Interceptor + 'static) {
         self.interceptors.push(Arc::new(interceptor));
     }
@@ -1061,7 +1068,15 @@ impl MultiTurnAgent {
         let provider = crate::routing::provider_of(&self.model);
         let _ = harness
             .session
-            .record_usage(turn_id, &provider, &self.model, None, usage, est_cost_usd)
+            .record_usage_for_agent(
+                turn_id,
+                harness.agent_id.as_deref(),
+                &provider,
+                &self.model,
+                None,
+                usage,
+                est_cost_usd,
+            )
             .await;
     }
 

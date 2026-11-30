@@ -549,6 +549,8 @@ async fn spawn_server(
     start_server(
         ServeConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            lock_dir: None,
+            hub: None,
             auth,
         },
         opener,

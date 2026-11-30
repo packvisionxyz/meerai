@@ -5,26 +5,37 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use meerai_client::providers::{ProviderCatalog, canonical_provider_id, format_auth_list};
 use meerai_client::secrets::{Credential, SecretStore};
-use meerai_common::settings::{AppSettings, save_settings_to};
+use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::settings::{AppSettings, load_user_settings, save_user_settings};
 use meerai_providers::models::fetch_plan_models;
 use meerai_providers::oauth::{LoginInteraction, login_chatgpt, revoke_chatgpt_credential};
+use meerai_providers::secrets::open_vault_for_store_with_env;
+use meerai_store::Store;
 
 use crate::cli::AuthCommand;
 
-pub(crate) async fn run_auth(
-    auth_cmd: AuthCommand,
-    catalog: &ProviderCatalog,
-    secrets: &dyn SecretStore,
-    auth_path: Option<&Path>,
-    config_dir: Option<&Path>,
-    data_dir: Option<&Path>,
-    settings: &mut AppSettings,
-) -> Result<()> {
+pub(crate) async fn run_auth(profile: RuntimeProfile, auth_cmd: AuthCommand) -> Result<()> {
+    let paths = RuntimePaths::resolve(profile);
+    let store = paths.open_store()?;
+    let vault = open_vault_for_store_with_env(store.clone(), paths.passphrase_env());
+    let mut settings = load_user_settings(&store).unwrap_or_default();
+    let (mut catalog, warnings) =
+        ProviderCatalog::load_with_user_dir_checked(paths.config_dir.as_deref());
+    for warning in warnings {
+        eprintln!("Warning: {warning}");
+    }
+    catalog.apply_settings(&settings);
+
+    let secrets: &dyn SecretStore = &vault;
+    let auth_path = paths.db_path.as_deref();
+    let config_dir = paths.config_dir.as_deref();
+    let data_dir = paths.data_dir.as_deref();
+
     match auth_cmd {
         AuthCommand::List => {
             println!(
                 "{}",
-                format_auth_list(catalog, secrets, auth_path, config_dir)
+                format_auth_list(&catalog, secrets, auth_path, config_dir)
             );
         }
         AuthCommand::Login {
@@ -36,11 +47,11 @@ pub(crate) async fn run_auth(
             if chatgpt {
                 return login_with_chatgpt(
                     &provider_id,
-                    catalog,
+                    &catalog,
                     secrets,
-                    config_dir,
+                    &store,
                     data_dir,
-                    settings,
+                    &mut settings,
                 )
                 .await;
             }
@@ -66,7 +77,7 @@ pub(crate) async fn run_auth(
             println!("Removed stored credentials for {provider_id}");
         }
         AuthCommand::ResetVault { yes } => {
-            let data_dir = data_dir.context(
+            let _ = data_dir.context(
                 "no data directory; set HOME or XDG_DATA_HOME before resetting the vault",
             )?;
             if !yes {
@@ -81,9 +92,18 @@ pub(crate) async fn run_auth(
                     return Ok(());
                 }
             }
-            let vault = meerai_providers::secrets::open_vault(Some(data_dir))?;
-            let removed = vault.reset()?;
-            println!("Reset credential vault. Removed {removed} saved credentials; log in again.");
+            let counts = vault.reset_detailed()?;
+            if counts.webhooks > 0 {
+                println!(
+                    "Reset credential vault. Removed {} saved credentials and {} webhook tokens; log in again.",
+                    counts.providers, counts.webhooks
+                );
+            } else {
+                println!(
+                    "Reset credential vault. Removed {} saved credentials; log in again.",
+                    counts.providers
+                );
+            }
         }
     }
     Ok(())
@@ -93,7 +113,7 @@ async fn login_with_chatgpt(
     provider_id: &str,
     catalog: &ProviderCatalog,
     secrets: &dyn SecretStore,
-    config_dir: Option<&Path>,
+    store: &Store,
     data_dir: Option<&Path>,
     settings: &mut AppSettings,
 ) -> Result<()> {
@@ -133,9 +153,7 @@ async fn login_with_chatgpt(
             for model in models.iter().take(10) {
                 settings.record_provider_model(provider_id, &model.id);
             }
-            if let Some(dir) = config_dir
-                && let Err(err) = save_settings_to(dir, settings)
-            {
+            if let Err(err) = save_user_settings(store, settings) {
                 eprintln!("Warning: could not save recent models: {err:#}");
             }
         }
@@ -153,7 +171,7 @@ async fn log_out(provider_id: &str, secrets: &dyn SecretStore) -> Result<()> {
     match secrets.read_credential(provider_id)? {
         Some(Credential::OAuth(_)) => revoke_chatgpt_credential(secrets, provider_id).await,
         Some(Credential::ApiKey(_)) => secrets.delete_key(provider_id),
-        None => secrets.delete_credential(provider_id),
+        Some(Credential::Webhook(_)) | None => secrets.delete_credential(provider_id),
     }
 }
 

@@ -11,6 +11,7 @@ pub enum UiEffect {
     ScrollIntoView(String),
     SetTitle(String),
     OpenUrl(String),
+    ReplaceUrl(String),
 }
 
 #[derive(Clone, Copy)]
@@ -53,5 +54,9 @@ impl UiEffects {
 
     pub fn open_url(&mut self, url: &str) {
         self.push(UiEffect::OpenUrl(url.to_owned()));
+    }
+
+    pub fn replace_url(&mut self, path: impl Into<String>) {
+        self.push(UiEffect::ReplaceUrl(path.into()));
     }
 }

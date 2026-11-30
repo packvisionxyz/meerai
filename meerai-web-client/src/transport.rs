@@ -1,10 +1,18 @@
 use crate::state::{ProviderModalReturn, SessionPanelAction};
 
 #[cfg(target_arch = "wasm32")]
+mod hub_wasm;
+#[cfg(target_arch = "wasm32")]
 mod wasm;
 
 #[cfg(target_arch = "wasm32")]
 use crate::store::StoreHandle;
+use meerai_web_protocol::hub::{
+    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
+    CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
+    RegisterWorkspaceRequest, RewindSessionRequest, TrustWorkspaceRequest, UpdateAgentRequest,
+    UpsertTaskRequest, WorkspaceLinkRequest,
+};
 use meerai_web_protocol::{
     ApprovalDecisionDto, ApprovalModeDto, BackendKind, GrantScopeDto, RewindScopeDto,
     SearchModeDto, UpdateSettingsRequest,
@@ -390,5 +398,361 @@ impl TransportClient {
     pub fn reload_config(&self) {
         #[cfg(target_arch = "wasm32")]
         self.inner.reload_config();
+    }
+
+    pub fn hub_refresh_all(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::refresh_all(self.inner.handle);
+    }
+
+    pub fn hub_refresh_workspace_scoped(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::refresh_workspace_scoped(self.inner.handle);
+    }
+
+    pub fn hub_fetch_workspaces(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_workspaces(self.inner.handle);
+    }
+
+    pub fn hub_register_workspace(&self, req: RegisterWorkspaceRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::register_workspace(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_trust_workspace(&self, req: TrustWorkspaceRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::trust_workspace(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_import_blueprint(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::import_blueprint(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_fetch_agents(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_agents(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_create_agent(&self, req: CreateAgentRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::create_agent(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_update_agent(&self, agent_id: String, req: UpdateAgentRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::update_agent(self.inner.handle, agent_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (agent_id, req);
+    }
+
+    pub fn hub_agent_action(&self, agent_id: String, action: &'static str) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::agent_action(self.inner.handle, agent_id, action);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (agent_id, action);
+    }
+
+    pub fn hub_run_agent(&self, agent_id: String, prompt: String, switch_to_chat: bool) {
+        self.hub_run_agent_in_thread(agent_id, prompt, switch_to_chat, false);
+    }
+
+    pub fn hub_run_agent_new_thread(&self, agent_id: String, prompt: String) {
+        self.hub_run_agent_in_thread(agent_id, prompt, true, true);
+    }
+
+    fn hub_run_agent_in_thread(
+        &self,
+        agent_id: String,
+        prompt: String,
+        switch_to_chat: bool,
+        new_thread: bool,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::run_agent(
+            self.inner.handle,
+            agent_id,
+            prompt,
+            switch_to_chat,
+            new_thread,
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (agent_id, prompt, switch_to_chat, new_thread);
+    }
+
+    pub fn hub_fetch_agent_threads(&self, agent_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_agent_threads(self.inner.handle, agent_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = agent_id;
+    }
+
+    pub fn hub_fetch_tasks(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_tasks(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_upsert_task(&self, req: UpsertTaskRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::upsert_task(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_fetch_runs(&self, workspace: Option<String>, agent_id: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_runs(self.inner.handle, workspace, agent_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (workspace, agent_id);
+    }
+
+    pub fn hub_stop_run(&self, run_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::stop_run(self.inner.handle, run_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = run_id;
+    }
+
+    pub fn hub_amend_run(&self, run_id: String, req: AmendRunRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::amend_run(self.inner.handle, run_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (run_id, req);
+    }
+
+    pub fn hub_continue_run(&self, run_id: String, req: ContinueRunRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::continue_run(self.inner.handle, run_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (run_id, req);
+    }
+
+    pub fn hub_fetch_session_events(&self, session_id: String, before: Option<usize>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_session_events(self.inner.handle, session_id, before);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, before);
+    }
+
+    pub fn hub_submit_prompt(&self, session_id: String, prompt: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::submit_prompt(self.inner.handle, session_id, prompt);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, prompt);
+    }
+
+    pub fn hub_cancel_thread(&self, session_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::cancel_thread(self.inner.handle, session_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = session_id;
+    }
+
+    pub fn hub_set_session_model(&self, session_id: String, provider: String, model: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_session_model(self.inner.handle, session_id, provider, model);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, provider, model);
+    }
+
+    pub fn hub_set_session_mode(
+        &self,
+        session_id: String,
+        mode: meerai_web_protocol::ApprovalModeDto,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_session_mode(self.inner.handle, session_id, mode);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, mode);
+    }
+
+    pub fn hub_compact_session(&self, session_id: String, focus: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::compact_session(self.inner.handle, session_id, focus);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, focus);
+    }
+
+    pub fn hub_rewind_session(&self, session_id: String, req: RewindSessionRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::rewind_session(self.inner.handle, session_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, req);
+    }
+
+    pub fn hub_delete_thread(&self, session_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_thread(self.inner.handle, session_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = session_id;
+    }
+
+    pub fn hub_fetch_triggers(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_triggers(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_create_trigger(&self, req: CreateTriggerRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::create_trigger(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_toggle_trigger(&self, trigger_id: String, enabled: bool) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::toggle_trigger(self.inner.handle, trigger_id, enabled);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (trigger_id, enabled);
+    }
+
+    pub fn hub_delete_trigger(&self, trigger_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_trigger(self.inner.handle, trigger_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = trigger_id;
+    }
+
+    pub fn hub_rotate_trigger_token(&self, trigger_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::rotate_trigger_token(self.inner.handle, trigger_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = trigger_id;
+    }
+
+    pub fn hub_revoke_trigger_token(&self, trigger_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::revoke_trigger_token(self.inner.handle, trigger_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = trigger_id;
+    }
+
+    pub fn hub_fetch_inbox(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_inbox(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_decide_approval(
+        &self,
+        session_id: String,
+        request_id: String,
+        req: DecideApprovalRequest,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::decide_approval(self.inner.handle, session_id, request_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, request_id, req);
+    }
+
+    pub fn hub_answer_question(
+        &self,
+        session_id: String,
+        request_id: String,
+        req: AnswerQuestionRequest,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::answer_question(self.inner.handle, session_id, request_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, request_id, req);
+    }
+
+    pub fn hub_fetch_links(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_links(self.inner.handle);
+    }
+
+    pub fn hub_upsert_link(&self, req: WorkspaceLinkRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::upsert_link(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_delete_link(&self, req: DeleteWorkspaceLinkRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_link(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_fetch_notifications(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_notifications(self.inner.handle);
+    }
+
+    pub fn hub_ack_notification(&self, notif_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::ack_notification(self.inner.handle, notif_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = notif_id;
+    }
+
+    pub fn hub_fetch_providers(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_providers(self.inner.handle);
+    }
+
+    pub fn hub_set_api_key(&self, provider_id: String, api_key: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_api_key(self.inner.handle, provider_id, api_key);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (provider_id, api_key);
+    }
+
+    pub fn hub_delete_credential(&self, provider_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_credential(self.inner.handle, provider_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = provider_id;
+    }
+
+    pub fn hub_set_base_url(&self, provider_id: String, base_url: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_base_url(self.inner.handle, provider_id, base_url);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (provider_id, base_url);
+    }
+
+    pub fn hub_start_chatgpt_login(&self, provider_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::start_chatgpt_login(self.inner.handle, provider_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = provider_id;
+    }
+
+    pub fn hub_paste_chatgpt_login(&self, provider_id: String, attempt_id: String, input: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::paste_chatgpt_login(self.inner.handle, provider_id, attempt_id, input);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (provider_id, attempt_id, input);
+    }
+
+    pub fn hub_cancel_chatgpt_login(&self, provider_id: String, attempt_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::cancel_chatgpt_login(self.inner.handle, provider_id, attempt_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (provider_id, attempt_id);
+    }
+
+    pub fn hub_reset_vault(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::reset_vault(self.inner.handle);
     }
 }

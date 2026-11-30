@@ -949,6 +949,10 @@ process, and `plan` refuses ACP. Full specification and trust boundary:
   hooks, and markdown definitions cover the extensibility need.
 - Vector databases / embedding indexes (§2.10 rationale).
 - Desktop GUIs, remote or multi-user browser hosting, actor frameworks, and bot integrations. The loopback browser companion is scoped in [browser-ui.md](browser-ui.md).
+- The hub in [hub.md](hub.md) stays inside that boundary: loopback only,
+  single operator, `tokio` tasks over the existing `SessionRegistry`, no
+  chat-bot surface. It adds scheduling and a roster, not a new runtime, a
+  new turn loop, or a second approval path.
 - Destructive history rewrites: rewind and compaction shadow, never
   delete.
 

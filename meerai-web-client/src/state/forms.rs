@@ -11,6 +11,33 @@ pub enum SettingsSection {
     Permissions,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HubConfigSection {
+    #[default]
+    Workspace,
+    Providers,
+    Orchestrator,
+    Appearance,
+}
+
+impl HubConfigSection {
+    pub const ALL: [Self; 4] = [
+        Self::Workspace,
+        Self::Providers,
+        Self::Orchestrator,
+        Self::Appearance,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Providers => "Providers & models",
+            Self::Orchestrator => "Orchestrator",
+            Self::Appearance => "Appearance",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderModalReturn {
     Close,

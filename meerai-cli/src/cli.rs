@@ -13,27 +13,27 @@ const COMMANDS: &[HelpRow] = &[
         description: "Connect to the agy ACP adapter, print capabilities, exit",
     },
     HelpRow {
-        usage: "auth list",
+        usage: "auth [--hub] list",
         description: "Show credentials across the encrypted vault, config, and env",
     },
     HelpRow {
-        usage: "auth login <provider> [key] [--chatgpt]",
+        usage: "auth [--hub] login <provider> [key] [--chatgpt]",
         description: "Save an API key, or sign in with a ChatGPT plan, in {auth_path}",
     },
     HelpRow {
-        usage: "auth logout <provider>",
+        usage: "auth [--hub] logout <provider>",
         description: "Remove stored credentials for one provider",
     },
     HelpRow {
-        usage: "auth reset-vault [--yes]",
+        usage: "auth [--hub] reset-vault [--yes]",
         description: "Delete every saved credential, reinitialize the vault, and require login",
     },
     HelpRow {
-        usage: "config export",
+        usage: "config [--hub] export",
         description: "Print stored user settings as YAML without resolving environment references",
     },
     HelpRow {
-        usage: "config import <PATH>",
+        usage: "config [--hub] import <PATH>",
         description: "Replace stored user settings from YAML; API keys must be environment references",
     },
     HelpRow {
@@ -109,8 +109,12 @@ const COMMANDS: &[HelpRow] = &[
         description: "Install a Stop hook with a failure baseline",
     },
     HelpRow {
-        usage: "serve [--port N] [--user NAME] [--password PASS] [--auth]",
-        description: "Start the local browser UI server on 127.0.0.1:28860 (Basic auth required)",
+        usage: "tui",
+        description: "Launch the terminal UI (the default when no command is given)",
+    },
+    HelpRow {
+        usage: "web [--port N] [--user NAME] [--password PASS] [--auth]",
+        description: "Start the single-instance local browser UI (Agent + Hub) on 127.0.0.1:28860",
     },
 ];
 
@@ -146,10 +150,6 @@ const TUI_COMMANDS: &[HelpRow] = &[
     HelpRow {
         usage: "/skill <id>",
         description: "Apply a skill by id (or mention @skill/<id>)",
-    },
-    HelpRow {
-        usage: "/serve [stop]",
-        description: "Start or stop the local browser UI server",
     },
 ];
 
@@ -243,12 +243,13 @@ pub(crate) fn help_text() -> String {
     meerai --prompt <TEXT> [--json] [--acp] [--continue | --resume <ID> | --fork <ID>] [--mode <MODE>]\n          \
     [--agent <ID>] [--skill <ID>]...\n  \
     meerai acp doctor\n  \
-    meerai auth <list|login|logout>\n  \
-    meerai config export\n  \
-    meerai config import <PATH>\n  \
+    meerai auth [--hub] <list|login|logout|reset-vault>\n  \
+    meerai config [--hub] export\n  \
+    meerai config [--hub] import <PATH>\n  \
     meerai sessions <list|rm|prune|fork>\n  \
     meerai hooks <trust|untrust|status|verify>\n  \
-    meerai serve [--port <PORT>] [--user <NAME>] [--password <PASS>] [--auth] [--continue | --resume <ID> | --fork <ID>]\n\n",
+    meerai tui\n  \
+    meerai web [--port <PORT>] [--user <NAME>] [--password <PASS>] [--auth] [--continue | --resume <ID> | --fork <ID>]\n\n",
     );
     text.push_str(&help_section("Commands", COMMANDS, &auth_path));
     text.push('\n');
@@ -362,7 +363,7 @@ pub(crate) enum AcpCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServeCommand {
+pub(crate) struct WebStartCommand {
     pub(crate) port: Option<u16>,
     pub(crate) username: Option<String>,
     pub(crate) password: Option<String>,
@@ -372,14 +373,15 @@ pub(crate) struct ServeCommand {
 #[derive(Debug, PartialEq)]
 pub(crate) enum CliSubcommand {
     Acp(AcpCommand),
-    Auth(AuthCommand),
-    Config(ConfigCommand),
+    Auth { hub: bool, command: AuthCommand },
+    Config { hub: bool, command: ConfigCommand },
     Hooks(HooksCommand),
     Memory(MemoryCommand),
     Pack(PackCommand),
     Routes(RoutesCommand),
-    Serve(ServeCommand),
     Sessions(SessionsCommand),
+    Tui,
+    Web(WebStartCommand),
 }
 
 #[derive(Debug)]
@@ -441,7 +443,7 @@ where
     let mut show_help = false;
     let mut version = false;
 
-    let mut iter = args.into_iter();
+    let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -449,6 +451,17 @@ where
             }
             "-V" | "--version" => {
                 version = true;
+            }
+            "tui" if subcommand.is_none() => {
+                subcommand = Some(CliSubcommand::Tui);
+            }
+            "web" if subcommand.is_none() => {
+                subcommand = Some(CliSubcommand::Web(WebStartCommand {
+                    port: None,
+                    username: None,
+                    password: None,
+                    auth: false,
+                }));
             }
             "acp" if subcommand.is_none() => match iter.next().as_deref() {
                 None | Some("doctor") => {
@@ -467,99 +480,174 @@ where
                     bail!("unknown acp subcommand: {other}. Expected: doctor");
                 }
             },
-            "auth" if subcommand.is_none() => match iter.next().as_deref() {
-                None | Some("list") | Some("ls") => {
-                    if let Some(extra) = iter.next() {
-                        match extra.as_str() {
-                            "-h" | "--help" => show_help = true,
-                            _ => bail!("unexpected argument for auth list: {extra}"),
+            "auth" if subcommand.is_none() => {
+                let mut hub = false;
+                let verb = loop {
+                    match iter.peek().map(String::as_str) {
+                        Some("--hub") => {
+                            iter.next();
+                            hub = true;
                         }
+                        _ => break iter.next(),
                     }
-                    subcommand = Some(CliSubcommand::Auth(AuthCommand::List));
-                }
-                Some("-h" | "--help") => {
-                    show_help = true;
-                }
-                Some("login") => {
-                    let target_provider = iter.next().ok_or_else(|| {
-                        anyhow::anyhow!("usage: meerai auth login <provider> [api-key] [--chatgpt]")
-                    })?;
-                    if target_provider == "-h" || target_provider == "--help" {
-                        show_help = true;
-                        continue;
-                    }
-                    let mut key = None;
-                    let mut chatgpt = false;
-                    for extra in iter.by_ref() {
-                        match extra.as_str() {
-                            "--chatgpt" => chatgpt = true,
-                            "-h" | "--help" => show_help = true,
-                            other if key.is_none() && !other.starts_with('-') => {
-                                key = Some(other.to_string());
-                            }
-                            other => {
-                                bail!("unexpected argument for auth login: {other}");
+                };
+                match verb.as_deref() {
+                    None | Some("list") | Some("ls") => {
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "-h" | "--help" => show_help = true,
+                                _ => bail!("unexpected argument for auth list: {extra}"),
                             }
                         }
+                        subcommand = Some(CliSubcommand::Auth {
+                            hub,
+                            command: AuthCommand::List,
+                        });
                     }
-                    if chatgpt && key.is_some() {
-                        bail!("auth login takes either an API key or --chatgpt, not both");
-                    }
-                    subcommand = Some(CliSubcommand::Auth(AuthCommand::Login {
-                        provider: target_provider,
-                        key,
-                        chatgpt,
-                    }));
-                }
-                Some("logout") => {
-                    let target_provider = iter
-                        .next()
-                        .ok_or_else(|| anyhow::anyhow!("usage: meerai auth logout <provider>"))?;
-                    if target_provider == "-h" || target_provider == "--help" {
+                    Some("-h" | "--help") => {
                         show_help = true;
-                        continue;
                     }
-                    if let Some(extra) = iter.next() {
-                        bail!("unexpected argument for auth logout: {extra}");
-                    }
-                    subcommand = Some(CliSubcommand::Auth(AuthCommand::Logout {
-                        provider: target_provider,
-                    }));
-                }
-                Some("reset-vault") => {
-                    let mut yes = false;
-                    for extra in iter.by_ref() {
-                        match extra.as_str() {
-                            "--yes" => yes = true,
-                            "-h" | "--help" => show_help = true,
-                            other => bail!("unexpected argument for auth reset-vault: {other}"),
+                    Some("login") => {
+                        let mut target_provider = None;
+                        let mut key = None;
+                        let mut chatgpt = false;
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "--chatgpt" => chatgpt = true,
+                                "-h" | "--help" => show_help = true,
+                                other if target_provider.is_none() && !other.starts_with('-') => {
+                                    target_provider = Some(other.to_string());
+                                }
+                                other if key.is_none() && !other.starts_with('-') => {
+                                    key = Some(other.to_string());
+                                }
+                                other => {
+                                    bail!("unexpected argument for auth login: {other}");
+                                }
+                            }
+                        }
+                        if !show_help {
+                            let target_provider = target_provider.ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "usage: meerai auth [--hub] login <provider> [api-key] [--chatgpt]"
+                                )
+                            })?;
+                            if chatgpt && key.is_some() {
+                                bail!("auth login takes either an API key or --chatgpt, not both");
+                            }
+                            subcommand = Some(CliSubcommand::Auth {
+                                hub,
+                                command: AuthCommand::Login {
+                                    provider: target_provider,
+                                    key,
+                                    chatgpt,
+                                },
+                            });
                         }
                     }
-                    subcommand = Some(CliSubcommand::Auth(AuthCommand::ResetVault { yes }));
-                }
-                Some(other) => {
-                    bail!(
-                        "unknown auth subcommand: {other}. Expected: list, login, logout, reset-vault"
-                    );
-                }
-            },
-            "config" if subcommand.is_none() => match iter.next().as_deref() {
-                Some("-h" | "--help") => show_help = true,
-                Some("export") => match iter.next().as_deref() {
-                    None => subcommand = Some(CliSubcommand::Config(ConfigCommand::Export)),
-                    Some("-h" | "--help") => show_help = true,
-                    Some(_) => bail!("usage: meerai config export"),
-                },
-                Some("import") => match iter.next().as_deref() {
-                    Some("-h" | "--help") => show_help = true,
-                    Some(path) if !path.starts_with('-') && iter.next().is_none() => {
-                        subcommand =
-                            Some(CliSubcommand::Config(ConfigCommand::Import(path.into())));
+                    Some("logout") => {
+                        let mut target_provider = None;
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "-h" | "--help" => show_help = true,
+                                other if target_provider.is_none() && !other.starts_with('-') => {
+                                    target_provider = Some(other.to_string());
+                                }
+                                other => {
+                                    bail!("unexpected argument for auth logout: {other}");
+                                }
+                            }
+                        }
+                        if !show_help {
+                            let target_provider = target_provider.ok_or_else(|| {
+                                anyhow::anyhow!("usage: meerai auth [--hub] logout <provider>")
+                            })?;
+                            subcommand = Some(CliSubcommand::Auth {
+                                hub,
+                                command: AuthCommand::Logout {
+                                    provider: target_provider,
+                                },
+                            });
+                        }
                     }
-                    _ => bail!("usage: meerai config import <PATH>"),
-                },
-                _ => bail!("usage: meerai config export | meerai config import <PATH>"),
-            },
+                    Some("reset-vault") => {
+                        let mut yes = false;
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "--yes" => yes = true,
+                                "-h" | "--help" => show_help = true,
+                                other => bail!("unexpected argument for auth reset-vault: {other}"),
+                            }
+                        }
+                        subcommand = Some(CliSubcommand::Auth {
+                            hub,
+                            command: AuthCommand::ResetVault { yes },
+                        });
+                    }
+                    Some(other) => {
+                        bail!(
+                            "unknown auth subcommand: {other}. Expected: list, login, logout, reset-vault"
+                        );
+                    }
+                }
+            }
+            "config" if subcommand.is_none() => {
+                let mut hub = false;
+                let verb = loop {
+                    match iter.peek().map(String::as_str) {
+                        Some("--hub") => {
+                            iter.next();
+                            hub = true;
+                        }
+                        _ => break iter.next(),
+                    }
+                };
+                match verb.as_deref() {
+                    Some("-h" | "--help") => show_help = true,
+                    Some("export") => {
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "-h" | "--help" => show_help = true,
+                                _ => bail!("usage: meerai config [--hub] export"),
+                            }
+                        }
+                        subcommand = Some(CliSubcommand::Config {
+                            hub,
+                            command: ConfigCommand::Export,
+                        });
+                    }
+                    Some("import") => {
+                        let mut path = None;
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "-h" | "--help" => show_help = true,
+                                other if path.is_none() && !other.starts_with('-') => {
+                                    path = Some(PathBuf::from(other));
+                                }
+                                _ => bail!("usage: meerai config [--hub] import <PATH>"),
+                            }
+                        }
+                        if !show_help {
+                            let path = path.ok_or_else(|| {
+                                anyhow::anyhow!("usage: meerai config [--hub] import <PATH>")
+                            })?;
+                            subcommand = Some(CliSubcommand::Config {
+                                hub,
+                                command: ConfigCommand::Import(path),
+                            });
+                        }
+                    }
+                    _ => bail!(
+                        "usage: meerai config [--hub] export | meerai config [--hub] import <PATH>"
+                    ),
+                }
+            }
             "memory" if subcommand.is_none() => {
                 match iter.next().as_deref() {
                     Some("-h" | "--help") | None => {
@@ -1001,77 +1089,73 @@ where
                     );
                 }
             },
-            "serve" if subcommand.is_none() => {
-                subcommand = Some(CliSubcommand::Serve(ServeCommand {
-                    port: None,
-                    username: None,
-                    password: None,
-                    auth: false,
-                }));
-            }
             "--port" => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--port can only be used with `serve`");
-                };
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --port"))?;
-                cmd.port = Some(parse_port(&value)?);
+                let parsed = parse_port(&value)?;
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.port = Some(parsed),
+                    _ => bail!("--port can only be used with `web`"),
+                }
             }
             _ if arg.starts_with("--port=") => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--port can only be used with `serve`");
-                };
-                cmd.port = Some(parse_port(&arg["--port=".len()..])?);
+                let parsed = parse_port(&arg["--port=".len()..])?;
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.port = Some(parsed),
+                    _ => bail!("--port can only be used with `web`"),
+                }
             }
             "--user" | "--username" => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("{arg} can only be used with `serve`");
-                };
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
-                cmd.username = Some(value);
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.username = Some(value),
+                    _ => bail!("{arg} can only be used with `web`"),
+                }
             }
             _ if arg.starts_with("--user=") => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--user can only be used with `serve`");
-                };
-                cmd.username = Some(arg["--user=".len()..].to_string());
+                let value = arg["--user=".len()..].to_string();
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.username = Some(value),
+                    _ => bail!("--user can only be used with `web`"),
+                }
             }
             _ if arg.starts_with("--username=") => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--username can only be used with `serve`");
-                };
-                cmd.username = Some(arg["--username=".len()..].to_string());
+                let value = arg["--username=".len()..].to_string();
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.username = Some(value),
+                    _ => bail!("--username can only be used with `web`"),
+                }
             }
             "--password" | "--secret" => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("{arg} can only be used with `serve`");
-                };
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
-                cmd.password = Some(value);
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.password = Some(value),
+                    _ => bail!("{arg} can only be used with `web`"),
+                }
             }
             _ if arg.starts_with("--password=") => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--password can only be used with `serve`");
-                };
-                cmd.password = Some(arg["--password=".len()..].to_string());
+                let value = arg["--password=".len()..].to_string();
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.password = Some(value),
+                    _ => bail!("--password can only be used with `web`"),
+                }
             }
             _ if arg.starts_with("--secret=") => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--secret can only be used with `serve`");
-                };
-                cmd.password = Some(arg["--secret=".len()..].to_string());
+                let value = arg["--secret=".len()..].to_string();
+                match subcommand.as_mut() {
+                    Some(CliSubcommand::Web(cmd)) => cmd.password = Some(value),
+                    _ => bail!("--secret can only be used with `web`"),
+                }
             }
-            "--auth" => {
-                let Some(CliSubcommand::Serve(cmd)) = subcommand.as_mut() else {
-                    bail!("--auth can only be used with `serve`");
-                };
-                cmd.auth = true;
-            }
+            "--auth" => match subcommand.as_mut() {
+                Some(CliSubcommand::Web(cmd)) => cmd.auth = true,
+                _ => bail!("--auth can only be used with `web`"),
+            },
             "-p" | "--provider" => {
                 let value = iter
                     .next()
@@ -1209,7 +1293,7 @@ where
         );
     }
     #[cfg(not(feature = "tui"))]
-    if acp && prompt.is_none() && !matches!(subcommand, Some(CliSubcommand::Serve(_))) {
+    if acp && prompt.is_none() && !matches!(subcommand, Some(CliSubcommand::Web(_))) {
         bail!("ACP without --prompt requires a TUI build");
     }
 

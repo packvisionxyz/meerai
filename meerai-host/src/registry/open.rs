@@ -57,9 +57,10 @@ impl SessionRegistry {
             .map(|entry| replay_entry_to_live(entry, &mut turn_iter, &mut state))
             .collect();
 
-        let record = SessionRecord {
+        let mut record = SessionRecord {
             summary: summary.clone(),
             entries,
+            dropped_entries: 0,
             streaming_item_id: None,
             streaming_text: String::new(),
             streaming_reasoning: String::new(),
@@ -75,6 +76,7 @@ impl SessionRegistry {
             recovery_pending: false,
             pending_workspace_change: None,
         };
+        record.trim_entries(state.live_window_entries);
 
         if !state.sessions.contains_key(&session_id) {
             state.session_order.push(session_id.clone());
@@ -161,5 +163,21 @@ impl SessionRegistry {
     }
     pub fn subscribe_agent_events(&self) -> broadcast::Receiver<(SessionId, AgentEvent)> {
         self.inner.agent_broadcast_tx.subscribe()
+    }
+    pub fn subscribe_lifecycle(&self) -> mpsc::UnboundedReceiver<SessionLifecycleEvent> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut state) = self.lock_state() {
+            state.lifecycle_subscribers.push(tx);
+        }
+        rx
+    }
+    pub fn set_live_window(&self, max_entries: Option<usize>) {
+        let max_entries = max_entries.map(|n| n.max(1));
+        if let Ok(mut state) = self.lock_state() {
+            state.live_window_entries = max_entries;
+            for record in state.sessions.values_mut() {
+                record.trim_entries(max_entries);
+            }
+        }
     }
 }

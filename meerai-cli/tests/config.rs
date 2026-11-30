@@ -146,8 +146,8 @@ fn config_help_and_invalid_arguments_do_not_need_a_database() {
         let out = fixture.run(args);
         assert!(out.status.success());
         let help = String::from_utf8(out.stdout).unwrap();
-        assert!(help.contains("config export"));
-        assert!(help.contains("config import <PATH>"));
+        assert!(help.contains("config [--hub] export"));
+        assert!(help.contains("config [--hub] import <PATH>"));
     }
     for args in [
         &["config"][..],

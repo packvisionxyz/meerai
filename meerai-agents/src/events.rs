@@ -296,6 +296,12 @@ pub enum AgentCommand {
         plan_usage: bool,
     },
     SetPermissionMode(ApprovalMode),
+    SetBudget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_session_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_cost_usd: Option<f64>,
+    },
     Compact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         focus: Option<String>,

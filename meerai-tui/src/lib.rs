@@ -37,8 +37,7 @@ pub use completion::{CompletionEngine, CompletionItem, CompletionItemKind, Compl
 pub use diff::{DiffCell, DiffRow, DiffRowKind, FileDiffView};
 pub use meerai_host::{
     Backend, ChatGptLogin, ChatGptLoginOutcome, LocalWorkspace, OpenedSession, SessionOpener,
-    SessionRegistry, WebServerHandle, WebServerLauncher, WebServerStart, WorkspaceMatch,
-    WorkspaceQuery, local_workspace,
+    SessionRegistry, WorkspaceMatch, WorkspaceQuery, local_workspace,
 };
 pub use search::{SearchMatch, SearchMode, SearchPreview};
 pub use terminal::TerminalGuard;
@@ -72,7 +71,6 @@ pub struct TuiLaunchConfig {
     pub sandbox_warning: Option<String>,
     pub workspace_query: Option<Arc<dyn WorkspaceQuery>>,
     pub registry: Option<Arc<SessionRegistry>>,
-    pub web_launcher: Option<Arc<dyn WebServerLauncher>>,
 }
 
 pub struct TuiExit {
@@ -122,7 +120,6 @@ pub async fn run_tui(
     app.sandbox_active = config.sandbox_active;
     app.sandbox_kind = config.sandbox_kind;
     app.sandbox_warning = config.sandbox_warning;
-    app.web_launcher = config.web_launcher;
     if let Some(opener) = app.session_opener.clone() {
         let info = opener.host_info().await;
         app.apply_host_info(&info);
@@ -151,9 +148,6 @@ pub async fn run_tui(
             .push(PendingSessionAction::RestoreSessionId(id));
     }
     let result = event_loop::run_event_loop(&mut terminal, &mut app, active_rx).await;
-    if let Some(web) = app.web_server.take() {
-        web.handle.stop().await;
-    }
     if let Some(reg) = app.registry.take() {
         reg.shutdown_all().await;
     }

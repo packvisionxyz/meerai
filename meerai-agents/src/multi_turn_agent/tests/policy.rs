@@ -1104,3 +1104,106 @@ async fn spend_cap_gate_asks_before_the_next_step() {
         Some(TurnEndReason::Failed { error }) if error.contains("spend cap")
     ));
 }
+
+#[tokio::test]
+async fn live_set_permission_mode_to_plan_refreshes_step_tools_and_set_budget_logs_notice() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![bare_call(
+            "w1",
+            "write-file",
+        )]))],
+        vec![ChatStreamEvent::End(text_end("done in plan mode"))],
+    ]));
+
+    let session = memory_session();
+    let policy = PolicyEngine::new(ApprovalMode::Ask);
+    let agent = harness_agent(
+        streamer.clone(),
+        vec![
+            Box::new(EchoToolset),
+            Box::new(StaticToolset::new(
+                "write",
+                "write-file",
+                "wrote",
+                EffectClass::Write,
+            )),
+        ],
+        "",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt(
+            "edit then summarize".to_string(),
+        ))
+        .unwrap();
+
+    while let Some(event) = rx.recv().await {
+        match event {
+            AgentEvent::ApprovalRequested { request } => {
+                cmd_tx
+                    .send(AgentCommand::SetPermissionMode(ApprovalMode::Plan))
+                    .unwrap();
+                cmd_tx
+                    .send(AgentCommand::SetBudget {
+                        max_session_tokens: Some(42_000),
+                        max_cost_usd: Some(0.5),
+                    })
+                    .unwrap();
+                cmd_tx
+                    .send(AgentCommand::Approve {
+                        request_id: request.request_id,
+                        decision: ApprovalDecision::Accept,
+                        scope: None,
+                    })
+                    .unwrap();
+            }
+            AgentEvent::TurnCompleted { .. } => break,
+            _ => {}
+        }
+    }
+
+    let requests = streamer.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let step1_tools: Vec<&str> = requests[0]
+        .tools
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    let step2_tools: Vec<&str> = requests[1]
+        .tools
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(step1_tools.contains(&"write-file"));
+    assert!(
+        !step2_tools.contains(&"write-file"),
+        "step 2 tools must drop write tools after mid-turn SetPermissionMode(Plan): {step2_tools:?}"
+    );
+    assert!(step2_tools.contains(&"echo-say"));
+
+    let events = session_events(&session);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        SessionEvent::UserMessage {
+            source: InputSource::RuntimeContext,
+            content,
+        } if matches!(content.first(), Some(ContentBlock::Text(t)) if t.contains("Approval mode changed to plan"))
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        SessionEvent::UserMessage {
+            source: InputSource::RuntimeContext,
+            content,
+        } if matches!(content.first(), Some(ContentBlock::Text(t)) if t.contains("max_session_tokens=42000"))
+    )));
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+}

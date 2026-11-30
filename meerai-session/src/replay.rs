@@ -1,8 +1,8 @@
 use meerai_core::ObservationStatus;
 
 use crate::{
-    ContentBlock, InputSource, LoggedEvent, QuestionAnswer, QuestionPrompt, SeqRange, SessionEvent,
-    Usage, join_text_blocks,
+    ApprovalKind, ApprovalPreview, ContentBlock, InputSource, LoggedEvent, QuestionAnswer,
+    QuestionPrompt, RequestId, SeqRange, SessionEvent, Usage, join_text_blocks,
 };
 
 const QUESTION_TOOL: &str = "question-ask";
@@ -221,6 +221,77 @@ pub fn session_usage_from_events(events: &[LoggedEvent]) -> Option<Usage> {
         SessionEvent::UsageUpdated { cumulative, .. } => Some(*cumulative),
         _ => None,
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingApproval {
+    pub request_id: RequestId,
+    pub kind: ApprovalKind,
+    pub preview: ApprovalPreview,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingQuestion {
+    pub request_id: RequestId,
+    pub questions: Vec<QuestionPrompt>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingSessionInputs {
+    pub approvals: Vec<PendingApproval>,
+    pub questions: Vec<PendingQuestion>,
+}
+
+pub fn unresolved_inputs_from_events(events: &[LoggedEvent]) -> PendingSessionInputs {
+    let mut out = PendingSessionInputs::default();
+    for logged in events {
+        match &logged.event {
+            SessionEvent::ApprovalRequested {
+                request_id,
+                kind,
+                preview,
+            } => {
+                if !out
+                    .approvals
+                    .iter()
+                    .any(|item| item.request_id == *request_id)
+                {
+                    out.approvals.push(PendingApproval {
+                        request_id: request_id.clone(),
+                        kind: *kind,
+                        preview: preview.clone(),
+                        created_at_ms: logged.ts_ms,
+                    });
+                }
+            }
+            SessionEvent::ApprovalDecided { request_id, .. } => {
+                out.approvals.retain(|item| item.request_id != *request_id);
+            }
+            SessionEvent::QuestionAsked {
+                request_id,
+                questions,
+            } => {
+                if !out
+                    .questions
+                    .iter()
+                    .any(|item| item.request_id == *request_id)
+                {
+                    out.questions.push(PendingQuestion {
+                        request_id: request_id.clone(),
+                        questions: questions.clone(),
+                        created_at_ms: logged.ts_ms,
+                    });
+                }
+            }
+            SessionEvent::QuestionAnswered { request_id, .. } => {
+                out.questions.retain(|item| item.request_id != *request_id);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn parse_child_session_hint(output: &str) -> Option<String> {
@@ -701,5 +772,82 @@ mod tests {
                 resolved: true,
             })]
         );
+    }
+
+    #[test]
+    fn collects_only_unresolved_approvals_and_questions_with_timestamps() {
+        let events = vec![
+            LoggedEvent {
+                ts_ms: 100,
+                seq: Seq(1),
+                event: SessionEvent::ApprovalRequested {
+                    request_id: RequestId::from_raw("apr-done"),
+                    kind: ApprovalKind::ToolCall,
+                    preview: crate::ApprovalPreview {
+                        title: "Edit".into(),
+                        detail: "a.rs".into(),
+                    },
+                },
+            },
+            LoggedEvent {
+                ts_ms: 120,
+                seq: Seq(2),
+                event: SessionEvent::ApprovalDecided {
+                    request_id: RequestId::from_raw("apr-done"),
+                    decision: crate::ApprovalDecision::Accept,
+                    scope: None,
+                },
+            },
+            LoggedEvent {
+                ts_ms: 200,
+                seq: Seq(3),
+                event: SessionEvent::ApprovalRequested {
+                    request_id: RequestId::from_raw("apr-open"),
+                    kind: ApprovalKind::Spend,
+                    preview: crate::ApprovalPreview {
+                        title: "Cap".into(),
+                        detail: "$1".into(),
+                    },
+                },
+            },
+            LoggedEvent {
+                ts_ms: 300,
+                seq: Seq(4),
+                event: SessionEvent::QuestionAsked {
+                    request_id: RequestId::from_raw("q-open"),
+                    questions: vec![QuestionPrompt {
+                        header: "Choice".into(),
+                        question: "Which?".into(),
+                        options: vec![],
+                        multiple: false,
+                    }],
+                },
+            },
+            LoggedEvent {
+                ts_ms: 350,
+                seq: Seq(5),
+                event: SessionEvent::QuestionAsked {
+                    request_id: RequestId::from_raw("q-done"),
+                    questions: vec![],
+                },
+            },
+            LoggedEvent {
+                ts_ms: 360,
+                seq: Seq(6),
+                event: SessionEvent::QuestionAnswered {
+                    request_id: RequestId::from_raw("q-done"),
+                    answers: None,
+                },
+            },
+        ];
+
+        let unresolved = unresolved_inputs_from_events(&events);
+        assert_eq!(unresolved.approvals.len(), 1);
+        assert_eq!(unresolved.approvals[0].request_id.as_str(), "apr-open");
+        assert_eq!(unresolved.approvals[0].kind, ApprovalKind::Spend);
+        assert_eq!(unresolved.approvals[0].created_at_ms, 200);
+        assert_eq!(unresolved.questions.len(), 1);
+        assert_eq!(unresolved.questions[0].request_id.as_str(), "q-open");
+        assert_eq!(unresolved.questions[0].created_at_ms, 300);
     }
 }

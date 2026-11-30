@@ -1,0 +1,892 @@
+use meerai_agents::RewindScope;
+use meerai_hub::{
+    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
+    CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest, HubError, HubRunner,
+    HubSseEvent, ImportBlueprintRequest, RegisterWorkspaceRequest, RunNowRequest,
+    RunStartedResponse, SubmitPromptRequest, ToggleTriggerRequest, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpsertTaskRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+};
+use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
+use meerai_store::HubAgentRole;
+use meerai_web_protocol::hub as proto;
+use tokio::sync::{broadcast, mpsc, watch};
+
+use super::*;
+
+pub const HUB_SESSION_HEADER: &str = "x-meerai-session-id";
+
+pub(super) async fn handle_webhook_ingest(
+    mount: &HubMount,
+    req: Request<Incoming>,
+    path: &str,
+) -> Response<RespBody> {
+    let Some(trigger_id) = path
+        .strip_prefix(WEBHOOK_INGEST_PREFIX)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+    else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "unknown webhook endpoint",
+        );
+    };
+    let trigger_id = trigger_id.to_string();
+
+    let authorization = match extract_single_header(req.headers(), http::header::AUTHORIZATION) {
+        Ok(val) => val,
+        Err(()) => {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                ApiErrorCode::Unauthorized,
+                "invalid authorization header",
+            );
+        }
+    };
+    let signature = match extract_signature_header(req.headers()) {
+        Ok(val) => val,
+        Err(()) => {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                ApiErrorCode::Unauthorized,
+                "invalid webhook signature header",
+            );
+        }
+    };
+
+    let body = match read_json_body(req).await {
+        Ok(bytes) => bytes,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest, msg),
+    };
+
+    match mount
+        .engine
+        .ingest_webhook(
+            &trigger_id,
+            authorization.as_deref(),
+            signature.as_deref(),
+            &body,
+        )
+        .await
+    {
+        Ok(started) => json_response(StatusCode::ACCEPTED, &started),
+        Err(err) => hub_err_response(err),
+    }
+}
+
+pub(super) async fn dispatch_hub_api(
+    state: &Arc<AppState>,
+    mount: &Arc<HubMount>,
+    req: Request<Incoming>,
+    method: &Method,
+    path: &str,
+) -> Response<RespBody> {
+    let runner = mount.engine.runner();
+
+    if let Some(resp) = check_worker_session_guard(&req, runner, method, path) {
+        return resp;
+    }
+
+    match *method {
+        Method::GET => dispatch_hub_get(state, mount, runner, &req, path).await,
+        Method::POST => dispatch_hub_post(state, mount, runner, req, path).await,
+        Method::DELETE => dispatch_hub_delete(mount, path).await,
+        _ => method_not_allowed(),
+    }
+}
+
+async fn dispatch_hub_get(
+    state: &Arc<AppState>,
+    mount: &Arc<HubMount>,
+    runner: &Arc<HubRunner>,
+    req: &Request<Incoming>,
+    path: &str,
+) -> Response<RespBody> {
+    let params = parse_query_params(req.uri().query());
+
+    match path {
+        "/api/hub/health" => return hub_health_response(runner, &mount.registry),
+        "/api/hub/status" => return hub_status_response(runner, &mount.registry),
+        "/api/hub/events" => return handle_hub_events(state, mount),
+        "/api/hub/workspaces" => {
+            return match runner.list_workspaces() {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/agents" => {
+            let ws = params.get("workspace").map(String::as_str);
+            return match runner.store().hub().list_agents(ws) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(HubError::Internal(err)),
+            };
+        }
+        "/api/hub/runs" => {
+            let ws = params.get("workspace").map(String::as_str);
+            let agent = params.get("agent_id").map(String::as_str);
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(200)
+                .clamp(1, 500);
+            return match runner.store().hub().list_runs(ws, agent, limit) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(HubError::Internal(err)),
+            };
+        }
+        "/api/hub/tasks" => {
+            if let Some(ws) = params.get("workspace") {
+                return match runner.list_tasks(ws) {
+                    Ok(list) => json_response(StatusCode::OK, &list),
+                    Err(err) => hub_err_response(err),
+                };
+            }
+            return match list_all_tasks(runner) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/triggers" => {
+            let ws = params.get("workspace").map(String::as_str);
+            let agent = params.get("agent_id").map(String::as_str);
+            return match runner.list_triggers(ws, agent) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/inbox" => {
+            let ws = params.get("workspace").map(String::as_str);
+            return match runner.list_inbox(ws).await {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspace-links" => {
+            return match runner.list_workspace_links() {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/notifications" => {
+            return json_response(StatusCode::OK, &runner.list_notifications());
+        }
+        "/api/hub/providers" => {
+            return providers::handle_get_providers_with(&mount.opener).await;
+        }
+        _ => {}
+    }
+
+    if let Some(agent_id) = extract_hub_segment(path, "/api/hub/agents/", "/threads") {
+        return match runner.store().hub().list_agent_threads(agent_id) {
+            Ok(threads) => json_response(
+                StatusCode::OK,
+                &meerai_hub::AgentThreadsResponse {
+                    agent_id: agent_id.to_string(),
+                    threads,
+                },
+            ),
+            Err(err) => hub_err_response(HubError::Internal(err)),
+        };
+    }
+
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/events") {
+        let before = params.get("before").and_then(|v| v.parse::<usize>().ok());
+        let limit = params.get("limit").and_then(|v| v.parse::<usize>().ok());
+        return match runner.session_events(session_id, before, limit).await {
+            Ok(resp) => {
+                let mapped = proto::HubSessionEventsResponse {
+                    session_id: resp.session_id,
+                    live: resp.live,
+                    status: mapper::map_status(resp.status),
+                    provider: resp.provider,
+                    model: resp.model,
+                    entries: resp.entries.into_iter().map(mapper::map_entry).collect(),
+                    streaming_text: resp.streaming_text,
+                    streaming_reasoning: resp.streaming_reasoning,
+                    total_entries: resp.total_entries,
+                    has_more: resp.has_more,
+                    next_before: resp.next_before,
+                };
+                json_response(StatusCode::OK, &mapped)
+            }
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    not_found()
+}
+
+async fn dispatch_hub_post(
+    state: &Arc<AppState>,
+    mount: &Arc<HubMount>,
+    runner: &Arc<HubRunner>,
+    req: Request<Incoming>,
+    path: &str,
+) -> Response<RespBody> {
+    match path {
+        "/api/hub/workspaces" => {
+            let body: RegisterWorkspaceRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.register_workspace(body) {
+                Ok(overview) => json_response(StatusCode::CREATED, &overview),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/trust" => {
+            let body: TrustWorkspaceRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.trust_workspace(&body.workspace, body.kind) {
+                Ok(overview) => json_response(StatusCode::OK, &overview),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/import-blueprint" => {
+            let body: ImportBlueprintRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.import_blueprint(&body.workspace) {
+                Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/agents" => {
+            let body: CreateAgentRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.create_agent(body) {
+                Ok(agent) => json_response(StatusCode::CREATED, &agent),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/tasks" => {
+            let body: UpsertTaskRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.upsert_task(body) {
+                Ok(task) => json_response(StatusCode::OK, &task),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/triggers" => {
+            let body: CreateTriggerRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.create_trigger(body) {
+                Ok(mut created) => {
+                    if created.webhook_token.is_some() && created.webhook_url.is_none() {
+                        created.webhook_url =
+                            Some(format!("{WEBHOOK_INGEST_PREFIX}{}", created.trigger.id));
+                    }
+                    json_response(StatusCode::CREATED, &created)
+                }
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspace-links" => {
+            let body: WorkspaceLinkRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.set_workspace_link(body) {
+                Ok(link) => json_response(StatusCode::OK, &link),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspace-links/delete" => {
+            let body: DeleteWorkspaceLinkRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace_link(body) {
+                Ok(deleted) => {
+                    json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+                }
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/vault/reset" => {
+            return providers::handle_reset_vault_with(&mount.opener, &mount.registry).await;
+        }
+        _ => {}
+    }
+
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/update") {
+        let body: UpdateAgentRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.update_agent(id, body) {
+            Ok(agent) => json_response(StatusCode::OK, &agent),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/pause") {
+        return match runner.set_agent_state(id, meerai_store::HubAgentState::Paused) {
+            Ok(agent) => json_response(StatusCode::OK, &agent),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/resume") {
+        return match runner.set_agent_state(id, meerai_store::HubAgentState::Active) {
+            Ok(agent) => json_response(StatusCode::OK, &agent),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/delete") {
+        return match runner.delete_agent(id).await {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/run") {
+        let body: RunNowRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let run_result = if body.new_thread {
+            runner.run_new_thread(id, body.prompt).await
+        } else {
+            runner.run_manual(id, body.prompt).await
+        };
+        return match run_result {
+            Ok(run) => {
+                let session_id = run.session_id.clone();
+                json_response(
+                    StatusCode::ACCEPTED,
+                    &RunStartedResponse { run, session_id },
+                )
+            }
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/stop") {
+        return match runner.stop_run(run_id) {
+            Ok(run) => json_response(StatusCode::OK, &run),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/amend") {
+        let body: AmendRunRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.amend_run(run_id, body, None).await {
+            Ok(run) => json_response(StatusCode::OK, &run),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/continue") {
+        let body: ContinueRunRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.continue_run(run_id, body).await {
+            Ok(run) => {
+                let session_id = run.session_id.clone();
+                json_response(
+                    StatusCode::ACCEPTED,
+                    &RunStartedResponse { run, session_id },
+                )
+            }
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/prompt") {
+        let body: SubmitPromptRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.submit_session_prompt(session_id, body.prompt).await {
+            Ok(run) => {
+                let sid = run.session_id.clone();
+                json_response(
+                    StatusCode::ACCEPTED,
+                    &RunStartedResponse {
+                        run,
+                        session_id: sid,
+                    },
+                )
+            }
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/compact") {
+        let body: proto::CompactSessionRequest = match parse_optional_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.compact_session(session_id, body.focus).await {
+            Ok(()) => json_response(
+                StatusCode::ACCEPTED,
+                &serde_json::json!({ "accepted": true }),
+            ),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/rewind") {
+        let body: proto::RewindSessionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let scope = match body.scope {
+            proto::HubRewindScope::Both => RewindScope::Both,
+            proto::HubRewindScope::Code => RewindScope::Code,
+            proto::HubRewindScope::Conversation => RewindScope::Conversation,
+        };
+        return match runner
+            .rewind_session(session_id, &body.turn_id, scope)
+            .await
+        {
+            Ok(prompt) => json_response(
+                StatusCode::OK,
+                &serde_json::json!({ "restored_prompt": prompt }),
+            ),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/cancel") {
+        return match runner.cancel_thread(session_id) {
+            Ok(()) => json_response(
+                StatusCode::ACCEPTED,
+                &serde_json::json!({ "accepted": true }),
+            ),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/model") {
+        let body: proto::SetHubSessionModelRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner
+            .set_session_model(session_id, &body.provider, &body.model)
+            .await
+        {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/mode") {
+        let body: proto::SetHubSessionModeRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let mode = mapper::unmap_approval_mode(body.mode).label();
+        return match runner.set_session_mode(session_id, mode).await {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/toggle") {
+        let body: ToggleTriggerRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.set_trigger_enabled(trigger_id, body.enabled) {
+            Ok(trigger) => json_response(StatusCode::OK, &trigger),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/delete") {
+        return match runner.delete_trigger(trigger_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/rotate-token") {
+        return match runner.rotate_webhook_token(trigger_id) {
+            Ok(mut res) => {
+                res.webhook_url = format!("{WEBHOOK_INGEST_PREFIX}{trigger_id}");
+                json_response(StatusCode::OK, &res)
+            }
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/revoke-token") {
+        return match runner.revoke_webhook_token(trigger_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "revoked": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some((session_id, request_id)) = extract_hub_inbox_action(path, "approvals") {
+        let body: proto::DecideApprovalRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let decision = match body.decision {
+            proto::HubApprovalDecision::Accept => ApprovalDecision::Accept,
+            proto::HubApprovalDecision::AcceptForSession => ApprovalDecision::AcceptForSession,
+            proto::HubApprovalDecision::Decline => ApprovalDecision::Decline,
+            proto::HubApprovalDecision::DeclineWithReason { reason } => {
+                ApprovalDecision::DeclineWithReason(reason)
+            }
+            proto::HubApprovalDecision::Cancel => ApprovalDecision::Cancel,
+        };
+        let scope = body.scope.map(|s| match s {
+            proto::HubGrantScope::Turn => GrantScope::Turn,
+            proto::HubGrantScope::Session => GrantScope::Session,
+        });
+        let converted = DecideApprovalRequest {
+            decision,
+            scope,
+            rerun: body.rerun,
+            prompt: body.prompt,
+        };
+        return match runner
+            .decide_inbox_approval(session_id, request_id, converted)
+            .await
+        {
+            Ok(res) => json_response(StatusCode::OK, &res),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some((session_id, request_id)) = extract_hub_inbox_action(path, "questions") {
+        let body: proto::AnswerQuestionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let answers = body.answers.map(|list| {
+            list.into_iter()
+                .map(|a| QuestionAnswer {
+                    header: a.header,
+                    selected: a.selected,
+                })
+                .collect()
+        });
+        let converted = AnswerQuestionRequest {
+            answers,
+            rerun: body.rerun,
+            prompt: body.prompt,
+        };
+        return match runner
+            .answer_inbox_question(session_id, request_id, converted)
+            .await
+        {
+            Ok(res) => json_response(StatusCode::OK, &res),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "/ack") {
+        return match runner.ack_notification(notif_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "acknowledged": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(pid) = extract_hub_provider_action(path, "api-key") {
+        return providers::handle_set_api_key_with(&mount.opener, &mount.registry, pid, req).await;
+    }
+    if let Some(pid) = extract_hub_provider_action(path, "base-url") {
+        return providers::handle_set_base_url_with(&mount.opener, &mount.registry, pid, req).await;
+    }
+    if let Some(pid) = extract_hub_provider_action(path, "chatgpt/start") {
+        return providers::handle_chatgpt_start_with(state, &mount.opener, &mount.registry, pid)
+            .await;
+    }
+    if let Some((pid, attempt)) = extract_hub_chatgpt_action(path, "paste") {
+        return providers::handle_chatgpt_paste(state, pid, attempt, req).await;
+    }
+    if let Some((pid, attempt)) = extract_hub_chatgpt_action(path, "cancel") {
+        return providers::handle_chatgpt_cancel(state, pid, attempt);
+    }
+
+    not_found()
+}
+
+async fn dispatch_hub_delete(mount: &Arc<HubMount>, path: &str) -> Response<RespBody> {
+    let runner = mount.engine.runner();
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "") {
+        return match runner.delete_thread(session_id).await {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(pid) = extract_hub_provider_action(path, "credential") {
+        return providers::handle_remove_credential_with(&mount.opener, &mount.registry, pid).await;
+    }
+    not_found()
+}
+
+fn check_worker_session_guard(
+    req: &Request<Incoming>,
+    runner: &HubRunner,
+    method: &Method,
+    path: &str,
+) -> Option<Response<RespBody>> {
+    if *method != Method::POST && *method != Method::DELETE {
+        return None;
+    }
+    let sid = req
+        .headers()
+        .get(HUB_SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let is_mutation = path == "/api/hub/workspaces"
+        || path == "/api/hub/workspaces/trust"
+        || path == "/api/hub/workspaces/import-blueprint"
+        || path == "/api/hub/agents"
+        || path.starts_with("/api/hub/agents/")
+        || path == "/api/hub/triggers"
+        || path.starts_with("/api/hub/triggers/")
+        || path == "/api/hub/workspace-links"
+        || path == "/api/hub/workspace-links/delete"
+        || path.starts_with("/api/hub/providers")
+        || path == "/api/hub/vault/reset";
+    if !is_mutation {
+        return None;
+    }
+
+    let Ok(Some(owner)) = runner.store().hub().session_owner(sid) else {
+        return None;
+    };
+    let Ok(Some(agent)) = runner.store().hub().get_agent(&owner) else {
+        return None;
+    };
+    if agent.role == HubAgentRole::Worker {
+        return Some(json_error(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            "worker sessions cannot mutate hub roster, triggers, workspaces, or providers",
+        ));
+    }
+    None
+}
+
+fn hub_health_response(runner: &HubRunner, registry: &SessionRegistry) -> Response<RespBody> {
+    let hub = runner.store().hub();
+    let workspaces = hub.list_workspaces().map(|w| w.len()).unwrap_or(0);
+    let agents = hub.list_agents(None).map(|a| a.len()).unwrap_or(0);
+    let active_sessions = registry.snapshot().sessions.len();
+    json_response(
+        StatusCode::OK,
+        &meerai_hub::HealthResponse {
+            status: "ok",
+            workspaces,
+            agents,
+            active_sessions,
+        },
+    )
+}
+
+fn hub_status_response(runner: &HubRunner, registry: &SessionRegistry) -> Response<RespBody> {
+    let hub = runner.store().hub();
+    let workspaces = hub.list_workspaces().map(|w| w.len()).unwrap_or(0);
+    let agents = hub.list_agents(None).map(|a| a.len()).unwrap_or(0);
+    let active_sessions = registry.snapshot().sessions.len();
+    json_response(
+        StatusCode::OK,
+        &proto::HubStatusDto {
+            enabled: true,
+            workspaces,
+            agents,
+            active_sessions,
+        },
+    )
+}
+
+fn list_all_tasks(runner: &HubRunner) -> Result<Vec<meerai_store::HubTask>, HubError> {
+    let hub = runner.store().hub();
+    let workspaces = hub.list_workspaces()?;
+    let mut out = Vec::new();
+    for ws in workspaces {
+        out.extend(hub.list_tasks(&ws)?);
+    }
+    Ok(out)
+}
+
+fn handle_hub_events(state: &AppState, mount: &HubMount) -> Response<RespBody> {
+    let hub_rx = mount.engine.subscribe_events();
+    let reg_rx = mount.registry.subscribe(None);
+    let shutdown_rx = state.shutdown_rx.clone();
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(SSE_CHANNEL_CAPACITY);
+
+    tokio::spawn(async move {
+        pump_hub_sse(tx, hub_rx, reg_rx, shutdown_rx).await;
+    });
+
+    let stream = ReceiverStream::new(rx);
+    let body = StreamBody::new(stream).boxed();
+    match Response::builder()
+        .status(StatusCode::OK)
+        .header(http::header::CONTENT_TYPE, "text/event-stream")
+        .body(body)
+    {
+        Ok(resp) => resp,
+        Err(_) => internal_error("failed to build hub event stream response"),
+    }
+}
+
+async fn pump_hub_sse(
+    tx: mpsc::Sender<Result<Frame<Bytes>, Infallible>>,
+    mut hub_rx: broadcast::Receiver<HubSseEvent>,
+    reg_sub: SubscribeResult,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let mut reg_rx = match reg_sub {
+        SubscribeResult::Replay { rx, .. } => Some(rx),
+        SubscribeResult::ResyncRequired { .. } => None,
+    };
+
+    let mut keepalive = tokio::time::interval(SSE_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = tx.closed() => break,
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = keepalive.tick() => {
+                if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")))).await.is_err() {
+                    break;
+                }
+            }
+            ev = hub_rx.recv() => {
+                match ev {
+                    Ok(event) => {
+                        if let Ok(json) = serde_json::to_string(&event) {
+                            let frame = format!("data: {json}\n\n");
+                            if tx.send(Ok(Frame::data(Bytes::from(frame)))).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            reg = recv_optional_registry(&mut reg_rx) => {
+                if let Some(ev) = reg
+                    && matches!(ev.kind, RegistryEventKind::ProvidersUpdated)
+                    && let Ok(json) = serde_json::to_string(&HubSseEvent::InboxUpdated)
+                {
+                    let frame = format!("data: {json}\n\n");
+                    if tx.send(Ok(Frame::data(Bytes::from(frame)))).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn recv_optional_registry(
+    rx: &mut Option<broadcast::Receiver<meerai_host::RegistryEvent>>,
+) -> Option<meerai_host::RegistryEvent> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(ev) => Some(ev),
+        Err(broadcast::error::RecvError::Lagged(_)) => None,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            std::future::pending().await
+        }
+    }
+}
+
+fn hub_err_response(err: HubError) -> Response<RespBody> {
+    let (status, code) = match &err {
+        HubError::NotFound(_) => (StatusCode::NOT_FOUND, ApiErrorCode::NotFound),
+        HubError::BadRequest(_) => (StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest),
+        HubError::Conflict(_) => (StatusCode::CONFLICT, ApiErrorCode::ConflictStale),
+        HubError::Forbidden(_) => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
+        HubError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, ApiErrorCode::Unauthorized),
+        HubError::BudgetExceeded(_) => (StatusCode::PAYMENT_REQUIRED, ApiErrorCode::BadRequest),
+        HubError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, ApiErrorCode::Internal),
+    };
+    json_error(status, code, &err.to_string())
+}
+
+fn extract_hub_segment<'a>(path: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(prefix)?;
+    let id = rest.strip_suffix(suffix)?;
+    if id.is_empty() || id.contains('/') {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+fn extract_hub_inbox_action<'a>(path: &'a str, section: &str) -> Option<(&'a str, &'a str)> {
+    let rest = path.strip_prefix("/api/hub/inbox/")?;
+    let (session_id, tail) = rest.split_once('/')?;
+    let request_id = tail.strip_prefix(&format!("{section}/"))?;
+    if session_id.is_empty() || request_id.is_empty() || request_id.contains('/') {
+        None
+    } else {
+        Some((session_id, request_id))
+    }
+}
+
+fn extract_hub_provider_action<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix("/api/hub/providers/")?;
+    let id = rest.strip_suffix(&format!("/{suffix}"))?;
+    if id.is_empty() || id.contains('/') {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+fn extract_hub_chatgpt_action<'a>(path: &'a str, action: &str) -> Option<(&'a str, &'a str)> {
+    let rest = path.strip_prefix("/api/hub/providers/")?;
+    let (id, tail) = rest.split_once("/chatgpt/")?;
+    let attempt = tail.strip_suffix(&format!("/{action}"))?;
+    if id.is_empty() || id.contains('/') || attempt.is_empty() || attempt.contains('/') {
+        None
+    } else {
+        Some((id, attempt))
+    }
+}
+
+fn extract_single_header(
+    headers: &http::HeaderMap,
+    name: http::header::HeaderName,
+) -> Result<Option<String>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(|s| Some(s.to_string())).map_err(|_| ())
+}
+
+fn extract_signature_header(headers: &http::HeaderMap) -> Result<Option<String>, ()> {
+    let hub_sig = extract_single_header(
+        headers,
+        http::header::HeaderName::from_static("x-hub-signature-256"),
+    )?;
+    let meerai_sig = extract_single_header(
+        headers,
+        http::header::HeaderName::from_static("x-meerai-signature-256"),
+    )?;
+    match (hub_sig, meerai_sig) {
+        (Some(_), Some(_)) => Err(()),
+        (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
+        (None, None) => Ok(None),
+    }
+}

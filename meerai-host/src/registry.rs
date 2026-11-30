@@ -194,6 +194,8 @@ pub struct LiveSessionSummary {
 pub struct LiveSessionDetail {
     pub summary: LiveSessionSummary,
     pub entries: Vec<LiveEntry>,
+    #[serde(default)]
+    pub dropped_entries: usize,
     pub streaming_item_id: Option<String>,
     pub streaming_text: String,
     pub streaming_reasoning: String,
@@ -205,6 +207,53 @@ pub struct LiveSessionDetail {
     pub context: Option<meerai_session::ContextBreakdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_state: Option<meerai_session::LoopState>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SessionLifecycleEvent {
+    TurnStarted {
+        session_id: SessionId,
+        turn_id: TurnId,
+        model: String,
+    },
+    TurnCompleted {
+        session_id: SessionId,
+        turn_id: TurnId,
+        reason: TurnEndReason,
+    },
+    ApprovalRequested {
+        session_id: SessionId,
+        request: ApprovalRequest,
+    },
+    ApprovalResolved {
+        session_id: SessionId,
+        request_id: RequestId,
+    },
+    QuestionAsked {
+        session_id: SessionId,
+        request: QuestionRequest,
+    },
+    QuestionResolved {
+        session_id: SessionId,
+        request_id: RequestId,
+    },
+    UsageUpdated {
+        session_id: SessionId,
+        usage: Usage,
+        cumulative: Usage,
+        est_cost_usd: Option<f64>,
+    },
+    Activity {
+        session_id: SessionId,
+    },
+    Error {
+        session_id: SessionId,
+        message: String,
+    },
+    WorkerExited {
+        session_id: SessionId,
+        had_active_turn: bool,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySnapshot {
@@ -384,6 +433,7 @@ pub enum SubscribeResult {
 struct SessionRecord {
     summary: LiveSessionSummary,
     entries: Vec<LiveEntry>,
+    dropped_entries: usize,
     streaming_item_id: Option<String>,
     streaming_text: String,
     streaming_reasoning: String,
@@ -404,6 +454,7 @@ impl SessionRecord {
         LiveSessionDetail {
             summary: self.summary.clone(),
             entries: self.entries.clone(),
+            dropped_entries: self.dropped_entries,
             streaming_item_id: self.streaming_item_id.clone(),
             streaming_text: self.streaming_text.clone(),
             streaming_reasoning: self.streaming_reasoning.clone(),
@@ -413,6 +464,16 @@ impl SessionRecord {
             metrics: self.metrics.clone(),
             context: self.context.clone(),
             loop_state: self.loop_state.clone(),
+        }
+    }
+    fn trim_entries(&mut self, max_entries: Option<usize>) {
+        let Some(max) = max_entries else {
+            return;
+        };
+        if self.entries.len() > max {
+            let excess = self.entries.len() - max;
+            self.entries.drain(0..excess);
+            self.dropped_entries = self.dropped_entries.saturating_add(excess);
         }
     }
     fn recompute_status(&mut self) {
@@ -439,6 +500,8 @@ struct RegistryState {
     ring: VecDeque<RegistryEvent>,
     next_entry_seq: u64,
     pump_handles: HashMap<SessionId, JoinHandle<()>>,
+    lifecycle_subscribers: Vec<mpsc::UnboundedSender<SessionLifecycleEvent>>,
+    live_window_entries: Option<usize>,
 }
 impl RegistryState {
     fn new() -> Self {
@@ -451,6 +514,18 @@ impl RegistryState {
             ring: VecDeque::with_capacity(CAPACITY),
             next_entry_seq: 0,
             pump_handles: HashMap::new(),
+            lifecycle_subscribers: Vec::new(),
+            live_window_entries: None,
+        }
+    }
+    fn emit_lifecycle(&mut self, event: SessionLifecycleEvent) {
+        self.lifecycle_subscribers
+            .retain(|tx| tx.send(event.clone()).is_ok());
+    }
+    fn trim_session_entries(&mut self, session_id: &SessionId) {
+        let max_entries = self.live_window_entries;
+        if let Some(record) = self.sessions.get_mut(session_id) {
+            record.trim_entries(max_entries);
         }
     }
     fn next_entry_id(&mut self) -> String {
@@ -542,13 +617,139 @@ async fn run_pump(
     mut event_rx: mpsc::UnboundedReceiver<AgentEvent>,
 ) {
     while let Some(event) = event_rx.recv().await {
+        let lifecycle = lifecycle_from_agent_event(&session_id, &event);
         match inner.state.lock() {
             Ok(mut state) => {
                 apply_agent_event(&mut state, &inner.broadcast_tx, &session_id, event.clone());
+                state.trim_session_entries(&session_id);
+                if let Some(lc) = lifecycle {
+                    state.emit_lifecycle(lc);
+                }
             }
-            Err(_) => break,
+            Err(_) => return,
         }
         let _ = inner.agent_broadcast_tx.send((session_id.clone(), event));
+    }
+
+    if let Ok(mut state) = inner.state.lock()
+        && state.sessions.contains_key(&session_id)
+    {
+        let (had_active_turn, updated_subagents, updated_summary) = {
+            let Some(record) = state.sessions.get_mut(&session_id) else {
+                return;
+            };
+            let had_active_turn = record.summary.active_turn_id.is_some()
+                || !record.pending_approvals.is_empty()
+                || !record.pending_questions.is_empty()
+                || record.summary.status != SessionStatus::Idle;
+            if had_active_turn {
+                let prev = record.summary.clone();
+                let updated = finalize_open_entries(record, ToolCallStatus::Failed);
+                record.pending_approvals.clear();
+                record.pending_questions.clear();
+                record.recovery_pending = false;
+                record.streaming_item_id = None;
+                record.streaming_text.clear();
+                record.streaming_reasoning.clear();
+                record.turn_started_instant = None;
+                record.summary.active_turn_id = None;
+                record.summary.active_tool = None;
+                record.summary.turn_started_at_ms = None;
+                record.recompute_status();
+                let summary = (record.summary != prev).then(|| record.summary.clone());
+                (true, updated, summary)
+            } else {
+                (false, Vec::new(), None)
+            }
+        };
+        for entry in updated_subagents {
+            state.push_event(
+                &inner.broadcast_tx,
+                RegistryEventKind::EntryUpdated {
+                    session_id: session_id.clone(),
+                    entry,
+                },
+            );
+        }
+        if let Some(session) = updated_summary {
+            state.push_event(
+                &inner.broadcast_tx,
+                RegistryEventKind::SessionUpdated { session },
+            );
+        }
+        state.emit_lifecycle(SessionLifecycleEvent::WorkerExited {
+            session_id,
+            had_active_turn,
+        });
+    }
+}
+
+fn lifecycle_from_agent_event(
+    session_id: &SessionId,
+    event: &AgentEvent,
+) -> Option<SessionLifecycleEvent> {
+    match event {
+        AgentEvent::TurnStarted { turn_id, model } => Some(SessionLifecycleEvent::TurnStarted {
+            session_id: session_id.clone(),
+            turn_id: turn_id.clone(),
+            model: model.clone(),
+        }),
+        AgentEvent::TurnCompleted { turn_id, reason } => {
+            Some(SessionLifecycleEvent::TurnCompleted {
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+                reason: reason.clone(),
+            })
+        }
+        AgentEvent::ApprovalRequested { request } => {
+            Some(SessionLifecycleEvent::ApprovalRequested {
+                session_id: session_id.clone(),
+                request: request.clone(),
+            })
+        }
+        AgentEvent::ApprovalResolved { request_id } => {
+            Some(SessionLifecycleEvent::ApprovalResolved {
+                session_id: session_id.clone(),
+                request_id: request_id.clone(),
+            })
+        }
+        AgentEvent::QuestionAsked { request } => Some(SessionLifecycleEvent::QuestionAsked {
+            session_id: session_id.clone(),
+            request: request.clone(),
+        }),
+        AgentEvent::QuestionResolved { request_id } => {
+            Some(SessionLifecycleEvent::QuestionResolved {
+                session_id: session_id.clone(),
+                request_id: request_id.clone(),
+            })
+        }
+        AgentEvent::UsageUpdated {
+            usage,
+            cumulative,
+            est_cost_usd,
+        } => Some(SessionLifecycleEvent::UsageUpdated {
+            session_id: session_id.clone(),
+            usage: *usage,
+            cumulative: *cumulative,
+            est_cost_usd: *est_cost_usd,
+        }),
+        AgentEvent::Error { message, .. } => Some(SessionLifecycleEvent::Error {
+            session_id: session_id.clone(),
+            message: message.clone(),
+        }),
+        AgentEvent::ItemDelta { .. } => None,
+        AgentEvent::RecoveryStarted { .. }
+        | AgentEvent::ItemStarted { .. }
+        | AgentEvent::ItemCompleted { .. }
+        | AgentEvent::ItemDiscarded { .. }
+        | AgentEvent::ContextUpdated { .. }
+        | AgentEvent::LoopUpdated { .. }
+        | AgentEvent::LoopContinued { .. }
+        | AgentEvent::HookCompleted { .. }
+        | AgentEvent::AutoApproved { .. }
+        | AgentEvent::RewindCompleted { .. } => Some(SessionLifecycleEvent::Activity {
+            session_id: session_id.clone(),
+        }),
     }
 }
 fn apply_agent_event(
@@ -1815,5 +2016,160 @@ mod tests {
         let summary = registry.session_summary(&worker.session_id).unwrap();
         assert!(summary.shell_runs.is_empty());
         assert!(!summary.user_shell_running);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_channel_never_drops_terminal_or_approval_under_delta_burst() {
+        let registry = SessionRegistry::new();
+        let mut lifecycle_rx = registry.subscribe_lifecycle();
+        let worker = open_test_session(&registry, "ses-lc", Some("Lifecycle"), Vec::new());
+
+        let turn_id = TurnId::from_raw("t-lc");
+        let item_id = ItemId::from_raw("msg-1");
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            model: "openai::gpt-5".to_string(),
+        });
+        let _ = worker.event_tx.send(AgentEvent::ItemStarted {
+            item: SessionItem::AgentMessage {
+                id: item_id.clone(),
+                text: String::new(),
+            },
+        });
+        for _ in 0..10_000 {
+            let _ = worker.event_tx.send(AgentEvent::ItemDelta {
+                item_id: item_id.clone(),
+                delta: ItemDelta::AgentText("x".to_string()),
+            });
+        }
+        let req_id = RequestId::from_raw("req-lc");
+        let _ = worker.event_tx.send(AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                request_id: req_id.clone(),
+                turn_id: turn_id.clone(),
+                kind: ApprovalKind::ToolCall,
+                preview: ApprovalPreview {
+                    title: "Shell".to_string(),
+                    detail: "ls".to_string(),
+                },
+                effect: Some(EffectClass::Execute),
+            },
+        });
+        let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+            turn_id: turn_id.clone(),
+            reason: TurnEndReason::Completed,
+        });
+
+        let mut saw_approval = false;
+        let mut saw_completed = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv()).await
+        {
+            match ev {
+                SessionLifecycleEvent::ApprovalRequested { request, .. }
+                    if request.request_id == req_id =>
+                {
+                    saw_approval = true;
+                }
+                SessionLifecycleEvent::TurnCompleted { .. } => {
+                    saw_completed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_approval);
+        assert!(saw_completed);
+    }
+
+    #[tokio::test]
+    async fn dropping_worker_channel_mid_turn_emits_worker_exited_while_close_does_not() {
+        let registry = SessionRegistry::new();
+        let mut lifecycle_rx = registry.subscribe_lifecycle();
+        let worker_crash = open_test_session(&registry, "ses-crash", Some("Crash"), Vec::new());
+        let worker_clean = open_test_session(&registry, "ses-clean", Some("Clean"), Vec::new());
+
+        let _ = worker_crash.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from_raw("t-crash"),
+            model: "openai::gpt-5".to_string(),
+        });
+        wait_until(|| {
+            registry
+                .session_summary(&worker_crash.session_id)
+                .is_some_and(|s| s.status == SessionStatus::Running)
+        })
+        .await;
+
+        drop(worker_crash.event_tx);
+
+        let mut exited_crash = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv()).await
+        {
+            if let SessionLifecycleEvent::WorkerExited {
+                session_id,
+                had_active_turn,
+            } = ev
+                && session_id == worker_crash.session_id
+            {
+                assert!(had_active_turn);
+                exited_crash = true;
+                break;
+            }
+        }
+        assert!(exited_crash);
+        assert_eq!(
+            registry
+                .session_summary(&worker_crash.session_id)
+                .unwrap()
+                .status,
+            SessionStatus::Idle
+        );
+
+        let mut clean_worker = worker_clean;
+        let cleaner = tokio::spawn(async move {
+            while clean_worker.cmd_rx.recv().await.is_some() {}
+            drop(clean_worker.event_tx);
+        });
+        registry
+            .close_and_wait_session(&SessionId::from_raw("ses-clean"))
+            .await
+            .unwrap();
+        let _ = cleaner.await;
+        while let Ok(ev) = lifecycle_rx.try_recv() {
+            assert!(
+                !matches!(
+                    ev,
+                    SessionLifecycleEvent::WorkerExited { session_id, .. }
+                        if session_id.as_str() == "ses-clean"
+                ),
+                "clean close must not emit WorkerExited"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn set_live_window_bounds_entries_and_tracks_dropped_count() {
+        let registry = SessionRegistry::new();
+        registry.set_live_window(Some(5));
+        let worker = open_test_session(&registry, "ses-win", Some("Window"), Vec::new());
+        for idx in 0..8 {
+            registry
+                .submit_prompt(&worker.session_id, format!("prompt-{idx}"), None)
+                .unwrap();
+            let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+                turn_id: TurnId::from_raw(format!("t-{idx}")),
+                reason: TurnEndReason::Completed,
+            });
+            wait_until(|| {
+                registry
+                    .session_summary(&worker.session_id)
+                    .is_some_and(|s| s.status == SessionStatus::Idle)
+            })
+            .await;
+        }
+        let detail = registry.session_detail(&worker.session_id).unwrap();
+        assert_eq!(detail.entries.len(), 5);
+        assert_eq!(detail.dropped_entries, 3);
     }
 }

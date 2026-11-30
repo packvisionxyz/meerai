@@ -267,6 +267,14 @@ pub fn validate_state_changing(
     headers: &HeaderMap,
     validated_host: &str,
 ) -> Result<(), RequestCheckError> {
+    validate_state_changing_with_method(headers, validated_host, &Method::POST)
+}
+
+pub fn validate_state_changing_with_method(
+    headers: &HeaderMap,
+    validated_host: &str,
+    method: &Method,
+) -> Result<(), RequestCheckError> {
     let mut origins = headers.get_all(http::header::ORIGIN).iter();
     let Some(origin) = origins.next() else {
         return Err(RequestCheckError::MissingOrigin);
@@ -282,6 +290,10 @@ pub fn validate_state_changing(
         return Err(RequestCheckError::DisallowedOrigin);
     }
 
+    if !method_expects_json_body(method) {
+        return Ok(());
+    }
+
     let mut content_types = headers.get_all(http::header::CONTENT_TYPE).iter();
     let Some(content_type) = content_types.next() else {
         return Err(RequestCheckError::MissingContentType);
@@ -293,6 +305,10 @@ pub fn validate_state_changing(
         return Err(RequestCheckError::UnsupportedContentType);
     }
     Ok(())
+}
+
+pub fn method_expects_json_body(method: &Method) -> bool {
+    matches!(method, &Method::POST | &Method::PUT | &Method::PATCH)
 }
 
 fn is_json_content_type(value: &HeaderValue) -> bool {
@@ -445,6 +461,53 @@ mod tests {
         assert_eq!(
             validate_host(&headers, 4321),
             Err(RequestCheckError::DisallowedHost)
+        );
+    }
+
+    #[test]
+    fn delete_without_a_body_needs_no_content_type() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            HeaderValue::from_static("127.0.0.1:4321"),
+        );
+        headers.insert(
+            http::header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:4321"),
+        );
+        let host = validate_host(&headers, 4321).unwrap();
+
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::DELETE),
+            Ok(()),
+            "a body-less DELETE must not require Content-Type"
+        );
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::POST),
+            Err(RequestCheckError::MissingContentType),
+            "a POST with a body still requires Content-Type"
+        );
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::PUT),
+            Err(RequestCheckError::MissingContentType)
+        );
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::PATCH),
+            Err(RequestCheckError::MissingContentType)
+        );
+
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain"),
+        );
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::DELETE),
+            Ok(()),
+            "DELETE ignores Content-Type entirely"
+        );
+        assert_eq!(
+            validate_state_changing_with_method(&headers, &host, &Method::POST),
+            Err(RequestCheckError::UnsupportedContentType)
         );
     }
 }

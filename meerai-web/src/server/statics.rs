@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) async fn handle_static(path: &str) -> Response<RespBody> {
-    let rel = if path == "/" {
+    let rel = if matches!(path, "/" | "/hub" | "/hub/") {
         "index.html"
     } else {
         path.strip_prefix('/').unwrap_or(path)

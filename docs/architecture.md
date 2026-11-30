@@ -8,17 +8,20 @@ planned.
 | --- | --- |
 | **Status** | Verified against the tree on 2026-11-18 |
 | **Audience** | Contributors navigating the workspace; embedders choosing a build surface |
-| **Scope** | All eighteen workspace crates, dependency direction, build surfaces, protocol and configuration summary |
+| **Scope** | All workspace crates (`meerai-engine`, `meerai-tui`, `meerai-web`, `meerai-web-client`, `meerai-hub`, and core harness crates), dependency direction, build surfaces, protocol and configuration summary |
 | **Related** | [harness-spec.md](harness-spec.md) (behavior and milestones) · [harness-internals.md](harness-internals.md) (implementation invariants) · [tui-design.md](tui-design.md) · [browser-ui.md](browser-ui.md) · [acp.md](acp.md) |
 
 ## 1. Overview
 
-meerai is a pure, provider-agnostic terminal agent harness: a Rust
-workspace with eighteen library crates plus the `meerai` binary (built by
-`meerai-cli`). It offers a selection-first modal TUI, a scriptable
-headless CLI, and an opt-in local browser baseline (`meerai serve`) over one agent loop. The loop is driven by an append-only
+meerai is a pure, provider-agnostic terminal agent harness organized as a shared
+engine (`meerai-engine` + core harness crates + pure-Rust `meerai-hub`) plus
+two interface surfaces: the multi-instance modal TUI (`meerai-tui` via `meerai
+tui` / `meerai`) and the single-instance loopback browser companion (`meerai-web`
++ `meerai-web-client` via `meerai web`), alongside a scriptable headless CLI
+over the same agent loop. The loop is driven by an append-only
 session log and a typed item protocol; every client consumes the same
-events. Depth lives in the owning documents: product behavior in
+events. Agent and Hub runtimes isolate their own config dir, data dir, SQLite
+store, and AEAD vault. Depth lives in the owning documents: product behavior in
 [harness-spec.md](harness-spec.md), implementation traps in
 [harness-internals.md](harness-internals.md).
 
@@ -42,14 +45,16 @@ events. Depth lives in the owning documents: product behavior in
 | `meerai-skills` | Built-in `goal` and `orchestrate` skill bodies, built-in catalog merge, the `skill-load` tool, and the shared four-phase loop engine with `loop-plan`/`loop-act`/`loop-observe`/`loop-adjust`/`loop-status` |
 | `meerai-syntax` | Tree-sitter highlighting (Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, JSON) plus a lexical fallback; per-line tokens, no UI dependency |
 | `meerai-host` | UI-neutral host seams (`SessionOpener`, `OpenedSession`, `WorkspaceQuery`/`LocalWorkspace`) and `SessionRegistry` live event pump/ring |
-| `meerai-web-protocol` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `SubmitPromptRequest`, `ApiError`) with adjacent serde tagging |
-| `meerai-web` | Loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, embedded Wasm bundle serving) |
-| `meerai-web-client` | Leptos 0.8 CSR browser client crate (`scripts/build-web.py`), DOM transcript, modals, and theme ([browser-ui.md](browser-ui.md)) |
+| `meerai-hub` | Pure-Rust, UI-agnostic long-running Hub engine (`HubEngine`, `HubRunner`, scheduler, durable tasks/triggers/inbox, multi-LLM worker assignment; zero HTTP or UI assets) |
+| `meerai-engine` | Shared runtime/host composition crate (`SessionHost`, `EngineAcpSpawner`, `boot_profile_runtime`, `boot_hub_runtime`) powering both TUI (`meerai tui`) and Web (`meerai web`) interfaces without duplicating wiring |
+| `meerai-web-protocol` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `SubmitPromptRequest`, `ApiError`, and `hub::*`) with adjacent serde tagging |
+| `meerai-web` | Single-instance (`web.lock`) loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, unconditional `/api/hub/` mount, webhook secret route `/api/hub/hooks/{id}`, embedded Wasm bundle serving) |
+| `meerai-web-client` | Leptos 0.8 CSR browser client crate (`scripts/build-web.py`), native Agent & Hub workspace UI, DOM transcript, modals, and theme ([browser-ui.md](browser-ui.md)) |
 | `meerai-web-bindgen` | Workspace build helper binary wrapping `wasm-bindgen-cli-support` for `scripts/build-web.py` |
-| `meerai-tui` | Modal TUI library (`ratatui` + `crossterm`): transcript replay and cached rendering, tabs, approvals, questions, rewind/fork menus, diff/search modals, mentions, palette, theme, re-exporting `meerai-host` seams |
+| `meerai-tui` | Modal TUI library (`ratatui` + `crossterm`): transcript replay and cached rendering, tabs, approvals, questions, rewind/fork menus, diff/search modals, mentions, palette, theme, re-exporting `meerai-host` seams (no `meerai-hub`, `meerai-web`, `meerai-tools`, or `meerai-providers` dep) |
 | `meerai-acp` | ACP client bridge: `agy` preset, handshake, typed `AcpEvent` stream, `AcpWorker` (event mapping + session log), permission replies, cancel, `session/load` |
 | `meerai-mcp` | MCP client on `rmcp`: `.mcp.json` parse and content-hash trust, stdio and streamable HTTP connect, `McpToolset` on `PermissionAction::Mcp`, and a per-server connection registry |
-| `meerai-cli` | Binary crate (`meerai`): CLI flags, headless runner, `auth`/`sessions`/`memory`/`routes`/`pack`/`config`/`hooks`/`acp doctor`/`serve` (feature `web`) subcommands, TUI launcher, host wiring |
+| `meerai-cli` | Binary crate (`meerai`): CLI flags, headless runner, `auth [--hub]`/`config [--hub]`/`sessions`/`memory`/`routes`/`pack`/`hooks`/`acp doctor`/`tui`/`web` (feature `web`, includes Hub) subcommands, and engine wiring |
 
 ### 2.2 Dependency direction
 
@@ -163,6 +168,7 @@ Field-level detail: [harness-internals.md](harness-internals.md).
 | `meerai export` | Session export for evals and audit; replay already produces the human projection | CLI milestone |
 | Definition mapping | Map definition `tools`/`permissions` to toolsets | Security review |
 | M14 ACP agent | `meerai acp` on stdio for editors | [acp.md](acp.md) §3.1 |
+| Agent hub | A standalone local daemon (`meerai-hub`, `meerai hub`) with its own workspace-first UI, one orchestrator per workspace, scheduled and webhook triggers, long-history compaction, and a durable approvals/questions inbox; independent of `meerai-tui` and `meerai-web`; design only, nothing built | [hub.md](hub.md) §9 |
 | Per-model budget auto-tuning | Budgets derive from catalog metadata today; automatic tuning is not built | Usage data |
 
 The former "target crate layout" (provider split, dedicated CLI crate,
@@ -184,6 +190,11 @@ implemented. M14 and the items in §3 are planned.
 ### 4.2 Non-goals
 
 - Desktop GUIs, remote or multi-user browser hosting, actor frameworks, and bot integrations. See [browser-ui.md](browser-ui.md) for the local browser proposal.
+- The hub in [hub.md](hub.md) is not one of these: it is loopback-only, single
+  operator, in-process, and adds no chat-bot surface. It lives in its own
+  `meerai-hub` crate (`meerai hub`) with its own loopback UI, separate from
+  `meerai-tui` and `meerai-web`. A non-loopback bind, per-user identity, or an
+  actor substrate would cross this line.
 - Embedding-based retrieval for live code (lexical + structural only).
 - Destructive history rewrites: rewind and compaction shadow, never
   delete.

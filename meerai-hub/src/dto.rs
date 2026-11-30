@@ -1,0 +1,507 @@
+use meerai_agents::RewindScope;
+use meerai_host::{LiveEntry, SessionStatus};
+use meerai_session::{
+    ApprovalDecision, ApprovalKind, ApprovalPreview, GrantScope, QuestionAnswer, QuestionPrompt,
+};
+use meerai_store::{
+    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubRun, HubRunState, HubTask,
+    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, HubWorkspaceIsolation,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::discovery::WorkspaceDiscovery;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubRuntimeConfig {
+    #[serde(default = "default_max_concurrent_runs")]
+    pub max_concurrent_runs: usize,
+    #[serde(default = "default_max_workers")]
+    pub max_workers: usize,
+    #[serde(default = "default_max_chain_depth")]
+    pub max_chain_depth: u32,
+    #[serde(default = "default_report_max_chars")]
+    pub report_max_chars: usize,
+    #[serde(default = "default_deadline")]
+    pub approval_stale_secs: u64,
+    #[serde(default = "default_stall_warn_secs")]
+    pub stall_warn_secs: u64,
+    #[serde(default = "default_progress_check_secs")]
+    pub progress_check_secs: u64,
+    #[serde(default = "default_idle_compact_watermark_pct")]
+    pub idle_compact_watermark_pct: u8,
+    #[serde(default = "default_compact_after_turns")]
+    pub compact_after_turns: usize,
+    #[serde(default = "default_context_window_tokens")]
+    pub context_window_tokens: u64,
+    #[serde(default = "default_live_window_entries")]
+    pub live_window_entries: usize,
+    #[serde(default = "default_true")]
+    pub scheduler_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+}
+
+impl Default for HubRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_runs: default_max_concurrent_runs(),
+            max_workers: default_max_workers(),
+            max_chain_depth: default_max_chain_depth(),
+            report_max_chars: default_report_max_chars(),
+            approval_stale_secs: default_deadline(),
+            stall_warn_secs: default_stall_warn_secs(),
+            progress_check_secs: default_progress_check_secs(),
+            idle_compact_watermark_pct: default_idle_compact_watermark_pct(),
+            compact_after_turns: default_compact_after_turns(),
+            context_window_tokens: default_context_window_tokens(),
+            live_window_entries: default_live_window_entries(),
+            scheduler_enabled: true,
+            notifications_enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApiErrorBody {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceOverviewDto {
+    pub workspace: String,
+    pub orchestrator: Option<HubAgent>,
+    pub worker_count: usize,
+    pub running_runs: usize,
+    pub failed_runs: usize,
+    pub discovery: WorkspaceDiscovery,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegisterWorkspaceRequest {
+    pub path: String,
+    #[serde(default)]
+    pub orchestrator_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub create_orchestrator: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustTargetKind {
+    Mcp,
+    Hooks,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrustWorkspaceRequest {
+    pub workspace: String,
+    pub kind: TrustTargetKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateAgentRequest {
+    pub name: String,
+    pub workspace: String,
+    pub role: HubAgentRole,
+    #[serde(default)]
+    pub agent_definition: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default = "default_tool_profile")]
+    pub tool_profile: HubToolProfile,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub permissions_yaml: Option<String>,
+    #[serde(default = "default_isolation")]
+    pub workspace_isolation: HubWorkspaceIsolation,
+    #[serde(default = "default_notify")]
+    pub notify_manager: HubNotifyMode,
+    #[serde(default = "default_deadline")]
+    pub run_deadline_secs: u64,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UpdateAgentRequest {
+    #[serde(default)]
+    pub agent_definition: Option<Option<String>>,
+    #[serde(default)]
+    pub instructions: Option<Option<String>>,
+    #[serde(default)]
+    pub provider: Option<Option<String>>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub tool_profile: Option<HubToolProfile>,
+    #[serde(default)]
+    pub allowed_tools: Option<Option<Vec<String>>>,
+    #[serde(default)]
+    pub permissions_yaml: Option<Option<String>>,
+    #[serde(default)]
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+    #[serde(default)]
+    pub notify_manager: Option<HubNotifyMode>,
+    #[serde(default)]
+    pub run_deadline_secs: Option<u64>,
+    #[serde(default)]
+    pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default)]
+    pub max_concurrency: Option<Option<u32>>,
+    #[serde(default)]
+    pub state: Option<HubAgentState>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunNowRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub new_thread: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubmitPromptRequest {
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentActionResponse {
+    pub agent: HubAgent,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunStartedResponse {
+    pub run: HubRun,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentThreadsResponse {
+    pub agent_id: String,
+    pub threads: Vec<HubThreadSummary>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionEventsResponse {
+    pub session_id: String,
+    pub live: bool,
+    pub status: SessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub entries: Vec<LiveEntry>,
+    pub streaming_text: String,
+    pub streaming_reasoning: String,
+    #[serde(default)]
+    pub total_entries: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxItemKind {
+    Approval,
+    Question,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InboxItemDto {
+    pub kind: InboxItemKind,
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub request_id: String,
+    pub created_at_ms: u64,
+    pub stale: bool,
+    pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_kind: Option<ApprovalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ApprovalPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<QuestionPrompt>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DecideApprovalRequest {
+    pub decision: ApprovalDecision,
+    #[serde(default)]
+    pub scope: Option<GrantScope>,
+    #[serde(default)]
+    pub rerun: bool,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnswerQuestionRequest {
+    #[serde(default)]
+    pub answers: Option<Vec<QuestionAnswer>>,
+    #[serde(default)]
+    pub rerun: bool,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InboxActionResponse {
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun: Option<HubRun>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateTriggerRequest {
+    pub agent_id: String,
+    pub kind: HubTriggerKind,
+    pub spec: String,
+    pub prompt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auth_mode: Option<HubWebhookAuthMode>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TriggerCreatedResponse {
+    #[serde(flatten)]
+    pub trigger: HubTrigger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WebhookTokenResponse {
+    pub trigger_id: String,
+    pub auth_mode: HubWebhookAuthMode,
+    pub webhook_token: String,
+    pub webhook_url: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct WebhookPayload {
+    pub prompt: String,
+    #[serde(default)]
+    pub thread_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToggleTriggerRequest {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpsertTaskRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub workspace: String,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub status: Option<HubTaskStatus>,
+    #[serde(default)]
+    pub assigned_agent_id: Option<Option<String>>,
+    #[serde(default)]
+    pub active_run_id: Option<Option<String>>,
+    #[serde(default)]
+    pub summary: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceLinkRequest {
+    pub from_workspace: String,
+    pub to_workspace: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeleteWorkspaceLinkRequest {
+    pub from_workspace: String,
+    pub to_workspace: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AmendRunRequest {
+    #[serde(default)]
+    pub steer: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub max_session_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContinueRunRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub inspected: bool,
+    #[serde(default)]
+    pub inspection_note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RewindSessionRequest {
+    pub turn_id: String,
+    pub scope: RewindScope,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CompactSessionRequest {
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportBlueprintRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BlueprintImportResponse {
+    pub workspace: String,
+    pub sha256: String,
+    pub orchestrator_id: Option<String>,
+    pub workers_created: usize,
+    pub workers_updated: usize,
+    pub schedules_created: usize,
+    pub webhooks_created: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HubNotificationDto {
+    pub id: String,
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub run_id: String,
+    pub state: HubRunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub est_cost_usd: Option<f64>,
+    pub summary: String,
+    pub created_at_ms: u64,
+    pub acknowledged: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum HubSseEvent {
+    WorkspaceUpdated { workspace: String },
+    AgentUpdated { agent: HubAgent },
+    AgentDeleted { agent_id: String },
+    RunUpdated { run: HubRun },
+    TaskUpdated { task: HubTask },
+    TriggerUpdated { trigger: HubTrigger },
+    TriggerDeleted { trigger_id: String },
+    WorkspaceLinksUpdated,
+    NotificationAdded { notification: HubNotificationDto },
+    InboxUpdated,
+    SessionUpdated { session_id: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub workspaces: usize,
+    pub agents: usize,
+    pub active_sessions: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StateToggleResponse {
+    pub id: String,
+    pub state: HubAgentState,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_approval_mode() -> String {
+    "ask".to_string()
+}
+
+fn default_tool_profile() -> HubToolProfile {
+    HubToolProfile::Full
+}
+
+fn default_isolation() -> HubWorkspaceIsolation {
+    HubWorkspaceIsolation::SharedLock
+}
+
+fn default_notify() -> HubNotifyMode {
+    HubNotifyMode::Always
+}
+
+fn default_deadline() -> u64 {
+    1_800
+}
+
+fn default_max_concurrent_runs() -> usize {
+    4
+}
+
+fn default_max_workers() -> usize {
+    16
+}
+
+fn default_max_chain_depth() -> u32 {
+    8
+}
+
+fn default_report_max_chars() -> usize {
+    4_000
+}
+
+fn default_stall_warn_secs() -> u64 {
+    180
+}
+
+fn default_progress_check_secs() -> u64 {
+    600
+}
+
+fn default_idle_compact_watermark_pct() -> u8 {
+    60
+}
+
+fn default_compact_after_turns() -> usize {
+    24
+}
+
+fn default_context_window_tokens() -> u64 {
+    200_000
+}
+
+fn default_live_window_entries() -> usize {
+    500
+}

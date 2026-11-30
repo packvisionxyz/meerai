@@ -54,14 +54,16 @@
 | `meerai-providers/` | `genai` client factory (`build_genai_client_for(provider_id)` binds auth + endpoint resolvers to one provider), AEAD `VaultSecretStore` (ChaCha20-Poly1305, OS keychain DEK or Argon2id passphrase); re-exports the client surface |
 | `meerai-agents/` | `MultiTurnAgent` turn/step loop, `AgentHarness`/`HarnessConfig` (+ `TokenPricing`), `AgentEvent`, `intercept` (`Interceptor`/`StepPlan`/`ToolPlan`/`ToolContext`/`ToolOutcome`, async `before_tool`), hook engine (`hooks`: `HookEngine`/`HookContext`/`HookReport`, `HookFired` logging), `question-ask` (`QuestionAsked`/`AnswerQuestion`, not an approval), the `LoopInterceptor` adapter over `meerai-skills`, `prompt`, `spawn_worker`, `subagent` runtime (`SubagentToolset`, built-ins `explore`/`plan`/`build`/`general`/`research`/`review` + custom child runs filtered by `mode` and tightened by definition `permissions`, `child_session_id` on `SubagentRun`), delegated `acp-run` (`acp_subagent`: `AcpRunToolset`/`AcpSpawner`), `ApplyAgent`/`ApplySkill` instruction application, tool-output redaction (`redact.rs`) |
 | `meerai-skills/` | Built-in `goal` and `orchestrate` skill bodies (`skills/`), `builtin` catalog merge, `skill-load` (`SkillToolset`), the shared four-phase loop engine (`LoopHandle`, `LoopState` render/prompts, `turn_stopping`/`follow_up_turn`), and `loop-*` (`loop-plan`/`loop-act`/`loop-observe`/`loop-adjust`/`loop-status`) |
-| `meerai-host/` | UI-neutral host seams (`SessionOpener`, `OpenedSession`, `WorkspaceQuery`/`LocalWorkspace`, `WebServerLauncher`), shared `diff` (list, build, stage, unstage)/`search`/`syntax`/`theme`/`update`, and live `SessionRegistry` event pump/ring |
-| `meerai-web-protocol/` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `HostInfoDto`, `ProvidersResponse`, `SettingsSnapshotDto`, `ApiError`) |
-| `meerai-web/` | Loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, parity REST/SSE routes, embedded Wasm bundle serving) |
-| `meerai-web-client/` | Leptos 0.8 CSR Wasm browser client ([browser-ui.md](../../docs/browser-ui.md)): DOM transcript, Markdown + code highlighting, left Sessions sidebar plus TUI modal surfaces, approval scopes, Settings, palette actions, `@` mentions, completions, a sidebar Diagnose block shown by default (cache hit/write, context, memory) and a collapsible changed-files block, built via `scripts/build-web.py` |
+| `meerai-host/` | UI-neutral host seams (`SessionOpener`, `OpenedSession`, `WorkspaceQuery`/`LocalWorkspace`), shared `diff`/`search`/`syntax`/`theme`/`update`, and live `SessionRegistry` event pump/ring |
+| `meerai-hub/` | Pure-Rust UI-agnostic long-running Hub engine (`HubEngine`, `HubRunner`, scheduler, durable tasks/triggers/inbox, multi-LLM worker assignment; live inbox replies wait for capacity and workspace locks before delivery; no HTTP/UI assets) |
+| `meerai-engine/` | Shared host/runtime composition (`SessionHost`, `EngineAcpSpawner`, `boot_profile_runtime`, `boot_hub_runtime`) powering both `meerai tui` and `meerai web` with isolated `RuntimeProfile::{Agent, Hub}` state |
+| `meerai-web-protocol/` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `HostInfoDto`, `ProvidersResponse`, `SettingsSnapshotDto`, `ApiError`, and `hub::*`) |
+| `meerai-web/` | Single-instance (`web.lock`) loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, parity REST/SSE routes, unconditional `/api/hub/` mount, embedded Wasm bundle serving) |
+| `meerai-web-client/` | Leptos 0.8 CSR Wasm browser client ([browser-ui.md](../../docs/browser-ui.md)): Agent mode (DOM transcript, Markdown, Sessions rail, Inspector, modals) and native Hub mode (`/hub`, Chat, multi-LLM Workers, Tasks, Runs, Triggers, Inbox, Directory, isolated Hub Providers), built via `scripts/build-web.py` |
 | `meerai-web-bindgen/` | Internal build helper binary wrapping `wasm-bindgen-cli-support` for `scripts/build-web.py` |
-| `meerai-tui/` | Modal TUI library (`ratatui` + `crossterm`) split into `ui/` panels and `app/` modules, transcript replay, `/serve`, tabs, collapsible digests, a sidebar `AGENTS` list (main + subagents, display-only), a statusline `mcp <connected>/<total>` counter with `failed` and `needs trust` counts that opens the `McpServers` modal (`t` trust, `r` reload), a sidebar `MCP` summary (failures and untrusted first), a sidebar Diagnose block shown by default, a collapsible File Changes block, per-turn clock times on user and turn-final agent messages, turn-anchor rail, diff/search, re-exporting `meerai-host` seams (no `meerai-tools`, `meerai-providers`, or `meerai-web` dependency) |
+| `meerai-tui/` | Modal TUI library (`ratatui` + `crossterm`) split into `ui/` panels and `app/` modules, transcript replay, tabs, collapsible digests, sidebar `AGENTS`/`MCP`/`DIAGNOSE`/`File Changes`, statusline `mcp <connected>/<total>`, per-turn clock times, turn-anchor rail, diff/search, re-exporting `meerai-host` seams (no `meerai-hub`, `meerai-tools`, `meerai-providers`, or `meerai-web` dependency) |
 | `meerai-syntax/` | Tree-sitter highlighting for Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, and JSON plus a lexical fallback; `highlight_block` returns per-line `Token`s; depends only on grammar crates |
-| `meerai-cli/` | Binary crate (`meerai`): CLI flags (`--fork`), headless runner, `auth`/`sessions` (`list`, `rm`, `prune`, `fork`) / `serve` (feature `web`) subcommands, and TUI launcher |
+| `meerai-cli/` | Binary crate (`meerai`): CLI flags (`--fork`), headless runner, `auth [--hub]`/`config [--hub]`/`sessions`/`tui`/`web` (feature `web`, includes Hub unconditionally) subcommands, and TUI/Web launcher |
 | `.agents/agents/`, `.agents/skills/` | Default agent (`*.md`) and skill (`*/SKILL.md`) definitions, read at runtime |
 | `.claude/agents/`, `.claude/skills/` | Lower-priority agent and skill definitions, same format |
 | `docs/` | Architecture, harness specification (`docs/harness-spec.md`), and modal TUI spec |
@@ -109,7 +111,7 @@
 | Install / build | `cargo build --workspace` |
 | Install binary | `make install` (builds the Wasm bundle, installs with `--features web`) |
 | Dev | `cargo check --workspace --all-targets` |
-| Dev (browser hot restart) | `make dev` (`python3 scripts/dev.py`) — watchexec loop that rebuilds Wasm + binary and restarts `meerai serve` only on a green build; `--no-web`, `--no-resume`, and serve flags after `--` |
+| Dev (browser hot restart) | `make dev` (`python3 scripts/dev.py`) — watchexec loop that rebuilds Wasm + binary and restarts `meerai web` only on a green build; `--no-web`, `--no-resume`, and web flags after `--` |
 | Format | `cargo fmt --all` (check only: `cargo fmt --all -- --check`) |
 | Lint | `cargo clippy --workspace --all-targets` |
 | Test (workspace) | `cargo test --workspace` |
@@ -509,7 +511,7 @@ body.
   configuration summaries, planned architecture items.
 - `docs/tui-design.md` — modal TUI behavior: layout, modes, keybindings, overlays, rendering
   invariants, dialog width caps, and planned UX.
-- `docs/browser-ui.md` — local browser companion: `meerai serve` / TUI `/serve`,
+- `docs/browser-ui.md` — local browser companion (`meerai web`): `web.lock`,
   `SessionLock`, host design, parity API, the implemented Leptos DOM client, build, and
   security rules.
 - `docs/acp.md` — ACP protocol reference, the implemented `agy` client and `acp-run`, trust
@@ -520,6 +522,10 @@ body.
   evidence, decisions, planned phases.
 - `docs/openai-chatgpt-plan-usage.md` — OpenAI ChatGPT plan usage (M15, planned): credential
   model, Sign in with ChatGPT flow, plan request profile, error map, phases.
+- `docs/hub.md` — long-running agent hub (`meerai-hub` engine, mounted by `meerai web` in hub mode):
+  workspace-first UI (one orchestrator/secretary per workspace managing subordinate workers),
+  scheduled and webhook triggers, long-history compaction, durable approvals/questions inbox,
+  independent of `meerai-tui` and `meerai-web`.
 - `.agents/repo/` — repository profile, patterns, and infra notes for `.agents/skills/*`. Keep in
   sync when crates, commands, or invariants change.
 
@@ -733,9 +739,64 @@ Detail in [`infra.md`](infra.md). Summary:
   matches. TUI uses `ctrl+d` in the model picker; the browser uses the `Forget` badge, which routes
   through `UpdateSettingsRequest.forget_model`.
 - Terminal-first UX with modal interaction (`Normal` / `Insert` input modes, `ActiveModal`
-  overlays, `/` slash commands) paired with the local Leptos Wasm browser companion (`web`
-  feature, `meerai serve` / TUI `/serve`); see [browser-ui.md](../../docs/browser-ui.md).
-  Desktop GUIs and actor frameworks remain out of scope.
+  overlays, `/` slash commands, multi-instance `meerai tui`, no `/serve`) paired with the
+  single-instance (`web.lock`) Leptos Wasm browser companion (`web` feature, `meerai web`); see
+  [browser-ui.md](../../docs/browser-ui.md). Desktop GUIs and actor frameworks remain out of scope.
+- The agent hub is an integrated mode of `meerai web` and `meerai-web-client`. `meerai-hub` is a
+  pure-Rust UI-agnostic engine mounted by `meerai-web` under `/api/hub/` on the web port via
+  `meerai-engine` (with `ServeAuth` gating all routes except trigger-secret webhooks at
+  `/api/hub/hooks/{id}`). `meerai tui` and `meerai web` are the two top-level UI commands; there
+  is no `meerai hub` or `meerai serve`. Agent and Hub profiles isolate config dirs (`meerai` vs
+  `meerai/hub`), data dirs, credential vaults (`MEERAI_VAULT_PASSPHRASE` vs
+  `MEERAI_HUB_VAULT_PASSPHRASE`), and stores; `meerai auth [--hub]` and `meerai config [--hub]`
+  manage them separately, and Hub workers support per-worker `provider` + `model` overrides
+  ([hub.md](../../docs/hub.md) §4.7–§4.8). `meerai-tui` keeps zero hub code and zero `meerai-hub`
+  dependency. All Hub UI views live natively in `meerai-web-client` (`styles/app.css`).
+- Hub configuration lives in the `Settings` tab of the Hub workspace, not a separate dialog. Section
+  cards select `Workspace`, `Orchestrator`, `Providers & models`, and `Appearance`; selection is
+  `HubState::settings_section`, so the rail `Add` button and the top-bar gear both land in the same
+  place. Shared: the browser color-scheme selector in `views/appearance.rs` (`AppearanceSection`),
+  used by both Agent settings and Hub settings, because the color scheme is a browser-local
+  preference. Distinguished: Hub providers, models, vault, and orchestrator stay behind
+  `/api/hub/providers` and `/api/hub/agents/{id}/update` and never read Agent provider state; host
+  theme tokens, context limits, retention, sandbox, and permissions stay Agent-only because
+  `HubSettings` has no field for them. The Hub composer matches Agent mode through
+  `POST /api/hub/sessions/{id}/{cancel|model|mode}`, and `register_workspace` stays create-only: an
+  existing orchestrator's provider/model is changed through the `Team` card or the `Orchestrator`
+  settings section.
+- `validate_state_changing_with_method` requires `Content-Type: application/json` only for methods
+  that carry a body (`POST`, `PUT`, `PATCH`). `DELETE` is state-changing but usually body-less, so it
+  must not be rejected by the media-type gate. Origin and Host checks still apply to every
+  state-changing method. Do not call the old body-agnostic wrapper from a request path.
+- The Hub composer carries no maintenance chrome. `/compact`, `/cancel`, `/mode`, `/model`, `/rewind`,
+  `/new`, `/delete`, and `/help` are slash commands parsed by `dispatch_hub_command` in
+  `meerai-web-client/src/state/hub.rs`, so the header keeps only the agent name, status, and thread
+  switcher. An unknown command sets `hub.error` and never reaches `hub_submit_prompt`. `/new` sets
+  `RunNowRequest.new_thread`, which the runner satisfies through
+  `HubRunner::run_new_thread` → `meerai_store::new_hub_thread_key`, so a fresh thread is a distinct
+  registry thread rather than a reused default. `/new` also sets `pending_new_thread` so the next
+  composer send takes the `new_thread` path instead of `hub_submit_prompt` on the old thread.
+  `/delete` confirms through `HubConfirmAction::DeleteThread`, then calls
+  `DELETE /api/hub/sessions/{id}` → `HubRunner::delete_thread`, which closes the live session, drops
+  the queue, deletes the `sessions` row, and calls `SessionOpener::delete_session` for the transcript
+  directory. `delete_agent` calls `delete_session` per thread too, so deleting a worker no longer
+  leaves orphaned transcript files. Thread deletion is deliberately **not** in the worker-session
+  mutation guard: a worker may clean up its own thread. Deleting a message or a single reply is not
+  supported; `rewind` is the only truncation and it shadows the projection from a turn forward.
+- The Hub model picker is Hub-scoped end to end. `ModelInput` carries `ModelScope`, and every read
+  in the picker (provider list, model list, custom-id fallback, loading flag) and in the keyboard
+  handler resolves the catalog by scope: `s.hub.providers` for `Hub`, `s.providers` for `Agent`.
+  Never read the Agent catalog in Hub, or a Hub thread is offered Agent-vault providers.
+  `HubSessionEventsResponse` carries `provider` and `model` from the live session, so the composer
+  chip reflects a model change without a reload; `HubRunner::set_session_model` also rewrites the
+  `sessions` row through `HubRepo::update_thread_model` so a reopened thread keeps the selection.
+- An agent's provider and model are the single source of truth for its live threads. A live
+  `OpenedSession` snapshots the model spec when it is opened, so `HubRunner::update_agent` pushes the
+  new selection into every live thread through `SessionOpener::resolve_model_selection` plus
+  `SessionRegistry::set_model`, and `start_picked_run` re-applies it before each queued run. Without
+  that push a live thread keeps running the model it was opened with, which looks like the Hub
+  ignoring the configured provider. `resolve_model_selection` is a read-only catalog lookup;
+  `select_model` additionally mutates and persists the profile default and stays the Agent-mode path.
 
 ## 12. Recon pointers
 

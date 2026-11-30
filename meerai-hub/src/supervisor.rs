@@ -1,0 +1,1544 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use meerai_agents::TurnEndReason;
+use meerai_core::env::now_millis;
+use meerai_host::{SessionLifecycleEvent, SessionOpener, SessionRegistry};
+use meerai_session::{
+    ApprovalDecision, ContentBlock, GrantScope, InputSource, QuestionAnswer, RequestId,
+    SessionEvent, SessionId,
+};
+use meerai_store::{
+    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRun, HubRunOrigin,
+    HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
+};
+use tokio::sync::{Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+use crate::context::{
+    build_orchestrator_runtime_context, count_uncompacted_turns, idle_compact_focus,
+};
+use crate::dto::{HubNotificationDto, HubRuntimeConfig, HubSseEvent};
+use crate::error::HubError;
+use crate::profile::ToolProfileSpec;
+use crate::runner::sync_thread_model;
+
+const DEFAULT_MAX_TURN_SECS: u64 = 0;
+const STALL_TICK_SECS: u64 = 15;
+const MAX_NOTIFICATIONS: usize = 256;
+
+#[derive(Clone, Debug)]
+struct QueuedRun {
+    run_id: String,
+    agent_id: String,
+    session_id: SessionId,
+    prompt: String,
+    origin: HubRunOrigin,
+    chain_depth: u32,
+}
+
+pub(crate) enum ParkedInput {
+    Approval(RequestId, ApprovalDecision, Option<GrantScope>),
+    Question(RequestId, Option<Vec<QuestionAnswer>>),
+}
+
+struct ActiveRunState {
+    run_id: String,
+    agent_id: String,
+    chain_depth: u32,
+    write_lock_key: Option<String>,
+    max_cost_usd: Option<f64>,
+    baseline_cost_usd: f64,
+    live_cost_usd: f64,
+    latest_prompt_tokens: Option<u64>,
+    last_event_at_ms: u64,
+    run_deadline: Duration,
+    active_elapsed: Duration,
+    active_since: Option<Instant>,
+    deadline_task: Option<JoinHandle<()>>,
+    active_permit: Option<OwnedSemaphorePermit>,
+    write_guard: Option<OwnedMutexGuard<()>>,
+    parked: bool,
+    pending_input: Option<ParkedInput>,
+    budget_exceeded: Option<String>,
+    deadline_exceeded: bool,
+}
+
+#[derive(Default)]
+struct SupervisorState {
+    queue: VecDeque<QueuedRun>,
+    active: HashMap<SessionId, ActiveRunState>,
+    workspace_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl SupervisorState {
+    fn active_for_agent(&self, agent_id: &str) -> usize {
+        self.active
+            .values()
+            .filter(|run| run.agent_id == agent_id && !run.parked)
+            .count()
+    }
+
+    fn workspace_lock(&mut self, workspace: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.workspace_locks
+            .entry(workspace.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+}
+
+pub struct HubSupervisor {
+    store: Store,
+    registry: Arc<SessionRegistry>,
+    opener: Arc<dyn SessionOpener>,
+    sse_tx: broadcast::Sender<HubSseEvent>,
+    runtime: HubRuntimeConfig,
+    active_semaphore: Arc<Semaphore>,
+    dispatch_notify: Arc<Notify>,
+    state: Mutex<SupervisorState>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+    wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    stalled_notified: Mutex<HashSet<String>>,
+    escalated_questions: Mutex<HashSet<(String, String)>>,
+    notifications: Mutex<VecDeque<HubNotificationDto>>,
+    next_notif_id: Mutex<u64>,
+}
+
+impl HubSupervisor {
+    pub fn start(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        sse_tx: broadcast::Sender<HubSseEvent>,
+        runtime: HubRuntimeConfig,
+    ) -> Arc<Self> {
+        registry.set_live_window(Some(runtime.live_window_entries.max(1)));
+        let lifecycle_rx = registry.subscribe_lifecycle();
+        let supervisor = Arc::new(Self {
+            store,
+            registry,
+            opener,
+            sse_tx,
+            active_semaphore: Arc::new(Semaphore::new(runtime.max_concurrent_runs.max(1))),
+            dispatch_notify: Arc::new(Notify::new()),
+            runtime: runtime.clone(),
+            state: Mutex::new(SupervisorState::default()),
+            tasks: Mutex::new(Vec::new()),
+            wakeup_locks: Mutex::new(HashMap::new()),
+            stalled_notified: Mutex::new(HashSet::new()),
+            escalated_questions: Mutex::new(HashSet::new()),
+            notifications: Mutex::new(VecDeque::new()),
+            next_notif_id: Mutex::new(1),
+        });
+        let lifecycle_handle = supervisor.spawn_lifecycle_loop(lifecycle_rx);
+        let dispatcher_handle = supervisor.spawn_dispatcher_loop();
+        let watchdog_handle = supervisor.spawn_stall_watchdog_loop();
+        if let Ok(mut tasks) = supervisor.tasks.lock() {
+            tasks.push(lifecycle_handle);
+            tasks.push(dispatcher_handle);
+            if let Some(handle) = watchdog_handle {
+                tasks.push(handle);
+            }
+        }
+        supervisor
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        if let Ok(mut state) = self.state.lock() {
+            for (_, mut active) in state.active.drain() {
+                if let Some(handle) = active.deadline_task.take() {
+                    handle.abort();
+                }
+            }
+            state.queue.clear();
+        }
+    }
+
+    pub fn reconcile_on_startup(self: &Arc<Self>) -> Result<Vec<HubRun>, HubError> {
+        let reconciled = self
+            .store
+            .hub()
+            .reconcile_interrupted_runs("interrupted by hub restart")?;
+        let mut restarted_by_ws: HashMap<String, Vec<String>> = HashMap::new();
+        for run in &reconciled {
+            self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
+            if let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id)
+                && agent.role == HubAgentRole::Worker
+            {
+                restarted_by_ws
+                    .entry(agent.workspace)
+                    .or_default()
+                    .push(run.id.clone());
+            }
+        }
+        if !reconciled.is_empty() {
+            self.emit_sse(HubSseEvent::InboxUpdated);
+        }
+        for (workspace, run_ids) in restarted_by_ws {
+            let summary = format!(
+                "hub_restarted: {} worker run(s) interrupted by hub restart ({})",
+                run_ids.len(),
+                run_ids.join(", ")
+            );
+            let sup = Arc::clone(self);
+            tokio::spawn(async move {
+                sup.enqueue_coalesced_wakeup(&workspace, None, 1, &summary)
+                    .await;
+            });
+        }
+        Ok(reconciled)
+    }
+
+    pub fn enqueue_run(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        origin: HubRunOrigin,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_full(agent, session_id, prompt, origin, None, None)
+    }
+
+    pub fn enqueue_run_with_trigger(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_full(agent, session_id, prompt, origin, trigger_id, None)
+    }
+
+    pub fn enqueue_run_full(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        parent_run_id: Option<String>,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_depth(
+            agent,
+            session_id,
+            prompt,
+            origin,
+            trigger_id,
+            parent_run_id,
+            0,
+        )
+    }
+
+    pub fn adopt_persisted_run(&self, run: HubRun) -> Result<HubRun, HubError> {
+        let hub = self.store.hub();
+        let Some(agent) = hub.get_agent(&run.agent_id)? else {
+            if let Ok(Some(failed)) = hub.update_run_state(
+                &run.id,
+                HubRunState::Failed,
+                None,
+                None,
+                Some("scheduled agent no longer exists"),
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated {
+                    run: failed.clone(),
+                });
+                return Ok(failed);
+            }
+            return Ok(run);
+        };
+        if agent.state != HubAgentState::Active {
+            if let Ok(Some(failed)) = hub.update_run_state(
+                &run.id,
+                HubRunState::Failed,
+                None,
+                None,
+                Some("agent was paused before dispatch"),
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated {
+                    run: failed.clone(),
+                });
+                return Ok(failed);
+            }
+            return Ok(run);
+        }
+        self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
+        self.push_queued(&run, agent.id, 0)?;
+        self.dispatch_notify.notify_one();
+        Ok(run)
+    }
+
+    pub fn resume_queued_runs(&self) -> Result<(), HubError> {
+        for run in self.store.hub().list_queued_runs()? {
+            self.adopt_persisted_run(run)?;
+        }
+        self.dispatch_notify.notify_one();
+        Ok(())
+    }
+
+    fn push_queued(
+        &self,
+        run: &HubRun,
+        agent_id: String,
+        chain_depth: u32,
+    ) -> Result<(), HubError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+        if state.queue.iter().any(|queued| queued.run_id == run.id) {
+            return Ok(());
+        }
+        state.queue.push_back(QueuedRun {
+            run_id: run.id.clone(),
+            agent_id,
+            session_id: SessionId::from(run.session_id.as_str()),
+            prompt: run.prompt.clone(),
+            origin: run.origin,
+            chain_depth,
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_run_with_depth(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        if let Some(cap) = agent.max_cost_usd {
+            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
+            if spent >= cap {
+                return Err(HubError::BudgetExceeded(format!(
+                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+                    agent.name
+                )));
+            }
+        }
+
+        let hub = self.store.hub();
+        let queued = hub.create_run(&NewHubRun {
+            agent_id: agent.id.clone(),
+            trigger_id,
+            task_id: None,
+            parent_run_id,
+            session_id: session_id.to_string(),
+            prompt: prompt.clone(),
+            origin,
+            state: HubRunState::Queued,
+        })?;
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: queued.clone(),
+        });
+        self.push_queued(&queued, agent.id.clone(), chain_depth)?;
+        self.dispatch_notify.notify_one();
+        Ok(queued)
+    }
+
+    pub async fn enqueue_coalesced_wakeup(
+        self: &Arc<Self>,
+        workspace: &str,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+        line: &str,
+    ) -> Option<HubRun> {
+        if chain_depth > self.runtime.max_chain_depth {
+            return None;
+        }
+        let lock = {
+            let Ok(mut map) = self.wakeup_locks.lock() else {
+                return None;
+            };
+            map.entry(workspace.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
+
+        let hub = self.store.hub();
+        let orchestrator = hub
+            .active_orchestrator_for_workspace(workspace)
+            .ok()
+            .flatten()?;
+
+        // Coalesce into an already-queued chain run on this orchestrator if present.
+        let coalesced_id = {
+            let Ok(mut state) = self.state.lock() else {
+                return None;
+            };
+            if let Some(existing) = state
+                .queue
+                .iter_mut()
+                .find(|q| q.agent_id == orchestrator.id && q.origin == HubRunOrigin::Chain)
+            {
+                existing.prompt.push('\n');
+                existing.prompt.push_str(line);
+                existing.chain_depth = existing.chain_depth.max(chain_depth);
+                Some((existing.run_id.clone(), existing.prompt.clone()))
+            } else {
+                None
+            }
+        };
+        if let Some((run_id, combined)) = coalesced_id {
+            let _ = hub.update_run_prompt(&run_id, &combined);
+            if let Ok(Some(run)) = hub.get_run(&run_id) {
+                self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
+                return Some(run);
+            }
+            return None;
+        }
+
+        let session_id = match hub.default_thread_for_agent(&orchestrator.id) {
+            Ok(Some(existing)) => {
+                let sid = SessionId::from(existing.as_str());
+                if !self.registry.has_session(&sid) {
+                    let Ok(opened) = self
+                        .opener
+                        .open_hub_session(&sid, &orchestrator.id, DEFAULT_MAX_TURN_SECS)
+                        .await
+                    else {
+                        return None;
+                    };
+                    self.registry.register_opened(opened);
+                }
+                sid
+            }
+            Ok(None) => {
+                let Ok(opened) = self
+                    .opener
+                    .create_hub_session(
+                        std::path::Path::new(&orchestrator.workspace),
+                        &orchestrator.id,
+                        DEFAULT_MAX_TURN_SECS,
+                    )
+                    .await
+                else {
+                    return None;
+                };
+                let sid = opened.session_id.clone();
+                if hub
+                    .attach_session_to_agent(sid.as_str(), &orchestrator.id, None)
+                    .is_err()
+                {
+                    return None;
+                }
+                self.registry.register_opened(opened);
+                sid
+            }
+            Err(_) => return None,
+        };
+
+        self.enqueue_run_with_depth(
+            &orchestrator,
+            session_id,
+            line.to_string(),
+            HubRunOrigin::Chain,
+            None,
+            parent_run_id,
+            chain_depth,
+        )
+        .ok()
+    }
+
+    pub fn remove_session_queue(&self, session_id: &SessionId) {
+        if let Ok(mut state) = self.state.lock() {
+            state.queue.retain(|q| &q.session_id != session_id);
+            if let Some(mut active) = state.active.remove(session_id)
+                && let Some(handle) = active.deadline_task.take()
+            {
+                handle.abort();
+            }
+        }
+        self.dispatch_notify.notify_one();
+    }
+
+    pub fn active_run_id(&self, session_id: &SessionId) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.active.get(session_id).map(|run| run.run_id.clone()))
+    }
+
+    pub fn active_chain_depth(&self, agent_id: &str) -> u32 {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| {
+                state
+                    .active
+                    .values()
+                    .find(|run| run.agent_id == agent_id)
+                    .map(|run| run.chain_depth)
+            })
+            .unwrap_or(0)
+    }
+
+    fn emit_sse(&self, event: HubSseEvent) {
+        let _ = self.sse_tx.send(event);
+    }
+
+    fn spawn_dispatcher_loop(self: &Arc<Self>) -> JoinHandle<()> {
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                sup.dispatch_notify.notified().await;
+                sup.drain_dispatchable().await;
+            }
+        })
+    }
+
+    async fn drain_dispatchable(self: &Arc<Self>) {
+        loop {
+            let Ok(permit) = self.active_semaphore.clone().try_acquire_owned() else {
+                break;
+            };
+            let Some(permit) = self.try_resume_parked_run(permit) else {
+                continue;
+            };
+            let candidates = {
+                let Ok(state) = self.state.lock() else {
+                    break;
+                };
+                state
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| !state.active.contains_key(&item.session_id))
+                    .map(|(idx, item)| (idx, item.clone()))
+                    .collect::<Vec<_>>()
+            };
+            if candidates.is_empty() {
+                drop(permit);
+                break;
+            }
+
+            let mut picked: Option<(QueuedRun, HubAgent, Option<OwnedMutexGuard<()>>)> = None;
+            let mut drop_failed: Vec<(String, String)> = Vec::new();
+
+            for (_, item) in candidates {
+                let agent = match self.store.hub().get_agent(&item.agent_id) {
+                    Ok(Some(agent)) => agent,
+                    Ok(None) => {
+                        drop_failed.push((item.run_id, "agent no longer exists".to_string()));
+                        continue;
+                    }
+                    Err(err) => {
+                        drop_failed.push((item.run_id, err.to_string()));
+                        continue;
+                    }
+                };
+                if agent.state != HubAgentState::Active {
+                    drop_failed.push((item.run_id, format!("agent '{}' is paused", agent.name)));
+                    continue;
+                }
+                if let Some(cap) = agent.max_cost_usd {
+                    let spent = self
+                        .store
+                        .usage()
+                        .total_cost_by_agent(&agent.id)
+                        .unwrap_or(0.0);
+                    if spent >= cap {
+                        drop_failed.push((
+                            item.run_id,
+                            format!(
+                                "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+                                agent.name
+                            ),
+                        ));
+                        continue;
+                    }
+                }
+                let conc_blocked = {
+                    let Ok(state) = self.state.lock() else {
+                        break;
+                    };
+                    agent
+                        .max_concurrency
+                        .is_some_and(|max| state.active_for_agent(&agent.id) >= max as usize)
+                };
+                if conc_blocked {
+                    continue;
+                }
+
+                let write_guard = if needs_workspace_write_lock(&agent) {
+                    let ws_lock = {
+                        let Ok(mut state) = self.state.lock() else {
+                            break;
+                        };
+                        state.workspace_lock(&agent.workspace)
+                    };
+                    match ws_lock.try_lock_owned() {
+                        Ok(guard) => Some(guard),
+                        Err(_) => continue,
+                    }
+                } else {
+                    None
+                };
+
+                picked = Some((item, agent, write_guard));
+                break;
+            }
+
+            for (run_id, reason) in drop_failed {
+                if let Ok(mut state) = self.state.lock() {
+                    state.queue.retain(|q| q.run_id != run_id);
+                }
+                if let Ok(Some(failed)) = self.store.hub().update_run_state(
+                    &run_id,
+                    HubRunState::Failed,
+                    None,
+                    None,
+                    Some(&reason),
+                ) {
+                    self.emit_sse(HubSseEvent::RunUpdated { run: failed });
+                }
+            }
+
+            let Some((queued, agent, write_guard)) = picked else {
+                drop(permit);
+                break;
+            };
+
+            let removed = {
+                let Ok(mut state) = self.state.lock() else {
+                    break;
+                };
+                let pos = state.queue.iter().position(|q| q.run_id == queued.run_id);
+                pos.and_then(|idx| state.queue.remove(idx))
+            };
+            let Some(queued) = removed else {
+                drop(write_guard);
+                drop(permit);
+                continue;
+            };
+
+            self.start_picked_run(queued, agent, permit, write_guard)
+                .await;
+        }
+    }
+
+    fn sync_live_model(&self, agent: &HubAgent) {
+        if let Ok(threads) = self.store.hub().list_agent_threads(&agent.id) {
+            for thread in threads {
+                let sid = SessionId::from(thread.session_id.as_str());
+                if self.registry.has_session(&sid) {
+                    sync_thread_model(
+                        self.opener.as_ref(),
+                        &self.registry,
+                        &sid,
+                        agent.provider.as_deref().unwrap_or_default(),
+                        agent.model.as_deref(),
+                    );
+                }
+            }
+        }
+    }
+
+    async fn start_picked_run(
+        self: &Arc<Self>,
+        queued: QueuedRun,
+        agent: HubAgent,
+        permit: OwnedSemaphorePermit,
+        write_guard: Option<OwnedMutexGuard<()>>,
+    ) {
+        if !self.registry.has_session(&queued.session_id) {
+            match self
+                .opener
+                .open_hub_session(&queued.session_id, &agent.id, DEFAULT_MAX_TURN_SECS)
+                .await
+            {
+                Ok(opened) => {
+                    self.registry.register_opened(opened);
+                }
+                Err(err) => {
+                    drop(write_guard);
+                    drop(permit);
+                    if let Ok(Some(failed)) = self.store.hub().update_run_state(
+                        &queued.run_id,
+                        HubRunState::Failed,
+                        None,
+                        None,
+                        Some(&err.to_string()),
+                    ) {
+                        self.emit_sse(HubSseEvent::RunUpdated { run: failed });
+                    }
+                    self.dispatch_notify.notify_one();
+                    return;
+                }
+            }
+        } else {
+            self.sync_live_model(&agent);
+        }
+
+        if agent.role == HubAgentRole::Orchestrator
+            && let Ok(brief) = build_orchestrator_runtime_context(
+                &self.store,
+                &agent.workspace,
+                self.runtime.stall_warn_secs,
+                now_millis(),
+            )
+        {
+            let _ = self
+                .opener
+                .append_session_event(
+                    &queued.session_id,
+                    SessionEvent::UserMessage {
+                        source: InputSource::RuntimeContext,
+                        content: vec![ContentBlock::Text(brief)],
+                    },
+                )
+                .await;
+        }
+
+        let baseline_cost_usd = self
+            .store
+            .usage()
+            .total_cost_by_agent(&agent.id)
+            .unwrap_or(0.0);
+        let run_deadline = Duration::from_secs(agent.run_deadline_secs);
+        let deadline_task = if !run_deadline.is_zero() {
+            Some(self.spawn_deadline_timer(
+                queued.session_id.clone(),
+                queued.run_id.clone(),
+                run_deadline,
+            ))
+        } else {
+            None
+        };
+
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.active.insert(
+                queued.session_id.clone(),
+                ActiveRunState {
+                    run_id: queued.run_id.clone(),
+                    agent_id: agent.id.clone(),
+                    chain_depth: queued.chain_depth,
+                    write_lock_key: needs_workspace_write_lock(&agent)
+                        .then(|| agent.workspace.clone()),
+                    max_cost_usd: agent.max_cost_usd,
+                    baseline_cost_usd,
+                    live_cost_usd: 0.0,
+                    latest_prompt_tokens: None,
+                    last_event_at_ms: now_millis(),
+                    run_deadline,
+                    active_elapsed: Duration::ZERO,
+                    active_since: Some(Instant::now()),
+                    deadline_task,
+                    active_permit: Some(permit),
+                    write_guard,
+                    parked: false,
+                    pending_input: None,
+                    budget_exceeded: None,
+                    deadline_exceeded: false,
+                },
+            );
+        }
+
+        if let Ok(Some(running)) = self.store.hub().update_run_state(
+            &queued.run_id,
+            HubRunState::Running,
+            None,
+            None,
+            None,
+        ) {
+            self.emit_sse(HubSseEvent::RunUpdated { run: running });
+        }
+
+        if let Err(err) = self
+            .registry
+            .submit_prompt(&queued.session_id, queued.prompt, None)
+        {
+            if let Ok(mut state) = self.state.lock()
+                && let Some(mut active) = state.active.remove(&queued.session_id)
+                && let Some(handle) = active.deadline_task.take()
+            {
+                handle.abort();
+            }
+            if let Ok(Some(failed)) = self.store.hub().update_run_state(
+                &queued.run_id,
+                HubRunState::Failed,
+                None,
+                None,
+                Some(&err.to_string()),
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated { run: failed });
+            }
+            self.dispatch_notify.notify_one();
+        }
+    }
+
+    fn spawn_deadline_timer(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        run_id: String,
+        remaining: Duration,
+    ) -> JoinHandle<()> {
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(remaining).await;
+            let should_cancel = {
+                let Ok(mut state) = sup.state.lock() else {
+                    return;
+                };
+                if let Some(active) = state.active.get_mut(&session_id)
+                    && active.run_id == run_id
+                    && !active.parked
+                {
+                    active.deadline_exceeded = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_cancel {
+                let _ = sup.registry.cancel_turn(&session_id);
+            }
+        })
+    }
+
+    fn spawn_lifecycle_loop(
+        self: &Arc<Self>,
+        mut lifecycle_rx: mpsc::UnboundedReceiver<SessionLifecycleEvent>,
+    ) -> JoinHandle<()> {
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(event) = lifecycle_rx.recv().await {
+                sup.handle_lifecycle_event(event);
+            }
+        })
+    }
+
+    fn handle_lifecycle_event(self: &Arc<Self>, event: SessionLifecycleEvent) {
+        match event {
+            SessionLifecycleEvent::TurnStarted { session_id, .. }
+            | SessionLifecycleEvent::Activity { session_id } => {
+                let run_id = self.touch_active_run(&session_id);
+                if let Some(run_id) = run_id {
+                    let _ = self.store.hub().touch_run_event(&run_id, None);
+                }
+            }
+            SessionLifecycleEvent::ApprovalRequested { session_id, .. } => {
+                self.park_active_run(&session_id, HubParkedReason::Approval, None);
+            }
+            SessionLifecycleEvent::QuestionAsked {
+                session_id,
+                request,
+            } => {
+                let first_q = request
+                    .questions
+                    .first()
+                    .map(|q| q.question.as_str())
+                    .unwrap_or("question");
+                let summary = format!(
+                    "worker question on session {} request {}: {}",
+                    session_id, request.request_id, first_q
+                );
+                self.park_active_run(&session_id, HubParkedReason::Question, Some(summary));
+            }
+            SessionLifecycleEvent::ApprovalResolved { .. } => {
+                self.emit_sse(HubSseEvent::InboxUpdated);
+            }
+            SessionLifecycleEvent::QuestionResolved {
+                session_id,
+                request_id,
+            } => {
+                self.clear_question_escalation(session_id.as_str(), request_id.as_str());
+                self.emit_sse(HubSseEvent::InboxUpdated);
+            }
+            SessionLifecycleEvent::UsageUpdated {
+                session_id,
+                usage,
+                est_cost_usd,
+                ..
+            } => {
+                let prompt_tokens = usage.prompt_tokens.and_then(|v| u64::try_from(v).ok());
+                self.handle_usage_updated(&session_id, est_cost_usd, prompt_tokens);
+            }
+            SessionLifecycleEvent::TurnCompleted {
+                session_id, reason, ..
+            } => {
+                self.finalize_completed_run(&session_id, reason);
+            }
+            SessionLifecycleEvent::WorkerExited { session_id, .. } => {
+                self.finalize_crashed_run(&session_id);
+            }
+            SessionLifecycleEvent::Error { .. } => {}
+        }
+    }
+
+    fn touch_active_run(&self, session_id: &SessionId) -> Option<String> {
+        let mut state = self.state.lock().ok()?;
+        let active = state.active.get_mut(session_id)?;
+        active.last_event_at_ms = now_millis();
+        Some(active.run_id.clone())
+    }
+
+    fn park_active_run(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+        reason: HubParkedReason,
+        question_summary: Option<String>,
+    ) {
+        let (run_id, agent_id, chain_depth) = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let Some(active) = state.active.get_mut(session_id) else {
+                return;
+            };
+            if let Some(handle) = active.deadline_task.take() {
+                handle.abort();
+            }
+            if let Some(since) = active.active_since.take() {
+                active.active_elapsed += since.elapsed();
+            }
+            active.active_permit.take();
+            active.write_guard.take();
+            active.parked = true;
+            if let Ok(Some(updated)) = self.store.hub().update_run_state(
+                &active.run_id,
+                HubRunState::Parked,
+                Some(reason),
+                None,
+                None,
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated { run: updated });
+            }
+            (
+                active.run_id.clone(),
+                active.agent_id.clone(),
+                active.chain_depth,
+            )
+        };
+        let detail = question_summary
+            .unwrap_or_else(|| format!("waiting for operator input ({})", reason.as_str()));
+        self.maybe_notify_manager(
+            agent_id,
+            run_id,
+            chain_depth.saturating_add(1),
+            WorkerTransition::Parked,
+            detail,
+        );
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        self.dispatch_notify.notify_one();
+    }
+
+    pub(crate) fn queue_parked_input(
+        &self,
+        session_id: &SessionId,
+        input: ParkedInput,
+    ) -> Result<(), HubError> {
+        let mut state = self.state.lock().map_err(|_| {
+            HubError::Internal(anyhow::anyhow!("hub supervisor state lock poisoned"))
+        })?;
+        let active = state
+            .active
+            .get_mut(session_id)
+            .ok_or_else(|| HubError::Conflict("the run is no longer active".into()))?;
+        if active.pending_input.is_some() {
+            return Err(HubError::Conflict("a response is already queued".into()));
+        }
+        active.pending_input = Some(input);
+        self.dispatch_notify.notify_one();
+        Ok(())
+    }
+
+    fn try_resume_parked_run(
+        self: &Arc<Self>,
+        permit: OwnedSemaphorePermit,
+    ) -> Option<OwnedSemaphorePermit> {
+        let mut state = self.state.lock().ok()?;
+        let ready: Vec<_> = state
+            .active
+            .iter()
+            .filter(|(_, run)| run.parked && run.pending_input.is_some())
+            .map(|(sid, run)| {
+                (
+                    sid.clone(),
+                    run.agent_id.clone(),
+                    run.write_lock_key.clone(),
+                )
+            })
+            .collect();
+        for (sid, agent_id, lock_key) in ready {
+            let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) else {
+                continue;
+            };
+            if agent.state != HubAgentState::Active
+                || agent
+                    .max_concurrency
+                    .is_some_and(|max| state.active_for_agent(&agent_id) >= max as usize)
+            {
+                continue;
+            }
+            let write_guard = if let Some(key) = lock_key {
+                let Ok(guard) = state.workspace_lock(&key).try_lock_owned() else {
+                    continue;
+                };
+                Some(guard)
+            } else {
+                None
+            };
+            let Some(active) = state.active.get_mut(&sid) else {
+                continue;
+            };
+            let remaining = active.run_deadline.saturating_sub(active.active_elapsed);
+            if !active.run_deadline.is_zero() && remaining.is_zero() {
+                active.pending_input = None;
+                active.deadline_exceeded = true;
+                let _ = self.registry.cancel_turn(&sid);
+                continue;
+            }
+            let Some(input) = active.pending_input.take() else {
+                continue;
+            };
+            let sent = match input {
+                ParkedInput::Approval(id, decision, scope) => {
+                    self.registry.decide_approval(&sid, id, decision, scope)
+                }
+                ParkedInput::Question(id, answers) => {
+                    self.registry.answer_question(&sid, id, answers)
+                }
+            };
+            if sent.is_err() {
+                self.emit_sse(HubSseEvent::InboxUpdated);
+                continue;
+            }
+            active.active_permit = Some(permit);
+            active.write_guard = write_guard;
+            active.parked = false;
+            active.last_event_at_ms = now_millis();
+            active.active_since = Some(Instant::now());
+            if !active.run_deadline.is_zero() {
+                active.deadline_task =
+                    Some(self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
+            }
+            if let Ok(Some(run)) = self.store.hub().update_run_state(
+                &active.run_id,
+                HubRunState::Running,
+                None,
+                None,
+                None,
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated { run });
+            }
+            self.emit_sse(HubSseEvent::InboxUpdated);
+            return None;
+        }
+        Some(permit)
+    }
+
+    fn handle_usage_updated(
+        &self,
+        session_id: &SessionId,
+        est_cost_usd: Option<f64>,
+        prompt_tokens: Option<u64>,
+    ) {
+        let check = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let Some(active) = state.active.get_mut(session_id) else {
+                return;
+            };
+            active.last_event_at_ms = now_millis();
+            if let Some(tokens) = prompt_tokens {
+                active.latest_prompt_tokens = Some(tokens);
+            }
+            if let Some(step_cost) = est_cost_usd {
+                active.live_cost_usd += step_cost;
+            }
+            let persisted = self
+                .store
+                .usage()
+                .total_cost_by_agent(&active.agent_id)
+                .unwrap_or(0.0);
+            let effective_total = persisted.max(active.baseline_cost_usd + active.live_cost_usd);
+            let breached = active
+                .max_cost_usd
+                .filter(|&cap| effective_total >= cap && active.budget_exceeded.is_none());
+            if let Some(cap) = breached {
+                active.budget_exceeded = Some(format!(
+                    "agent spend cap exceeded (${effective_total:.4} / ${cap:.4})"
+                ));
+            }
+            (
+                active.run_id.clone(),
+                active.live_cost_usd,
+                breached.is_some(),
+            )
+        };
+        let (run_id, live_cost, cancel_now) = check;
+        let _ = self.store.hub().touch_run_event(&run_id, Some(live_cost));
+        if cancel_now {
+            let _ = self.registry.cancel_turn(session_id);
+        }
+    }
+
+    fn finalize_completed_run(self: &Arc<Self>, session_id: &SessionId, reason: TurnEndReason) {
+        let removed = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.active.remove(session_id)
+        };
+        let Some(mut active) = removed else {
+            return;
+        };
+        if let Some(handle) = active.deadline_task.take() {
+            handle.abort();
+        }
+        drop(active.write_guard.take());
+        drop(active.active_permit.take());
+
+        let (final_state, error) = if let Some(msg) = active.budget_exceeded {
+            (HubRunState::Failed, Some(msg))
+        } else if active.deadline_exceeded {
+            (
+                HubRunState::Failed,
+                Some(format!(
+                    "run exceeded {}s active deadline",
+                    active.run_deadline.as_secs()
+                )),
+            )
+        } else {
+            match reason {
+                TurnEndReason::Completed | TurnEndReason::MaxTokens => (HubRunState::Done, None),
+                TurnEndReason::Aborted { cause } => {
+                    (HubRunState::Cancelled, Some(format!("aborted: {cause:?}")))
+                }
+                TurnEndReason::Failed { error } => (HubRunState::Failed, Some(error)),
+                TurnEndReason::Interrupted => (
+                    HubRunState::Interrupted,
+                    Some("turn interrupted".to_string()),
+                ),
+            }
+        };
+
+        if let Ok(Some(updated)) = self.store.hub().update_run_state(
+            &active.run_id,
+            final_state,
+            None,
+            Some(active.live_cost_usd),
+            error.as_deref(),
+        ) {
+            self.emit_sse(HubSseEvent::RunUpdated {
+                run: updated.clone(),
+            });
+            if matches!(final_state, HubRunState::Done | HubRunState::Failed) {
+                self.record_notification(&updated);
+            }
+        }
+        let transition = match final_state {
+            HubRunState::Done => WorkerTransition::Done,
+            _ => WorkerTransition::Failed,
+        };
+        let detail = error.unwrap_or_else(|| format!("finished ({})", final_state.as_str()));
+        self.maybe_notify_manager(
+            active.agent_id.clone(),
+            active.run_id.clone(),
+            active.chain_depth.saturating_add(1),
+            transition,
+            detail,
+        );
+        if final_state == HubRunState::Done {
+            self.maybe_auto_compact(
+                active.agent_id,
+                session_id.clone(),
+                active.latest_prompt_tokens,
+            );
+        }
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        self.dispatch_notify.notify_one();
+    }
+
+    fn finalize_crashed_run(self: &Arc<Self>, session_id: &SessionId) {
+        let removed = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.active.remove(session_id)
+        };
+        if let Some(mut active) = removed {
+            if let Some(handle) = active.deadline_task.take() {
+                handle.abort();
+            }
+            drop(active.write_guard.take());
+            drop(active.active_permit.take());
+
+            if let Ok(Some(updated)) = self.store.hub().update_run_state(
+                &active.run_id,
+                HubRunState::Failed,
+                None,
+                Some(active.live_cost_usd),
+                Some("worker exited unexpectedly"),
+            ) {
+                self.emit_sse(HubSseEvent::RunUpdated {
+                    run: updated.clone(),
+                });
+                self.record_notification(&updated);
+            }
+            self.maybe_notify_manager(
+                active.agent_id,
+                active.run_id,
+                active.chain_depth.saturating_add(1),
+                WorkerTransition::Crashed,
+                "worker exited unexpectedly".to_string(),
+            );
+            self.emit_sse(HubSseEvent::InboxUpdated);
+        }
+
+        let reg = Arc::clone(&self.registry);
+        let sid = session_id.clone();
+        tokio::spawn(async move {
+            let _ = reg.close_and_wait_session(&sid).await;
+        });
+        self.dispatch_notify.notify_one();
+    }
+
+    fn maybe_notify_manager(
+        self: &Arc<Self>,
+        worker_agent_id: String,
+        worker_run_id: String,
+        next_chain_depth: u32,
+        transition: WorkerTransition,
+        detail: String,
+    ) {
+        let hub = self.store.hub();
+        let Ok(Some(worker)) = hub.get_agent(&worker_agent_id) else {
+            return;
+        };
+        if worker.role != HubAgentRole::Worker
+            || !should_notify_manager(worker.notify_manager, transition)
+        {
+            return;
+        }
+        let line = format!(
+            "Worker '{}' ({worker_agent_id}) run {worker_run_id} transitioned ({}): {detail}",
+            worker.name,
+            transition.label()
+        );
+        let workspace = worker.workspace;
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            sup.enqueue_coalesced_wakeup(&workspace, Some(worker_run_id), next_chain_depth, &line)
+                .await;
+        });
+    }
+
+    fn spawn_stall_watchdog_loop(self: &Arc<Self>) -> Option<JoinHandle<()>> {
+        if self.runtime.stall_warn_secs == 0 {
+            return None;
+        }
+        let sup = Arc::clone(self);
+        Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(STALL_TICK_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                sup.check_stalled_runs(now_millis());
+            }
+        }))
+    }
+
+    pub fn check_stalled_runs(self: &Arc<Self>, now_ms: u64) -> Vec<String> {
+        let stall_ms = self.runtime.stall_warn_secs.saturating_mul(1_000);
+        if stall_ms == 0 {
+            return Vec::new();
+        }
+        let stalled: Vec<(String, String, u32)> = {
+            let Ok(state) = self.state.lock() else {
+                return Vec::new();
+            };
+            state
+                .active
+                .values()
+                .filter(|run| {
+                    !run.parked && now_ms.saturating_sub(run.last_event_at_ms) >= stall_ms
+                })
+                .map(|run| (run.run_id.clone(), run.agent_id.clone(), run.chain_depth))
+                .collect()
+        };
+        let mut newly_warned = Vec::new();
+        for (run_id, agent_id, depth) in stalled {
+            let inserted = self
+                .stalled_notified
+                .lock()
+                .map(|mut set| set.insert(run_id.clone()))
+                .unwrap_or(false);
+            if !inserted {
+                continue;
+            }
+            newly_warned.push(run_id.clone());
+            if let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) {
+                let line = format!(
+                    "stalled: agent '{}' ({agent_id}) run {run_id} has been silent for >= {}s",
+                    agent.name, self.runtime.stall_warn_secs
+                );
+                let sup = Arc::clone(self);
+                tokio::spawn(async move {
+                    sup.enqueue_coalesced_wakeup(
+                        &agent.workspace,
+                        Some(run_id),
+                        depth.saturating_add(1),
+                        &line,
+                    )
+                    .await;
+                });
+            }
+        }
+        newly_warned
+    }
+
+    pub fn escalate_question(&self, session_id: &str, request_id: &str) {
+        if let Ok(mut set) = self.escalated_questions.lock() {
+            set.insert((session_id.to_string(), request_id.to_string()));
+        }
+        self.emit_sse(HubSseEvent::InboxUpdated);
+    }
+
+    pub fn is_question_escalated(&self, session_id: &str, request_id: &str) -> bool {
+        self.escalated_questions
+            .lock()
+            .map(|set| set.contains(&(session_id.to_string(), request_id.to_string())))
+            .unwrap_or(false)
+    }
+
+    pub fn clear_question_escalation(&self, session_id: &str, request_id: &str) {
+        if let Ok(mut set) = self.escalated_questions.lock() {
+            set.remove(&(session_id.to_string(), request_id.to_string()));
+        }
+    }
+
+    pub fn update_active_budget(&self, session_id: &SessionId, max_cost_usd: Option<f64>) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(active) = state.active.get_mut(session_id)
+            && let Some(cap) = max_cost_usd
+        {
+            active.max_cost_usd = Some(cap);
+        }
+    }
+
+    pub fn cancel_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+        let queued_sid = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            if let Some(pos) = state.queue.iter().position(|q| q.run_id == run_id) {
+                let removed = state.queue.remove(pos);
+                removed.map(|item| item.session_id)
+            } else {
+                None
+            }
+        };
+        if queued_sid.is_some() {
+            let updated = self
+                .store
+                .hub()
+                .update_run_state(
+                    run_id,
+                    HubRunState::Cancelled,
+                    None,
+                    None,
+                    Some("cancelled by operator or orchestrator"),
+                )?
+                .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+            self.emit_sse(HubSseEvent::RunUpdated {
+                run: updated.clone(),
+            });
+            return Ok(updated);
+        }
+
+        let live_sid = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            state
+                .active
+                .iter()
+                .find(|(_, active)| active.run_id == run_id)
+                .map(|(sid, _)| sid.clone())
+        };
+        if let Some(sid) = live_sid {
+            let _ = self.registry.cancel_turn(&sid);
+            return self
+                .store
+                .hub()
+                .get_run(run_id)?
+                .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")));
+        }
+
+        Err(HubError::Conflict(format!(
+            "run {run_id} is neither queued nor active"
+        )))
+    }
+
+    pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
+        self.notifications
+            .lock()
+            .map(|items| items.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn ack_notification(&self, id: &str) -> bool {
+        let Ok(mut items) = self.notifications.lock() else {
+            return false;
+        };
+        if let Some(item) = items.iter_mut().find(|n| n.id == id) {
+            item.acknowledged = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn record_notification(&self, run: &HubRun) {
+        if !self.runtime.notifications_enabled {
+            return;
+        }
+        let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) else {
+            return;
+        };
+        let id_num = self
+            .next_notif_id
+            .lock()
+            .map(|mut seq| {
+                let current = *seq;
+                *seq += 1;
+                current
+            })
+            .unwrap_or(0);
+        let summary = match &run.error {
+            Some(err) => format!("{} ({}): {err}", agent.name, run.state.as_str()),
+            None => format!("{} finished ({})", agent.name, run.state.as_str()),
+        };
+        let notification = HubNotificationDto {
+            id: format!("notif-{id_num}"),
+            workspace: agent.workspace,
+            agent_id: agent.id,
+            agent_name: agent.name,
+            run_id: run.id.clone(),
+            state: run.state,
+            est_cost_usd: run.est_cost_usd,
+            summary,
+            created_at_ms: now_millis(),
+            acknowledged: false,
+        };
+        if let Ok(mut items) = self.notifications.lock() {
+            if items.len() >= MAX_NOTIFICATIONS {
+                items.pop_front();
+            }
+            items.push_back(notification.clone());
+        }
+        self.emit_sse(HubSseEvent::NotificationAdded { notification });
+    }
+
+    fn maybe_auto_compact(
+        self: &Arc<Self>,
+        agent_id: String,
+        session_id: SessionId,
+        latest_prompt_tokens: Option<u64>,
+    ) {
+        let has_queued = self
+            .state
+            .lock()
+            .map(|state| state.queue.iter().any(|q| q.session_id == session_id))
+            .unwrap_or(true);
+        if has_queued {
+            return;
+        }
+        let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) else {
+            return;
+        };
+        if agent.state != HubAgentState::Active {
+            return;
+        }
+        if let Some(cap) = agent.max_cost_usd {
+            let spent = self
+                .store
+                .usage()
+                .total_cost_by_agent(&agent.id)
+                .unwrap_or(0.0);
+            if spent >= cap {
+                return;
+            }
+        }
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(events) = sup.opener.read_session_events(&session_id).await else {
+                return;
+            };
+            let turn_trigger = sup.runtime.compact_after_turns > 0
+                && count_uncompacted_turns(&events) >= sup.runtime.compact_after_turns;
+            let watermark_trigger = sup.runtime.idle_compact_watermark_pct > 0
+                && sup.runtime.context_window_tokens > 0
+                && latest_prompt_tokens.is_some_and(|tokens| {
+                    tokens.saturating_mul(100)
+                        >= sup
+                            .runtime
+                            .context_window_tokens
+                            .saturating_mul(u64::from(sup.runtime.idle_compact_watermark_pct))
+                });
+            if turn_trigger || watermark_trigger {
+                let focus = Some(idle_compact_focus(agent.role));
+                let _ = sup.registry.compact_with_focus(&session_id, focus);
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerTransition {
+    Done,
+    Failed,
+    Parked,
+    Crashed,
+}
+
+impl WorkerTransition {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Parked => "parked",
+            Self::Crashed => "crashed",
+        }
+    }
+}
+
+fn should_notify_manager(mode: HubNotifyMode, transition: WorkerTransition) -> bool {
+    match mode {
+        HubNotifyMode::Never => false,
+        HubNotifyMode::Always => true,
+        HubNotifyMode::OnException => !matches!(transition, WorkerTransition::Done),
+    }
+}
+
+fn needs_workspace_write_lock(agent: &HubAgent) -> bool {
+    agent.workspace_isolation == HubWorkspaceIsolation::SharedLock
+        && ToolProfileSpec::for_profile(agent.tool_profile).allow_workspace_write
+        && !agent.approval_mode.eq_ignore_ascii_case("plan")
+}

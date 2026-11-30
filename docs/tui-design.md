@@ -269,7 +269,6 @@ Typing `/` opens completion. The implemented handler set
 | `/btw [question]` | Open a transient, read-only tab seeded from this session; it keeps its own history and never writes to the parent session or the session list |
 | `/acp` | Open a new `agy` ACP tab |
 | `/reload` | Re-read settings, theme, definitions, policy, hooks, prompt (§2.18) |
-| `/serve [stop]` | Start or stop the local browser server attached to this TUI's `SessionRegistry` (`web` feature) |
 | `/update` | Print the update status and install hint |
 | `/clear` | Clear the transcript view |
 | `/reset` | Reset the conversation (session log kept) |
@@ -479,7 +478,7 @@ clipboard programs (§2.3).
 ### 2.15 Statusline
 
 One monochrome row, left to right: workspace path, git branch (when the
-workspace is a git repo), an optional sandbox warning, the `ACP:agy` badge on ACP tabs, clickable `N agents` and `N shells` counters for running work, a clickable `web :<port>` badge while `/serve` is running,
+workspace is a git repo), an optional sandbox warning, the `ACP:agy` badge on ACP tabs, clickable `N agents` and `N shells` counters for running work,
 throughput after the first measured stream, and a braille spinner with the
 active tool. Token and cache counters belong to the
 sidebar `DIAGNOSE` panel, so the statusline stays one row of state, not a
@@ -488,7 +487,7 @@ statusline does not repeat keyboard hints; the composer and the palette carry
 input guidance.
 
 The counters include running work only and appear only when the count is
-non-zero. Each clickable statusline item (both counters, the `web` badge, and the
+non-zero. Each clickable statusline item (both counters and the
 `mcp` counter) gets a `surface_high` background and `text` foreground while
 the pointer is over it. Clicking `N agents` or `N shells` opens the `Runs` modal
 for that kind. A row lists one running agent (name, preset, status, steps) or one

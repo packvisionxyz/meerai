@@ -78,6 +78,11 @@ pub fn merge_project_settings(
             "ignoring project routing: only the user config controls model routes".to_string(),
         );
     }
+    if project.hub.is_some() {
+        warnings.push(
+            "ignoring project hub settings: only the user config controls hub limits".to_string(),
+        );
+    }
 
     if let Some(permissions) = project.permissions.as_ref()
         && let Some((asks, denies)) = split_project_permissions(permissions, &mut warnings)

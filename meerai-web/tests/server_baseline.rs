@@ -385,6 +385,8 @@ async fn spawn_test_server(
 ) -> meerai_web::RunningServer {
     let config = ServeConfig {
         bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        lock_dir: None,
+        hub: None,
         auth: ServeAuth::from_parts(
             Some("meerai".to_string()),
             Some(ServeSecret::validate(TEST_SECRET).unwrap()),
@@ -415,6 +417,8 @@ async fn refuses_non_loopback_bind_addr() {
     let opener = Arc::new(FakeOpener::new());
     let config = ServeConfig {
         bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        lock_dir: None,
+        hub: None,
         auth: ServeAuth::None,
     };
     let err = start_server(config, opener, registry).await.err().unwrap();
@@ -429,6 +433,8 @@ async fn optional_auth_allows_loopback_without_credentials_while_enforcing_host_
     let server = start_server(
         ServeConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            lock_dir: None,
+            hub: None,
             auth: ServeAuth::None,
         },
         opener,
@@ -1039,6 +1045,8 @@ async fn a_session_cwd_outside_the_workspace_needs_auth() {
     let server = start_server(
         ServeConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            lock_dir: None,
+            hub: None,
             auth: ServeAuth::None,
         },
         opener,

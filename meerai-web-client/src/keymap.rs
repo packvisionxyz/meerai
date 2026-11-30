@@ -1,11 +1,12 @@
 use wasm_bindgen::JsCast;
 
 use crate::state::{
-    ActiveModal, ProviderModalReturn, RunKindDto, accept_completion, activate_provider_from_modal,
-    complete_model_filter, copy_last_reply, custom_model_candidate, cycle_approval_mode, cycle_tab,
-    detach_tab_view, execute_palette_action, execute_slash_command, filtered_commands,
-    filtered_models_sorted, filtered_palette_actions, filtered_providers_sorted, open_diff_modal,
-    open_model_input, open_search_modal, reorder_active_tab, select_tab_index, set_status_notice,
+    ActiveModal, ModelScope, ProviderModalReturn, RunKindDto, accept_completion,
+    activate_provider_from_modal, complete_model_filter, copy_last_reply,
+    custom_model_candidate_for, cycle_approval_mode, cycle_tab, detach_tab_view,
+    execute_palette_action, execute_slash_command, filtered_commands, filtered_models_sorted,
+    filtered_palette_actions, filtered_providers_sorted, open_diff_modal, open_model_input,
+    open_search_modal, reorder_active_tab, select_tab_index, set_status_notice,
     steer_or_send_queued, submit_or_queue_composer, update_completion,
 };
 use crate::store::StoreHandle;
@@ -121,6 +122,33 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
 
     if key == "Escape" && store.with(|s| s.session_panel.narrow_open()) {
         crate::views::close_sessions(store);
+        ev.prevent_default();
+        return;
+    }
+
+    if alt
+        && !ctrl
+        && !meta
+        && !shift
+        && !text_target
+        && !ev.is_composing()
+        && matches!(code.as_str(), "Digit1" | "Digit2")
+    {
+        let want = if code == "Digit2" {
+            crate::state::AppMode::Hub
+        } else {
+            crate::state::AppMode::Agent
+        };
+        let is_hub = store.with(|s| s.app_mode.is_hub());
+        if want.is_hub() != is_hub {
+            let mut entered = false;
+            store.update_with_effects(|s, tx| {
+                entered = crate::state::set_app_mode(s, want, Some(tx));
+            });
+            if entered && let Some(transport) = crate::transport::current() {
+                transport.hub_refresh_all();
+            }
+        }
         ev.prevent_default();
         return;
     }
@@ -424,19 +452,36 @@ fn handle_modal_key(
             if is_select_target(ev) {
                 return false;
             }
+            let scope = store.with(|s| match &s.modal {
+                Some(ActiveModal::ModelInput { scope, .. }) => *scope,
+                _ => ModelScope::Agent,
+            });
             let (is_acp, models, custom) = store.with(|s| {
-                let is_acp = s.active_session().is_some_and(|sess| {
-                    matches!(sess.backend, meerai_web_protocol::BackendKind::Acp { .. })
-                });
-                let active_provider = s.active_session().map(|sess| sess.provider.as_str());
+                let is_acp = scope == ModelScope::Agent
+                    && s.active_session().is_some_and(|sess| {
+                        matches!(sess.backend, meerai_web_protocol::BackendKind::Acp { .. })
+                    });
+                let catalog = match scope {
+                    ModelScope::Hub => s.hub.providers.as_ref(),
+                    ModelScope::Agent => s.providers.as_ref(),
+                };
+                let active_provider = match scope {
+                    ModelScope::Hub => Some(s.hub.session.provider.as_str()),
+                    ModelScope::Agent => s.active_session().map(|sess| sess.provider.as_str()),
+                };
                 let models = filtered_models_sorted(
-                    s.providers.as_ref(),
+                    catalog,
                     provider_id.as_deref(),
                     active_provider,
                     &filter.text,
                 );
-                let custom =
-                    custom_model_candidate(s, provider_id.as_deref(), &filter.text, &models);
+                let custom = custom_model_candidate_for(
+                    catalog,
+                    provider_id.as_deref(),
+                    active_provider,
+                    &filter.text,
+                    &models,
+                );
                 (is_acp, models, custom)
             });
             if is_acp {
@@ -473,12 +518,25 @@ fn handle_modal_key(
                     } else {
                         custom
                     };
-                    if let (Some((provider, model)), Some(id), Some(t)) = (
-                        target,
-                        store.with(|s| s.active_session_id.clone()),
-                        crate::transport::current(),
-                    ) {
-                        t.set_model(id, provider, model);
+                    match scope {
+                        ModelScope::Hub => {
+                            if let (Some((provider, model)), Some(id), Some(t)) = (
+                                target,
+                                store.with(|s| s.hub.session.session_id.clone()),
+                                crate::transport::current(),
+                            ) {
+                                t.hub_set_session_model(id, provider, model);
+                            }
+                        }
+                        ModelScope::Agent => {
+                            if let (Some((provider, model)), Some(id), Some(t)) = (
+                                target,
+                                store.with(|s| s.active_session_id.clone()),
+                                crate::transport::current(),
+                            ) {
+                                t.set_model(id, provider, model);
+                            }
+                        }
                     }
                     store.update(|s| s.modal = None);
                     ev.prevent_default();

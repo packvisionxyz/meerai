@@ -142,6 +142,16 @@ pub fn cycle_approval_mode(state: &mut AppState) {
     set_approval_mode(state, next);
 }
 
+pub fn open_hub_config(state: &mut AppState, section: Option<HubConfigSection>) {
+    if let Some(t) = crate::transport::current() {
+        t.hub_fetch_providers();
+    }
+    if let Some(section) = section {
+        state.hub.settings_section = section;
+    }
+    state.hub.tab = HubTab::Settings;
+}
+
 pub fn open_settings(state: &mut AppState, section: Option<SettingsSection>) {
     if let Some(t) = crate::transport::current() {
         t.fetch_providers();

@@ -631,6 +631,15 @@ pub(super) fn ApiKeyModal(store: StoreHandle) -> impl IntoView {
 pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
     let is_acp_memo = Memo::new(move |_| {
         store.with(|s| {
+            if matches!(
+                &s.modal,
+                Some(ActiveModal::ModelInput {
+                    scope: ModelScope::Hub,
+                    ..
+                })
+            ) {
+                return false;
+            }
             s.active_session()
                 .is_some_and(|sess| matches!(sess.backend, BackendKind::Acp { .. }))
         })
@@ -663,26 +672,45 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                 provider_id,
                 selected,
                 return_to,
+                scope,
             }) => {
-                let active_provider = s.active_session().map(|sess| sess.provider.clone());
+                let active_provider = match scope {
+                    ModelScope::Hub => {
+                        let provider = s.hub.session.provider.clone();
+                        (!provider.is_empty()).then_some(provider)
+                    }
+                    ModelScope::Agent => s.active_session().map(|sess| sess.provider.clone()),
+                };
+                let catalog = match scope {
+                    ModelScope::Hub => s.hub.providers.as_ref(),
+                    ModelScope::Agent => s.providers.as_ref(),
+                };
                 let models = filtered_models_sorted(
-                    s.providers.as_ref(),
+                    catalog,
                     provider_id.as_deref(),
                     active_provider.as_deref(),
                     &filter.text,
                 );
-                let custom =
-                    custom_model_candidate(s, provider_id.as_deref(), &filter.text, &models);
-                let providers = s
-                    .providers
-                    .as_ref()
-                    .map(|p| p.providers.clone())
-                    .unwrap_or_default();
-                let active_pair = s
-                    .active_session()
-                    .map(|session| (session.provider.clone(), session.model.clone()));
+                let custom = custom_model_candidate_for(
+                    catalog,
+                    provider_id.as_deref(),
+                    active_provider.as_deref(),
+                    &filter.text,
+                    &models,
+                );
+                let providers = catalog.map(|p| p.providers.clone()).unwrap_or_default();
+                let active_pair = match scope {
+                    ModelScope::Hub => {
+                        let provider = s.hub.session.provider.clone();
+                        let model = s.hub.session.model.clone();
+                        (!provider.is_empty() || !model.is_empty()).then_some((provider, model))
+                    }
+                    ModelScope::Agent => s
+                        .active_session()
+                        .map(|session| (session.provider.clone(), session.model.clone())),
+                };
                 (
-                    s.providers.is_none(),
+                    catalog.is_none(),
                     models,
                     custom,
                     *selected,
@@ -861,6 +889,10 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
             let (_, models, custom, selected, _, _, _, return_to) = list_state.get();
             let total = models.len() + usize::from(custom.is_some());
             let can_use = !is_acp && total > 0;
+            let scope = store.with(|s| match &s.modal {
+                Some(ActiveModal::ModelInput { scope, .. }) => *scope,
+                _ => ModelScope::Agent,
+            });
             view! {
                 <>
                     {(return_to != ProviderModalReturn::Close).then(|| view! {
@@ -875,12 +907,25 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                             } else {
                                 custom.clone()
                             };
-                            if let (Some((provider, model)), Some(id), Some(t)) = (
-                                target,
-                                store.with(|s| s.active_session_id.clone()),
-                                crate::transport::current(),
-                            ) {
-                                t.set_model(id, provider, model);
+                            match scope {
+                                ModelScope::Hub => {
+                                    if let (Some((provider, model)), Some(id), Some(t)) = (
+                                        target,
+                                        store.with(|s| s.hub.session.session_id.clone()),
+                                        crate::transport::current(),
+                                    ) {
+                                        t.hub_set_session_model(id, provider, model);
+                                    }
+                                }
+                                ModelScope::Agent => {
+                                    if let (Some((provider, model)), Some(id), Some(t)) = (
+                                        target,
+                                        store.with(|s| s.active_session_id.clone()),
+                                        crate::transport::current(),
+                                    ) {
+                                        t.set_model(id, provider, model);
+                                    }
+                                }
                             }
                             store.update(|s| s.modal = None);
                         }>"Use model"</button>

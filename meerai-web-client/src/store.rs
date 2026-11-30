@@ -17,11 +17,14 @@ impl StoreHandle {
         }
     }
 
+    // The closure runs under the state write lock. A nested `with` panics: on wasm32 the
+    // rwlock aborts, which reaches the browser as `RuntimeError: unreachable`.
     pub fn update(&self, f: impl FnOnce(&mut AppState)) {
         batch(|| self.state.update(f));
         self.flush();
     }
 
+    // Same write-lock rule as `update`: never read `self.state` inside `f`.
     pub fn update_with_effects(&self, f: impl FnOnce(&mut AppState, &mut UiEffects)) {
         let mut effects = UiEffects::new(self.effects);
         batch(|| self.state.update(|state| f(state, &mut effects)));
@@ -129,6 +132,12 @@ fn apply_effect(effect: UiEffect) {
         }
         UiEffect::OpenUrl(url) => {
             let _ = window.open_with_url_and_target(&url, "_blank");
+        }
+        UiEffect::ReplaceUrl(path) => {
+            if let Ok(history) = window.history() {
+                let _ =
+                    history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+            }
         }
     }
 }

@@ -1197,7 +1197,7 @@ fn map_backend(backend: Backend) -> BackendKind {
     }
 }
 
-fn map_status(status: HostSessionStatus) -> SessionStatus {
+pub fn map_status(status: HostSessionStatus) -> SessionStatus {
     match status {
         HostSessionStatus::Idle => SessionStatus::Idle,
         HostSessionStatus::Running => SessionStatus::Running,
