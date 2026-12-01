@@ -914,7 +914,15 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                                         store.with(|s| s.hub.session.session_id.clone()),
                                         crate::transport::current(),
                                     ) {
-                                        t.hub_set_session_model(id, provider, model);
+                                        let (effort, temperature) = store
+                                            .with(|s| (s.hub.session.effort, s.hub.session.temperature));
+                                        t.hub_set_session_model(
+                                            id,
+                                            provider,
+                                            model,
+                                            effort,
+                                            temperature,
+                                        );
                                     }
                                 }
                                 ModelScope::Agent => {

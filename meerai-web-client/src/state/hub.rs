@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
     HubAgentDto, HubAgentRole, HubAgentState, HubNotificationDto, HubNotifyMode, HubRewindScope,
@@ -285,6 +285,12 @@ pub struct HubSessionView {
     pub approval_mode: ApprovalModeDto,
     pub model: String,
     pub provider: String,
+    pub effort: Option<meerai_web_protocol::EffortDto>,
+    pub temperature: Option<f32>,
+    pub expanded_digests: HashSet<String>,
+    pub expanded_tools: HashSet<String>,
+    pub expanded_reasoning: HashSet<String>,
+    pub expanded_subagents: HashSet<String>,
 }
 
 impl Default for HubSessionView {
@@ -300,6 +306,12 @@ impl Default for HubSessionView {
             approval_mode: ApprovalModeDto::Ask,
             model: String::new(),
             provider: String::new(),
+            effort: None,
+            temperature: None,
+            expanded_digests: HashSet::new(),
+            expanded_tools: HashSet::new(),
+            expanded_reasoning: HashSet::new(),
+            expanded_subagents: HashSet::new(),
         }
     }
 }
@@ -326,6 +338,7 @@ pub struct HubState {
     pub inbox_question_custom: HashMap<String, HashMap<String, TextBuffer>>,
     pub workspace_links: Vec<HubWorkspaceLinkDto>,
     pub notifications: Vec<HubNotificationDto>,
+    pub notifications_open: bool,
     pub providers: Option<ProvidersResponse>,
     pub session: HubSessionView,
     pub settings_section: HubConfigSection,
@@ -362,6 +375,7 @@ impl Default for HubState {
             inbox_question_custom: HashMap::new(),
             workspace_links: Vec::new(),
             notifications: Vec::new(),
+            notifications_open: false,
             providers: None,
             session: HubSessionView::default(),
             settings_section: HubConfigSection::default(),

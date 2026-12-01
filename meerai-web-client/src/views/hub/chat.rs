@@ -1,7 +1,5 @@
 use leptos::prelude::*;
-use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::hub::{HubRewindScope, RewindSessionRequest};
-use meerai_web_protocol::{SessionStatus, TranscriptEntryDto};
+use meerai_web_protocol::SessionStatus;
 
 use crate::markdown::render_markdown;
 use crate::state::{
@@ -10,6 +8,9 @@ use crate::state::{
 };
 use crate::store::StoreHandle;
 use crate::views::icons::IconSend;
+use crate::views::transcript::render_hub_transcript;
+
+use super::inline_inbox::inbox_cards;
 
 #[component]
 pub fn HubChatView(store: StoreHandle) -> impl IntoView {
@@ -30,6 +31,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                 s.hub.session.events.clone(),
                 s.hub.session.sending,
                 s.hub.session.version,
+                s.hub.session.effort,
+                s.hub.session.temperature,
             )
         })
     });
@@ -37,7 +40,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
     view! {
         <div class="hub-chat">
             {move || {
-                let (ws, orch_id, orch_name, session_id, threads, events, sending, _ver) = chat_memo.get();
+                let (ws, orch_id, orch_name, session_id, threads, events, sending, _ver, _effort, _temperature) =
+                    chat_memo.get();
                 let Some(_ws) = ws else {
                     return view! {
                         <div class="hub-empty">
@@ -94,9 +98,38 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                         <div class="hub-chat-bar">
                             <div class="hub-chat-meta">
                                 <strong>{orch_name}</strong>
+                                {threads
+                                    .iter()
+                                    .position(|t| t.session_id == current_sid)
+                                    .map(|idx| {
+                                        let title = threads
+                                            .get(idx)
+                                            .and_then(|t| t.title.clone())
+                                            .unwrap_or_else(|| format!("Session {}", idx + 1));
+                                        view! {
+                                            <span class="hub-thread-title">{title}</span>
+                                            <span class="hub-thread-key">{format!("#{}", idx + 1)}</span>
+                                        }
+                                    })}
                                 <span class="hub-badge">{status_label}</span>
-                                {session_id.as_ref().map(|sid| view! {
-                                    <span class="hub-muted">{format!("session {sid}")}</span>
+                                {(!threads.is_empty()).then(|| view! {
+                                    <span class="hub-muted">{thread_count_label(threads.len())}</span>
+                                })}
+                                {(!current_sid.is_empty()).then(|| {
+                                    let sid_for_copy = current_sid.clone();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="hub-sid"
+                                            title=format!("Thread id: {current_sid} — click to copy")
+                                            on:click=move |_| {
+                                                crate::store::copy_text(sid_for_copy.clone());
+                                                store.update(|s| crate::state::set_status_notice(s, "Copied thread id"));
+                                            }
+                                        >
+                                            "id"
+                                        </button>
+                                    }
                                 })}
                             </div>
                             <div class="hub-chat-controls">
@@ -104,6 +137,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     <select
                                         class="input small-select"
                                         aria-label="Orchestrator thread"
+                                        title="Switch between this orchestrator's Hub threads"
                                         on:change=move |ev| {
                                             let sid = event_target_value(&ev);
                                             if !sid.is_empty() {
@@ -114,9 +148,9 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                             }
                                         }
                                     >
-                                        {threads.iter().map(|t| {
+                                        {threads.iter().enumerate().map(|(idx, t)| {
                                             let tid = t.session_id.clone();
-                                            let label = t.title.clone().unwrap_or_else(|| t.session_id.clone());
+                                            let label = thread_option_label(t.title.as_deref(), idx);
                                             let selected = current_sid == tid;
                                             view! {
                                                 <option value=tid prop:selected=selected>{label}</option>
@@ -180,18 +214,24 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     </div>
                                 }.into_any()
                             } else {
-                                let rewind_sid = session_id.clone();
-                                entries.into_iter().map(|entry| render_hub_entry(entry, rewind_sid.clone())).collect_view().into_any()
+                                render_hub_transcript(store, &entries)
                             }}
 
+                            {inbox_cards(store, (!current_sid.is_empty()).then(|| current_sid.clone()))}
                             {(!streaming_reasoning.is_empty()).then(|| view! {
-                                <details class="hub-entry reasoning" open>
-                                    <summary>"Thinking (streaming)"</summary>
-                                    {render_markdown(&streaming_reasoning)}
-                                </details>
+                                <div class="reasoning" class:expanded=true>
+                                    <div class="reasoning-head" aria-expanded="true">
+                                        <span class="disclosure-caret" class:expanded=true>
+                                            <crate::views::icons::IconChevronRight />
+                                        </span>
+                                        <span class="reasoning-label">"Thinking"</span>
+                                        <span class="reasoning-meta">"streaming"</span>
+                                    </div>
+                                    <pre class="reasoning-body">{streaming_reasoning.clone()}</pre>
+                                </div>
                             })}
                             {(!streaming_text.is_empty()).then(|| view! {
-                                <div class="hub-entry assistant streaming">
+                                <div class="assistant streaming">
                                     {render_markdown(&streaming_text)}
                                 </div>
                             })}
@@ -209,6 +249,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     }
                                 >
                                     <textarea
+                                        id="composer"
                                         class="composer-input"
                                         rows="2"
                                         aria-label="Message the Hub orchestrator"
@@ -248,6 +289,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                             >
                                                 <span class="composer-tool-text">{model_text}</span>
                                             </button>
+
                                             <button
                                                 type="button"
                                                 class=format!("composer-tool mode {}", hub_approval_mode_label(mode))
@@ -290,18 +332,17 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                                 title="Send message (Enter)"
                                                 aria-label="Send message"
                                             >
-                                                <span class="action-label">{if sending { "Sending…" } else { "Send" }}</span>
                                                 <IconSend />
                                             </button>
                                         </div>
                                     </div>
                                 </form>
                                 <div class="composer-hint">
-                                    <kbd>"Enter"</kbd>" send"
+                                    <kbd>"/"</kbd>" commands"
+                                    <span class="hint-sep">"·"</span>
+                                    <kbd>"@"</kbd>" mentions"
                                     <span class="hint-sep">"·"</span>
                                     <kbd>"Shift+Enter"</kbd>" newline"
-                                    <span class="hint-sep">"·"</span>
-                                    <kbd>"/"</kbd>" commands"
                                 </div>
                             </div>
                         </div>
@@ -352,102 +393,17 @@ fn send_chat(store: StoreHandle, session_id: Option<String>, orch_id: Option<Str
     }
 }
 
-fn render_hub_entry(entry: TranscriptEntryDto, rewind_sid: Option<String>) -> AnyView {
-    match entry {
-        TranscriptEntryDto::User { turn_id, text, .. } => view! {
-            <div class="hub-entry user">
-                <div class="hub-entry-head">
-                    <span class="hub-badge">"You"</span>
-                    {rewind_sid.zip(turn_id).map(|(sid, tid)| {
-                        view! {
-                            <button
-                                type="button"
-                                class="btn small"
-                                on:click=move |_| {
-                                    if let Some(transport) = crate::transport::current() {
-                                        transport.hub_rewind_session(
-                                            sid.clone(),
-                                            RewindSessionRequest {
-                                                turn_id: tid.clone(),
-                                                scope: HubRewindScope::Conversation,
-                                            },
-                                        );
-                                    }
-                                }
-                            >
-                                "Rewind before"
-                            </button>
-                        }
-                    })}
-                </div>
-                <div class="hub-entry-text">{text}</div>
-            </div>
-        }
-        .into_any(),
-        TranscriptEntryDto::Assistant {
-            text, reasoning, ..
-        } => view! {
-            <div class="hub-entry assistant">
-                {(!reasoning.trim().is_empty()).then(|| view! {
-                    <details class="hub-reasoning">
-                        <summary>"Reasoning"</summary>
-                        {render_markdown(&reasoning)}
-                    </details>
-                })}
-                {render_markdown(&text)}
-            </div>
-        }
-        .into_any(),
-        TranscriptEntryDto::ToolCall {
-            name,
-            args,
-            status,
-            output,
-            ..
-        } => view! {
-            <details class="hub-entry tool">
-                <summary>{format!("Tool: {name} ({status})")}</summary>
-                {(!args.trim().is_empty()).then(|| view! { <pre class="hub-pre">{args}</pre> })}
-                {output.map(|out| view! { <pre class="hub-pre">{out}</pre> })}
-            </details>
-        }
-        .into_any(),
-        TranscriptEntryDto::System { text, .. } => {
-            view! { <div class="hub-entry system">{text}</div> }.into_any()
-        }
-        TranscriptEntryDto::Error { message, .. } => {
-            view! { <div class="hub-entry error">{message}</div> }.into_any()
-        }
-        TranscriptEntryDto::Subagent {
-            name,
-            agent,
-            status,
-            report,
-            ..
-        } => {
-            let label = name.unwrap_or(agent);
-            view! {
-                <details class="hub-entry subagent">
-                    <summary>{format!("Subagent {label} ({status})")}</summary>
-                    {report.map(|r| render_markdown(&r))}
-                </details>
-            }
-            .into_any()
-        }
-        TranscriptEntryDto::Question {
-            questions,
-            resolved,
-            ..
-        } => {
-            let summary = questions
-                .first()
-                .map(|q| q.question.clone())
-                .unwrap_or_else(|| "Question".to_owned());
-            view! {
-                <div class="hub-entry system">
-                    {format!("Question ({}): {}", if resolved { "resolved" } else { "pending" }, summary)}
-                </div>
-            }.into_any()
-        }
+fn thread_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 thread".to_owned()
+    } else {
+        format!("{count} threads")
+    }
+}
+
+fn thread_option_label(title: Option<&str>, index: usize) -> String {
+    match title {
+        Some(title) if !title.trim().is_empty() => format!("{} · {}", index + 1, title.trim()),
+        _ => format!("New thread {}", index + 1),
     }
 }

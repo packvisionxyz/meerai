@@ -1,6 +1,7 @@
 mod chat;
 mod directory;
 mod inbox;
+mod inline_inbox;
 mod providers;
 mod runs;
 mod settings;

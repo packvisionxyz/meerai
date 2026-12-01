@@ -69,6 +69,12 @@ pub fn activity_summary(blocks: &[(&str, bool)], thoughts: usize) -> String {
     .join(" · ")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptScope {
+    Agent,
+    Hub,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum DigestItem<'a> {
     Reasoning(&'a TranscriptEntryDto),

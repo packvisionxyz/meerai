@@ -26,6 +26,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 mod config;
+
+pub use config::ModelSampling;
 mod events_input;
 mod events_items;
 mod events_meta;

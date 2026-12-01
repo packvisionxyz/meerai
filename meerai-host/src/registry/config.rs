@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Debug, Default)]
+pub struct ModelSampling {
+    pub effort_levels: Option<Vec<meerai_common::settings::EffortLevel>>,
+    pub temperature: Option<meerai_common::settings::Temperature>,
+}
+
 impl SessionRegistry {
     pub fn set_model(
         &self,
@@ -8,7 +14,7 @@ impl SessionRegistry {
         display_model: String,
         command_model: String,
         context_window_tokens: Option<u64>,
-        effort_levels: Option<Vec<meerai_common::settings::EffortLevel>>,
+        sampling: ModelSampling,
     ) -> Result<(), HostError> {
         let cmd_tx = {
             let mut state = self.lock_state()?;
@@ -33,12 +39,24 @@ impl SessionRegistry {
             );
             cmd_tx
         };
+        if let Some(temperature) = sampling.temperature {
+            let context = meerai_common::settings::ContextSettings {
+                temperature: Some(temperature),
+                ..Default::default()
+            };
+            let _ = cmd_tx.send(AgentCommand::Reload {
+                rules: None,
+                context: Some(context),
+                effort_levels: None,
+                system_prompt: String::new(),
+            });
+        }
         cmd_tx
             .send(AgentCommand::SetModel {
                 model: command_model,
                 provider: Some(provider),
                 context_window_tokens,
-                effort_levels,
+                effort_levels: sampling.effort_levels,
             })
             .map_err(|_| HostError::WorkerClosed)
     }

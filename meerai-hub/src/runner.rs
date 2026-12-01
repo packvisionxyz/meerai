@@ -963,6 +963,11 @@ impl HubRunner {
             }
         }
         let session_id = self.ensure_session_for_agent(&agent, thread_key).await?;
+        let hub_store = self.store.hub();
+        if hub_store.thread_title(session_id.as_str())?.is_none() {
+            let title = title_from_prompt(&prompt);
+            let _ = hub_store.set_thread_title_if_empty(session_id.as_str(), &title);
+        }
         self.supervisor
             .enqueue_run(&agent, session_id, prompt, HubRunOrigin::Manual)
     }
@@ -1581,6 +1586,7 @@ impl HubRunner {
         session_id: &str,
         provider: &str,
         model: &str,
+        sampling: meerai_host::registry::ModelSampling,
     ) -> Result<(), HubError> {
         let provider = provider.trim();
         let model = model.trim();
@@ -1601,7 +1607,10 @@ impl HubRunner {
                 resolved.display_model.clone(),
                 resolved.command_model,
                 resolved.context_window_tokens,
-                resolved.effort_levels,
+                meerai_host::registry::ModelSampling {
+                    effort_levels: sampling.effort_levels.or(resolved.effort_levels),
+                    temperature: sampling.temperature,
+                },
             )
             .map_err(|err| HubError::Conflict(err.to_string()))?;
         let _ = self.store.hub().update_thread_model(
@@ -2005,7 +2014,10 @@ pub(crate) fn sync_thread_model(
         selection.display_model,
         selection.command_model,
         selection.context_window_tokens,
-        selection.effort_levels,
+        meerai_host::registry::ModelSampling {
+            effort_levels: selection.effort_levels,
+            temperature: None,
+        },
     );
 }
 
@@ -2016,6 +2028,28 @@ fn mode_within(requested: ApprovalMode, ceiling: ApprovalMode) -> bool {
         ApprovalMode::Auto => 2,
     };
     rank(requested) <= rank(ceiling)
+}
+
+pub(crate) fn title_from_prompt(prompt: &str) -> String {
+    let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut title = String::new();
+    for (words, word) in flat.split(' ').enumerate() {
+        if words == 8 || title.chars().count() + word.chars().count() > 60 {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        "New thread".to_owned()
+    } else if flat.chars().count() > trimmed.chars().count() {
+        format!("{trimmed}…")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn canonicalize_or_normalize(workspace: &str) -> Result<String, HubError> {
@@ -2126,5 +2160,34 @@ fn replay_status_str(status: ToolCallStatus) -> &'static str {
         ToolCallStatus::Failed => "failed",
         ToolCallStatus::Stopped => "stopped",
         ToolCallStatus::Cancelled => "cancelled",
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::title_from_prompt;
+
+    #[test]
+    fn short_prompt_is_the_title() {
+        assert_eq!(title_from_prompt("Fix the login bug"), "Fix the login bug");
+    }
+
+    #[test]
+    fn newlines_and_indent_collapse() {
+        assert_eq!(title_from_prompt("  Fix\n\n  the   bug  "), "Fix the bug");
+    }
+
+    #[test]
+    fn long_prompt_is_truncated_with_ellipsis() {
+        let prompt = "Refactor the entire scheduler module so that runs are \
+                      deduplicated across workspaces and retries back off";
+        let title = title_from_prompt(prompt);
+        assert!(title.ends_with('…'), "expected ellipsis, got {title}");
+        assert!(title.chars().count() <= 61, "title too long: {title}");
+    }
+
+    #[test]
+    fn empty_prompt_falls_back() {
+        assert_eq!(title_from_prompt("   "), "New thread");
     }
 }

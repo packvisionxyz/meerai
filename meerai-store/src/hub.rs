@@ -646,6 +646,29 @@ impl HubRepo {
         })
     }
 
+    pub fn thread_title(&self, session_id: &str) -> Result<Option<String>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare("SELECT title FROM sessions WHERE id = ?1")?;
+            let mut rows = stmt.query([session_id])?;
+            match rows.next()? {
+                Some(row) => Ok(row.get::<_, Option<String>>(0)?),
+                None => Ok(None),
+            }
+        })
+    }
+
+    pub fn set_thread_title_if_empty(&self, session_id: &str, title: &str) -> Result<bool> {
+        let title = normalize_nonempty(title, "thread title")?;
+        self.store.immediate(|tx| {
+            let updated = tx.execute(
+                "UPDATE sessions SET title = ?2
+                 WHERE id = ?1 AND (title IS NULL OR TRIM(title) = '')",
+                params![session_id, title],
+            )?;
+            Ok(updated != 0)
+        })
+    }
+
     pub fn default_thread_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
         self.default_thread_for_agent_in(agent_id, None)
     }

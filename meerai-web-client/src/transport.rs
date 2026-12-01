@@ -561,11 +561,25 @@ impl TransportClient {
         let _ = session_id;
     }
 
-    pub fn hub_set_session_model(&self, session_id: String, provider: String, model: String) {
+    pub fn hub_set_session_model(
+        &self,
+        session_id: String,
+        provider: String,
+        model: String,
+        effort: Option<meerai_web_protocol::EffortDto>,
+        temperature: Option<f32>,
+    ) {
         #[cfg(target_arch = "wasm32")]
-        hub_wasm::set_session_model(self.inner.handle, session_id, provider, model);
+        hub_wasm::set_session_model(
+            self.inner.handle,
+            session_id,
+            provider,
+            model,
+            effort,
+            temperature,
+        );
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (session_id, provider, model);
+        let _ = (session_id, provider, model, effort, temperature);
     }
 
     pub fn hub_set_session_mode(

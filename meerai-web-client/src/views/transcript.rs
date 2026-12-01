@@ -4,12 +4,120 @@ use meerai_web_protocol::{SessionStatus, TranscriptEntryDto, UnifiedLineKindDto}
 
 use crate::markdown::render_markdown;
 use crate::state::{
-    DigestItem, MentionCategory, SessionTabState, TranscriptBlock, activity_summary, activity_verb,
-    extract_mentions, group_transcript_blocks, mention_segments, open_rewind_modal,
-    set_status_notice, summarize_tool_args, update_completion,
+    DigestItem, ExpandSet, MentionCategory, SessionTabState, TranscriptBlock, TranscriptScope,
+    activity_summary, activity_verb, extract_mentions, group_transcript_blocks, mention_segments,
+    open_rewind_modal, set_status_notice, summarize_tool_args, update_completion,
 };
 use crate::store::StoreHandle;
 use crate::text::UiEffect;
+
+pub(crate) fn render_hub_transcript(store: StoreHandle, entries: &[TranscriptEntryDto]) -> AnyView {
+    let scope = TranscriptScope::Hub;
+    let rows = group_transcript_blocks(entries)
+        .into_iter()
+        .map(|block| match block {
+            TranscriptBlock::User {
+                turn_num,
+                turn_id,
+                text,
+                at_ms,
+                ..
+            } => render_hub_user(store, turn_num, turn_id, text, at_ms),
+            TranscriptBlock::ActivityDigest { digest_id, items } => {
+                render_digest(store, scope, None, digest_id, items)
+            }
+            TranscriptBlock::Assistant(entry) => render_assistant(store, entry, true),
+            TranscriptBlock::System(entry) => {
+                let text = match entry {
+                    TranscriptEntryDto::System { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                view! { <div class="system-line">{text}</div> }.into_any()
+            }
+            TranscriptBlock::Error(entry) => {
+                let message = match entry {
+                    TranscriptEntryDto::Error { message, .. } => message.clone(),
+                    _ => String::new(),
+                };
+                view! {
+                    <div class="error-block" role="alert">
+                        <span class="error-label">"Error"</span>
+                        <span>{message}</span>
+                    </div>
+                }
+                .into_any()
+            }
+            TranscriptBlock::Question(entry) => render_question(entry),
+        })
+        .collect::<Vec<_>>();
+    AnyView::from(Fragment::new(rows))
+}
+
+fn render_hub_user(
+    store: StoreHandle,
+    turn_num: usize,
+    turn_id: Option<&str>,
+    text: &str,
+    at_ms: u64,
+) -> AnyView {
+    let host = store.with(|s| s.host_info.clone());
+    let body: Vec<AnyView> = mention_segments(text, &host)
+        .into_iter()
+        .map(|segment| match segment.category {
+            Some(category) => {
+                let class = match category {
+                    MentionCategory::Agent => "def-chip agent",
+                    MentionCategory::Skill => "def-chip skill",
+                    MentionCategory::File => "def-chip",
+                };
+                view! { <span class=class>{segment.text}</span> }.into_any()
+            }
+            None => view! { <span>{segment.text}</span> }.into_any(),
+        })
+        .collect();
+    let clock = crate::state::format_clock(at_ms);
+    let rewind_session = store.with(|s| s.hub.session.session_id.clone());
+    let turn_rewind = turn_id.map(str::to_owned);
+    view! {
+        <article class="turn">
+            <div class="turn-head">
+                <div class="turn-author-group">
+                    <span class="turn-author">"You"</span>
+                    <span class="turn-num">{format!("#{turn_num}")}</span>
+                    {(!clock.is_empty()).then(|| view! {
+                        <time class="msg-time" datetime=format!("{at_ms}")>{clock.clone()}</time>
+                    })}
+                </div>
+                <div class="turn-actions">
+                    {rewind_session.zip(turn_rewind).map(|(sid, tid)| {
+                        view! {
+                            <button
+                                type="button"
+                                class="btn tiny"
+                                title="Rewind the Hub conversation to before this turn"
+                                on:click=move |_| {
+                                    if let Some(transport) = crate::transport::current() {
+                                        transport.hub_rewind_session(
+                                            sid.clone(),
+                                            meerai_web_protocol::hub::RewindSessionRequest {
+                                                turn_id: tid.clone(),
+                                                scope: meerai_web_protocol::hub::HubRewindScope::Conversation,
+                                            },
+                                        );
+                                    }
+                                }
+                            >
+                                "Rewind"
+                            </button>
+                        }
+                    })}
+                </div>
+            </div>
+            <div class="user-msg">{AnyView::from(Fragment::new(body))}</div>
+        </article>
+    }
+    .into_any()
+}
 
 #[component]
 pub fn Transcript(store: StoreHandle) -> impl IntoView {
@@ -312,7 +420,7 @@ fn render_block(
             .into_any()
         }
         TranscriptBlock::ActivityDigest { digest_id, items } => {
-            render_digest(store, tab, digest_id, items)
+            render_digest(store, TranscriptScope::Agent, Some(tab), digest_id, items)
         }
         TranscriptBlock::Assistant(entry) => render_assistant(store, entry, is_turn_final),
         TranscriptBlock::System(entry) => {
@@ -341,11 +449,12 @@ fn render_block(
 
 fn render_digest(
     store: StoreHandle,
-    tab: &SessionTabState,
+    scope: TranscriptScope,
+    tab: Option<&SessionTabState>,
     digest_id: String,
     items: Vec<DigestItem<'_>>,
 ) -> AnyView {
-    let expanded = tab.expanded_digests.contains(&digest_id);
+    let expanded = store.with(|s| scope.expanded(s, ExpandSet::Digest, &digest_id));
     let toggle_id = digest_id.clone();
     let mut pairs: Vec<(&str, bool)> = Vec::new();
     let mut thoughts = 0usize;
@@ -372,9 +481,9 @@ fn render_digest(
         let rows = items
             .iter()
             .map(|item| match item {
-                DigestItem::ToolCall(entry) => render_tool_row(store, tab, entry),
-                DigestItem::Subagent(entry) => render_subagent(store, tab, entry),
-                DigestItem::Reasoning(entry) => render_reasoning(store, tab, entry, "Thought"),
+                DigestItem::ToolCall(entry) => render_tool_row(store, scope, entry),
+                DigestItem::Subagent(entry) => render_subagent(store, scope, tab, entry),
+                DigestItem::Reasoning(entry) => render_reasoning(store, scope, entry, "Thought"),
             })
             .collect::<Vec<_>>();
         view! { <div class="digest-body">{AnyView::from(Fragment::new(rows))}</div> }.into_any()
@@ -385,16 +494,7 @@ fn render_digest(
         <div class="digest" class:running=has_running class:expanded=expanded>
             <button class="digest-head" aria-expanded=expanded on:click=move |_| {
                 let key = toggle_id.clone();
-                store.update(|s| {
-                    if let Some(tab) = s.active_tab_mut() {
-                        if tab.expanded_digests.contains(&key) {
-                            tab.expanded_digests.remove(&key);
-                        } else {
-                            tab.expanded_digests.insert(key);
-                        }
-                        tab.entries_version = tab.entries_version.wrapping_add(1);
-                    }
-                });
+                store.update(|s| scope.set(s, ExpandSet::Digest, &key));
             }>
                 <span class="disclosure-caret" class:expanded=expanded>
                     <super::icons::IconChevronRight />
@@ -412,7 +512,7 @@ fn render_digest(
 
 fn render_tool_row(
     store: StoreHandle,
-    tab: &SessionTabState,
+    scope: TranscriptScope,
     entry: &TranscriptEntryDto,
 ) -> AnyView {
     let TranscriptEntryDto::ToolCall {
@@ -426,7 +526,7 @@ fn render_tool_row(
     else {
         return view! { <div></div> }.into_any();
     };
-    let expanded = tab.expanded_tools.contains(id);
+    let expanded = store.with(|s| scope.expanded(s, ExpandSet::Tool, id));
     let toggle_id = id.clone();
     let output_copy = output.clone();
     let output = output.clone();
@@ -490,16 +590,7 @@ fn render_tool_row(
         <div class="tool-row" class:expanded=expanded class:failed=(tone == "error") class:cancelled=(tone == "cancelled")>
             <button class="tool-head" aria-expanded=expanded title=format!("{verb} {name}") on:click=move |_| {
                 let key = toggle_id.clone();
-                store.update(|s| {
-                    if let Some(tab) = s.active_tab_mut() {
-                        if tab.expanded_tools.contains(&key) {
-                            tab.expanded_tools.remove(&key);
-                        } else {
-                            tab.expanded_tools.insert(key);
-                        }
-                        tab.entries_version = tab.entries_version.wrapping_add(1);
-                    }
-                });
+                store.update(|s| scope.set(s, ExpandSet::Tool, &key));
             }>
                 <span class="tool-status {tone}"></span>
                 <span class="tool-verb">{verb}</span>
@@ -589,7 +680,7 @@ fn render_assistant(
 
 fn render_reasoning(
     store: StoreHandle,
-    tab: &SessionTabState,
+    scope: TranscriptScope,
     entry: &TranscriptEntryDto,
     label: &str,
 ) -> AnyView {
@@ -599,7 +690,7 @@ fn render_reasoning(
     if reasoning.trim().is_empty() {
         return view! { <div></div> }.into_any();
     }
-    let is_open = tab.expanded_reasoning.contains(id);
+    let is_open = store.with(|s| scope.expanded(s, ExpandSet::Reasoning, id));
     let key = id.clone();
     let meta = line_count_label(reasoning);
     let body = if is_open {
@@ -611,16 +702,7 @@ fn render_reasoning(
         <div class="reasoning" class:expanded=is_open>
             <button class="reasoning-head" aria-expanded=is_open on:click=move |_| {
                 let key = key.clone();
-                store.update(|s| {
-                    if let Some(tab) = s.active_tab_mut() {
-                        if tab.expanded_reasoning.contains(&key) {
-                            tab.expanded_reasoning.remove(&key);
-                        } else {
-                            tab.expanded_reasoning.insert(key);
-                        }
-                        tab.entries_version = tab.entries_version.wrapping_add(1);
-                    }
-                });
+                store.update(|s| scope.set(s, ExpandSet::Reasoning, &key));
             }>
                 <span class="disclosure-caret" class:expanded=is_open>
                     <super::icons::IconChevronRight />
@@ -725,7 +807,8 @@ fn render_pending_inputs(sending: Option<String>) -> AnyView {
 
 fn render_subagent(
     store: StoreHandle,
-    tab: &SessionTabState,
+    scope: TranscriptScope,
+    tab: Option<&SessionTabState>,
     entry: &TranscriptEntryDto,
 ) -> AnyView {
     let TranscriptEntryDto::Subagent {
@@ -758,11 +841,13 @@ fn render_subagent(
         cost.map_or_else(|| "cost n/a".to_string(), |cost| format!("${cost:.4}")),
         active_tool.as_deref().unwrap_or("idle")
     );
-    let child = child_session_id
-        .as_ref()
-        .and_then(|child| tab.child_sessions.get(child));
+    let child = tab.and_then(|tab| {
+        child_session_id
+            .as_ref()
+            .and_then(|child| tab.child_sessions.get(child))
+    });
     let child_key = format!("child:{id}");
-    let child_open = tab.expanded_subagents.contains(&child_key);
+    let child_open = store.with(|s| scope.expanded(s, ExpandSet::Subagent, &child_key));
     let child_toggle_id = child_key.clone();
     let child_view = child
         .map(|entries| {
@@ -780,16 +865,7 @@ fn render_subagent(
                 <div class="subagent-fold" class:expanded=child_open>
                     <button class="fold-head" aria-expanded=child_open on:click=move |_| {
                         let key = child_toggle_id.clone();
-                        store.update(|s| {
-                            if let Some(tab) = s.active_tab_mut() {
-                                if tab.expanded_subagents.contains(&key) {
-                                    tab.expanded_subagents.remove(&key);
-                                } else {
-                                    tab.expanded_subagents.insert(key);
-                                }
-                                tab.entries_version = tab.entries_version.wrapping_add(1);
-                            }
-                        });
+                        store.update(|s| scope.set(s, ExpandSet::Subagent, &key));
                     }>
                         <span class="disclosure-caret" class:expanded=child_open>
                             <super::icons::IconChevronRight />
@@ -803,7 +879,7 @@ fn render_subagent(
             .into_any()
         })
         .unwrap_or_else(|| view! { <span></span> }.into_any());
-    let report_open = tab.expanded_subagents.contains(id);
+    let report_open = store.with(|s| scope.expanded(s, ExpandSet::Subagent, id));
     let report_id = id.clone();
     let report = report.clone().map(|report| {
         let body = if report_open {
@@ -815,16 +891,7 @@ fn render_subagent(
             <div class="subagent-fold" class:expanded=report_open>
                 <button class="fold-head" aria-expanded=report_open on:click=move |_| {
                     let id = report_id.clone();
-                    store.update(|s| {
-                        if let Some(tab) = s.active_tab_mut() {
-                            if tab.expanded_subagents.contains(&id) {
-                                tab.expanded_subagents.remove(&id);
-                            } else {
-                                tab.expanded_subagents.insert(id);
-                            }
-                            tab.entries_version = tab.entries_version.wrapping_add(1);
-                        }
-                    });
+                    store.update(|s| scope.set(s, ExpandSet::Subagent, &id));
                 }>
                     <span class="disclosure-caret" class:expanded=report_open>
                         <super::icons::IconChevronRight />
@@ -900,13 +967,17 @@ pub(crate) fn render_child_transcript(
             .into_any(),
             TranscriptEntryDto::Assistant { .. } => view! {
                 <div class="child-entry">
-                    {render_reasoning(store, &tab, entry, "Thought")}
+                    {render_reasoning(store, TranscriptScope::Agent, entry, "Thought")}
                     {render_assistant(store, entry, false)}
                 </div>
             }
             .into_any(),
-            TranscriptEntryDto::ToolCall { .. } => render_tool_row(store, &tab, entry),
-            TranscriptEntryDto::Subagent { .. } => render_subagent(store, &tab, entry),
+            TranscriptEntryDto::ToolCall { .. } => {
+                render_tool_row(store, TranscriptScope::Agent, entry)
+            }
+            TranscriptEntryDto::Subagent { .. } => {
+                render_subagent(store, TranscriptScope::Agent, Some(&tab), entry)
+            }
             TranscriptEntryDto::System { text, .. } => {
                 view! { <div class="system-line">{text.clone()}</div> }.into_any()
             }

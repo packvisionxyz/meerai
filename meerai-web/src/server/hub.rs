@@ -469,7 +469,17 @@ async fn dispatch_hub_post(
             Err(resp) => return resp,
         };
         return match runner
-            .set_session_model(session_id, &body.provider, &body.model)
+            .set_session_model(
+                session_id,
+                &body.provider,
+                &body.model,
+                meerai_host::registry::ModelSampling {
+                    effort_levels: body.effort.map(|level| vec![effort_dto_to_level(level)]),
+                    temperature: body
+                        .temperature
+                        .map(meerai_common::settings::Temperature::new),
+                },
+            )
             .await
         {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
@@ -803,6 +813,20 @@ async fn recv_optional_registry(
             *rx = None;
             std::future::pending().await
         }
+    }
+}
+
+fn effort_dto_to_level(
+    effort: meerai_web_protocol::EffortDto,
+) -> meerai_common::settings::EffortLevel {
+    use meerai_common::settings::EffortLevel;
+    use meerai_web_protocol::EffortDto;
+    match effort {
+        EffortDto::Low => EffortLevel::Low,
+        EffortDto::Medium => EffortLevel::Medium,
+        EffortDto::High => EffortLevel::High,
+        EffortDto::ExtraHigh => EffortLevel::ExtraHigh,
+        EffortDto::Max => EffortLevel::Max,
     }
 }
 

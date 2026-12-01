@@ -33,7 +33,10 @@ pub(super) async fn handle_set_model(
         resolved.display_model,
         resolved.command_model,
         resolved.context_window_tokens,
-        resolved.effort_levels,
+        meerai_host::registry::ModelSampling {
+            effort_levels: resolved.effort_levels,
+            temperature: None,
+        },
     ) {
         Ok(()) => {
             state.registry.emit_providers_updated();

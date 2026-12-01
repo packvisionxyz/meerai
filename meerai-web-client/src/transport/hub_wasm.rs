@@ -587,11 +587,18 @@ pub(super) fn set_session_model(
     session_id: String,
     provider: String,
     model: String,
+    effort: Option<meerai_web_protocol::EffortDto>,
+    temperature: Option<f32>,
 ) {
     spawn_local(async move {
         let path = format!("/api/hub/sessions/{session_id}/model");
-        let payload = serde_json::to_string(&SetHubSessionModelRequest { provider, model })
-            .unwrap_or_else(|_| "{}".to_owned());
+        let payload = serde_json::to_string(&SetHubSessionModelRequest {
+            provider,
+            model,
+            effort,
+            temperature,
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
         match session_request("POST", &path, Some(&payload)).await {
             Ok(_) => {
                 handle.update(|state| {

@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
+use meerai_web_protocol::hub::HubRunState;
 
 use crate::state::{
     HubConfigSection, HubTab, hub_badge_count, open_hub_config, select_hub_tab,
@@ -45,6 +46,49 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                         }
                     }).collect_view()}
                     <div class="hub-tabs-spacer"></div>
+                    <button
+                        type="button"
+                        class="hub-bell"
+                        title="Notifications"
+                        aria-label="Notifications"
+                        aria-expanded=move || store.with(|s| s.hub.notifications_open).to_string()
+                        on:click=move |_| store.update(|s| s.hub.notifications_open = !s.hub.notifications_open)
+                    >
+                        <span>"Bell"</span>
+                        {move || {
+                            let unacked = store.with(|s| s.hub.notifications.iter().filter(|n| !n.acknowledged).count());
+                            (unacked > 0).then(|| view! { <span class="hub-bell-count">{unacked}</span> })
+                        }}
+                    </button>
+                    {move || store.with(|s| s.hub.notifications_open).then(|| {
+                        let rows = store.with(|s| s.hub.notifications.clone());
+                        view! {
+                            <aside class="hub-notif-panel" aria-label="Notifications">
+                                <div class="hub-notif-head">
+                                    <h3>"Notifications"</h3>
+                                    <button type="button" class="btn small" on:click=move |_| store.update(|s| s.hub.notifications_open = false)>"Close"</button>
+                                </div>
+                                {(rows.is_empty()).then(|| view! { <p class="hub-muted">"No notifications yet."</p> })}
+                                {rows.into_iter().map(|item| {
+                                    let ack_id = item.id.clone();
+                                    view! {
+                                        <div class="hub-notif-row">
+                                            <div class="hub-notif-top">
+                                                <span class="hub-notif-agent">{item.agent_name}</span>
+                                                <span class="hub-notif-state">{format!("{:?}", item.state)}</span>
+                                            </div>
+                                            <div class="hub-notif-summary">{item.summary}</div>
+                                            <button type="button" class="btn small" on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_ack_notification(ack_id.clone());
+                                                }
+                                            }>"Acknowledge"</button>
+                                        </div>
+                                    }
+                                }).collect_view()}
+                            </aside>
+                        }
+                    })}
                     <span
                         class="hub-stream-pill"
                         class:ok=move || connected_memo.get()
@@ -236,6 +280,52 @@ fn WorkspaceRail(store: StoreHandle) -> impl IntoView {
                                         })}
                                     </div>
                                 </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any()
+            }}
+            <div class="hub-rail-stats">
+                {move || {
+                    let (workspaces, _sel, _p) = rail_memo.get();
+                    let running: usize = workspaces.iter().map(|w| w.running_runs).sum();
+                    let failed: usize = workspaces.iter().map(|w| w.failed_runs).sum();
+                    view! {
+                        <div class="hub-stat"><span class="hub-stat-value">{workspaces.len()}</span><span class="hub-stat-label">"workspaces"</span></div>
+                        <div class="hub-stat"><span class="hub-stat-value">{running}</span><span class="hub-stat-label">"running"</span></div>
+                        <div class="hub-stat"><span class="hub-stat-value">{failed}</span><span class="hub-stat-label">"failed"</span></div>
+                    }
+                }}
+            </div>
+            {move || {
+                let (running, agents) = store.with(|s| {
+                    (
+                        s.hub
+                            .runs
+                            .iter()
+                            .filter(|r| r.state == HubRunState::Running)
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        s.hub.agents.clone(),
+                    )
+                });
+                if running.is_empty() {
+                    return view! { <span></span> }.into_any();
+                }
+                view! {
+                    <div class="hub-rail-subordinates">
+                        <h3>"Running now"</h3>
+                        {running.into_iter().map(|run| {
+                            let name = agents
+                                .iter()
+                                .find(|a| a.id == run.agent_id)
+                                .map(|a| a.name.clone())
+                                .unwrap_or_else(|| run.agent_id.clone());
+                            view! {
+                                <div class="hub-sub-row" title=run.prompt.clone()>
+                                    <span class="hub-dot running"></span>
+                                    <span class="hub-sub-name">{name}</span>
+                                </div>
                             }
                         }).collect_view()}
                     </div>
