@@ -2,78 +2,23 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::{TrustState, TrustTargetKind, TrustWorkspaceRequest};
 
-use crate::state::HubConfigSection;
 use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
-use super::providers::HubProvidersView;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
-    let section_memo = Memo::new(move |_| store.with(|s| s.hub.settings_section));
-
-    let cards = [
-        (
-            HubConfigSection::Workspace,
-            "Workspace",
-            "Paths, project files, and trust for the selected workspace.",
-        ),
-        (
-            HubConfigSection::Providers,
-            "Providers & models",
-            "Credentials for the isolated Hub vault.",
-        ),
-        (
-            HubConfigSection::Appearance,
-            "Appearance",
-            "Browser color scheme, shared with Agent mode.",
-        ),
-    ];
-
     view! {
         <div class="hub-section">
             <div class="hub-section-head">
                 <div>
-                    <h3>"Settings"</h3>
+                    <h3>"Workspace"</h3>
                     <p class="hub-muted">
-                        "Hub-side configuration. Provider credentials stay isolated from Agent mode."
+                        "Paths, project files, and trust for the selected workspace. Providers and appearance live in the Settings dialog."
                     </p>
                 </div>
             </div>
-
-            <div class="hub-settings-grid">
-                {cards
-                    .into_iter()
-                    .map(|(section, title, blurb)| {
-                        let active = move || section_memo.get() == section;
-                        view! {
-                            <button
-                                type="button"
-                                class="hub-settings-card"
-                                class:active=active
-                                on:click=move |_| store.update(|s| {
-                                    s.hub.settings_section = section;
-                                })
-                            >
-                                <span class="hub-settings-title">{title}</span>
-                                <span class="hub-settings-blurb">{blurb}</span>
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
-
-            {move || match section_memo.get() {
-                HubConfigSection::Workspace => workspace_body(store),
-                HubConfigSection::Providers => view! { <HubProvidersView store=store /> }.into_any(),
-                HubConfigSection::Appearance => view! {
-                    <crate::views::appearance::AppearanceSection
-                        store=store
-                        scope=crate::views::appearance::AppearanceScope::Hub
-                    />
-                }
-                .into_any(),
-            }}
+            {workspace_body(store)}
         </div>
     }
 }

@@ -99,7 +99,7 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                             <>
                                 <button
                                     class="topbar-btn"
-                                    title="Hub settings"
+                                    title="Settings"
                                     on:click=move |_| store.update(|s| crate::state::open_hub_config(s, None))
                                 >
                                     <IconSettings />

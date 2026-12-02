@@ -8,11 +8,11 @@ use meerai_web_protocol::hub::{
     WebhookTokenResponse, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
-    ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProvidersResponse,
+    ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
 };
 
 use crate::state::{
-    HubConfigSection, effort_default_temperature, effort_label, open_hub_model_input,
+    HubCredentialForm, effort_default_temperature, effort_label, open_hub_model_input,
 };
 use crate::text::{TextBuffer, UiEffects};
 
@@ -75,7 +75,7 @@ impl HubTab {
             Self::Work => "Work",
             Self::Triggers => "Triggers",
             Self::Ops => "Ops",
-            Self::Settings => "Settings",
+            Self::Settings => "Workspace",
         }
     }
 
@@ -86,7 +86,7 @@ impl HubTab {
             Self::Work => "Task board and run history for this workspace.",
             Self::Triggers => "Cron schedules and authenticated webhooks.",
             Self::Ops => "Approvals, questions, and run notifications.",
-            Self::Settings => "Providers, orchestrator, and workspace trust.",
+            Self::Settings => "Workspace trust, discovery, and lifecycle.",
         }
     }
 }
@@ -449,7 +449,6 @@ pub struct HubState {
     pub inspector_open: bool,
     pub providers: Option<ProvidersResponse>,
     pub session: HubSessionView,
-    pub settings_section: HubConfigSection,
     pub workspace_form: HubWorkspaceForm,
     pub agent_form: HubAgentForm,
     pub task_form: HubTaskForm,
@@ -488,7 +487,6 @@ impl Default for HubState {
             inspector_open: false,
             providers: None,
             session: HubSessionView::default(),
-            settings_section: HubConfigSection::default(),
             workspace_form: HubWorkspaceForm::default(),
             agent_form: HubAgentForm::default(),
             task_form: HubTaskForm::default(),
@@ -555,6 +553,8 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
     state.hub.session.session_id = None;
     state.hub.session.threads.clear();
     state.hub.session.events = None;
+    state.hub.session.provider.clear();
+    state.hub.session.model.clear();
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
     state.hub.link_form.from_workspace = workspace;
 }
@@ -764,26 +764,42 @@ pub fn open_hub_session(state: &mut AppState, session_id: String) {
 
 fn sync_hub_session_controls(state: &mut AppState) {
     let sid = state.hub.session.session_id.clone();
-    let Some(sid) = sid else {
-        return;
-    };
-    let Some(thread) = state
-        .hub
-        .session
-        .threads
-        .iter()
-        .find(|t| t.session_id == sid)
-    else {
-        return;
-    };
-    state.hub.session.provider = thread.provider.clone().unwrap_or_default();
-    state.hub.session.model = thread.model.clone().unwrap_or_default();
-    if let Some(mode) = thread
-        .approval_mode
-        .as_deref()
-        .and_then(parse_hub_approval_mode)
+    if let Some(sid) = sid
+        && let Some(thread) = state
+            .hub
+            .session
+            .threads
+            .iter()
+            .find(|t| t.session_id == sid)
     {
-        state.hub.session.approval_mode = mode;
+        state.hub.session.provider = thread.provider.clone().unwrap_or_default();
+        state.hub.session.model = thread.model.clone().unwrap_or_default();
+        if let Some(mode) = thread
+            .approval_mode
+            .as_deref()
+            .and_then(parse_hub_approval_mode)
+        {
+            state.hub.session.approval_mode = mode;
+        }
+    }
+    sync_hub_session_defaults(state);
+}
+
+fn sync_hub_session_defaults(state: &mut AppState) {
+    if !state.hub.session.provider.is_empty() && !state.hub.session.model.is_empty() {
+        return;
+    }
+    let Some(orch_id) = selected_orchestrator_id(&state.hub) else {
+        return;
+    };
+    let Some(agent) = state.hub.agents.iter().find(|a| a.id == orch_id) else {
+        return;
+    };
+    if state.hub.session.provider.is_empty() {
+        state.hub.session.provider = agent.provider.clone().unwrap_or_default();
+    }
+    if state.hub.session.model.is_empty() {
+        state.hub.session.model = agent.model.clone().unwrap_or_default();
     }
 }
 
@@ -938,6 +954,8 @@ pub fn apply_hub_workspaces(state: &mut AppState, workspaces: Vec<WorkspaceOverv
 
 pub fn apply_hub_agents(state: &mut AppState, agents: Vec<HubAgentDto>) {
     state.hub.agents = agents;
+    sync_hub_session_controls(state);
+    state.hub.session.version = state.hub.session.version.wrapping_add(1);
 }
 
 pub fn apply_hub_tasks(state: &mut AppState, tasks: Vec<HubTaskDto>) {
@@ -1031,6 +1049,14 @@ pub fn select_hub_provider(state: &mut AppState, provider_id: &str) {
     } else {
         state.hub.provider_form.selected_provider_id = Some(provider_id.to_owned());
     }
+}
+
+pub fn open_hub_provider_credential(state: &mut AppState, provider: &ProviderItemDto) {
+    state.modal = Some(ActiveModal::HubCredential(HubCredentialForm {
+        provider: provider.clone(),
+        api_key: TextBuffer::new(""),
+        base_url: TextBuffer::new(provider.base_url.clone().unwrap_or_default()),
+    }));
 }
 
 fn select_hub_provider_inner(
@@ -1401,7 +1427,7 @@ mod tests {
     use meerai_web_protocol::{AuthKindDto, ProviderItemDto, ProvidersResponse};
 
     use crate::state::{
-        HubConfigSection, custom_model_candidate_for, filtered_models_sorted, open_hub_config,
+        HubSettingsSection, custom_model_candidate_for, filtered_models_sorted, open_hub_config,
     };
 
     use super::*;
@@ -1755,6 +1781,85 @@ mod tests {
         assert_eq!(state.hub.session.provider, "anthropic");
         assert_eq!(state.hub.session.model, "claude-sonnet-4");
         assert_eq!(state.hub.session.approval_mode, ApprovalModeDto::Plan);
+    }
+
+    fn sample_orchestrator(provider: Option<&str>, model: Option<&str>) -> HubAgentDto {
+        HubAgentDto {
+            id: "ag-orch".to_owned(),
+            name: "meerai-secretary".to_owned(),
+            workspace: "/ws".to_owned(),
+            role: HubAgentRole::Orchestrator,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            approval_mode: "ask".to_owned(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 60,
+            max_cost_usd: None,
+            max_concurrency: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn composer_shows_the_orchestrator_model_before_any_thread_exists() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws".to_owned());
+        assert!(state.hub.session.provider.is_empty());
+
+        apply_hub_agents(
+            &mut state,
+            vec![sample_orchestrator(
+                Some("anthropic"),
+                Some("claude-sonnet-4"),
+            )],
+        );
+
+        assert!(state.hub.session.session_id.is_none(), "no thread yet");
+        assert_eq!(state.hub.session.provider, "anthropic");
+        assert_eq!(state.hub.session.model, "claude-sonnet-4");
+    }
+
+    #[test]
+    fn an_existing_thread_model_wins_over_the_orchestrator_default() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws".to_owned());
+        apply_hub_agent_threads(&mut state, vec![sample_thread("sess-1", Some("ask"))]);
+
+        apply_hub_agents(
+            &mut state,
+            vec![sample_orchestrator(Some("openai"), Some("gpt-5"))],
+        );
+
+        assert_eq!(state.hub.session.provider, "anthropic");
+        assert_eq!(state.hub.session.model, "claude-sonnet-4");
+    }
+
+    #[test]
+    fn switching_workspace_clears_the_previous_model() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws".to_owned());
+        apply_hub_agents(
+            &mut state,
+            vec![sample_orchestrator(
+                Some("anthropic"),
+                Some("claude-sonnet-4"),
+            )],
+        );
+        assert_eq!(state.hub.session.model, "claude-sonnet-4");
+
+        select_hub_workspace(&mut state, "/b".to_owned());
+
+        assert!(state.hub.session.provider.is_empty());
+        assert!(state.hub.session.model.is_empty());
     }
 
     #[test]
@@ -2124,11 +2229,15 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_hub_config_section_switches_to_settings() {
+    fn opening_hub_settings_opens_the_dialog_not_the_tab() {
         let mut state = AppState::default();
-        open_hub_config(&mut state, Some(HubConfigSection::Providers));
-        assert_eq!(state.hub.tab, HubTab::Settings);
-        assert_eq!(state.hub.settings_section, HubConfigSection::Providers);
+        open_hub_config(&mut state, Some(HubSettingsSection::Appearance));
+        assert!(matches!(
+            state.modal,
+            Some(crate::state::ActiveModal::HubSettings(
+                HubSettingsSection::Appearance
+            ))
+        ));
     }
 
     #[test]

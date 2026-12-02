@@ -164,6 +164,8 @@ pub enum ActiveModal {
         selected: usize,
     },
     Settings(SettingsFormState),
+    HubSettings(HubSettingsSection),
+    HubCredential(HubCredentialForm),
     QueuedEdit {
         index: usize,
         input: TextBuffer,

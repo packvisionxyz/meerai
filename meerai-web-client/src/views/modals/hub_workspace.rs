@@ -306,7 +306,7 @@ fn orchestrator_panel(
             {if generating { "Writing instructions..." } else { "Write instructions" }}
         </button>
         {generation_error.map(|err| view! {
-            <div class="hub-error">{err}</div>
+            <div class="banner error">{err}</div>
         })}
         <label class="field">
             <span class="field-label">"Initial instructions"</span>
@@ -331,6 +331,7 @@ fn orchestrator_panel(
                     let v = event_target_value(&ev);
                     store.update(|s| {
                         s.hub.workspace_form.provider = (!v.is_empty()).then_some(v);
+                        s.hub.workspace_form.model = None;
                     });
                 }
             >

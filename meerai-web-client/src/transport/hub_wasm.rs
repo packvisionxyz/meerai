@@ -274,6 +274,8 @@ pub(super) fn create_workspace(handle: StoreHandle, req: CreateWorkspaceRequest)
                         state.hub.session.session_id = None;
                         state.hub.session.threads.clear();
                         state.hub.session.events = None;
+                        state.hub.session.provider.clear();
+                        state.hub.session.model.clear();
                         state.hub.notice = Some(format!("Created workspace {path}"));
                     });
                     fetch_workspaces(handle);

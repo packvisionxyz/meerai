@@ -31,7 +31,7 @@ mod session_ops;
 mod workspace;
 use crate::store::StoreHandle;
 use crate::views::command_label;
-use crate::views::settings::SettingsModal;
+use crate::views::settings::{HubSettingsModal, SettingsModal};
 pub use chrome::*;
 pub use dispatch::*;
 pub use hub_workspace::*;

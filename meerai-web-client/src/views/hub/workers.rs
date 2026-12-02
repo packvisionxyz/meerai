@@ -504,19 +504,6 @@ fn render_agent_form(
                             </option>
                         })}
                     </select>
-                    {match (active_orchestrator.as_deref(), role_locked) {
-                        (Some(name), false) => Some(view! {
-                            <div class="hint">
-                                {format!("This workspace already has an active orchestrator ({name}). Pause it to add a replacement.")}
-                            </div>
-                        }),
-                        (None, false) => Some(view! {
-                            <div class="hint">
-                                {"This workspace has no orchestrator. Choose Orchestrator to add the manager.".to_owned()}
-                            </div>
-                        }),
-                        _ => None,
-                    }}
                 </div>
                 <div>
                     <label class="hub-label">"Approval mode"</label>
@@ -652,6 +639,22 @@ fn render_agent_form(
                     </select>
                 </div>
             </div>
+
+            {match (active_orchestrator.as_deref(), role_locked) {
+                (Some(name), false) => Some(view! {
+                    <div class="hint hub-role-hint">
+                        <span class="hub-label">"Orchestrator exists"</span>
+                        {format!("{name} is active. Pause it to add a replacement.")}
+                    </div>
+                }),
+                (None, false) => Some(view! {
+                    <div class="hint hub-role-hint info">
+                        <span class="hub-label">"No orchestrator"</span>
+                        {"Choose Orchestrator to add the manager.".to_owned()}
+                    </div>
+                }),
+                _ => None,
+            }}
 
             <label class="hub-label">"Instructions"</label>
             <textarea

@@ -53,6 +53,15 @@ pub(super) fn shell_wide(
     shell_with_width(title, store, body, actions, true)
 }
 
+pub(crate) fn modal_shell(
+    title: &str,
+    store: StoreHandle,
+    body: AnyView,
+    actions: AnyView,
+) -> AnyView {
+    shell_with_width(title, store, body, actions, false)
+}
+
 pub(super) fn shell_reactive(
     title: impl Fn() -> String + Send + 'static,
     store: StoreHandle,

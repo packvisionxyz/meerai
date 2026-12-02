@@ -221,14 +221,11 @@ pub fn cycle_approval_mode(state: &mut AppState) {
     set_approval_mode(state, next);
 }
 
-pub fn open_hub_config(state: &mut AppState, section: Option<HubConfigSection>) {
+pub fn open_hub_config(state: &mut AppState, section: Option<HubSettingsSection>) {
     if let Some(t) = crate::transport::current() {
         t.hub_fetch_providers();
     }
-    if let Some(section) = section {
-        state.hub.settings_section = section;
-    }
-    state.hub.tab = HubTab::Settings;
+    state.modal = Some(ActiveModal::HubSettings(section.unwrap_or_default()));
 }
 
 pub fn open_settings(state: &mut AppState, section: Option<SettingsSection>) {

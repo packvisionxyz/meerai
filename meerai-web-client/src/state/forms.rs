@@ -11,10 +11,16 @@ pub enum SettingsSection {
     Permissions,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubCredentialForm {
+    pub provider: ProviderItemDto,
+    pub api_key: TextBuffer,
+    pub base_url: TextBuffer,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HubConfigSection {
+pub enum HubSettingsSection {
     #[default]
-    Workspace,
     Providers,
     Appearance,
 }

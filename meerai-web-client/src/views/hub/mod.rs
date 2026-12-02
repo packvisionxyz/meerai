@@ -1,4 +1,5 @@
 mod chat;
+mod credential;
 mod directory;
 mod inbox;
 mod inline_inbox;
@@ -11,4 +12,6 @@ mod tasks;
 mod triggers;
 mod workers;
 
+pub use credential::HubCredentialModal;
+pub use providers::HubProvidersView;
 pub use shell::HubWorkspace;

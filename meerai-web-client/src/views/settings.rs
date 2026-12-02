@@ -5,7 +5,7 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::{ApprovalModeDto, AuthKindDto, BackendKind, EffortDto, ProviderItemDto};
 
 use crate::state::{
-    ActiveModal, ProviderModalReturn, SettingsFormState, SettingsSection,
+    ActiveModal, HubSettingsSection, ProviderModalReturn, SettingsFormState, SettingsSection,
     activate_provider_from_modal, filtered_providers_sorted, open_model_input,
     open_provider_model_select, provider_for_model,
 };
@@ -182,6 +182,82 @@ pub fn SettingsModal(store: StoreHandle) -> impl IntoView {
                             "Save changes"
                         </button>
                     </Show>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn HubSettingsModal(store: StoreHandle) -> impl IntoView {
+    let section = Memo::new(move |_| {
+        store.with(|s| match &s.modal {
+            Some(ActiveModal::HubSettings(section)) => Some(*section),
+            _ => None,
+        })
+    });
+
+    let tabs = [
+        (HubSettingsSection::Providers, "Providers & models"),
+        (HubSettingsSection::Appearance, "Appearance"),
+    ];
+
+    let tab_rows = tabs
+        .into_iter()
+        .map(|(tab, label)| {
+            view! {
+                <button
+                    class="settings-tab"
+                    class:active=move || section.get() == Some(tab)
+                    aria-current=move || (section.get() == Some(tab)).then_some("true")
+                    on:click=move |_| {
+                        store.update(|s| s.modal = Some(ActiveModal::HubSettings(tab)));
+                    }
+                >
+                    {label}
+                </button>
+            }
+            .into_any()
+        })
+        .collect::<Vec<_>>();
+
+    view! {
+        <div class="modal-backdrop" on:click=move |ev| {
+            if ev.target() == ev.current_target() {
+                store.update(|s| s.modal = None);
+            }
+        }>
+            <div class="modal modal-wide settings-modal" role="dialog" aria-modal="true" aria-labelledby="hub-settings-title" tabindex="-1">
+                <div class="modal-head">
+                    <h2 id="hub-settings-title">"Settings"</h2>
+                    <button class="modal-close" aria-label="Close settings" title="Close (Esc)" on:click=move |_| store.update(|s| s.modal = None)>
+                        <crate::views::icons::IconClose />
+                    </button>
+                </div>
+                <div class="settings-layout">
+                    <nav class="settings-tabs" aria-label="Settings sections">
+                        {AnyView::from(Fragment::new(tab_rows))}
+                    </nav>
+                    <div class="settings-body">
+                        {move || match section.get() {
+                            Some(HubSettingsSection::Providers) => {
+                                view! { <crate::views::hub::HubProvidersView store=store /> }.into_any()
+                            }
+                            Some(HubSettingsSection::Appearance) => {
+                                view! {
+                                    <crate::views::appearance::AppearanceSection
+                                        store=store
+                                        scope=crate::views::appearance::AppearanceScope::Hub
+                                    />
+                                }
+                                .into_any()
+                            }
+                            None => view! { <div></div> }.into_any(),
+                        }}
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button class="btn" on:click=move |_| store.update(|s| s.modal = None)>"Close"</button>
                 </div>
             </div>
         </div>
@@ -373,7 +449,7 @@ fn settings_provider_row(
                 </div>
                 <div class="hint">{meta_parts.join(" · ")}</div>
             </div>
-            <div class="settings-row-actions settings-provider-actions">
+            <div class="settings-provider-actions">
                 <button
                     class="btn tiny"
                     disabled=!can_pick_model

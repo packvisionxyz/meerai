@@ -177,8 +177,6 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
             transport.hub_fetch_notifications();
         }
         HubTab::Settings => {
-            transport.hub_fetch_providers();
-            transport.hub_fetch_links();
             transport.hub_refresh_workspace_scoped();
         }
     }

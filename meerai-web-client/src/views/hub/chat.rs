@@ -85,7 +85,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     let tooltip = if s.hub.session.session_id.is_some() {
                         "Switch the model for this Hub thread".to_owned()
                     } else {
-                        "Open a Hub thread to choose a model".to_owned()
+                        "Open a Hub thread to change the model".to_owned()
                     };
                     (mode, text, tooltip)
                 });
