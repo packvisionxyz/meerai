@@ -172,6 +172,8 @@ pub fn import_workspace_blueprint(
                 run_deadline_secs: orch_spec.run_deadline_secs,
                 max_cost_usd: orch_spec.max_cost_usd,
                 max_concurrency: None,
+                effort: None,
+                temperature: None,
             })?;
             orchestrator_id = Some(created.id);
         }
@@ -232,6 +234,8 @@ pub fn import_workspace_blueprint(
                 run_deadline_secs: worker.run_deadline_secs,
                 max_cost_usd: worker.max_cost_usd,
                 max_concurrency: worker.max_concurrency,
+                effort: None,
+                temperature: None,
             })?;
             workers_created += 1;
         }

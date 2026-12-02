@@ -634,6 +634,15 @@ impl SessionTab {
             AgentEvent::ContextUpdated { breakdown } => {
                 self.context = Some(breakdown);
             }
+            AgentEvent::SamplingUpdated {
+                effort,
+                temperature,
+            } => {
+                if let Some(effort) = effort {
+                    self.sampling_effort = Some(effort);
+                }
+                self.sampling_temperature = temperature;
+            }
             AgentEvent::LoopUpdated { state } => {
                 self.loop_state = Some(state);
             }

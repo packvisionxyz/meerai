@@ -544,6 +544,7 @@ pub(super) fn event_kind(event: &SessionEvent) -> &'static str {
         SessionEvent::QuestionAsked { .. } => "question_asked",
         SessionEvent::QuestionAnswered { .. } => "question_answered",
         SessionEvent::RewindApplied { .. } => "rewind_applied",
+        SessionEvent::ConversationReset { .. } => "conversation_reset",
         SessionEvent::HookFired { .. } => "hook_fired",
         SessionEvent::ContextTurnPinned { .. } => "context_turn_pinned",
         SessionEvent::LoopUpdated { .. } => "loop_updated",

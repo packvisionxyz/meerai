@@ -159,6 +159,8 @@ impl PersistedFakeOpener {
             model: "gpt-4o".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,
@@ -861,6 +863,8 @@ async fn ac_2_4_reconciler_marks_running_interrupted_and_heals_once() {
             run_deadline_secs: 600,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap();
     store

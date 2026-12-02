@@ -186,6 +186,10 @@ pub struct LiveSessionSummary {
     pub active_turn_id: Option<TurnId>,
     pub active_tool: Option<String>,
     pub turn_started_at_ms: Option<u64>,
+    #[serde(default)]
+    pub effort: Option<meerai_common::settings::EffortLevel>,
+    #[serde(default)]
+    pub temperature: Option<meerai_common::settings::Temperature>,
     pub user_shell_running: bool,
     #[serde(default)]
     pub transient: bool,
@@ -745,6 +749,7 @@ fn lifecycle_from_agent_event(
         | AgentEvent::ItemCompleted { .. }
         | AgentEvent::ItemDiscarded { .. }
         | AgentEvent::ContextUpdated { .. }
+        | AgentEvent::SamplingUpdated { .. }
         | AgentEvent::LoopUpdated { .. }
         | AgentEvent::LoopContinued { .. }
         | AgentEvent::HookCompleted { .. }
@@ -783,6 +788,7 @@ fn apply_agent_event(
             state.apply_input_event(broadcast_tx, session_id, event);
         }
         AgentEvent::ContextUpdated { .. }
+        | AgentEvent::SamplingUpdated { .. }
         | AgentEvent::LoopUpdated { .. }
         | AgentEvent::LoopContinued { .. }
         | AgentEvent::HookCompleted { .. }
@@ -952,6 +958,7 @@ fn collect_user_turn_ids(events: &[LoggedEvent]) -> Vec<Option<TurnId>> {
                 replaced: Some(replaced),
                 ..
             } => Some(*replaced),
+            SessionEvent::ConversationReset { replaced } => Some(*replaced),
             _ => None,
         })
         .collect();
@@ -1140,6 +1147,8 @@ mod tests {
             model: "gemini-3.8-flash".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,

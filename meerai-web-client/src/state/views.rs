@@ -208,8 +208,22 @@ pub fn open_rewind_modal(state: &mut AppState, turn_hint: Option<&str>) {
         set_status_notice(state, "No recorded turns to rewind to.");
         return;
     }
-    let selected_turn = turn_hint
-        .and_then(|h| turns.iter().position(|(id, _)| id == h))
+    let hint = turn_hint.map(str::trim).filter(|hint| !hint.is_empty());
+    if let Some(hint) = hint
+        && !turns.iter().any(|(id, _)| id == hint)
+        && hint.parse::<usize>().is_err()
+    {
+        set_status_notice(state, format!("No recorded turn matches '{hint}'"));
+        return;
+    }
+    let selected_turn = hint
+        .and_then(|hint| {
+            hint.parse::<usize>()
+                .ok()
+                .and_then(|index| index.checked_sub(1))
+                .filter(|index| *index < turns.len())
+                .or_else(|| turns.iter().position(|(id, _)| id == hint))
+        })
         .unwrap_or_else(|| turns.len().saturating_sub(1));
     state.modal = Some(ActiveModal::RewindMenu {
         turns,

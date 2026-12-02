@@ -3074,6 +3074,8 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
             run_deadline_secs: 300,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap();
 
@@ -3224,6 +3226,8 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
             run_deadline_secs: 300,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap();
 

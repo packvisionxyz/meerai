@@ -19,11 +19,12 @@ use crate::state::{
     format_duration_ms, format_tokens, is_recent_model, is_removable_credential_badge,
     open_api_key_modal, open_provider_credential_update, open_provider_model_select,
     open_provider_select, open_run_row, return_from_provider_modal, running_subagent_rows,
-    set_status_notice, start_oauth_modal, update_completion,
+    start_oauth_modal, update_completion,
 };
 
 mod chrome;
 mod dispatch;
+mod hub_workspace;
 mod input;
 mod provider;
 mod session_ops;
@@ -33,6 +34,7 @@ use crate::views::command_label;
 use crate::views::settings::SettingsModal;
 pub use chrome::*;
 pub use dispatch::*;
+pub use hub_workspace::*;
 pub use input::*;
 pub use provider::*;
 pub use session_ops::*;

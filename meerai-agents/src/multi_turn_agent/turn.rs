@@ -371,6 +371,15 @@ impl MultiTurnAgent {
             .harness
             .as_ref()
             .is_some_and(|harness| harness.config.plan_usage);
+        let session_effort = self
+            .harness
+            .as_ref()
+            .and_then(|harness| harness.config.effort);
+        let effective_temperature = self
+            .harness
+            .as_ref()
+            .and_then(|harness| harness.config.temperature)
+            .or_else(|| session_effort.map(|effort| effort.default_temperature()));
         let mut options = ChatOptions::default()
             .with_capture_content(true)
             .with_capture_tool_calls(true)
@@ -390,12 +399,7 @@ impl MultiTurnAgent {
         {
             options = options.with_cache_control(CacheControl::Ephemeral);
         }
-        if !plan_usage
-            && let Some(temperature) = self
-                .harness
-                .as_ref()
-                .and_then(|harness| harness.config.temperature)
-        {
+        if !plan_usage && let Some(temperature) = effective_temperature {
             options = options.with_temperature(temperature as f64);
         }
         let route = self
@@ -407,10 +411,6 @@ impl MultiTurnAgent {
             .as_ref()
             .and_then(|route| route.effort.as_deref())
             .and_then(crate::routing::parse_effort);
-        let session_effort = self
-            .harness
-            .as_ref()
-            .and_then(|harness| harness.config.effort);
         let effort_levels = self
             .harness
             .as_ref()

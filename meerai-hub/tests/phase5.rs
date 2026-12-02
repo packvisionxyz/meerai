@@ -109,6 +109,8 @@ impl FakeOpener {
             model: "gpt-4o".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,

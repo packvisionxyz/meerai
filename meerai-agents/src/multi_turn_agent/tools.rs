@@ -1669,6 +1669,7 @@ impl DecisionCtx<'_> {
                 | AgentCommand::InspectContext
                 | AgentCommand::ApplyAgent { .. }
                 | AgentCommand::ApplySkill { .. }
+                | AgentCommand::SetSampling { .. }
                 | AgentCommand::Reload { .. }
                 | AgentCommand::SetHooks(_) => {
                     self.handle_live_command(command, event_tx).await;
@@ -1734,6 +1735,7 @@ impl DecisionCtx<'_> {
                 | AgentCommand::InspectContext
                 | AgentCommand::ApplyAgent { .. }
                 | AgentCommand::ApplySkill { .. }
+                | AgentCommand::SetSampling { .. }
                 | AgentCommand::Reload { .. }
                 | AgentCommand::SetHooks(_) => {
                     self.handle_live_command(command, event_tx).await;
@@ -1911,6 +1913,19 @@ impl DecisionCtx<'_> {
             AgentCommand::SetPlanUsage { plan_usage } => {
                 if let Some(harness) = self.harness.as_mut() {
                     harness.config.plan_usage = plan_usage;
+                }
+            }
+            AgentCommand::SetSampling {
+                effort,
+                temperature,
+            } => {
+                if let Some(harness) = self.harness.as_mut() {
+                    if let Some(effort) = effort {
+                        harness.config.effort = Some(effort);
+                    }
+                    harness.config.temperature = temperature.and_then(|value| {
+                        meerai_common::settings::Temperature::new(value).effective()
+                    });
                 }
             }
             AgentCommand::Approve { .. }

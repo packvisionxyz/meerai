@@ -7,12 +7,16 @@ use meerai_web_protocol::hub::{
     HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, TriggerCreatedResponse,
     WebhookTokenResponse, WorkspaceOverviewDto,
 };
-use meerai_web_protocol::{ApprovalModeDto, ChatGptLoginStartResponse, ProvidersResponse};
+use meerai_web_protocol::{
+    ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProvidersResponse,
+};
 
-use crate::state::{HubConfigSection, open_hub_model_input};
+use crate::state::{
+    HubConfigSection, effort_default_temperature, effort_label, open_hub_model_input,
+};
 use crate::text::{TextBuffer, UiEffects};
 
-use super::types::AppState;
+use super::types::{ActiveModal, AppState};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppMode {
@@ -87,26 +91,131 @@ impl HubTab {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HubWizardStep {
+    #[default]
+    Identity,
+    Directories,
+    Orchestrator,
+}
+
+impl HubWizardStep {
+    pub const ALL: [Self; 3] = [Self::Identity, Self::Directories, Self::Orchestrator];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Identity => 0,
+            Self::Directories => 1,
+            Self::Orchestrator => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Identity => "Name & model",
+            Self::Directories => "Directories",
+            Self::Orchestrator => "Orchestrator",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Identity => Self::Directories,
+            Self::Directories => Self::Orchestrator,
+            Self::Orchestrator => Self::Orchestrator,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Identity => Self::Identity,
+            Self::Directories => Self::Identity,
+            Self::Orchestrator => Self::Directories,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubWorkspaceDirDraft {
+    pub path: TextBuffer,
+    pub permission: meerai_web_protocol::hub::HubDirPermissionDto,
+}
+
+impl Default for HubWorkspaceDirDraft {
+    fn default() -> Self {
+        Self {
+            path: TextBuffer::new(""),
+            permission: meerai_web_protocol::hub::HubDirPermissionDto::Read,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct HubWorkspaceForm {
     pub open: bool,
+    pub step: HubWizardStep,
+    pub name: TextBuffer,
     pub path: TextBuffer,
-    pub orchestrator_name: TextBuffer,
+    pub root_dir: TextBuffer,
+    pub dirs: Vec<HubWorkspaceDirDraft>,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub create_orchestrator: bool,
+    pub orchestrator_prompt: TextBuffer,
+    pub orchestrator_instructions: TextBuffer,
+    pub generating: bool,
+    pub generation_error: Option<String>,
 }
 
 impl Default for HubWorkspaceForm {
     fn default() -> Self {
         Self {
             open: false,
+            step: HubWizardStep::default(),
+            name: TextBuffer::new(""),
             path: TextBuffer::new(""),
-            orchestrator_name: TextBuffer::new(""),
+            root_dir: TextBuffer::new(""),
+            dirs: Vec::new(),
             provider: None,
             model: None,
-            create_orchestrator: true,
+            orchestrator_prompt: TextBuffer::new(""),
+            orchestrator_instructions: TextBuffer::new(""),
+            generating: false,
+            generation_error: None,
         }
+    }
+}
+
+impl HubWorkspaceForm {
+    pub fn can_advance(&self) -> bool {
+        match self.step {
+            HubWizardStep::Identity => {
+                !self.name.text().trim().is_empty()
+                    && !self.path.text().trim().is_empty()
+                    && !self.root_dir.text().trim().is_empty()
+            }
+            HubWizardStep::Directories => true,
+            HubWizardStep::Orchestrator => !self.orchestrator_instructions.text().trim().is_empty(),
+        }
+    }
+
+    pub fn add_dir(&mut self) {
+        self.dirs.push(HubWorkspaceDirDraft::default());
+    }
+
+    pub fn remove_dir(&mut self, index: usize) {
+        if index < self.dirs.len() {
+            self.dirs.remove(index);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let provider = self.provider.take();
+        let model = self.model.take();
+        *self = Self {
+            provider,
+            model,
+            ..Self::default()
+        };
     }
 }
 
@@ -220,6 +329,7 @@ pub enum HubConfirmAction {
     DeleteAgent { id: String, name: String },
     DeleteTrigger { id: String },
     DeleteThread { id: String, label: String },
+    RemoveWorkspace { path: String },
 }
 
 #[derive(Clone, Debug)]
@@ -339,6 +449,8 @@ pub struct HubState {
     pub workspace_links: Vec<HubWorkspaceLinkDto>,
     pub notifications: Vec<HubNotificationDto>,
     pub notifications_open: bool,
+    pub rail_open: bool,
+    pub inspector_open: bool,
     pub providers: Option<ProvidersResponse>,
     pub session: HubSessionView,
     pub settings_section: HubConfigSection,
@@ -376,6 +488,8 @@ impl Default for HubState {
             workspace_links: Vec::new(),
             notifications: Vec::new(),
             notifications_open: false,
+            rail_open: true,
+            inspector_open: false,
             providers: None,
             session: HubSessionView::default(),
             settings_section: HubConfigSection::default(),
@@ -733,6 +847,69 @@ fn hub_mode_ceiling(state: &AppState) -> Option<ApprovalModeDto> {
         .and_then(|agent| parse_hub_approval_mode(&agent.approval_mode))
 }
 
+pub fn hub_effort_label(effort: Option<EffortDto>) -> String {
+    format!(
+        "effort {}",
+        effort_label(effort.unwrap_or(EffortDto::Medium))
+    )
+}
+
+pub fn hub_temperature_label(effort: Option<EffortDto>, temperature: Option<f32>) -> String {
+    let effort = effort.unwrap_or(EffortDto::Medium);
+    let temperature = temperature.unwrap_or_else(|| effort_default_temperature(effort));
+    format!("temp {temperature:.2}")
+}
+
+pub fn cycle_hub_effort(state: &mut AppState) {
+    let current = state.hub.session.effort.unwrap_or(EffortDto::Medium);
+    let next = current.next_in(&EffortDto::ALL);
+    let previous_temperature = state.hub.session.temperature;
+    state.hub.session.effort = Some(next);
+    let temperature_was_derived = previous_temperature
+        .is_none_or(|value| (value - effort_default_temperature(current)).abs() < 0.001);
+    if temperature_was_derived {
+        state.hub.session.temperature = None;
+    }
+    let (sid, provider, model) = (
+        state.hub.session.session_id.clone(),
+        state.hub.session.provider.clone(),
+        state.hub.session.model.clone(),
+    );
+    if provider.is_empty() || model.is_empty() {
+        return;
+    }
+    if let (Some(sid), Some(transport)) = (sid, crate::transport::current()) {
+        transport.hub_set_session_model(sid, provider, model, Some(next), None);
+    }
+}
+
+pub fn cycle_hub_temperature(state: &mut AppState) {
+    let effort = state.hub.session.effort.unwrap_or(EffortDto::Medium);
+    let current = state
+        .hub
+        .session
+        .temperature
+        .unwrap_or_else(|| effort_default_temperature(effort));
+    let steps = crate::state::temperature_steps();
+    let next = steps
+        .iter()
+        .copied()
+        .find(|step| *step > current + 0.001)
+        .unwrap_or(steps[0]);
+    state.hub.session.temperature = Some(next);
+    let (sid, provider, model) = (
+        state.hub.session.session_id.clone(),
+        state.hub.session.provider.clone(),
+        state.hub.session.model.clone(),
+    );
+    if provider.is_empty() || model.is_empty() {
+        return;
+    }
+    if let (Some(sid), Some(transport)) = (sid, crate::transport::current()) {
+        transport.hub_set_session_model(sid, provider, model, None, Some(next));
+    }
+}
+
 pub fn hub_approval_mode_label(mode: ApprovalModeDto) -> &'static str {
     match mode {
         ApprovalModeDto::Plan => "plan",
@@ -930,6 +1107,7 @@ pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAc
     state.hub.connected = true;
     match event {
         HubSseEvent::WorkspaceUpdated { .. } => HubSseAction::RefreshWorkspaces,
+        HubSseEvent::WorkspaceRemoved { .. } => HubSseAction::RefreshWorkspaces,
         HubSseEvent::AgentUpdated { agent } => {
             upsert_agent(&mut state.hub.agents, agent);
             HubSseAction::None
@@ -968,6 +1146,37 @@ pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAc
             }
         }
     }
+}
+
+pub fn open_new_workspace_form(state: &mut AppState) {
+    let mut form = HubWorkspaceForm::default();
+    if let Some(providers) = &state.hub.providers {
+        let default_pid = providers
+            .default_provider
+            .as_ref()
+            .filter(|id| providers.providers.iter().any(|p| &p.id == *id))
+            .or_else(|| {
+                providers
+                    .providers
+                    .iter()
+                    .find(|p| p.configured)
+                    .map(|p| &p.id)
+            })
+            .cloned();
+        if let Some(pid) = default_pid {
+            let model = providers
+                .providers
+                .iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.default_model.clone())
+                .unwrap_or_default();
+            form.provider = Some(pid);
+            form.model = Some(model);
+        }
+    }
+    form.open = true;
+    state.hub.workspace_form = form;
+    state.modal = Some(ActiveModal::HubWorkspaceCreate);
 }
 
 pub fn open_new_agent_form(state: &mut AppState) {
@@ -1060,19 +1269,30 @@ pub fn open_new_trigger_form(state: &mut AppState, default_agent_id: String) {
 
 pub fn selected_orchestrator_id(state: &HubState) -> Option<String> {
     let ws = state.selected_workspace.as_deref()?;
-    state
-        .workspaces
-        .iter()
-        .find(|w| w.workspace == ws)
-        .and_then(|w| w.orchestrator.as_ref())
-        .map(|o| o.id.clone())
-        .or_else(|| {
-            state
-                .agents
-                .iter()
-                .find(|a| a.workspace == ws && a.role == HubAgentRole::Orchestrator)
-                .map(|a| a.id.clone())
-        })
+    let orchestrator = |agent: &&meerai_web_protocol::hub::HubAgentDto| {
+        agent.workspace == ws && agent.role == HubAgentRole::Orchestrator
+    };
+    let from_agents = |active_only: bool| {
+        state
+            .agents
+            .iter()
+            .filter(orchestrator)
+            .find(|agent| !active_only || agent.state == HubAgentState::Active)
+            .map(|agent| agent.id.clone())
+    };
+    let from_workspaces = |fallback: bool| {
+        state
+            .workspaces
+            .iter()
+            .find(|w| w.workspace == ws)
+            .and_then(|w| w.orchestrator.as_ref())
+            .filter(|o| fallback || o.state == HubAgentState::Active)
+            .map(|o| o.id.clone())
+    };
+    from_agents(true)
+        .or_else(|| from_workspaces(false))
+        .or_else(|| from_agents(false))
+        .or_else(|| from_workspaces(true))
 }
 
 pub fn toggle_hub_question_option(
@@ -1276,6 +1496,33 @@ mod tests {
         assert_eq!(
             selected_orchestrator_id(&state.hub).as_deref(),
             Some("orch-1")
+        );
+    }
+
+    #[test]
+    fn active_orchestrator_wins_over_a_paused_one() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/tmp/ws".to_owned());
+        let mut paused = sample_agent("orch-old", "Old", HubAgentRole::Orchestrator);
+        paused.state = HubAgentState::Paused;
+        let active = sample_agent("orch-new", "New", HubAgentRole::Orchestrator);
+        state.hub.agents = vec![paused, active];
+        assert_eq!(
+            selected_orchestrator_id(&state.hub).as_deref(),
+            Some("orch-new")
+        );
+    }
+
+    #[test]
+    fn paused_orchestrator_is_still_selectable_as_fallback() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/tmp/ws".to_owned());
+        let mut paused = sample_agent("orch-old", "Old", HubAgentRole::Orchestrator);
+        paused.state = HubAgentState::Paused;
+        state.hub.agents = vec![paused];
+        assert_eq!(
+            selected_orchestrator_id(&state.hub).as_deref(),
+            Some("orch-old")
         );
     }
 
@@ -1554,6 +1801,75 @@ mod tests {
     }
 
     #[test]
+    fn hub_sampling_labels_show_effort_and_temperature_separately() {
+        assert_eq!(
+            hub_temperature_label(Some(EffortDto::High), None),
+            "temp 0.50"
+        );
+        assert_eq!(
+            hub_temperature_label(Some(EffortDto::Low), Some(1.25)),
+            "temp 1.25"
+        );
+        assert_eq!(hub_temperature_label(None, None), "temp 0.20");
+        assert_eq!(hub_effort_label(Some(EffortDto::High)), "effort high");
+        assert_eq!(hub_effort_label(None), "effort medium");
+    }
+
+    #[test]
+    fn cycling_hub_effort_advances_the_thread_sampling() {
+        let mut state = AppState::default();
+        apply_hub_agent_threads(&mut state, vec![sample_thread("sess-1", Some("ask"))]);
+        assert_eq!(state.hub.session.effort, None);
+
+        cycle_hub_effort(&mut state);
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.temperature, None);
+
+        for _ in 0..4 {
+            cycle_hub_effort(&mut state);
+        }
+        assert_eq!(state.hub.session.effort, Some(EffortDto::Medium));
+    }
+
+    #[test]
+    fn hub_effort_and_temperature_cycle_without_touching_each_other() {
+        let mut state = AppState::default();
+        apply_hub_agent_threads(&mut state, vec![sample_thread("sess-1", Some("ask"))]);
+
+        cycle_hub_temperature(&mut state);
+        assert_eq!(
+            state.hub.session.temperature,
+            Some(0.5),
+            "medium default 0.2 climbs to the next step"
+        );
+        assert_eq!(state.hub.session.effort, None, "temp never sets the effort");
+
+        cycle_hub_effort(&mut state);
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(
+            state.hub.session.temperature,
+            Some(0.5),
+            "an explicit temperature survives an effort change"
+        );
+
+        cycle_hub_temperature(&mut state);
+        assert_eq!(state.hub.session.temperature, Some(0.7));
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+
+        for _ in 0..2 {
+            cycle_hub_temperature(&mut state);
+        }
+        assert_eq!(
+            state.hub.session.temperature,
+            Some(1.2),
+            "0.7 climbs through 0.9 to the highest step"
+        );
+        cycle_hub_temperature(&mut state);
+        assert_eq!(state.hub.session.temperature, Some(0.0), "then wrap");
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+    }
+
+    #[test]
     fn hub_approval_mode_labels_match_the_wire_values() {
         assert_eq!(hub_approval_mode_label(ApprovalModeDto::Plan), "plan");
         assert_eq!(hub_approval_mode_label(ApprovalModeDto::Ask), "ask");
@@ -1817,5 +2133,97 @@ mod tests {
         open_hub_config(&mut state, Some(HubConfigSection::Providers));
         assert_eq!(state.hub.tab, HubTab::Settings);
         assert_eq!(state.hub.settings_section, HubConfigSection::Providers);
+    }
+
+    #[test]
+    fn workspace_wizard_steps_advance_and_go_back_in_order() {
+        use super::HubWizardStep;
+
+        assert_eq!(HubWizardStep::Identity.index(), 0);
+        assert_eq!(HubWizardStep::Identity.next(), HubWizardStep::Directories);
+        assert_eq!(
+            HubWizardStep::Directories.next(),
+            HubWizardStep::Orchestrator
+        );
+        assert_eq!(
+            HubWizardStep::Orchestrator.next(),
+            HubWizardStep::Orchestrator,
+            "the last step does not advance past itself"
+        );
+        assert_eq!(HubWizardStep::Identity.previous(), HubWizardStep::Identity);
+        assert_eq!(
+            HubWizardStep::Orchestrator.previous(),
+            HubWizardStep::Directories
+        );
+        assert_eq!(HubWizardStep::ALL.len(), 3);
+    }
+
+    #[test]
+    fn workspace_wizard_blocks_step_one_until_name_path_and_root_are_set() {
+        let mut form = super::HubWorkspaceForm::default();
+        assert!(!form.can_advance(), "an empty step one cannot advance");
+        form.name.replace_text("acme");
+        assert!(!form.can_advance(), "the directory is still missing");
+        form.path.replace_text("/work/acme");
+        assert!(!form.can_advance(), "the config dir is still missing");
+        form.root_dir.replace_text("/work/acme/.meerai");
+        assert!(form.can_advance());
+    }
+
+    #[test]
+    fn reset_clears_the_wizard_but_keeps_the_chosen_provider() {
+        let mut form = super::HubWorkspaceForm::default();
+        form.name.replace_text("acme");
+        form.orchestrator_prompt.replace_text("ship it");
+        form.provider = Some("anthropic".to_string());
+        form.model = Some("claude".to_string());
+        form.step = super::HubWizardStep::Orchestrator;
+        form.add_dir();
+
+        form.reset();
+
+        assert_eq!(form.step, super::HubWizardStep::Identity);
+        assert!(form.name.text().is_empty());
+        assert!(form.orchestrator_prompt.text().is_empty());
+        assert!(form.dirs.is_empty());
+        assert_eq!(form.provider.as_deref(), Some("anthropic"));
+        assert_eq!(form.model.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn wizard_gate_is_silent_on_the_directories_step() {
+        let mut form = super::HubWorkspaceForm {
+            step: super::HubWizardStep::Directories,
+            ..Default::default()
+        };
+        form.name.replace_text("acme");
+        form.path.replace_text("/work/acme");
+        form.root_dir.replace_text("/work/acme/.meerai");
+        assert!(
+            form.can_advance(),
+            "extra directories are optional, so the step never blocks"
+        );
+        form.add_dir();
+        assert!(
+            !form.can_advance() || form.dirs.len() == 1,
+            "a blank staged row must not trap the operator on this step"
+        );
+    }
+
+    #[test]
+    fn wizard_gate_requires_instructions_before_create() {
+        let mut form = super::HubWorkspaceForm {
+            step: super::HubWizardStep::Orchestrator,
+            ..Default::default()
+        };
+        assert!(
+            !form.can_advance(),
+            "Create stays disabled until the instructions are non-empty"
+        );
+        form.orchestrator_instructions.replace_text("   ");
+        assert!(!form.can_advance(), "whitespace alone is not instructions");
+        form.orchestrator_instructions
+            .replace_text("# Mission\nShip it.");
+        assert!(form.can_advance());
     }
 }

@@ -79,6 +79,8 @@ impl SessionOpener for ProfileFakeOpener {
             model: "test-model".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events: Vec::new(),
             cmd_tx,
             event_rx,
@@ -253,6 +255,9 @@ async fn spawn_unified(
                 engine: engine.clone(),
                 opener: hub_opener,
                 registry: hub_registry,
+                instructions: Arc::new(
+                    meerai_web::server::hub_instructions::StaticInstructionWriter,
+                ),
             }),
             Some(engine),
         )
@@ -639,4 +644,109 @@ async fn hub_session_control_routes_reject_unknown_threads() {
     assert_eq!(mode_status, 404);
 
     server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn workspace_lifecycle_pauses_resumes_resets_and_deletes_without_touching_files() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-life");
+    let root = ws.join(".meerai");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(ws.join("keep.txt"), b"custom config").unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let _ = &server;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "life".into(),
+            path: ws.to_string_lossy().to_string(),
+            root_dir: root.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("keep the api stable".into()),
+        })
+        .expect("create");
+    assert_eq!(created.name, "life");
+    assert!(
+        created.workspace.ends_with("ws-life"),
+        "the workspace path is the canonicalized directory: {}",
+        created.workspace
+    );
+
+    let stopped = runner.stop_workspace(&created.workspace).expect("stop");
+    assert!(matches!(
+        stopped.state,
+        meerai_store::HubWorkspaceState::Stopped
+    ));
+    let paused = runner
+        .store()
+        .hub()
+        .list_agents(Some(&created.workspace))
+        .expect("agents");
+    assert!(
+        paused
+            .iter()
+            .all(|agent| agent.state == meerai_store::HubAgentState::Paused),
+        "stop must pause every agent in the workspace"
+    );
+
+    let started = runner.start_workspace(&created.workspace).expect("start");
+    assert!(matches!(
+        started.state,
+        meerai_store::HubWorkspaceState::Active
+    ));
+    let resumed = runner
+        .store()
+        .hub()
+        .list_agents(Some(&created.workspace))
+        .expect("agents");
+    assert!(
+        resumed
+            .iter()
+            .all(|agent| agent.state == meerai_store::HubAgentState::Active),
+        "start must reactivate every agent"
+    );
+
+    let reset = runner.reset_workspace(&created.workspace).expect("reset");
+    assert_eq!(reset.cleared.runs, 0);
+    assert!(
+        runner
+            .store()
+            .hub()
+            .get_workspace_by_path(&created.workspace)
+            .expect("get")
+            .is_some(),
+        "reset keeps the workspace record"
+    );
+
+    assert!(runner.delete_workspace(&created.workspace).expect("delete"));
+    assert!(
+        runner
+            .store()
+            .hub()
+            .get_workspace_by_path(&created.workspace)
+            .expect("get")
+            .is_none(),
+        "delete removes the workspace record"
+    );
+    assert!(
+        runner
+            .store()
+            .hub()
+            .list_agents(Some(&created.workspace))
+            .expect("agents")
+            .is_empty(),
+        "delete removes the workspace agents"
+    );
+    assert!(
+        ws.join("keep.txt").exists(),
+        "delete must never touch the working directory files"
+    );
+    assert!(
+        root.is_dir(),
+        "delete must never touch the config directory"
+    );
 }

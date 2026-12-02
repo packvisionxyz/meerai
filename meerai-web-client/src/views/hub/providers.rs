@@ -1,8 +1,9 @@
+use super::super::provider_fields as fields;
 use leptos::prelude::*;
 use meerai_web_protocol::AuthKindDto;
 
 use crate::state::select_hub_provider;
-use crate::store::{StoreHandle, copy_text};
+use crate::store::StoreHandle;
 
 #[component]
 pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
@@ -102,16 +103,9 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
 
                                         <label class="hub-label">"API Key"</label>
                                         <div class="hub-inline-row">
-                                            <input
-                                                type="password"
-                                                class="input"
-                                                placeholder="Enter API key for Hub vault"
-                                                prop:value=api_key_val
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| s.hub.provider_form.api_key.replace_text(v));
-                                                }
-                                            />
+                                            {fields::input("API key", "password", "Enter API key for Hub vault", api_key_val, move |value| {
+                                                store.update(|s| s.hub.provider_form.api_key.replace_text(value));
+                                            })}
                                             <button
                                                 type="button"
                                                 class="btn small primary"
@@ -139,16 +133,9 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
 
                                         <label class="hub-label">"Base URL override"</label>
                                         <div class="hub-inline-row">
-                                            <input
-                                                type="text"
-                                                class="input"
-                                                placeholder="Optional custom endpoint URL"
-                                                prop:value=base_url_val
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| s.hub.provider_form.base_url.replace_text(v));
-                                                }
-                                            />
+                                            {fields::input("Base URL", "text", "Optional custom endpoint URL", base_url_val, move |value| {
+                                                store.update(|s| s.hub.provider_form.base_url.replace_text(value));
+                                            })}
                                             <button
                                                 type="button"
                                                 class="btn small"
@@ -192,34 +179,17 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                                                     "Sign in via browser OAuth"
                                                 </button>
                                                 {attempt_for_this.map(|attempt| {
-                                                    let url_copy = attempt.url.clone();
                                                     let p_paste = attempt.provider_id.clone();
                                                     let a_paste = attempt.attempt_id.clone();
                                                     let p_cancel = attempt.provider_id.clone();
                                                     let a_cancel = attempt.attempt_id.clone();
                                                     view! {
                                                         <div class="hub-form-grid">
+                                                            {fields::oauth_links(store, attempt.url)}
                                                             <div class="hub-inline-row">
-                                                                <code class="hub-muted">{attempt.url}</code>
-                                                                <button
-                                                                    type="button"
-                                                                    class="btn small"
-                                                                    on:click=move |_| copy_text(url_copy.clone())
-                                                                >
-                                                                    "Copy URL"
-                                                                </button>
-                                                            </div>
-                                                            <div class="hub-inline-row">
-                                                                <input
-                                                                    type="text"
-                                                                    class="input"
-                                                                    placeholder="Paste redirect URL or code..."
-                                                                    prop:value=paste_val.clone()
-                                                                    on:input=move |ev| {
-                                                                        let v = event_target_value(&ev);
-                                                                        store.update(|s| s.hub.provider_form.chatgpt_paste.replace_text(v));
-                                                                    }
-                                                                />
+                                                                {fields::input("Redirect URL or code", "text", "Paste redirect URL or code...", paste_val.clone(), move |value| {
+                                                store.update(|s| s.hub.provider_form.chatgpt_paste.replace_text(value));
+                                            })}
                                                                 <button
                                                                     type="button"
                                                                     class="btn small primary"

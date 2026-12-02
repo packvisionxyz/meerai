@@ -35,6 +35,8 @@ pub struct OpenedSession {
     pub model: String,
     pub approval_mode: ApprovalMode,
     pub transient: bool,
+    pub effort: Option<meerai_common::settings::EffortLevel>,
+    pub temperature: Option<meerai_common::settings::Temperature>,
     pub events: Vec<LoggedEvent>,
     pub cmd_tx: mpsc::UnboundedSender<AgentCommand>,
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,

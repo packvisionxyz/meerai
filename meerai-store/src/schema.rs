@@ -1,43 +1,48 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
+
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (1, "initialize SQLite store schema", include_str!("v1.sql")),
+    (
+        2,
+        "migrate SQLite store schema to v2",
+        include_str!("v2.sql"),
+    ),
+    (
+        3,
+        "migrate SQLite store schema to v3",
+        include_str!("v3.sql"),
+    ),
+    (
+        4,
+        "migrate SQLite store schema to v4",
+        include_str!("v4.sql"),
+    ),
+];
 
 pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
     let current = version(conn)?;
     if current == VERSION {
         return Ok(());
     }
-    if current != 0 && current != 1 && current != 2 {
+    if current > VERSION {
         bail!("unsupported SQLite store schema version {current} (expected {VERSION})");
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match version(&tx)? {
-        VERSION => (),
-        0 => {
-            tx.execute_batch(include_str!("v1.sql"))
-                .context("initialize SQLite store schema")?;
-            tx.execute_batch(include_str!("v2.sql"))
-                .context("migrate SQLite store schema to v2")?;
-            tx.execute_batch(include_str!("v3.sql"))
-                .context("migrate SQLite store schema to v3")?;
-            record_version(&tx)?;
-        }
-        1 => {
-            tx.execute_batch(include_str!("v2.sql"))
-                .context("migrate SQLite store schema to v2")?;
-            tx.execute_batch(include_str!("v3.sql"))
-                .context("migrate SQLite store schema to v3")?;
-            record_version(&tx)?;
-        }
-        2 => {
-            tx.execute_batch(include_str!("v3.sql"))
-                .context("migrate SQLite store schema to v3")?;
-            record_version(&tx)?;
-        }
-        other => bail!("unsupported SQLite store schema version {other} (expected {VERSION})"),
+    let pending = version(&tx)?;
+    let known = pending == 0 || MIGRATIONS.iter().any(|(target, _, _)| *target == pending);
+    if pending > VERSION || !known {
+        bail!("unsupported SQLite store schema version {pending} (expected {VERSION})");
     }
+    for (target, context, sql) in MIGRATIONS {
+        if *target > pending {
+            tx.execute_batch(sql).context(*context)?;
+        }
+    }
+    record_version(&tx)?;
     tx.commit()?;
     Ok(())
 }

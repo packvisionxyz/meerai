@@ -161,6 +161,7 @@ pub(crate) fn shadowed_ranges(events: &[LoggedEvent]) -> Vec<SeqRange> {
         .filter_map(|logged| match &logged.event {
             SessionEvent::CompactionSummary { replaced, .. } => Some(*replaced),
             SessionEvent::RewindApplied { replaced, .. } => *replaced,
+            SessionEvent::ConversationReset { replaced, .. } => Some(*replaced),
             _ => None,
         })
         .collect()
@@ -820,6 +821,46 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content.first_text(), Some("keep me"));
         assert_eq!(events.len(), 8);
+    }
+
+    #[test]
+    fn conversation_reset_keeps_system_prompt_and_drops_prior_turns() {
+        let turn = TurnId::from("turn-a");
+        let events = vec![
+            logged(0, system(&["you are meerai"])),
+            turn_started(1, &turn),
+            logged(2, user("old question")),
+            logged(
+                3,
+                assistant(
+                    vec![ContentBlock::Text("old answer".to_string())],
+                    Vec::new(),
+                ),
+            ),
+            turn_ended(4, &turn),
+            logged(
+                5,
+                SessionEvent::ConversationReset {
+                    replaced: SeqRange {
+                        start: Seq(0),
+                        end_inclusive: Seq(4),
+                    },
+                },
+            ),
+            logged(6, system(&["you are meerai"])),
+        ];
+
+        let messages = derive_messages(&events, &ProjectionPolicy::default());
+
+        assert_eq!(events.len(), 7, "reset must never delete events");
+        assert_eq!(messages.len(), 1, "only the live system prompt survives");
+        assert_eq!(messages[0].role, ChatRole::System);
+        assert!(
+            messages[0]
+                .content
+                .first_text()
+                .is_some_and(|text| text.contains("you are meerai"))
+        );
     }
 
     #[test]

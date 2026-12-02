@@ -86,6 +86,10 @@ pub struct SessionMeta {
     pub harness: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
 }
 
 impl SessionMeta {
@@ -107,6 +111,8 @@ impl SessionMeta {
             parent_session_id: None,
             harness: None,
             remote_session_id: None,
+            effort: None,
+            temperature: None,
         }
     }
 }

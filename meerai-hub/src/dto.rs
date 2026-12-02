@@ -4,9 +4,9 @@ use meerai_session::{
     ApprovalDecision, ApprovalKind, ApprovalPreview, GrantScope, QuestionAnswer, QuestionPrompt,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubRun, HubRunState, HubTask,
-    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, HubWorkspaceIsolation,
+    HubAgent, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode, HubRun, HubRunState,
+    HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation, HubWorkspaceState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +76,87 @@ pub struct WorkspaceOverviewDto {
     pub running_runs: usize,
     pub failed_runs: usize,
     pub discovery: WorkspaceDiscovery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubDirPermissionDto {
+    Read,
+    Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceDirDto {
+    pub path: String,
+    pub permission: HubDirPermissionDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubWorkspaceDto {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub root_dir: String,
+    pub state: HubWorkspaceState,
+    pub orchestrator_provider: Option<String>,
+    pub orchestrator_model: Option<String>,
+    pub dirs: Vec<HubWorkspaceDirDto>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl From<HubWorkspace> for HubWorkspaceDto {
+    fn from(value: HubWorkspace) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            workspace: value.path,
+            root_dir: value.root_dir,
+            state: value.state,
+            orchestrator_provider: value.orchestrator_provider,
+            orchestrator_model: value.orchestrator_model,
+            dirs: value
+                .dirs
+                .into_iter()
+                .map(|dir| HubWorkspaceDirDto {
+                    path: dir.path,
+                    permission: match dir.permission {
+                        HubDirPermission::Read => HubDirPermissionDto::Read,
+                        HubDirPermission::Edit => HubDirPermissionDto::Edit,
+                    },
+                })
+                .collect(),
+            created_at_ms: value.created_at_ms,
+            updated_at_ms: value.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubCreateWorkspaceRequest {
+    pub name: String,
+    pub path: String,
+    pub root_dir: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dirs: Vec<HubWorkspaceDirDto>,
+    #[serde(default)]
+    pub orchestrator_instructions: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetWorkspaceCounts {
+    pub runs: usize,
+    pub tasks: usize,
+    pub sessions: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetWorkspaceResponse {
+    pub cleared: ResetWorkspaceCounts,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -416,6 +497,7 @@ pub struct HubNotificationDto {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
     WorkspaceUpdated { workspace: String },
+    WorkspaceRemoved { workspace: String },
     AgentUpdated { agent: HubAgent },
     AgentDeleted { agent_id: String },
     RunUpdated { run: HubRun },

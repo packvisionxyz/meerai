@@ -1,10 +1,13 @@
 mod app;
 pub(crate) mod appearance;
 mod composer;
+pub(crate) mod composer_controls;
 mod header;
 mod hub;
 pub mod icons;
 pub mod modals;
+mod provider_fields;
+mod question_option;
 mod sessions;
 pub mod settings;
 mod sidebar;

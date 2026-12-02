@@ -169,6 +169,8 @@ impl ParityOpener {
             model: "gemini-3.8-flash".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,

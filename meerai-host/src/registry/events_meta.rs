@@ -206,6 +206,26 @@ impl RegistryState {
                 );
             }
 
+            AgentEvent::SamplingUpdated {
+                effort,
+                temperature,
+            } => {
+                let Some(record) = state.sessions.get_mut(session_id) else {
+                    return;
+                };
+                if let Some(effort) = effort {
+                    record.summary.effort = Some(effort);
+                }
+                record.summary.temperature = temperature
+                    .filter(|value| (0.0..=2.0).contains(value))
+                    .map(meerai_common::settings::Temperature::new);
+                let summary = record.summary.clone();
+                state.push_event(
+                    broadcast_tx,
+                    RegistryEventKind::SessionUpdated { session: summary },
+                );
+            }
+
             _ => {}
         }
     }

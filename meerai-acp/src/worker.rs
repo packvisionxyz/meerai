@@ -123,6 +123,7 @@ async fn run(
                     AgentCommand::Steer(_)
                     | AgentCommand::SetModel { .. }
                     | AgentCommand::SetPlanUsage { .. }
+                    | AgentCommand::SetSampling { .. }
                     | AgentCommand::SetPermissionMode(_)
                     | AgentCommand::SetBudget { .. }
                     | AgentCommand::Compact { .. }

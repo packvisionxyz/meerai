@@ -1,4 +1,6 @@
+use super::super::provider_fields as fields;
 use super::*;
+use crate::state::model_scope;
 
 #[component]
 pub(super) fn ProviderSelectModal(store: StoreHandle) -> impl IntoView {
@@ -348,18 +350,10 @@ pub(super) fn ChatGptLoginModal(store: StoreHandle) -> impl IntoView {
                         <div class="kv"><span>"Status"</span><strong>{status}</strong></div>
                         {error.map(|error| view! { <div class="banner error">{error}</div> }.into_any())}
                         {url.map(|url| {
-                            let copy_url = url.clone();
                             view! {
                                 <div class="modal-form">
                                     <div class="hint">"Open the sign-in page. On a remote host, paste the final redirect URL below."</div>
-                                    <code class="url-box">{url.clone()}</code>
-                                    <div class="oauth-links">
-                                        <a class="btn primary" href=url target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">"Open sign-in page"</a>
-                                        <button class="btn" on:click=move |_| {
-                                            crate::store::copy_text(copy_url.clone());
-                                            store.update(|s| set_status_notice(s, "Copied sign-in URL"));
-                                        }>"Copy URL"</button>
-                                    </div>
+                                    {fields::oauth_links(store, url)}
                                 </div>
                             }
                             .into_any()
@@ -368,19 +362,13 @@ pub(super) fn ChatGptLoginModal(store: StoreHandle) -> impl IntoView {
                 }
                 .into_any()
             }}
-            <input
-                class="input"
-                placeholder="Paste the redirect URL"
-                prop:value=initial_paste
-                on:input=move |ev| {
-                    let value = event_target_value(&ev);
-                    store.update(|s| {
-                        if let Some(ActiveModal::ChatGptLogin { paste, .. }) = &mut s.modal {
-                            paste.replace_text(value);
-                        }
-                    });
-                }
-            />
+            {fields::input("Redirect URL", "text", "Paste the redirect URL", initial_paste, move |value| {
+                        store.update(|s| {
+                            if let Some(ActiveModal::ChatGptLogin { paste, .. }) = &mut s.modal {
+                                paste.replace_text(value);
+                            }
+                        });
+                    })}
         </div>
     }
     .into_any();
@@ -512,20 +500,13 @@ pub(super) fn ApiKeyModal(store: StoreHandle) -> impl IntoView {
                         {needs_key.then(|| view! {
                             <label class="field">
                                 <span class="field-label">"API key"</span>
-                                <input
-                                    class="input"
-                                    type="password"
-                                    placeholder=key_placeholder
-                                    prop:value=init_key.clone()
-                                    on:input=move |ev| {
-                                        let value = event_target_value(&ev);
-                                        store.update(|s| {
-                                            if let Some(ActiveModal::ApiKeyInput { api_key, .. }) = &mut s.modal {
-                                                api_key.replace_text(value);
-                                            }
-                                        });
-                                    }
-                                />
+                                {fields::input("API key", "password", key_placeholder, init_key.clone(), move |value| {
+                        store.update(|s| {
+                            if let Some(ActiveModal::ApiKeyInput { api_key, .. }) = &mut s.modal {
+                                api_key.replace_text(value);
+                            }
+                        });
+                    })}
                                 {env_hint.map(|h| view! { <span class="hint">{h}</span> }.into_any())}
                             </label>
                         }.into_any())}
@@ -535,19 +516,13 @@ pub(super) fn ApiKeyModal(store: StoreHandle) -> impl IntoView {
             }}
             <label class="field">
                 <span class="field-label">"Base URL (optional)"</span>
-                <input
-                    class="input"
-                    placeholder="Provider default (e.g. https://api.example.com/v1)"
-                    prop:value=init_base
-                    on:input=move |ev| {
-                        let value = event_target_value(&ev);
+                {fields::input("Base URL", "text", "Provider default (e.g. https://api.example.com/v1)", init_base, move |value| {
                         store.update(|s| {
                             if let Some(ActiveModal::ApiKeyInput { base_url, .. }) = &mut s.modal {
                                 base_url.replace_text(value);
                             }
                         });
-                    }
-                />
+                    })}
                 <span class="hint">"Leave blank to use the provider's default endpoint."</span>
             </label>
         </div>
@@ -644,27 +619,7 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                 .is_some_and(|sess| matches!(sess.backend, BackendKind::Acp { .. }))
         })
     });
-    let scope_memo = Memo::new(move |_| {
-        store.with(|s| {
-            let providers = s
-                .providers
-                .as_ref()
-                .map(|p| p.providers.clone())
-                .unwrap_or_default();
-            let (provider_id, return_to) = match &s.modal {
-                Some(ActiveModal::ModelInput {
-                    provider_id,
-                    return_to,
-                    ..
-                }) => (provider_id.clone(), *return_to),
-                _ => (None, ProviderModalReturn::Close),
-            };
-            let active_pair = s
-                .active_session()
-                .map(|session| (session.provider.clone(), session.model.clone()));
-            (provider_id, providers, active_pair, return_to)
-        })
-    });
+    let scope_memo = Memo::new(move |_| store.with(model_scope));
     let list_state = Memo::new(move |_| {
         store.with(|s| match &s.modal {
             Some(ActiveModal::ModelInput {
@@ -849,7 +804,13 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                                                 .is_some_and(|(p, m)| p == &model.provider && m == &model.id);
                                             let prov = providers.iter().find(|p| p.id == model.provider);
                                             let prov_badge = prov.map(|p| (p.status_badge.clone(), p.configured));
-                                            let recent = store.with(|s| is_recent_model(s.providers.as_ref(), &model.provider, &model.id));
+                                            let recent = store.with(|s| {
+                                                let catalog = match s.modal {
+                                                    Some(ActiveModal::ModelInput { scope: ModelScope::Hub, .. }) => s.hub.providers.as_ref(),
+                                                    _ => s.providers.as_ref(),
+                                                };
+                                                is_recent_model(catalog, &model.provider, &model.id)
+                                            });
                                             model_row(store, model, idx == clamped_sel, is_current, recent, prov_badge)
                                         })
                                         .collect::<Vec<_>>();
@@ -859,13 +820,7 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                                         let is_sel = clamped_sel == model_len;
                                         rows.push(view! {
                                             <button class="pick-row" class:active=is_sel on:click=move |_| {
-                                                if let (Some(id), Some(t)) = (
-                                                    store.with(|s| s.active_session_id.clone()),
-                                                    crate::transport::current(),
-                                                ) {
-                                                    t.set_model(id, cp_click.clone(), cm_click.clone());
-                                                }
-                                                store.update(|s| s.modal = None);
+                                                crate::state::use_model_choice(store, Some((cp_click.clone(), cm_click.clone())));
                                             }>
                                                 <span class="pick-title">{format!("{cp}/{cm}")}</span>
                                                 <span class="pick-meta">"Custom model ID"</span>
@@ -889,10 +844,6 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
             let (_, models, custom, selected, _, _, _, return_to) = list_state.get();
             let total = models.len() + usize::from(custom.is_some());
             let can_use = !is_acp && total > 0;
-            let scope = store.with(|s| match &s.modal {
-                Some(ActiveModal::ModelInput { scope, .. }) => *scope,
-                _ => ModelScope::Agent,
-            });
             view! {
                 <>
                     {(return_to != ProviderModalReturn::Close).then(|| view! {
@@ -907,35 +858,7 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                             } else {
                                 custom.clone()
                             };
-                            match scope {
-                                ModelScope::Hub => {
-                                    if let (Some((provider, model)), Some(id), Some(t)) = (
-                                        target,
-                                        store.with(|s| s.hub.session.session_id.clone()),
-                                        crate::transport::current(),
-                                    ) {
-                                        let (effort, temperature) = store
-                                            .with(|s| (s.hub.session.effort, s.hub.session.temperature));
-                                        t.hub_set_session_model(
-                                            id,
-                                            provider,
-                                            model,
-                                            effort,
-                                            temperature,
-                                        );
-                                    }
-                                }
-                                ModelScope::Agent => {
-                                    if let (Some((provider, model)), Some(id), Some(t)) = (
-                                        target,
-                                        store.with(|s| s.active_session_id.clone()),
-                                        crate::transport::current(),
-                                    ) {
-                                        t.set_model(id, provider, model);
-                                    }
-                                }
-                            }
-                            store.update(|s| s.modal = None);
+                            crate::state::use_model_choice(store, target);
                         }>"Use model"</button>
                     })}
                 </>
@@ -1043,13 +966,7 @@ pub(super) fn model_row(
     };
     let select_model = move || {
         let model = click_model.clone();
-        if let (Some(id), Some(t)) = (
-            store.with(|s| s.active_session_id.clone()),
-            crate::transport::current(),
-        ) {
-            t.set_model(id, model.provider.clone(), model.id.clone());
-        }
-        store.update(|s| s.modal = None);
+        crate::state::use_model_choice(store, Some((model.provider.clone(), model.id.clone())));
     };
     if recent {
         view! {

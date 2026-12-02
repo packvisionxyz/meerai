@@ -3,12 +3,11 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::HubRunState;
 
 use crate::state::{
-    HubConfigSection, HubTab, hub_badge_count, open_hub_config, select_hub_tab,
-    select_hub_workspace,
+    HubTab, hub_badge_count, open_new_workspace_form, select_hub_tab, select_hub_workspace,
 };
 use crate::store::StoreHandle;
 
-use super::{chat, inbox, runs, settings, tasks, triggers, workers};
+use super::{chat, inbox, inspector, runs, settings, tasks, triggers, workers};
 
 #[component]
 pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
@@ -19,7 +18,7 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
         Memo::new(move |_| store.with(|s| (s.hub.error.clone(), s.hub.notice.clone())));
 
     view! {
-        <div class="hub-shell">
+        <div class="hub-shell" class:rail-closed=move || !store.with(|s| s.hub.rail_open)>
             <WorkspaceRail store=store />
             <div class="hub-main">
                 <nav class="hub-tabs" role="tablist" aria-label="Hub sections">
@@ -137,7 +136,7 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                 <div class="hub-body">
                     {move || match tab_memo.get() {
                         HubTab::Chat => view! { <chat::HubChatView store=store /> }.into_any(),
-                        HubTab::Team => view! { <workers::HubWorkersView store=store /> }.into_any(),
+                        HubTab::Team => view! { <workers::HubTeamView store=store /> }.into_any(),
                         HubTab::Work => merged_work(store),
                         HubTab::Triggers => view! { <triggers::HubTriggersView store=store /> }.into_any(),
                         HubTab::Ops => view! { <inbox::HubInboxView store=store /> }.into_any(),
@@ -145,6 +144,9 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                     }}
                 </div>
             </div>
+            {move || store.with(|s| s.hub.inspector_open).then(|| view! {
+                <inspector::HubInspector store=store />
+            })}
         </div>
     }
 }
@@ -221,10 +223,13 @@ fn WorkspaceRail(store: StoreHandle) -> impl IntoView {
                     class="btn small primary"
                     title="Register a workspace directory with the Hub"
                     on:click=move |_| store.update(|s| {
-                        open_hub_config(s, Some(HubConfigSection::Workspace));
+                        open_new_workspace_form(s);
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_fetch_providers();
+                        }
                     })
                 >
-                    "Add"
+                    "+ Workspace"
                 </button>
             </div>
 

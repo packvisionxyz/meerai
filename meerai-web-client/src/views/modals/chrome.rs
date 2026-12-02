@@ -171,7 +171,7 @@ pub(super) fn help_modal(store: StoreHandle) -> AnyView {
             view! {
                 <div class="help-row">
                     <code>{command_label(spec)}</code>
-                    <span>{spec.desc.to_owned()}</span>
+                    <span>{spec.description()}</span>
                 </div>
             }
             .into_any()
@@ -190,9 +190,9 @@ pub(super) fn help_modal(store: StoreHandle) -> AnyView {
                 <div class="help-row"><code>"Alt+Shift+[ / ]"</code><span>"Move tab left / right"</span></div>
                 <div class="help-row"><code>"Alt+1…9"</code><span>"Select tab"</span></div>
                 <div class="help-row"><code>"Alt+W"</code><span>"Close tab view"</span></div>
-                <div class="help-row"><code>"Ctrl+B"</code><span>"Toggle sidebar"</span></div>
+                <div class="help-row"><code>"Ctrl+B"</code><span>"Toggle the inspector (Agent) or the Hub inspector"</span></div>
                 <div class="help-row"><code>"Alt+M"</code><span>"Cycle approval mode"</span></div>
-                <div class="help-row"><code>"Alt+S"</code><span>"Reveal and focus the Sessions sidebar"</span></div>
+                <div class="help-row"><code>"Alt+S"</code><span>"Reveal the Sessions sidebar (Agent) or the workspace rail (Hub)"</span></div>
                 <div class="help-row"><code>"Alt+L"</code><span>"Model picker"</span></div>
                 <div class="help-row"><code>"Alt+Shift+D"</code><span>"Workspace diff"</span></div>
                 <div class="help-row"><code>"Alt+Shift+F"</code><span>"Workspace search"</span></div>

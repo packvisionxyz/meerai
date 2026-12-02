@@ -1,14 +1,14 @@
 use leptos::prelude::*;
 use meerai_web_protocol::SessionStatus;
 
-use crate::markdown::render_markdown;
 use crate::state::{
-    HubCommandOutcome, HubConfirmAction, cycle_hub_approval_mode, dispatch_hub_command,
-    hub_approval_mode_label, open_hub_model_input, open_hub_session, selected_orchestrator_id,
+    HubCommandOutcome, HubConfirmAction, cycle_hub_approval_mode, cycle_hub_effort,
+    cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label, hub_effort_label,
+    hub_temperature_label, open_hub_model_input, open_hub_session, selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
-use crate::views::icons::IconSend;
-use crate::views::transcript::render_hub_transcript;
+use crate::views::composer_controls as controls;
+use crate::views::transcript::{TranscriptScroll, render_hub_transcript, render_streaming};
 
 use super::inline_inbox::inbox_cards;
 
@@ -31,8 +31,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                 s.hub.session.events.clone(),
                 s.hub.session.sending,
                 s.hub.session.version,
-                s.hub.session.effort,
-                s.hub.session.temperature,
+                hub_effort_label(s.hub.session.effort),
+                hub_temperature_label(s.hub.session.effort, s.hub.session.temperature),
             )
         })
     });
@@ -40,8 +40,18 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
     view! {
         <div class="hub-chat">
             {move || {
-                let (ws, orch_id, orch_name, session_id, threads, events, sending, _ver, _effort, _temperature) =
-                    chat_memo.get();
+                let (
+                    ws,
+                    orch_id,
+                    orch_name,
+                    session_id,
+                    threads,
+                    events,
+                    sending,
+                    _ver,
+                    effort_badge,
+                    temperature_badge,
+                ) = chat_memo.get();
                 let Some(_ws) = ws else {
                     return view! {
                         <div class="hub-empty">
@@ -50,14 +60,17 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     }.into_any();
                 };
 
-                let draft_val = store.with(|s| s.hub.session.draft.text.clone());
+                let draft = Memo::new(move |_| store.with(|s| s.hub.session.draft.text.clone()));
                 let current_sid = session_id.clone().unwrap_or_default();
+                let stop_sid = session_id.clone();
+                let sid_for_inbox = session_id.clone();
                 let sid_for_load_earlier = session_id.clone();
                 let orch_for_send = orch_id.clone();
                 let sid_for_send = session_id.clone();
                 let sid_for_submit = session_id.clone();
                 let orch_for_submit = orch_id.clone();
                 let has_thread = session_id.is_some();
+                let has_target = has_thread || orch_id.is_some();
                 let confirm = store.with(|s| s.hub.confirm.clone());
                 let (mode, model_text, model_tooltip) = store.with(|s| {
                     let mode = s.hub.session.approval_mode;
@@ -77,13 +90,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     (mode, text, tooltip)
                 });
 
-                let status_label = events.as_ref().map(|e| match e.status {
-                    SessionStatus::Idle => "idle",
-                    SessionStatus::Running => "running",
-                    SessionStatus::WaitingApproval => "waiting approval",
-                    SessionStatus::WaitingQuestion => "waiting question",
-                }).unwrap_or("no thread yet");
-
+                let status = events.as_ref().map(|e| e.status);
+                let status_label = status.map(crate::views::status_label).unwrap_or("no thread yet");
                 let entries = events.as_ref().map(|e| e.entries.clone()).unwrap_or_default();
                 let has_more = events.as_ref().is_some_and(|e| e.has_more);
                 let next_before = events.as_ref().and_then(|e| e.next_before);
@@ -189,7 +197,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                             _ => None,
                         }}
 
-                        <div class="hub-chat-transcript">
+                        <TranscriptScroll store=store id="hub-messages">
                             {has_more.then(|| {
                                 let sid = sid_for_load_earlier.clone().unwrap_or_default();
                                 view! {
@@ -217,25 +225,10 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                 render_hub_transcript(store, &entries)
                             }}
 
-                            {inbox_cards(store, (!current_sid.is_empty()).then(|| current_sid.clone()))}
-                            {(!streaming_reasoning.is_empty()).then(|| view! {
-                                <div class="reasoning" class:expanded=true>
-                                    <div class="reasoning-head" aria-expanded="true">
-                                        <span class="disclosure-caret" class:expanded=true>
-                                            <crate::views::icons::IconChevronRight />
-                                        </span>
-                                        <span class="reasoning-label">"Thinking"</span>
-                                        <span class="reasoning-meta">"streaming"</span>
-                                    </div>
-                                    <pre class="reasoning-body">{streaming_reasoning.clone()}</pre>
-                                </div>
-                            })}
-                            {(!streaming_text.is_empty()).then(|| view! {
-                                <div class="assistant streaming">
-                                    {render_markdown(&streaming_text)}
-                                </div>
-                            })}
-                        </div>
+                            {move || inbox_cards(store, sid_for_inbox.clone())}
+                            {(!streaming_text.is_empty() || !streaming_reasoning.is_empty() || status == Some(SessionStatus::Running))
+                                .then(|| render_streaming(&streaming_text, &streaming_reasoning, None, true))}
+                        </TranscriptScroll>
 
                         <div class="composer">
                             <div class="composer-shell conversation-column">
@@ -253,26 +246,20 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                         class="composer-input"
                                         rows="2"
                                         aria-label="Message the Hub orchestrator"
-                                        placeholder=move || if !has_thread {
-                                            "Select a workspace and a thread to start."
+                                        placeholder=move || if !has_target {
+                                            "Configure an orchestrator to start."
                                         } else if running {
                                             "The orchestrator is working… press Stop to cancel."
                                         } else {
                                             "Message the Hub orchestrator… (Enter sends, Shift+Enter newline)"
                                         }
-                                        prop:value=draft_val
+                                        prop:value=move || draft.get()
                                         on:input=move |ev| {
                                             let v = event_target_value(&ev);
                                             store.update(|s| s.hub.session.draft.replace_text(v));
                                         }
                                         on:keydown=move |ev| {
-                                            if ev.key() == "Enter"
-                                                && !ev.shift_key()
-                                                && !ev.alt_key()
-                                                && !ev.ctrl_key()
-                                                && !ev.meta_key()
-                                                && !ev.is_composing()
-                                            {
+                                            if controls::is_submit_key(&ev)                                            {
                                                 ev.prevent_default();
                                                 send_chat(store, sid_for_send.clone(), orch_for_send.clone());
                                             }
@@ -280,70 +267,31 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     ></textarea>
                                     <div class="composer-toolbar">
                                         <div class="composer-toolbar-left">
-                                            <button
-                                                type="button"
-                                                class="composer-tool"
-                                                disabled=!has_thread
-                                                title=model_tooltip
-                                                on:click=move |_| store.update(open_hub_model_input)
-                                            >
-                                                <span class="composer-tool-text">{model_text}</span>
-                                            </button>
-
-                                            <button
-                                                type="button"
-                                                class=format!("composer-tool mode {}", hub_approval_mode_label(mode))
-                                                disabled=!has_thread
-                                                title="Approval mode — click to cycle"
-                                                on:click=move |_| store.update(cycle_hub_approval_mode)
-                                            >
-                                                <span class="composer-tool-text">{hub_approval_mode_label(mode)}</span>
-                                            </button>
+                                            {controls::tool(model_text, model_tooltip, "composer-tool", !has_thread,
+                                                move |_| store.update(open_hub_model_input))}
+                                            {controls::tool(effort_badge, "Reasoning effort — click to cycle",
+                                                "composer-tool effort", !has_thread,
+                                                move |_| store.update(cycle_hub_effort))}
+                                            {controls::tool(temperature_badge, "Temperature — click to cycle",
+                                                "composer-tool temperature", !has_thread,
+                                                move |_| store.update(cycle_hub_temperature))}
+                                            {controls::tool(hub_approval_mode_label(mode), "Approval mode — click to cycle",
+                                                format!("composer-tool mode {}", hub_approval_mode_label(mode)), !has_thread,
+                                                move |_| store.update(cycle_hub_approval_mode))}
                                         </div>
                                         <div class="composer-toolbar-right">
-                                            {running.then(|| {
-                                                let sid_stop = session_id.clone();
-                                                view! {
-                                                    <button
-                                                        type="button"
-                                                        class="composer-status"
-                                                        title="Stop the running turn"
-                                                        aria-label="Stop the running turn"
-                                                        on:click=move |_| {
-                                                            if let (Some(sid), Some(t)) = (
-                                                                sid_stop.clone(),
-                                                                crate::transport::current(),
-                                                            ) {
-                                                                t.hub_cancel_thread(sid);
-                                                            }
-                                                        }
-                                                    >
-                                                        <span class="working-dots" aria-hidden="true">
-                                                            <span></span><span></span><span></span>
-                                                        </span>
-                                                        <span class="composer-status-text">{status_label}</span>
-                                                    </button>
-                                                }
-                                            })}
-                                            <button
-                                                type="submit"
-                                                class="composer-action send"
-                                                disabled=sending || !has_thread
-                                                title="Send message (Enter)"
-                                                aria-label="Send message"
-                                            >
-                                                <IconSend />
-                                            </button>
+                                            {running.then(|| controls::stop(status_label, "Stop the running turn",
+                                                matches!(status, Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)),
+                                                move |_| {
+                                                    if let (Some(sid), Some(t)) = (stop_sid.clone(), crate::transport::current()) {
+                                                        t.hub_cancel_thread(sid);
+                                                    }
+                                                }))}
+                                            {move || controls::submit(has_target && !sending && !draft.get().trim().is_empty(), false)}
                                         </div>
                                     </div>
                                 </form>
-                                <div class="composer-hint">
-                                    <kbd>"/"</kbd>" commands"
-                                    <span class="hint-sep">"·"</span>
-                                    <kbd>"@"</kbd>" mentions"
-                                    <span class="hint-sep">"·"</span>
-                                    <kbd>"Shift+Enter"</kbd>" newline"
-                                </div>
+                                {controls::hints(false)}
                             </div>
                         </div>
                     </>
@@ -354,8 +302,13 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
 }
 
 fn send_chat(store: StoreHandle, session_id: Option<String>, orch_id: Option<String>) {
-    let prompt = store.with(|s| s.hub.session.draft.text.trim().to_owned());
-    if prompt.is_empty() {
+    let (sending, prompt) = store.with(|s| {
+        (
+            s.hub.session.sending,
+            s.hub.session.draft.text.trim().to_owned(),
+        )
+    });
+    if sending || (session_id.is_none() && orch_id.is_none()) || prompt.is_empty() {
         return;
     }
     let mut handled = HubCommandOutcome::NotACommand;

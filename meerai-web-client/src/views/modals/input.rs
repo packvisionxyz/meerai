@@ -159,18 +159,9 @@ pub(super) fn QuestionModal(store: StoreHandle) -> impl IntoView {
                         let label_click = label.clone();
                         let is_selected = selected.contains(&label);
                         let is_focused = idx == focused_option;
-                        let indicator_cls = match (multiple, is_selected) {
-                            (true, true) => "pick-indicator checkbox checked",
-                            (true, false) => "pick-indicator checkbox",
-                            (false, true) => "pick-indicator radio checked",
-                            (false, false) => "pick-indicator radio",
-                        };
-                        view! {
-                            <button
-                                class="pick-row"
-                                class:active=is_selected
-                                class:focused=is_focused
-                                on:click=move |_| {
+                        super::super::question_option::question_option(
+                            label, option.description.clone(), multiple, is_selected, is_focused,
+                            move |_| {
                                     let label = label_click.clone();
                                     store.update(|s| {
                                         if let Some(ActiveModal::Question { draft, .. }) = &mut s.modal {
@@ -187,14 +178,8 @@ pub(super) fn QuestionModal(store: StoreHandle) -> impl IntoView {
                                             draft.focused_option = idx;
                                         }
                                     });
-                                }
-                            >
-                                <span class=indicator_cls aria-hidden="true"></span>
-                                <span class="pick-title">{label}</span>
-                                {option.description.clone().map(|description| view! { <span class="pick-meta">{description}</span> }.into_any())}
-                            </button>
-                        }
-                        .into_any()
+                            },
+                        ).into_any()
                     })
                     .collect::<Vec<_>>();
                 view! {
@@ -372,7 +357,7 @@ pub(super) fn CommandPaletteModal(store: StoreHandle) -> impl IntoView {
                                 }
                             }>
                                 <span class="pick-title">{label}</span>
-                                <span class="pick-meta">{spec.desc.to_owned()}</span>
+                                <span class="pick-meta">{spec.description()}</span>
                             </button>
                         }
                         .into_any()

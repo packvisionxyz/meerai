@@ -254,6 +254,12 @@ pub enum AgentEvent {
     ContextUpdated {
         breakdown: ContextBreakdown,
     },
+    SamplingUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<meerai_common::settings::EffortLevel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temperature: Option<f32>,
+    },
     LoopUpdated {
         state: meerai_session::LoopState,
     },
@@ -294,6 +300,12 @@ pub enum AgentCommand {
     },
     SetPlanUsage {
         plan_usage: bool,
+    },
+    SetSampling {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<EffortLevel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temperature: Option<f32>,
     },
     SetPermissionMode(ApprovalMode),
     SetBudget {

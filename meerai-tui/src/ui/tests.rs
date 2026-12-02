@@ -2101,6 +2101,8 @@ fn renders_session_tabs_badges_and_session_select_modal() {
             model: "gemini-3.8-flash".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events: Vec::new(),
             cmd_tx: tx2,
             event_rx: erx2,
@@ -3029,7 +3031,8 @@ fn composer_falls_back_to_medium_tier_for_out_of_range_settings() {
     let mut app = test_app();
     app.context_temperature = Some(Temperature::new(5.0)).and_then(Temperature::effective);
     let rendered = render_to_string(&mut app);
-    assert!(rendered.contains("temp 0.20 · medium"));
+    assert!(rendered.contains("effort medium"));
+    assert!(rendered.contains("temp 0.20"));
     assert!(!rendered.contains("5.00"));
     assert!(!rendered.contains("temp default"));
 }

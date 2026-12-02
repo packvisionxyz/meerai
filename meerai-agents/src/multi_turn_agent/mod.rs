@@ -1126,6 +1126,42 @@ impl MultiTurnAgent {
         }
     }
 
+    pub fn set_sampling(&mut self, effort: Option<EffortLevel>, temperature: Option<f32>) {
+        if let Some(harness) = &mut self.harness {
+            if let Some(effort) = effort {
+                harness.config.effort = Some(effort);
+            }
+            harness.config.temperature = temperature
+                .and_then(|value| meerai_common::settings::Temperature::new(value).effective());
+        }
+    }
+
+    pub fn set_sampling_and_emit(
+        &mut self,
+        effort: Option<EffortLevel>,
+        temperature: Option<f32>,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        self.set_sampling(effort, temperature);
+        let (effort, temperature) = self
+            .harness
+            .as_ref()
+            .map(|harness| (harness.config.effort, harness.config.temperature))
+            .unwrap_or((None, None));
+        if let Some(harness) = self.harness.as_ref() {
+            let session = harness.session.clone();
+            let effort_text = effort.map(|level| level.keyword().to_string());
+            let write_temperature = temperature.filter(|value| value.is_finite());
+            tokio::spawn(async move {
+                let _ = session.set_sampling(effort_text, write_temperature).await;
+            });
+        }
+        let _ = event_tx.send(AgentEvent::SamplingUpdated {
+            effort,
+            temperature,
+        });
+    }
+
     pub fn set_plan_usage(&mut self, plan_usage: bool) {
         if let Some(harness) = &mut self.harness {
             harness.config.plan_usage = plan_usage;
@@ -1179,6 +1215,10 @@ impl MultiTurnAgent {
 
     pub fn harness(&self) -> Option<&AgentHarness> {
         self.harness.as_ref()
+    }
+
+    pub fn harness_mut(&mut self) -> Option<&mut AgentHarness> {
+        self.harness.as_mut()
     }
 
     pub(crate) fn set_max_session_tokens(&mut self, max_tokens: Option<u64>) {
@@ -1300,6 +1340,15 @@ impl MultiTurnAgent {
             self.clear_rewind_state();
         }
         Ok(restored)
+    }
+
+    pub async fn reset_conversation(&mut self) -> Result<()> {
+        if let Some(harness) = self.harness.as_ref() {
+            harness.session.reset_conversation().await?;
+        }
+        self.clear_rewind_state();
+        self.projection_cache = None;
+        Ok(())
     }
 
     fn clear_rewind_state(&mut self) {

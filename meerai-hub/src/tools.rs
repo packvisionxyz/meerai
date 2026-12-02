@@ -269,6 +269,8 @@ impl HubManagerToolset {
                     max_cost_usd: clamped_cost,
                     max_concurrency: None,
                     state: req.state,
+                    effort: None,
+                    temperature: None,
                 },
             )
             .map_err(|e| tool_err(e.to_string()))?

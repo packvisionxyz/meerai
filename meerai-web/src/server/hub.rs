@@ -233,6 +233,107 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/remove" => {
+            let body: meerai_web_protocol::hub::RemoveWorkspaceRequest = match parse_json(req).await
+            {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.remove_workspace(&body.workspace) {
+                Ok(deleted) => {
+                    json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+                }
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/create" => {
+            let body: proto::CreateWorkspaceRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let mapped = meerai_hub::HubCreateWorkspaceRequest {
+                name: body.name,
+                path: body.path,
+                root_dir: body.root_dir,
+                provider: body.provider,
+                model: body.model,
+                dirs: body
+                    .dirs
+                    .into_iter()
+                    .map(|dir| meerai_hub::HubWorkspaceDirDto {
+                        path: dir.path,
+                        permission: match dir.permission {
+                            proto::HubDirPermissionDto::Read => {
+                                meerai_hub::HubDirPermissionDto::Read
+                            }
+                            proto::HubDirPermissionDto::Edit => {
+                                meerai_hub::HubDirPermissionDto::Edit
+                            }
+                        },
+                    })
+                    .collect(),
+                orchestrator_instructions: body.orchestrator_instructions,
+            };
+            return match runner.create_workspace(mapped) {
+                Ok(created) => json_response(StatusCode::CREATED, &created),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/start" => {
+            let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.start_workspace(&body.workspace) {
+                Ok(ws) => json_response(StatusCode::OK, &ws),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/stop" => {
+            let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.stop_workspace(&body.workspace) {
+                Ok(ws) => json_response(StatusCode::OK, &ws),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/reset" => {
+            let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.reset_workspace(&body.workspace) {
+                Ok(resp) => json_response(StatusCode::OK, &resp),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/delete" => {
+            let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace(&body.workspace) {
+                Ok(deleted) => {
+                    json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+                }
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/instructions" => {
+            let body: proto::GenerateInstructionsRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match generate_orchestrator_instructions(mount, body).await {
+                Ok(instructions) => json_response(
+                    StatusCode::OK,
+                    &proto::GenerateInstructionsResponse { instructions },
+                ),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/workspaces/trust" => {
             let body: TrustWorkspaceRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -617,6 +718,26 @@ async fn dispatch_hub_post(
     not_found()
 }
 
+async fn generate_orchestrator_instructions(
+    mount: &Arc<HubMount>,
+    body: proto::GenerateInstructionsRequest,
+) -> Result<String, HubError> {
+    let prompt = body.prompt.trim();
+    if prompt.is_empty() {
+        return Err(HubError::BadRequest("prompt must not be empty".to_string()));
+    }
+    let writer = &mount.instructions;
+    writer
+        .write_instructions(crate::server::hub_instructions::InstructionPrompt {
+            prompt,
+            provider: body.provider.as_deref(),
+            model: body.model.as_deref(),
+            workspace: body.workspace.as_deref(),
+        })
+        .await
+        .map_err(|err| HubError::Internal(anyhow::anyhow!(err)))
+}
+
 async fn dispatch_hub_delete(mount: &Arc<HubMount>, path: &str) -> Response<RespBody> {
     let runner = mount.engine.runner();
     if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "") {
@@ -648,6 +769,7 @@ fn check_worker_session_guard(
         .filter(|s| !s.is_empty())?;
 
     let is_mutation = path == "/api/hub/workspaces"
+        || path == "/api/hub/workspaces/remove"
         || path == "/api/hub/workspaces/trust"
         || path == "/api/hub/workspaces/import-blueprint"
         || path == "/api/hub/agents"

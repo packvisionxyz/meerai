@@ -13,7 +13,7 @@ pub use meerai_commands::CommandSpec as SlashCommand;
 pub fn slash_commands_for_tui() -> Vec<&'static SlashCommand> {
     meerai_commands::COMMANDS
         .iter()
-        .filter(|spec| spec.clients.has_tui())
+        .filter(|spec| spec.clients.has_tui() && spec.alias_of.is_none())
         .collect()
 }
 
@@ -388,7 +388,7 @@ fn build_slash_candidates(query: &str) -> Vec<CompletionItem> {
                 rank,
                 CompletionItem {
                     label: spec.name.to_string(),
-                    description: spec.desc.to_string(),
+                    description: spec.description(),
                     insert_text: spec.insert(),
                     item_kind: CompletionItemKind::Plain,
                     search: target.to_string(),
@@ -594,7 +594,11 @@ mod tests {
                 "{} must start with a slash",
                 spec.name
             );
-            assert!(!spec.desc.is_empty(), "{} has no description", spec.name);
+            assert!(
+                !spec.description().is_empty(),
+                "{} has no description",
+                spec.name
+            );
             assert!(
                 spec.clients.has_tui() || spec.clients.has_web(),
                 "{} is listed for no client",

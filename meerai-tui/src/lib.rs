@@ -133,6 +133,11 @@ pub async fn run_tui(
             model: config.initial_model,
             approval_mode: config.approval_mode,
             transient: false,
+            effort: config.context_effort,
+            temperature: config
+                .context_temperature
+                .and_then(|value| meerai_common::settings::Temperature::new(value).effective())
+                .map(meerai_common::settings::Temperature::new),
             events: config.initial_events,
             cmd_tx,
             event_rx,

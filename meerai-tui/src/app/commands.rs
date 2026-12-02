@@ -142,19 +142,75 @@ impl AppState {
             return;
         };
         let next = next.clamp_to(&allowed);
+        let previous_effort = self
+            .tab()
+            .sampling_effort
+            .or(self.context_effort)
+            .unwrap_or_default()
+            .clamp_to(&allowed);
+        let previous_temperature = self.tab().sampling_temperature.or(self.context_temperature);
+        let temperature_was_derived = previous_temperature
+            .is_none_or(|value| (value - previous_effort.default_temperature()).abs() < 0.001);
         self.context_effort = Some(next);
-        self.context_temperature = Some(next.default_temperature());
+        self.tab_mut().sampling_effort = Some(next);
+        if temperature_was_derived {
+            self.context_temperature = Some(next.default_temperature());
+            self.tab_mut().sampling_temperature = Some(next.default_temperature());
+        }
         let context = self.settings.context.get_or_insert_with(Default::default);
         context.effort = Some(next);
-        context.temperature = None;
         self.persist_settings();
+        let tab_id = self.tab().tab_id;
         self.pending_session_actions
-            .push(PendingSessionAction::SyncContext);
-        self.status_notice = Some(format!(
-            "Effort {} · temp {:.2}",
-            next.label(),
-            next.default_temperature()
-        ));
+            .push(PendingSessionAction::SetSampling {
+                tab_id,
+                effort: Some(next),
+                temperature: None,
+            });
+        self.status_notice = Some(match (temperature_was_derived, previous_temperature) {
+            (false, Some(temperature)) => {
+                format!("Effort {} · temp {temperature:.2} (kept)", next.label())
+            }
+            _ => format!(
+                "Effort {} · temp {:.2}",
+                next.label(),
+                next.default_temperature()
+            ),
+        });
+    }
+
+    pub(super) fn cycle_temperature(&mut self) {
+        let allowed = self.active_model_effort_levels();
+        let effort = self
+            .tab()
+            .sampling_effort
+            .or(self.context_effort)
+            .unwrap_or_default()
+            .clamp_to(&allowed);
+        let current = self
+            .tab()
+            .sampling_temperature
+            .or(self.context_temperature)
+            .unwrap_or_else(|| effort.default_temperature());
+        let steps = [0.0_f32, 0.2, 0.5, 0.7, 0.9, 1.2];
+        let next = steps
+            .iter()
+            .copied()
+            .find(|step| *step > current + 0.001)
+            .unwrap_or(steps[0]);
+        self.tab_mut().sampling_temperature = Some(next);
+        self.context_temperature = Some(next);
+        let context = self.settings.context.get_or_insert_with(Default::default);
+        context.temperature = Some(Temperature::new(next));
+        self.persist_settings();
+        let tab_id = self.tab().tab_id;
+        self.pending_session_actions
+            .push(PendingSessionAction::SetSampling {
+                tab_id,
+                effort: None,
+                temperature: Some(next),
+            });
+        self.status_notice = Some(format!("Temperature {next:.2} · effort {}", effort.label()));
     }
 
     pub(super) fn handle_slash_command(&mut self, command: &str) {
@@ -285,6 +341,13 @@ impl AppState {
                     self.set_effort_from_arg(arg);
                 }
             }
+            "/temp" => {
+                if arg.is_empty() {
+                    self.cycle_temperature();
+                } else {
+                    self.open_sampling(1);
+                }
+            }
             "/sampling" => self.open_sampling(0),
             "/temperature" => self.open_sampling(1),
             "/clear" => {
@@ -318,7 +381,8 @@ impl AppState {
                     tab.active_tool = None;
                     let _ = tab.cmd_tx.send(AgentCommand::Reset);
                     tab.transcript.push(TranscriptEntry::System {
-                        text: "Conversation reset.".to_string(),
+                        text: "Conversation reset. Earlier turns stay in the session log and are no longer sent."
+                            .to_string(),
                     });
                     tab.session_id.clone()
                 };
@@ -344,7 +408,7 @@ impl AppState {
                     text: "Compaction requested.".to_string(),
                 });
                 let _ = tab.cmd_tx.send(AgentCommand::Compact {
-                    focus: None,
+                    focus: (!arg.trim().is_empty()).then(|| arg.trim().to_string()),
                     from_turn_id: None,
                 });
             }
@@ -388,13 +452,17 @@ impl AppState {
             "/rewind" => {
                 if self.tab().is_running {
                     self.status_notice = Some("Cannot rewind while a turn is running".to_string());
-                } else if let Some(turn_id) = self.latest_user_turn() {
+                } else if let Some(turn_id) = self.rewind_target(arg) {
                     self.modal = Some(ActiveModal::RewindMenu {
                         turn_id,
                         selected: 0,
                     });
                 } else {
-                    self.status_notice = Some("No closed turn to rewind".to_string());
+                    self.status_notice = Some(if arg.trim().is_empty() {
+                        "No closed turn to rewind".to_string()
+                    } else {
+                        format!("No recorded turn matches '{}'", arg.trim())
+                    });
                 }
             }
             "/fork" => {

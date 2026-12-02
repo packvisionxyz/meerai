@@ -24,9 +24,20 @@ pub struct CommandSpec {
     pub desc: &'static str,
     pub takes_arg: bool,
     pub clients: Clients,
+    /// Names an alias row: the completion palette hides it so aliases never crowd out the
+    /// canonical commands, while help can still show it beside `of`.
+    pub alias_of: Option<&'static str>,
 }
 
 impl CommandSpec {
+    /// Aliases carry no description of their own; help renders them from the canonical row.
+    pub fn description(&self) -> String {
+        match self.alias_of {
+            Some(target) => format!("Alias for {target}"),
+            None => self.desc.to_owned(),
+        }
+    }
+
     pub fn label(self) -> String {
         if self.args.is_empty() {
             self.name.to_owned()
@@ -62,6 +73,23 @@ const fn both(
         desc,
         takes_arg,
         clients: Clients::Both,
+        alias_of: None,
+    }
+}
+
+const fn both_alias(
+    name: &'static str,
+    args: &'static str,
+    of: &'static str,
+    takes_arg: bool,
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        args,
+        desc: "",
+        takes_arg,
+        clients: Clients::Both,
+        alias_of: Some(of),
     }
 }
 
@@ -77,9 +105,11 @@ const fn web(
         desc,
         takes_arg,
         clients: Clients::Web,
+        alias_of: None,
     }
 }
 
+#[allow(dead_code)]
 const fn tui(
     name: &'static str,
     args: &'static str,
@@ -92,6 +122,7 @@ const fn tui(
         desc,
         takes_arg,
         clients: Clients::Tui,
+        alias_of: None,
     }
 }
 
@@ -118,7 +149,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     both("/acp", "[preset]", "Start an ACP session (agy)", false),
     both("/close", "", "Close the current session tab", false),
-    tui("/auth", "", "Show active credential sources", false),
+    both(
+        "/auth",
+        "",
+        "Show active credential sources and the default provider",
+        false,
+    ),
     both(
         "/connect",
         "",
@@ -182,6 +218,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Inspect the context breakdown, watermark, and headroom",
         false,
     ),
+    both_alias("/ctx", "", "/context", false),
     both(
         "/memory",
         "[query]",
@@ -195,6 +232,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         "/routing",
         "[set <task> <provider::model>]",
         "List or edit task model routes",
+        true,
+    ),
+    both_alias(
+        "/routes",
+        "[set <task> <provider::model>]",
+        "/routing",
         true,
     ),
     both("/packs", "", "List installed declarative packs", false),
@@ -222,6 +265,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Spawn a manual subagent, or cancel one",
         true,
     ),
+    both_alias("/subagents", "<agent> <task>", "/subagent", true),
     both(
         "/open",
         "<path>[:line]",
@@ -240,6 +284,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Search files by name or content",
         false,
     ),
+    both_alias("/find", "[query]", "/search", false),
+    both_alias("/tv", "[query]", "/search", false),
     both(
         "/grep",
         "[query]",
@@ -269,7 +315,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     both("/cancel", "", "Cancel the active agent turn", false),
     both(
         "/compact",
-        "",
+        "[focus]",
         "Compact older turns to reclaim context",
         false,
     ),
@@ -281,7 +327,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     both(
         "/rewind",
-        "",
+        "[turn]",
         "Restore code and conversation for a turn",
         false,
     ),
@@ -299,4 +345,5 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
     ),
     both("/quit", "[q]", "Exit or close the client", false),
+    both_alias("/q", "", "/quit", false),
 ];

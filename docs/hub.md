@@ -345,12 +345,18 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 3.
+### D4 — Database. One `Store`, schema version 4.
 
-The hub's tables join `meerai.db`. `meerai-store/src/schema.rs:4` currently writes version 2 with a
-`v2.sql` that is a single `ALTER TABLE`, so version 3 is a `v3.sql` plus a version arm. No second
-database file, because the hub's cost, task, and identity rows must join `sessions` and
-`usage_ledger` for FK and for one read path.
+The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
+each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
+is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub tables, and version 4
+adds per-session and per-hub-agent `effort`/`temperature` columns plus the `hub_workspaces` and
+`hub_workspace_dirs` tables. No second database file, because the hub's cost, task, and identity rows
+must join `sessions` and `usage_ledger` for FK and for one read path.
+
+The database always lives in the app data directory, never inside a workspace. A workspace keeps its
+custom config and skills as plain files under its config directory, so removing the store never
+touches a user's files and removing a workspace never touches the store's other rows.
 
 ### D5 — Process shape. One single-instance daemon, lightweight `tokio` tasks, no actor framework.
 
@@ -359,8 +365,9 @@ data directory (`$XDG_DATA_HOME/meerai/hub.lock`). Starting `meerai web` in a di
 daemon (or refuses cleanly if already running), binds `meerai-hub`'s own loopback HTTP/SSE server
 with an empty `SessionRegistry`, registers that canonical directory if absent, and runs the
 startup reconciler, scheduler tick task, and dispatcher/supervisor loop over `tokio::sync`
-channels and `SessionRegistry`. Hub UI **Register Workspace** registers additional workspace directories
-into the already-running daemon. No per-agent actor runtime, no supervisor tree abstraction above
+channels and `SessionRegistry`. Hub UI **New workspace** registers additional workspace directories
+into the already-running daemon, and `Settings → Workspace` can remove a workspace once every agent
+in it is deleted; the directory itself is never touched. No per-agent actor runtime, no supervisor tree abstraction above
 what `tokio` already gives.
 
 ### D6 — Trigger inputs are typed, and only triggers or commands start a run.
@@ -406,7 +413,7 @@ UI **Import blueprint**, bound to SHA-256). Imported agents default to `ask` (or
 
 ## 4. Target behavior
 
-### 4.1 Data model (`v3.sql`)
+### 4.1 Data model (`v3.sql` plus the `v4.sql` workspace and sampling columns)
 
 ```sql
 CREATE TABLE hub_agents (
@@ -524,7 +531,7 @@ CREATE TABLE hub_workspace_links (
    under `/api/hub/`; it binds no socket and takes no second lock. There is no separate `meerai hub`
    command: the web client switches mode in the app, and mode switching selects that mode's config
    directory, data directory, credential store, and store database. `hub add` and `hub sync` are
-   replaced by the Hub UI (Register Workspace, and Import Blueprint for a SHA-256-trusted
+   replaced by the Hub UI (New workspace, and Import Blueprint for a SHA-256-trusted
    `.meerai/hub.yml`).
 2. **Reconciler.** On startup, every `hub_runs` row in `running` or `parked` is marked `interrupted`
    (with error `"interrupted by hub restart"`), and dangling tool calls in those sessions are closed
@@ -742,14 +749,14 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
 
 | Surface | Content | Endpoint |
 | --- | --- | --- |
-| Workspaces rail | Compact list of registered workspaces with a running/failed dot and worker count. `Add` opens the `Settings → Workspace` section; registering an already-registered workspace does not recreate its orchestrator | `GET/POST /api/hub/workspaces`, `POST /api/hub/workspaces/trust`, `POST /api/hub/workspaces/import-blueprint` |
+| Workspaces rail | Compact list of registered workspaces with a running/failed dot and worker count. `+ Workspace` opens a three-step **New workspace** wizard, so one action registers the directory, writes its directory permissions, and creates its orchestrator; registering an already-registered workspace does not recreate its orchestrator. The rail collapses from the top-bar left toggle or `Alt+S` | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/create`, `POST /api/hub/workspaces/trust`, `POST /api/hub/workspaces/import-blueprint` |
 | Worker and orchestrator model changes | A live thread takes the agent's stored `provider` + `model` as truth. `POST /api/hub/agents/{id}/update` pushes a changed selection into every live thread immediately, and each queued run re-applies it before submitting, so a thread opened under an earlier provider does not keep running it. `POST /api/hub/sessions/{id}/model` changes one thread: it updates the live session, the agent row, and the `sessions` row, and `GET /api/hub/sessions/{id}/events` returns the live `provider`/`model` so the composer chip reflects the change. The Hub model picker reads `hub.providers`, never the Agent catalog | `POST /api/hub/agents/{id}/update`, `POST /api/hub/sessions/{id}/model` |
-| Chat | Direct operator chat with the selected workspace's orchestrator (plus thread switcher, Markdown rendering, load-earlier history, and per-row `Rewind`). The composer matches Agent mode: a model chip and approval-mode chip, a live run status that doubles as `Stop`, Enter to send, Shift+Enter for a newline, and a `/`-command hint row. Maintenance actions are slash commands, not header chrome: `/compact [focus]`, `/cancel`, `/mode plan\|ask\|auto`, `/model`, `/rewind [both\|code\|conversation]`, `/new [first message]`, `/delete`, and `/help`. An unknown command sets an error banner and never submits as a prompt. `/rewind` shadows the projection from a turn forward: it never deletes events, and it cannot remove one message inside a turn. `/new` creates a **distinct** thread with a fresh `external_thread_key`; it never falls back to `default_thread_for_agent`, so a "new" thread is genuinely empty. `/delete` asks for confirmation, then removes the thread row and its on-disk transcript | `GET /api/hub/agents/{id}/threads`, `GET /api/hub/sessions/{id}/events`, `POST /api/hub/sessions/{id}/{prompt\|compact\|rewind\|cancel\|model\|mode}`, `DELETE /api/hub/sessions/{id}`, `POST /api/hub/agents/{id}/run` (`new_thread: true` for `/new`) |
-| Team | The orchestrator plus its workers with explicit per-agent **Provider + Model** backed by Hub's isolated credentials. A worker card offers `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`; only the orchestrator card keeps a manual `Run`, because operator work normally flows through orchestrator chat and `hub-assign` | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
+| Chat | Direct operator chat with the selected workspace's orchestrator (plus thread switcher, Markdown rendering, load-earlier history, and per-row `Rewind`). The composer and transcript reuse the Agent components (`views/composer_controls.rs`, `views/transcript.rs` `TranscriptScroll`): a model chip, a sampling chip that cycles effort, an approval-mode chip, a live run status that doubles as `Stop`, Enter to send, Shift+Enter for a newline, a `/`-command hint row, and the same log container and jump-to-latest affordance. In-thread approvals and questions reuse `render_inbox_item` from the Ops tab. Maintenance actions are slash commands, not header chrome: `/compact [focus]`, `/cancel`, `/mode plan\|ask\|auto`, `/model`, `/rewind [both\|code\|conversation]`, `/new [first message]`, `/delete`, and `/help`. An unknown command sets an error banner and never submits as a prompt. `/rewind` shadows the projection from a turn forward: it never deletes events, and it cannot remove one message inside a turn. `/new` creates a **distinct** thread with a fresh `external_thread_key`; it never falls back to `default_thread_for_agent`, so a "new" thread is genuinely empty. `/delete` asks for confirmation, then removes the thread row and its on-disk transcript | `GET /api/hub/agents/{id}/threads`, `GET /api/hub/sessions/{id}/events`, `POST /api/hub/sessions/{id}/{prompt\|compact\|rewind\|cancel\|model\|mode}`, `DELETE /api/hub/sessions/{id}`, `POST /api/hub/agents/{id}/run` (`new_thread: true` for `/new`) |
+| Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ Agent` opens one form with a **Role** choice (`Worker` always, `Orchestrator` only while the workspace has no **active** orchestrator, plus the role of the agent being edited) and a visible `Workspace:` line, so a new agent never lands in an unshown directory. A paused orchestrator does not count as active: it drops out of the partial unique index, so the option returns and the form hints that the paused one must stay paused or be resumed instead. The orchestrator card offers `Run`, `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`; a worker card offers `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`, because operator work normally flows through orchestrator chat and `hub-assign`. Provider and model are per agent, backed by Hub's isolated credentials | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
 | Work | One tab for delivery: the durable task board (`open \| in_progress \| blocked \| done \| cancelled`) with assignee picker, followed by run history with state/parked badges, cost, errors, `Stop`, `Amend`, and `Continue` | `GET/POST /api/hub/tasks`, `GET /api/hub/runs`, `POST /api/hub/runs/{id}/{stop\|amend\|continue}` |
 | Triggers | Cron schedules and webhooks (`bearer \| hmac_sha256`), one-time secret reveal/copy banner, `Enable`/`Disable`, `Rotate`/`Revoke` token, and delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|delete\|rotate-token\|revoke-token}` |
 | Ops | Pending approvals and questions across workspaces plus run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
-| Settings | In-tab sections selected by cards, so nothing Hub-side hides behind a separate dialog: `Workspace` (register a directory, import a blueprint, trust `.mcp.json` / hooks, and inspect discovery), `Orchestrator` (the agent that runs this workspace, with `Edit provider & model`), `Providers & models` (filtered list over the isolated Hub vault with API key, base URL, and ChatGPT OAuth), and `Appearance` (the shared browser color scheme) | `GET/POST /api/hub/workspaces`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
+| Settings | Configuration only, never creation. In-tab sections selected by cards: `Workspace` (the selected workspace's path, discovery, `.mcp.json` / hook trust, blueprint import, and the lifecycle row: `Start` resumes the workspace so agents become active and triggers re-enable, `Stop` pauses every agent and disables every trigger, `Reset` clears runs, tasks, and sessions while keeping agents and configuration, and `Delete` removes the workspace with its agents, runs, tasks, triggers, and sessions behind a confirmation while leaving working-directory files and custom config in place), `Providers & models` (filtered list over the isolated Hub vault with API key, base URL, and ChatGPT OAuth), and `Appearance` (the shared browser color scheme). The orchestrator is configured in `Team`, not here | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,delete}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
 
 ### 4.8 Hub as an unconditional mode of `meerai web`
 
@@ -777,7 +784,7 @@ schedules, MCP servers, and `PolicyEngine` rules:
 
 ### 4.10 Workspace directory layout, discovery, and optional `.meerai/hub.yml` blueprint
 
-Running `meerai web` in a business/product directory (or registering one with Hub UI **Register Workspace**)
+Running `meerai web` in a business/product directory (or registering one with Hub UI **New workspace**)
 reuses `meerai`'s existing workspace conventions:
 
 ```text
@@ -850,7 +857,7 @@ my-business/
 | R30 | Interrupted, stopped, or failed runs support same-thread continuation (`hub-continue`) with post-restart `hub_restarted` manager wake-up, read-only vs. write/external idempotency guards, and `CheckpointCreated`/`Rewind` rollback for partial edits | NEED |
 | R31 | Workspace-writing workers serialize via a per-workspace write lock by default (or isolate in opt-in `git_worktree`), while read-only and external-only workers run concurrently | INSIST |
 | R32 | Hub agents support per-agent least-privilege `tool_profile`/`allowed_tools`/tighten-only `permissions_yaml`, `notify_manager` modes (`always \| on_exception \| never`), and multi-conversation `thread_key` webhook routing with untrusted-input screening | INSIST |
-| R33 | Single-instance hub engine manages all workspaces (with lockfile and Hub UI **Register Workspace**), discovers existing workspace conventions automatically, and applies optional `.meerai/hub.yml` blueprints only on explicit operator trust/sync (SHA-256 bound, tighten-only, no secrets, no MCP duplication) | INSIST |
+| R33 | Single-instance hub engine manages all workspaces (with lockfile and Hub UI **New workspace**), discovers existing workspace conventions automatically, and applies optional `.meerai/hub.yml` blueprints only on explicit operator trust/sync (SHA-256 bound, tighten-only, no secrets, no MCP duplication) | INSIST |
 | R34 | Cross-workspace orchestrator messaging is deny-all by default and permitted only over operator-configured directed `hub_workspace_links` via `hub-message_orchestrator`, bounded, screened as untrusted input, depth-capped by `hub.max_chain_depth`, and with zero cross-workspace file/roster/worker access | INSIST |
 
 Every requirement has a matching control or non-goal in §8.
@@ -880,7 +887,7 @@ only.
 Failure: workspaces are collapsed into one flat roster or show another workspace's workers.
 
 **AC-1.5** Given `meerai web` running on workspace A, when a second `meerai web` starts, then the
-lockfile refuses cleanly; when Hub UI **Register Workspace** adds directory B, workspace B is registered into the
+lockfile refuses cleanly; when Hub UI **New workspace** adds directory B, workspace B is registered into the
 running hub; and an untrusted `.meerai/hub.yml` or `.mcp.json` in workspace B renders as
 `needs trust` and is never auto-applied until explicitly trusted/imported.
 Failure: two hub processes contend on `meerai.db`, or an untrusted blueprint/MCP file takes effect automatically.

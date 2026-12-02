@@ -122,6 +122,8 @@ fn meta_row(row: &Row<'_>) -> rusqlite::Result<SessionMeta> {
         parent_session_id: row.get::<_, Option<String>>(12)?.map(SessionId::from_raw),
         harness: row.get(13)?,
         remote_session_id: row.get(14)?,
+        effort: row.get(15)?,
+        temperature: row.get(16)?,
     })
 }
 
@@ -130,7 +132,7 @@ pub(crate) fn meta(conn: &Connection, id: &SessionId) -> Result<Option<SessionMe
         .query_row(
             "SELECT id, cwd, created_at_ms, updated_at_ms, title, provider, model, approval_mode,
          git_branch, git_sha, forked_from, inherited_event_count, parent_session_id, harness,
-         remote_session_id
+         remote_session_id, effort, temperature
          FROM sessions WHERE id = ?1",
             [id.as_str()],
             meta_row,
@@ -158,7 +160,7 @@ pub(crate) fn update_meta(conn: &Connection, meta: &SessionMeta) -> Result<()> {
         "UPDATE sessions SET cwd = ?2, created_at_ms = ?3, updated_at_ms = ?4, title = ?5,
          provider = ?6, model = ?7, approval_mode = ?8, git_branch = ?9, git_sha = ?10,
          forked_from = ?11, inherited_event_count = ?12, parent_session_id = ?13, harness = ?14,
-         remote_session_id = ?15
+         remote_session_id = ?15, effort = ?16, temperature = ?17
          WHERE id = ?1",
         params![
             meta.id.as_str(),
@@ -175,7 +177,9 @@ pub(crate) fn update_meta(conn: &Connection, meta: &SessionMeta) -> Result<()> {
             meta.inherited_event_count,
             meta.parent_session_id.as_ref().map(SessionId::as_str),
             meta.harness,
-            meta.remote_session_id
+            meta.remote_session_id,
+            meta.effort,
+            meta.temperature
         ],
     )?;
     ensure!(count == 1, "session not found: {}", meta.id);

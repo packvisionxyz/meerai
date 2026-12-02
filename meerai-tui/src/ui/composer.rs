@@ -62,18 +62,25 @@ pub(super) fn render_composer(frame: &mut Frame<'_>, app: &mut AppState, area: R
             theme::p().success,
         ),
     };
+    let effort = app
+        .tab()
+        .sampling_effort
+        .or(app.context_effort)
+        .unwrap_or_default();
     let temperature = if matches!(
         app.active_key_status(),
         meerai_client::providers::KeyStatus::OAuth { .. }
     ) {
         "temp plan".to_string()
     } else {
-        let effort = app.context_effort.unwrap_or_default();
         let value = app
-            .context_temperature
+            .tab()
+            .sampling_temperature
+            .or(app.context_temperature)
             .unwrap_or_else(|| effort.default_temperature());
-        format!("temp {value:.2} · {}", effort.label())
+        format!("temp {value:.2}")
     };
+    let effort_badge = format!("effort {}", effort.label());
     let model = super::statusline::display_model(app);
     let (input_badge, input_color) = match app.mode {
         InputMode::Insert => ("INS", theme::p().accent),
@@ -108,6 +115,10 @@ pub(super) fn render_composer(frame: &mut Frame<'_>, app: &mut AppState, area: R
             Style::default().fg(theme::p().faint),
         ));
     }
+    footer_spans.push(Span::styled(
+        format!(" · {effort_badge}"),
+        Style::default().fg(theme::p().info),
+    ));
     footer_spans.push(Span::styled(
         format!(" · {temperature}"),
         Style::default().fg(theme::p().warning),

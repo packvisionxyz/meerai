@@ -370,6 +370,26 @@ pub(super) async fn handle_btw_session(
         },
     )
 }
+pub(super) async fn handle_compact_session(
+    state: &AppState,
+    raw_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let session_id = match parse_session_id(raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let body: meerai_web_protocol::hub::CompactSessionRequest = match parse_optional_json(req).await
+    {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let focus = body.focus.filter(|f| !f.trim().is_empty());
+    match state.registry.compact_with_focus(&session_id, focus) {
+        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+        Err(err) => host_err_response(err),
+    }
+}
 pub(super) async fn handle_rewind_session(
     state: &AppState,
     raw_id: &str,

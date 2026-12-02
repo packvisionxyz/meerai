@@ -120,9 +120,35 @@ fn render_hub_user(
 }
 
 #[component]
+pub(super) fn TranscriptScroll(
+    store: StoreHandle,
+    id: &'static str,
+    #[prop(optional)] on_scroll: Option<Callback<()>>,
+    children: Children,
+) -> impl IntoView {
+    let show_jump_latest = RwSignal::new(false);
+    view! {
+        <div class="transcript-shell">
+            <section id=id class="transcript" role="log" aria-live="polite" on:scroll=move |ev| {
+                let el: web_sys::HtmlElement = event_target(&ev);
+                show_jump_latest.set(el.scroll_height() - el.scroll_top() - el.client_height() > 180);
+                if let Some(handler) = on_scroll { handler.run(()); }
+            }>
+                <div class="transcript-inner conversation-column">{children()}</div>
+            </section>
+            <Show when=move || show_jump_latest.get()>
+                <button class="jump-latest" title="Jump to latest output" on:click=move |_| {
+                    show_jump_latest.set(false);
+                    store.effect(UiEffect::ScrollToBottom(id.to_owned()));
+                }>"↓ Latest"</button>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
 pub fn Transcript(store: StoreHandle) -> impl IntoView {
     let active_turn_num = RwSignal::new(1usize);
-    let show_jump_latest = RwSignal::new(false);
 
     let committed_key = Memo::new(move |_| {
         store.with(|s| {
@@ -174,7 +200,7 @@ pub fn Transcript(store: StoreHandle) -> impl IntoView {
         })
     });
 
-    let on_scroll = move |_| {
+    let on_scroll = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -184,9 +210,6 @@ pub fn Transcript(store: StoreHandle) -> impl IntoView {
         let Some(container) = document.get_element_by_id("messages") else {
             return;
         };
-        let dist = container.scroll_height() - container.scroll_top() - container.client_height();
-        show_jump_latest.set(dist > 180);
-
         let turns = rail_turns.get_untracked();
         if turns.len() < 2 {
             return;
@@ -206,18 +229,11 @@ pub fn Transcript(store: StoreHandle) -> impl IntoView {
         if active_turn_num.get_untracked() != current {
             active_turn_num.set(current);
         }
-    };
+    });
 
     view! {
         <div class="transcript-shell">
-            <section
-                id="messages"
-                class="transcript"
-                role="log"
-                aria-live="polite"
-                on:scroll=on_scroll
-            >
-                <div class="transcript-inner conversation-column">
+            <TranscriptScroll store=store id="messages" on_scroll=on_scroll>
                     {move || {
                         let _ = committed_key.get();
                         render_committed_transcript(store)
@@ -231,8 +247,7 @@ pub fn Transcript(store: StoreHandle) -> impl IntoView {
                         _ => view! { <span></span> }.into_any(),
                     }}
                     {move || render_pending_inputs(pending_inputs.get())}
-                </div>
-            </section>
+            </TranscriptScroll>
             <Show when=move || { rail_turns.get().len() >= 2 }>
                 <nav class="turn-rail" aria-label="Turn navigation">
                     {move || {
@@ -263,18 +278,6 @@ pub fn Transcript(store: StoreHandle) -> impl IntoView {
                         ))
                     }}
                 </nav>
-            </Show>
-            <Show when=move || show_jump_latest.get()>
-                <button
-                    class="jump-latest"
-                    title="Jump to latest output"
-                    on:click=move |_| {
-                        show_jump_latest.set(false);
-                        store.effect(UiEffect::ScrollToBottom("messages".to_owned()));
-                    }
-                >
-                    "↓ Latest"
-                </button>
             </Show>
         </div>
     }
@@ -725,7 +728,7 @@ fn line_count_label(text: &str) -> String {
     }
 }
 
-fn render_streaming(
+pub(super) fn render_streaming(
     streaming_text: &str,
     streaming_reasoning: &str,
     active_tool: Option<&str>,

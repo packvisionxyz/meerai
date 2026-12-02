@@ -177,6 +177,7 @@ pub enum ActiveModal {
     McpServers {
         selected: usize,
     },
+    HubWorkspaceCreate,
     SubagentOverlay {
         entry_id: String,
         name: Option<String>,

@@ -69,6 +69,10 @@ pub fn map_summary(summary: LiveSessionSummary) -> SessionSummaryDto {
         active_tool: summary.active_tool,
         turn_started_at_ms: summary.turn_started_at_ms,
         user_shell_running: summary.user_shell_running,
+        effort: summary.effort.map(map_effort),
+        temperature: summary
+            .temperature
+            .and_then(meerai_common::settings::Temperature::effective),
         transient: summary.transient,
         shell_runs: summary
             .shell_runs
@@ -1003,6 +1007,26 @@ pub fn unmap_approval_mode(dto: ApprovalModeDto) -> ApprovalMode {
         ApprovalModeDto::Ask => ApprovalMode::Ask,
         ApprovalModeDto::Auto => ApprovalMode::Auto,
         ApprovalModeDto::Plan => ApprovalMode::Plan,
+    }
+}
+
+pub fn unmap_effort(dto: EffortDto) -> meerai_common::settings::EffortLevel {
+    match dto {
+        EffortDto::Low => meerai_common::settings::EffortLevel::Low,
+        EffortDto::Medium => meerai_common::settings::EffortLevel::Medium,
+        EffortDto::High => meerai_common::settings::EffortLevel::High,
+        EffortDto::ExtraHigh => meerai_common::settings::EffortLevel::ExtraHigh,
+        EffortDto::Max => meerai_common::settings::EffortLevel::Max,
+    }
+}
+
+pub fn map_effort(level: meerai_common::settings::EffortLevel) -> EffortDto {
+    match level {
+        meerai_common::settings::EffortLevel::Low => EffortDto::Low,
+        meerai_common::settings::EffortLevel::Medium => EffortDto::Medium,
+        meerai_common::settings::EffortLevel::High => EffortDto::High,
+        meerai_common::settings::EffortLevel::ExtraHigh => EffortDto::ExtraHigh,
+        meerai_common::settings::EffortLevel::Max => EffortDto::Max,
     }
 }
 

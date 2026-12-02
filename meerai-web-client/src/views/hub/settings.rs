@@ -1,15 +1,12 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::hub::{
-    RegisterWorkspaceRequest, TrustState, TrustTargetKind, TrustWorkspaceRequest,
-};
+use meerai_web_protocol::hub::{TrustState, TrustTargetKind, TrustWorkspaceRequest};
 
 use crate::state::HubConfigSection;
 use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
 use super::providers::HubProvidersView;
-use super::workers::HubOrchestratorCard;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
@@ -19,12 +16,7 @@ pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
         (
             HubConfigSection::Workspace,
             "Workspace",
-            "Register a directory, and trust its project files.",
-        ),
-        (
-            HubConfigSection::Orchestrator,
-            "Orchestrator",
-            "The agent that runs this workspace.",
+            "Paths, project files, and trust for the selected workspace.",
         ),
         (
             HubConfigSection::Providers,
@@ -44,7 +36,7 @@ pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
                 <div>
                     <h3>"Settings"</h3>
                     <p class="hub-muted">
-                        "Hub-side configuration. Provider credentials and the orchestrator stay isolated from Agent mode."
+                        "Hub-side configuration. Provider credentials stay isolated from Agent mode."
                     </p>
                 </div>
             </div>
@@ -73,10 +65,6 @@ pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
 
             {move || match section_memo.get() {
                 HubConfigSection::Workspace => workspace_body(store),
-                HubConfigSection::Orchestrator => view! {
-                    <HubOrchestratorCard store=store />
-                }
-                .into_any(),
                 HubConfigSection::Providers => view! { <HubProvidersView store=store /> }.into_any(),
                 HubConfigSection::Appearance => view! {
                     <crate::views::appearance::AppearanceSection
@@ -102,97 +90,45 @@ fn workspace_body(store: StoreHandle) -> AnyView {
             (
                 s.hub.selected_workspace.clone(),
                 overview,
-                s.hub.workspace_form.path.text.clone(),
-                s.hub.workspace_form.orchestrator_name.text.clone(),
+                s.hub.confirm.clone(),
             )
         })
     });
 
     view! {
         <div class="hub-settings-detail">
-            <div class="hub-card hub-form-grid">
-                <h4>"Register a workspace"</h4>
-                <p class="hub-muted">
-                    "Add a directory root. The Hub gives it one orchestrator automatically, and every agent that runs there inherits the project files."
-                </p>
-                {move || {
-                    let (_, _, path, orch) = state_memo.get();
-                    view! {
-                        <label class="hub-label">"Directory path"</label>
-                        <input
-                            type="text"
-                            class="input"
-                            placeholder="/path/to/repo"
-                            prop:value=path
-                            on:input=move |ev| {
-                                let v = event_target_value(&ev);
-                                store.update(|s| s.hub.workspace_form.path.replace_text(v));
-                            }
-                        />
-                        <label class="hub-label">"Orchestrator name (optional)"</label>
-                        <input
-                            type="text"
-                            class="input"
-                            placeholder="Defaults to the directory name"
-                            prop:value=orch
-                            on:input=move |ev| {
-                                let v = event_target_value(&ev);
-                                store.update(|s| s.hub.workspace_form.orchestrator_name.replace_text(v));
-                            }
-                        />
-                    }
-                }}
-                <div class="hub-form-actions">
-                    <button
-                        type="button"
-                        class="btn small primary"
-                        on:click=move |_| {
-                            let form = store.with(|s| s.hub.workspace_form.clone());
-                            let path = form.path.text.trim().to_owned();
-                            if path.is_empty() {
-                                store.update(|s| s.hub.error = Some("Workspace path is required".to_owned()));
-                                return;
-                            }
-                            let orch = form.orchestrator_name.text.trim().to_owned();
-                            if let Some(transport) = crate::transport::current() {
-                                transport.hub_register_workspace(RegisterWorkspaceRequest {
-                                    path,
-                                    orchestrator_name: (!orch.is_empty()).then_some(orch),
-                                    create_orchestrator: true,
-                                    model: None,
-                                    provider: None,
-                                });
-                            }
-                        }
-                    >
-                        "Register"
-                    </button>
-                </div>
-            </div>
-
             {move || {
-                let (_, overview, _, _) = state_memo.get();
+                let (selected, overview, confirm) = state_memo.get();
                 let Some(ws) = overview else {
                     return view! {
-                        <div class="hub-empty">"Select a workspace in the left rail to see its files and trust state."</div>
+                        <div class="hub-empty">
+                            "Select a workspace in the left rail. Use the rail's + Workspace button to add one."
+                        </div>
                     }.into_any();
                 };
                 let path = ws.workspace.clone();
                 let bp_path = path.clone();
                 let mcp_path = path.clone();
                 let hooks_path = path.clone();
+                let remove_path = path.clone();
                 let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
                 let needs_bp = matches!(ws.discovery.hub_yml_trust, TrustState::NeedsTrust);
+                let can_remove = true;
+                let removing = matches!(
+                    &confirm,
+                    Some(crate::state::HubConfirmAction::RemoveWorkspace { path: target }) if target == &path
+                );
+                let selected_path = selected.clone().unwrap_or_default();
                 view! {
                     <>
                         <div class="hub-card">
                             <div class="hub-card-head">
                                 <div>
                                     <strong>{short_name(&path)}</strong>
-                                    <span class="hub-badge">{format!("{} workers", ws.worker_count)}</span>
+                                    <span class="hub-badge">{worker_label(ws.worker_count)}</span>
                                 </div>
-                                <span class="hub-muted">{path.clone()}</span>
+                                <span class="hub-muted">{selected_path}</span>
                             </div>
                             <div class="hub-card-meta">
                                 <span>{format!("running: {}", ws.running_runs)}</span>
@@ -241,12 +177,58 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 >
                                     {if needs_hooks { "Trust hooks" } else { "Re-trust hooks" }}
                                 </button>
+                                {lifecycle_buttons(store, path.clone())}
+                                {can_remove.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn small danger"
+                                        title="Remove this workspace from the Hub roster"
+                                        on:click=move |_| {
+                                            let path = remove_path.clone();
+                                            store.update(move |s| {
+                                                s.hub.confirm = Some(
+                                                    crate::state::HubConfirmAction::RemoveWorkspace { path }
+                                                );
+                                            });
+                                        }
+                                    >
+                                        "Delete workspace"
+                                    </button>
+                                })}
                             </div>
+                            {removing.then(|| {
+                                let confirm_path = path.clone();
+                                view! {
+                                    <div class="hub-confirm">
+                                        <span>{format!("Delete workspace {confirm_path}? This removes its agents, runs, tasks, triggers, and sessions. Files in the working directories and custom config stay on disk.")}</span>
+                                        <button
+                                            type="button"
+                                            class="btn small danger"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_delete_workspace(path.clone());
+                                                }
+                                                store.update(|s| s.hub.confirm = None);
+                                            }
+                                        >
+                                            "Delete workspace"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn small"
+                                            on:click=move |_| store.update(|s| s.hub.confirm = None)
+                                        >
+                                            "Cancel"
+                                        </button>
+                                    </div>
+                                }
+                            })}
                             {(needs_mcp || needs_hooks || needs_bp).then(|| view! {
                                 <p class="hub-muted">
                                     "A project file can tighten policy but never grant it. Trust binds to the file's bytes: editing it drops trust and asks again."
                                 </p>
                             })}
+
                         </div>
                         <HubDirectoryView store=store />
                     </>
@@ -257,6 +239,14 @@ fn workspace_body(store: StoreHandle) -> AnyView {
     .into_any()
 }
 
+fn worker_label(count: usize) -> String {
+    if count == 1 {
+        "1 worker".to_owned()
+    } else {
+        format!("{count} workers")
+    }
+}
+
 fn short_name(path: &str) -> String {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -264,4 +254,49 @@ fn short_name(path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
         .to_owned()
+}
+
+fn lifecycle_buttons(_store: StoreHandle, path: String) -> AnyView {
+    let start_path = path.clone();
+    let stop_path = path.clone();
+    let reset_path = path.clone();
+    view! {
+        <button
+            type="button"
+            class="btn small"
+            title="Resume this workspace: agents become active and triggers re-enable"
+            on:click=move |_| {
+                if let Some(transport) = crate::transport::current() {
+                    transport.hub_start_workspace(start_path.clone());
+                }
+            }
+        >
+            "Start"
+        </button>
+        <button
+            type="button"
+            class="btn small"
+            title="Pause this workspace: agents pause and triggers stop firing"
+            on:click=move |_| {
+                if let Some(transport) = crate::transport::current() {
+                    transport.hub_stop_workspace(stop_path.clone());
+                }
+            }
+        >
+            "Stop"
+        </button>
+        <button
+            type="button"
+            class="btn small"
+            title="Clear runs, tasks, and sessions but keep the agents and configuration"
+            on:click=move |_| {
+                if let Some(transport) = crate::transport::current() {
+                    transport.hub_reset_workspace(reset_path.clone());
+                }
+            }
+        >
+            "Reset"
+        </button>
+    }
+    .into_any()
 }

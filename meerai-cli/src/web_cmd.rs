@@ -52,6 +52,12 @@ pub(crate) async fn run_web(
                 engine: hub.engine.clone(),
                 opener: Arc::clone(&hub.profile.host) as Arc<dyn SessionOpener>,
                 registry: Arc::clone(&hub.registry),
+                instructions: Arc::new(crate::instruction_writer::ProviderInstructionWriter::new(
+                    Arc::clone(&hub.profile.runtime),
+                    Arc::clone(&hub.profile.secrets),
+                    hub.profile.active_provider.clone(),
+                    hub.profile.active_model.clone(),
+                )),
             }),
         },
         agent_host,

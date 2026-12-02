@@ -24,7 +24,7 @@ pub enum RewindScopeDto {
     Code,
     Conversation,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummaryDto {
     pub id: String,
@@ -44,6 +44,10 @@ pub struct SessionSummaryDto {
     pub turn_started_at_ms: Option<u64>,
     #[serde(default)]
     pub user_shell_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
     #[serde(default)]
     pub transient: bool,
     #[serde(default)]
@@ -79,7 +83,7 @@ pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionResponse {
     pub session: SessionSummaryDto,
@@ -141,9 +145,22 @@ pub struct SetModelRequest {
     pub provider: String,
     pub model: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetModelResponse {
+    pub session: SessionSummaryDto,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSamplingRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSamplingResponse {
     pub session: SessionSummaryDto,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

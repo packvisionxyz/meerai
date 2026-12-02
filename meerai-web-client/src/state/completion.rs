@@ -89,7 +89,7 @@ pub fn update_completion(state: &mut AppState) {
             .map(|c| CompletionItem {
                 label: c.label(),
                 insert: c.insert(),
-                detail: c.desc.to_owned(),
+                detail: c.description(),
                 category: None,
             })
             .collect::<Vec<_>>();

@@ -407,8 +407,9 @@ Parity highlights:
 - The approval dialog offers approve once, allow for the turn, allow for the session,
   decline, decline with reason, and cancel request. Each control maps to the TUI key with
   the same scope.
-- `/clear` clears only the browser transcript view. `/reset` resets the conversation on the
-  host. `/close` shuts down the live worker; the tab `×` only detaches the view.
+- `/clear` clears only the browser transcript view. `/reset` starts a fresh conversation on the
+  host: earlier turns stay in the session log and stop being sent, and the current system prompt is
+  kept. `/close` shuts down the live worker; the tab `×` only detaches the view.
 - Activity digests group each contiguous run of thoughts, tools, and subagents in
   chronological order before the visible message that follows it, using the TUI category
   counts and phrasing and folding activity rows by default.

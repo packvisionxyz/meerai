@@ -131,7 +131,7 @@ impl SessionHost {
                 .unwrap_or(self.approval_mode)
         };
         let is_hub = agent_id.is_some();
-        let agent = self
+        let mut agent = self
             .build_agent_with_options(
                 session,
                 &provider,
@@ -152,6 +152,25 @@ impl SessionHost {
         } else {
             approval_mode
         };
+        let session_effort = agent.harness().and_then(|harness| harness.config.effort);
+        if let Some(harness) = agent.harness_mut() {
+            let persisted_effort = meta
+                .effort
+                .as_deref()
+                .and_then(meerai_common::settings::EffortLevel::parse);
+            if persisted_effort.is_some() || meta.temperature.is_some() {
+                harness.set_sampling(persisted_effort, meta.temperature);
+            }
+        }
+        let session_effort = agent
+            .harness()
+            .and_then(|harness| harness.config.effort)
+            .or(session_effort);
+        let session_temperature = agent
+            .harness()
+            .and_then(|harness| harness.config.temperature)
+            .and_then(|value| meerai_common::settings::Temperature::new(value).effective())
+            .map(meerai_common::settings::Temperature::new);
         let (cmd_tx, event_rx) = spawn_worker(agent);
         Ok(OpenedSession {
             session_id: meta.id,
@@ -161,6 +180,8 @@ impl SessionHost {
             model,
             approval_mode,
             transient,
+            effort: session_effort,
+            temperature: session_temperature,
             events,
             cmd_tx,
             event_rx,
@@ -196,6 +217,8 @@ impl SessionHost {
             model: "agy".to_string(),
             approval_mode,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,

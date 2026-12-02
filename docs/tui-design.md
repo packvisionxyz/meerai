@@ -220,10 +220,13 @@ and click-to-open do not conflict.
   Home and End move it, Backspace and Delete edit around it,
   `alt+enter` inserts a newline, and `Enter` commits the new text in place.
 - The composer footer shows the input-mode badge (`INS`/`NOR`), approval
-  mode badge, model, provider, and the effective temperature with its tier
-  (`temp 0.20 · medium`), driven by `context.effort` and
-  `context.temperature`. An ACP tab shows `agy (acp)` in place of
-  model/provider.
+  mode badge, model, provider, and two independent sampling badges:
+  `effort <tier>` and `temp <v>`. They read the tab-level
+  `sampling_effort`/`sampling_temperature` first and fall back to
+  `context.effort`/`context.temperature`. Effort and temperature change
+  separately: a temperature that still equals the previous tier default
+  follows an effort change, and an explicit temperature survives one. An ACP
+  tab shows `agy (acp)` in place of model/provider.
 - `!` at the start of a line runs a user shell command (§2.14).
 
 ### 2.5 Slash commands
@@ -234,17 +237,18 @@ Typing `/` opens completion. The implemented handler set
 | Command | Action |
 | --- | --- |
 | `/help` | Commands and shortcuts |
-| `/auth` | Credential sources |
+| `/auth` | Credential sources and the default provider (status only; `/connect` configures) |
 | `/connect`, `/provider` | Configure or switch provider |
 | `/models`, `/model [name]` | Pick or set the model |
-| `/effort [low\|medium\|high]` | Set the reasoning tier, or open the sampling panel with no argument |
+| `/effort [low\|medium\|high]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
+| `/temp` | Cycle the per-session temperature through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2`, then wrap. Never rewrites the effort |
 | `/sampling` | Sampling panel: reasoning effort and temperature override together. Left/Right cycle the effort tier; Tab moves between the two fields. The tier row lists only the levels the active model accepts (`low`/`medium`/`high`/`extra high`/`max`). |
 | `/temperature` | Sampling panel focused on the temperature override. Left/Right cycle the tier and `l`/`m`/`h`/`x` pick it directly from either field; the tier row is clickable. The cycle stays inside the model's accepted levels. Type `default` to clear the override. |
 | `/agent <id>`, `/skill <id>` | Apply a markdown definition |
 | `/agents` | Mentions popup filtered to agents |
 | `/skills` | Definitions panel filtered to skills |
 | `/mode [plan\|ask\|auto]` | Show or set the approval mode |
-| `/compact` | Request context compaction |
+| `/compact [focus]` | Request context compaction, optionally steered by a focus string |
 | `/context` | Context panel: token buckets, watermark, projection toggles, turn pin/unpin, summarize-from-here, blob viewer, scroll, refresh |
 | `/loop` | Loop panel: objective, done condition, constraints, phase, items with action and observation, round and turn counts. Read-only; `j`/`k`/PageUp/PageDown scroll, `Esc` closes. Use `@goal <instruction>` to start the goal preset, or `@orchestrate <instruction>` for the multi-area preset |
 | `/memory [query]` | Memory panel: list, search, pin, delete |
@@ -264,14 +268,14 @@ Typing `/` opens completion. The implemented handler set
 | `/diagnose` | Show or hide the sidebar diagnose block (cache hit ratio, cache write, context use, memory, tool schemas) |
 | `/sessions [id]` | Session picker or switch |
 | `/new`, `/close` | Open / close a session tab |
-| `/rewind` | Rewind menu for the latest turn (§2.9) |
+| `/rewind [turn]` | Rewind menu for the latest turn, or for the turn named by id or 1-based index (§2.9) |
 | `/fork` | Fork the session at the latest closed turn into a new tab; refuses while a turn runs |
 | `/btw [question]` | Open a transient, read-only tab seeded from this session; it keeps its own history and never writes to the parent session or the session list |
 | `/acp` | Open a new `agy` ACP tab |
 | `/reload` | Re-read settings, theme, definitions, policy, hooks, prompt (§2.18) |
 | `/update` | Print the update status and install hint |
-| `/clear` | Clear the transcript view |
-| `/reset` | Reset the conversation (session log kept) |
+| `/clear` | Clear the transcript view only; the session log is untouched |
+| `/reset` | Start a fresh conversation: earlier turns stay in the session log and are no longer sent, and the current system prompt is kept |
 | `/cancel` | Cancel the running turn |
 | `/quit`, `/q` | Exit |
 
@@ -376,8 +380,8 @@ The overlay shows the header, the question, and a mode line: `Select one`
 
 ### 2.9 Rewind and the user-message menu
 
-`/rewind` opens a menu for the latest user turn (refused while a turn runs
-or when no closed turn exists):
+`/rewind [turn]` opens a menu for the latest user turn, or for the turn named by id or 1-based
+index (refused while a turn runs or when no closed turn exists):
 
 - **Rewind code + conversation** (default) — restore files from the turn
   snapshots, then shadow the conversation through the turn boundary. The

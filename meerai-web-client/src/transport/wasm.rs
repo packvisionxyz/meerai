@@ -6,14 +6,15 @@ use leptos::prelude::Update;
 use meerai_web_protocol::{
     ApiError, ApplyDefinitionRequest, ApprovalDecisionDto, ApprovalDecisionRequest,
     ApprovalModeDto, BackendKind, BtwSessionRequest, ChatGptLoginPasteRequest,
-    ChatGptLoginStartResponse, CreateSessionRequest, CreateSessionResponse, FileChangeDto,
-    FileDiffResponse, ForkSessionRequest, GrantScopeDto, HostActionRequest, HostActionResponse,
-    MemoriesResponse, PacksResponse, ProvidersResponse, QuestionAnswerDto, QuestionAnswerRequest,
-    ReloadResponse, RewindRequest, RewindResponse, RewindScopeDto, RoutesResponse, RunShellRequest,
-    RunShellResponse, SearchModeDto, SessionDetailDto, SessionEventsResponse,
-    SessionHistoryResponse, SetApiKeyRequest, SetModeRequest, SetModelRequest,
-    SetProviderBaseUrlRequest, SnapshotResponse, SubmitPromptRequest, UpdateSettingsRequest,
-    ViewEvent, WorkspaceFilesResponse, WorkspacePreviewResponse, WorkspaceSearchResponse,
+    ChatGptLoginStartResponse, CreateSessionRequest, CreateSessionResponse, EffortDto,
+    FileChangeDto, FileDiffResponse, ForkSessionRequest, GrantScopeDto, HostActionRequest,
+    HostActionResponse, MemoriesResponse, PacksResponse, ProvidersResponse, QuestionAnswerDto,
+    QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RewindScopeDto,
+    RoutesResponse, RunShellRequest, RunShellResponse, SearchModeDto, SessionDetailDto,
+    SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest, SetModeRequest,
+    SetModelRequest, SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse,
+    SnapshotResponse, SubmitPromptRequest, UpdateSettingsRequest, ViewEvent,
+    WorkspaceFilesResponse, WorkspacePreviewResponse, WorkspaceSearchResponse,
     WorkspaceStageRequest,
 };
 use wasm_bindgen::JsCast;
@@ -32,6 +33,7 @@ use crate::state::{
     apply_providers_response, apply_reload_response, apply_routes, apply_session_detail,
     apply_shell_output, apply_snapshot, apply_view_event, open_model_input_for, open_settings,
     return_from_provider_modal, set_status_notice, switch_to_session, sync_diff_modal_on_changes,
+    upsert_session,
 };
 
 struct PendingDelta {
@@ -174,6 +176,21 @@ impl WasmTransport {
                 Err(error) => handle.update(|state| {
                     state.error_banner = Some(error);
                 }),
+            }
+        });
+    }
+
+    pub fn compact_session(&self, session_id: String, focus: Option<String>) {
+        let handle = self.handle;
+        spawn_local(async move {
+            let path = format!("/api/sessions/{session_id}/compact");
+            let payload =
+                serde_json::to_string(&meerai_web_protocol::hub::CompactSessionRequest { focus })
+                    .unwrap_or_else(|_| "{}".to_owned());
+            match fetch_text("POST", &path, Some(&payload)).await {
+                Ok((200..=299, _)) => {}
+                Ok((status, body)) => set_error(&handle, format_api_error(status, &body)),
+                Err(err) => set_error(&handle, err),
             }
         });
     }
@@ -507,6 +524,33 @@ impl WasmTransport {
             };
             match fetch_text("POST", &path, Some(&payload)).await {
                 Ok((200..=299, _)) => {}
+                Ok((status, body)) => set_error(&handle, format_api_error(status, &body)),
+                Err(err) => set_error(&handle, err),
+            }
+        });
+    }
+
+    pub fn set_sampling(
+        &self,
+        session_id: String,
+        effort: Option<EffortDto>,
+        temperature: Option<f32>,
+    ) {
+        let handle = self.handle;
+        spawn_local(async move {
+            let path = format!("/api/sessions/{session_id}/sampling");
+            let Ok(payload) = serde_json::to_string(&SetSamplingRequest {
+                effort,
+                temperature,
+            }) else {
+                return;
+            };
+            match fetch_text("POST", &path, Some(&payload)).await {
+                Ok((200..=299, body)) => {
+                    if let Ok(response) = serde_json::from_str::<SetSamplingResponse>(&body) {
+                        handle.update(|state| upsert_session(state, response.session));
+                    }
+                }
                 Ok((status, body)) => set_error(&handle, format_api_error(status, &body)),
                 Err(err) => set_error(&handle, err),
             }

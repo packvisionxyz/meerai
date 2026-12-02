@@ -123,6 +123,8 @@ pub struct HubAgent {
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
     pub max_concurrency: Option<u32>,
+    pub effort: Option<String>,
+    pub temperature: Option<f32>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -147,6 +149,8 @@ pub struct NewHubAgent {
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
     pub max_concurrency: Option<u32>,
+    pub effort: Option<String>,
+    pub temperature: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -166,6 +170,8 @@ pub struct HubAgentPatch {
     pub max_cost_usd: Option<Option<f64>>,
     pub max_concurrency: Option<Option<u32>>,
     pub state: Option<HubAgentState>,
+    pub effort: Option<Option<String>>,
+    pub temperature: Option<Option<f32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,7 +296,7 @@ pub struct HubThreadSummary {
 
 #[derive(Clone, Debug)]
 pub struct HubRepo {
-    store: Store,
+    pub(crate) store: Store,
 }
 
 impl Store {
@@ -328,6 +334,52 @@ impl HubRepo {
                 )?;
             }
             Ok(workspace)
+        })
+    }
+
+    pub fn remove_workspace(&self, workspace: &str) -> Result<bool> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.immediate(|tx| {
+            let agents: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM hub_agents WHERE workspace = ?1",
+                [&workspace],
+                |row| row.get(0),
+            )?;
+            if agents > 0 {
+                anyhow::bail!(
+                    "{workspace} still has {agents} agent(s); delete them before removing the workspace"
+                );
+            }
+            let mut list: Vec<String> = tx
+                .query_row(
+                    "SELECT json_value FROM user_config WHERE key = ?1",
+                    [HUB_WORKSPACES_KEY],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            let before = list.len();
+            list.retain(|item| item != &workspace);
+            let removed = list.len() != before;
+            if removed {
+                let json = serde_json::to_string(&list)?;
+                let now = i64::try_from(now_millis())?;
+                tx.execute(
+                    "INSERT INTO user_config (key, json_value, updated_at_ms)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET
+                         json_value = excluded.json_value,
+                         updated_at_ms = excluded.updated_at_ms",
+                    params![HUB_WORKSPACES_KEY, json, now],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM hub_workspace_links
+                 WHERE from_workspace = ?1 OR to_workspace = ?1",
+                [&workspace],
+            )?;
+            Ok(removed)
         })
     }
 
@@ -374,12 +426,13 @@ impl HubRepo {
                     id, name, workspace, agent_definition, instructions, provider, model,
                     approval_mode, tool_profile, allowed_tools_json, permissions_yaml,
                     workspace_isolation, run_deadline_secs, max_cost_usd, max_concurrency,
-                    role, managed_by, notify_manager, state, created_at_ms, updated_at_ms
+                    role, managed_by, notify_manager, state, effort, temperature,
+                    created_at_ms, updated_at_ms
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15,
-                    ?16, ?17, ?18, ?19, ?20, ?21
+                    ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
                  )",
                 params![
                     id,
@@ -401,6 +454,8 @@ impl HubRepo {
                     draft.managed_by,
                     draft.notify_manager.as_str(),
                     draft.state.as_str(),
+                    draft.effort,
+                    draft.temperature,
                     ts,
                     ts,
                 ],
@@ -538,6 +593,12 @@ impl HubRepo {
         if let Some(state) = patch.state {
             current.state = state;
         }
+        if let Some(effort) = &patch.effort {
+            current.effort = effort.clone();
+        }
+        if let Some(temperature) = patch.temperature {
+            current.temperature = temperature;
+        }
         current.updated_at_ms = now_millis();
 
         let allowed_tools_json = current
@@ -556,7 +617,7 @@ impl HubRepo {
                     model = ?6, approval_mode = ?7, tool_profile = ?8, allowed_tools_json = ?9,
                     permissions_yaml = ?10, workspace_isolation = ?11, run_deadline_secs = ?12,
                     max_cost_usd = ?13, max_concurrency = ?14, notify_manager = ?15,
-                    state = ?16, updated_at_ms = ?17
+                    state = ?16, effort = ?17, temperature = ?18, updated_at_ms = ?19
                  WHERE id = ?1",
                 params![
                     id,
@@ -575,6 +636,8 @@ impl HubRepo {
                     max_concurrency,
                     current.notify_manager.as_str(),
                     current.state.as_str(),
+                    current.effort,
+                    current.temperature,
                     updated,
                 ],
             )?;
@@ -611,6 +674,25 @@ impl HubRepo {
             let deleted = tx.execute("DELETE FROM hub_agents WHERE id = ?1", [id])?;
             Ok(deleted != 0)
         })
+    }
+
+    pub fn clear_runs_for_agent(&self, agent_id: &str) -> Result<usize> {
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [agent_id])?))
+    }
+
+    pub fn clear_tasks_for_agent(&self, agent_id: &str) -> Result<usize> {
+        self.store.immediate(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM hub_tasks WHERE orchestrator_id = ?1",
+                [agent_id],
+            )?)
+        })
+    }
+
+    pub fn clear_sessions_for_agent(&self, agent_id: &str) -> Result<usize> {
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM sessions WHERE agent_id = ?1", [agent_id])?))
     }
 
     pub fn is_session_owned_by_agent(&self, session_id: &str) -> Result<bool> {
@@ -1433,7 +1515,7 @@ impl HubRepo {
 const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
     instructions, provider, model, approval_mode, tool_profile, allowed_tools_json, \
     permissions_yaml, workspace_isolation, notify_manager, run_deadline_secs, max_cost_usd, \
-    max_concurrency, created_at_ms, updated_at_ms";
+    max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
 
 const TRIGGER_COLUMNS: &str = "id, agent_id, kind, spec, auth_mode, prompt, enabled, \
     next_fire_ms, created_at_ms, updated_at_ms";
@@ -1498,8 +1580,10 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
         max_concurrency: row
             .get::<_, Option<i64>>(18)?
             .and_then(|v| u32::try_from(v).ok()),
-        created_at_ms: u64::try_from(row.get::<_, i64>(19)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(20)?).unwrap_or(0),
+        effort: row.get(19)?,
+        temperature: row.get(20)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(21)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
     })
 }
 

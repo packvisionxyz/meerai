@@ -44,6 +44,8 @@ impl SessionRegistry {
             active_turn_id: None,
             active_tool: None,
             turn_started_at_ms: None,
+            effort: opened.effort,
+            temperature: opened.temperature,
             user_shell_running: false,
             transient: opened.transient,
             shell_runs: Vec::new(),

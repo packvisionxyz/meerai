@@ -535,7 +535,11 @@ fn effort_command_updates_state_queues_sync_and_appears_in_help() {
     );
     assert_eq!(
         app.take_pending_session_actions(),
-        vec![PendingSessionAction::SyncContext]
+        vec![PendingSessionAction::SetSampling {
+            tab_id: app.tab().tab_id,
+            effort: Some(meerai_common::settings::EffortLevel::High),
+            temperature: None,
+        }]
     );
 
     submit(&mut app, "/effort low");
@@ -546,7 +550,11 @@ fn effort_command_updates_state_queues_sync_and_appears_in_help() {
     assert_eq!(app.context_temperature, Some(0.0));
     assert_eq!(
         app.take_pending_session_actions(),
-        vec![PendingSessionAction::SyncContext]
+        vec![PendingSessionAction::SetSampling {
+            tab_id: app.tab().tab_id,
+            effort: Some(meerai_common::settings::EffortLevel::Low),
+            temperature: None,
+        }]
     );
 
     submit(&mut app, "/effort bogus");
@@ -724,4 +732,61 @@ fn t_in_normal_mode_toggles_the_visible_thought_block() {
             ..
         })
     ));
+}
+
+#[test]
+fn effort_and_temperature_change_independently() {
+    let (mut app, _rx, _secrets) = test_app();
+    submit(&mut app, "/effort high");
+    let _ = app.take_pending_session_actions();
+    assert_eq!(app.context_effort, Some(EffortLevel::High));
+    assert_eq!(app.context_temperature, Some(0.5));
+
+    for _ in 0..3 {
+        submit(&mut app, "/temp");
+    }
+    assert_eq!(
+        app.context_temperature,
+        Some(1.2),
+        "temp cycles without moving the effort"
+    );
+    assert_eq!(
+        app.context_effort,
+        Some(EffortLevel::High),
+        "a temperature change must not touch the effort"
+    );
+    let actions = app.take_pending_session_actions();
+    assert!(
+        actions.iter().all(|action| matches!(
+            action,
+            PendingSessionAction::SetSampling {
+                effort: None,
+                temperature: Some(_),
+                ..
+            }
+        )),
+        "each temp step sends only a temperature: {actions:?}"
+    );
+
+    submit(&mut app, "/effort low");
+    assert_eq!(
+        app.context_temperature,
+        Some(1.2),
+        "an explicit temperature survives an effort change"
+    );
+    assert_eq!(app.context_effort, Some(EffortLevel::Low));
+    let actions = app.take_pending_session_actions();
+    assert_eq!(
+        actions,
+        vec![PendingSessionAction::SetSampling {
+            tab_id: app.tab().tab_id,
+            effort: Some(EffortLevel::Low),
+            temperature: None,
+        }],
+        "an effort change sends only an effort"
+    );
+
+    submit(&mut app, "/temp");
+    assert_eq!(app.context_temperature, Some(0.0), "1.2 wraps to 0.0");
+    assert_eq!(app.context_effort, Some(EffortLevel::Low));
 }

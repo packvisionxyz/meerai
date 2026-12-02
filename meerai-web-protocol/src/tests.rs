@@ -13,6 +13,8 @@ fn sample_summary() -> SessionSummaryDto {
         active_tool: None,
         turn_started_at_ms: None,
         user_shell_running: false,
+        effort: Some(EffortDto::High),
+        temperature: Some(0.5),
         transient: false,
         shell_runs: Vec::new(),
     }
@@ -374,4 +376,59 @@ fn hub_session_events_serialize_provider_and_model() {
     .unwrap();
     assert!(legacy.provider.is_none());
     assert!(legacy.model.is_none());
+}
+
+#[test]
+fn sampling_request_keeps_effort_and_temperature_independent() {
+    let effort_only: SetSamplingRequest = serde_json::from_str(r#"{"effort":"high"}"#).unwrap();
+    assert_eq!(effort_only.effort, Some(EffortDto::High));
+    assert!(
+        effort_only.temperature.is_none(),
+        "omitted temperature stays unset"
+    );
+    let value = serde_json::to_value(&effort_only).unwrap();
+    assert!(
+        value.get("temperature").is_none(),
+        "effort-only never resends a temperature"
+    );
+
+    let temperature_only: SetSamplingRequest =
+        serde_json::from_str(r#"{"temperature":0.9}"#).unwrap();
+    assert!(
+        temperature_only.effort.is_none(),
+        "omitted effort stays unset"
+    );
+    assert_eq!(temperature_only.temperature, Some(0.9));
+    let value = serde_json::to_value(&temperature_only).unwrap();
+    assert!(
+        value.get("effort").is_none(),
+        "temperature-only never resends an effort"
+    );
+}
+
+#[test]
+fn session_summary_carries_sampling_and_tolerates_older_payloads() {
+    let summary = sample_summary();
+    let value = serde_json::to_value(&summary).unwrap();
+    assert_eq!(value["effort"], "high");
+    assert_eq!(value["temperature"], 0.5);
+    assert_eq!(
+        serde_json::from_value::<SessionSummaryDto>(value).unwrap(),
+        summary
+    );
+
+    let mut older = sample_summary();
+    older.effort = None;
+    older.temperature = None;
+    let older_value = serde_json::to_value(&older).unwrap();
+    assert!(older_value.get("effort").is_none());
+    assert!(older_value.get("temperature").is_none());
+
+    let decoded: SessionSummaryDto = serde_json::from_str(
+        r#"{"id":"s","backend":{"type":"native","data":null},"provider":"p","model":"m",
+            "status":"idle","userShellRunning":false}"#,
+    )
+    .unwrap();
+    assert!(decoded.effort.is_none());
+    assert!(decoded.temperature.is_none());
 }

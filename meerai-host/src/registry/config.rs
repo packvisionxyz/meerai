@@ -39,16 +39,10 @@ impl SessionRegistry {
             );
             cmd_tx
         };
-        if let Some(temperature) = sampling.temperature {
-            let context = meerai_common::settings::ContextSettings {
+        if let Some(temperature) = sampling.temperature.and_then(|value| value.effective()) {
+            let _ = cmd_tx.send(AgentCommand::SetSampling {
+                effort: None,
                 temperature: Some(temperature),
-                ..Default::default()
-            };
-            let _ = cmd_tx.send(AgentCommand::Reload {
-                rules: None,
-                context: Some(context),
-                effort_levels: None,
-                system_prompt: String::new(),
             });
         }
         cmd_tx
@@ -57,6 +51,44 @@ impl SessionRegistry {
                 provider: Some(provider),
                 context_window_tokens,
                 effort_levels: sampling.effort_levels,
+            })
+            .map_err(|_| HostError::WorkerClosed)
+    }
+
+    pub fn set_sampling(
+        &self,
+        session_id: &SessionId,
+        effort: Option<meerai_common::settings::EffortLevel>,
+        temperature: Option<meerai_common::settings::Temperature>,
+    ) -> Result<(), HostError> {
+        let cmd_tx = {
+            let mut state = self.lock_state()?;
+            let Some(record) = state.sessions.get_mut(session_id) else {
+                return Err(HostError::SessionNotFound(session_id.clone()));
+            };
+            if record.is_acp() {
+                return Err(HostError::UnsupportedBackend(
+                    "changing sampling is not supported for ACP sessions".to_string(),
+                ));
+            }
+            if let Some(effort) = effort {
+                record.summary.effort = Some(effort);
+            }
+            if temperature.is_some() {
+                record.summary.temperature = temperature;
+            }
+            let summary = record.summary.clone();
+            let cmd_tx = record.cmd_tx.clone();
+            state.push_event(
+                &self.inner.broadcast_tx,
+                RegistryEventKind::SessionUpdated { session: summary },
+            );
+            cmd_tx
+        };
+        cmd_tx
+            .send(AgentCommand::SetSampling {
+                effort,
+                temperature: temperature.and_then(|value| value.effective()),
             })
             .map_err(|_| HostError::WorkerClosed)
     }

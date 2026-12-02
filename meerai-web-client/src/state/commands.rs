@@ -15,7 +15,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = meerai_commands::COMMANDS;
 pub fn slash_commands_for_web() -> Vec<&'static SlashCommandSpec> {
     SLASH_COMMANDS
         .iter()
-        .filter(|spec| spec.clients.has_web())
+        .filter(|spec| spec.clients.has_web() && spec.alias_of.is_none())
         .collect()
 }
 
@@ -160,6 +160,25 @@ pub fn execute_palette_action(state: &mut AppState, tx: &mut UiEffects, key: &st
     }
 }
 
+/// One-line credential summary shared with the TUI `/auth` read, built from the provider list the
+/// host already returned, so neither client has to hold a second view of the vault.
+pub fn format_credential_status(providers: &ProvidersResponse) -> String {
+    let configured: Vec<String> = providers
+        .providers
+        .iter()
+        .filter(|p| p.configured)
+        .map(|p| format!("{}({})", p.id, p.status_badge))
+        .collect();
+    if configured.is_empty() {
+        return "Credentials: none configured. Use /connect to add one.".to_owned();
+    }
+    let default = providers.default_provider.as_deref().unwrap_or("none");
+    format!(
+        "Credentials: {} · default: {default}",
+        configured.join(", ")
+    )
+}
+
 pub fn execute_slash_command(state: &mut AppState, raw: &str) {
     let trimmed = raw.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
@@ -238,7 +257,15 @@ pub fn execute_slash_command(state: &mut AppState, raw: &str) {
                 t.close_session(sid);
             }
         }
-        "/auth" | "/connect" | "/provider" => {
+        "/auth" => {
+            let text = state
+                .providers
+                .as_ref()
+                .map(format_credential_status)
+                .unwrap_or_else(|| "Credentials: not loaded yet.".to_owned());
+            set_status_notice(state, text);
+        }
+        "/connect" | "/provider" => {
             open_provider_select(state);
         }
         "/model" | "/models" => {
@@ -286,7 +313,7 @@ pub fn execute_slash_command(state: &mut AppState, raw: &str) {
                 t.apply_agent(sid, arg.to_owned());
             }
         }
-        "/context" => {
+        "/context" | "/ctx" => {
             open_workspace_panel(state, WorkspacePanelTab::Context);
             if let Some(transport) = crate::transport::current() {
                 transport.run_host_action("/context".to_owned());
@@ -410,6 +437,17 @@ pub fn execute_slash_command(state: &mut AppState, raw: &str) {
                 && let Some(t) = crate::transport::current()
             {
                 t.reset_session(sid);
+                if let Some(tab) = state.active_tab_mut() {
+                    tab.entries.clear();
+                    tab.entries_version = tab.entries_version.wrapping_add(1);
+                    tab.streaming_item_id = None;
+                    tab.streaming_text.clear();
+                    tab.streaming_reasoning.clear();
+                }
+                set_status_notice(
+                    state,
+                    "Conversation reset. Earlier turns stay in the session log and are no longer sent.",
+                );
             }
         }
         "/cancel" => {
@@ -423,7 +461,8 @@ pub fn execute_slash_command(state: &mut AppState, raw: &str) {
             if let Some(sid) = state.active_session_id.clone()
                 && let Some(t) = crate::transport::current()
             {
-                t.compact_session(sid);
+                let focus = (!arg.trim().is_empty()).then(|| arg.trim().to_owned());
+                t.compact_session(sid, focus);
             }
         }
         "/mode" => {
@@ -506,7 +545,7 @@ pub fn filtered_commands(filter: &str) -> Vec<&'static SlashCommandSpec> {
     let q = filter.trim().to_ascii_lowercase();
     SLASH_COMMANDS
         .iter()
-        .filter(|c| c.clients.has_web())
+        .filter(|c| c.clients.has_web() && c.alias_of.is_none())
         .filter(|c| {
             q.is_empty()
                 || c.name.to_ascii_lowercase().contains(&q)

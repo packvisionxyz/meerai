@@ -55,4 +55,19 @@ impl Session {
         })
         .await
     }
+    pub async fn set_sampling(
+        &self,
+        effort: Option<String>,
+        temperature: Option<f32>,
+    ) -> Result<()> {
+        self.update_meta(|meta| {
+            if effort.is_some() {
+                meta.effort = effort;
+            }
+            if temperature.is_some() {
+                meta.temperature = temperature;
+            }
+        })
+        .await
+    }
 }

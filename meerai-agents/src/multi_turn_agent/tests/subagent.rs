@@ -1458,7 +1458,6 @@ async fn subagent_can_override_provider_and_model_for_child_llm() {
 
     struct RecordingStreamer {
         calls: Mutex<Vec<(Option<String>, String)>>,
-        turns: Mutex<VecDeque<Vec<ChatStreamEvent>>>,
     }
 
     #[async_trait]
@@ -1474,12 +1473,15 @@ async fn subagent_can_override_provider_and_model_for_child_llm() {
                 .lock()
                 .unwrap()
                 .push((provider.map(str::to_string), model.to_string()));
-            let events = self
-                .turns
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("unexpected extra turn");
+            // The reply is keyed by the requested model, not by arrival order. The two child
+            // subagents run concurrently, so a shared queue would hand one child the other's
+            // response and make the assertion depend on scheduling.
+            let text = if model.contains("gemini") {
+                "gemini done"
+            } else {
+                "anthropic done"
+            };
+            let events = vec![ChatStreamEvent::End(text_end(text))];
             Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
         }
     }
@@ -1513,10 +1515,6 @@ async fn subagent_can_override_provider_and_model_for_child_llm() {
 
     let child_streamer = Arc::new(RecordingStreamer {
         calls: Mutex::new(Vec::new()),
-        turns: Mutex::new(VecDeque::from([
-            vec![ChatStreamEvent::End(text_end("anthropic done"))],
-            vec![ChatStreamEvent::End(text_end("gemini done"))],
-        ])),
     });
 
     let session = memory_session();
@@ -1546,7 +1544,9 @@ async fn subagent_can_override_provider_and_model_for_child_llm() {
         }
     }
 
-    let calls = child_streamer.calls.lock().unwrap().clone();
+    let mut calls = child_streamer.calls.lock().unwrap().clone();
+    // Concurrent children record in arbitrary order; compare as a set with a stable sort.
+    calls.sort();
     assert_eq!(
         calls,
         vec![

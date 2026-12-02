@@ -27,6 +27,7 @@ impl MultiTurnAgent {
                 | AgentCommand::InspectContext
                 | AgentCommand::ApplyAgent { .. }
                 | AgentCommand::ApplySkill { .. }
+                | AgentCommand::SetSampling { .. }
                 | AgentCommand::Reload { .. } => {
                     self.handle_live_command(command, event_tx).await;
                 }
@@ -218,6 +219,7 @@ pub fn spawn_worker(
                                                                 | AgentCommand::InspectContext
                                                                 | AgentCommand::ApplyAgent { .. }
                                                                 | AgentCommand::ApplySkill { .. }
+                                                                | AgentCommand::SetSampling { .. }
                                                                 | AgentCommand::Reload { .. }
                                                                 | AgentCommand::SetHooks(_)
                                                                 | AgentCommand::Rewind { .. }),
@@ -448,7 +450,12 @@ pub fn spawn_worker(
                 }
                 AgentCommand::Reset => {
                     agent.end_session(&event_tx).await;
-                    agent.reset();
+                    if let Err(err) = agent.reset_conversation().await {
+                        let _ = event_tx.send(AgentEvent::Error {
+                            code: ErrorCode::Internal,
+                            message: format!("reset failed: {err:#}"),
+                        });
+                    }
                     agent.start_session(&event_tx).await;
                 }
                 AgentCommand::InspectContext => agent.emit_context_updated(&event_tx),
@@ -477,6 +484,12 @@ pub fn spawn_worker(
                         .await;
                 }
                 AgentCommand::CancelSubagent { item_id } => agent.cancel_subagent(&item_id),
+                AgentCommand::SetSampling {
+                    effort,
+                    temperature,
+                } => {
+                    agent.set_sampling_and_emit(effort, temperature, &event_tx);
+                }
                 AgentCommand::Cancel => {}
                 AgentCommand::Approve { .. } => {}
                 AgentCommand::AnswerQuestion { .. } => {}

@@ -4,14 +4,14 @@ use std::rc::Rc;
 use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
     AmendRunRequest, AnswerQuestionRequest, CompactSessionRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
+    CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    DeleteWorkspaceLinkRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
     HubAgentDto, HubAgentThreadsResponse, HubNotificationDto, HubRunDto, HubSessionEventsResponse,
-    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceLinkDto,
-    ImportBlueprintRequest, InboxItemDto, RegisterWorkspaceRequest, RewindSessionRequest,
-    RunNowRequest, RunStartedResponse, SetHubSessionModeRequest, SetHubSessionModelRequest,
-    SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpsertTaskRequest, WebhookTokenResponse, WorkspaceLinkRequest,
-    WorkspaceOverviewDto,
+    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
+    ImportBlueprintRequest, InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
+    SetHubSessionModeRequest, SetHubSessionModelRequest, SubmitPromptRequest, ToggleTriggerRequest,
+    TriggerCreatedResponse, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest,
+    WebhookTokenResponse, WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -23,11 +23,11 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{ErrorEvent, EventSource, MessageEvent};
 
 use crate::state::{
-    HubSseAction, apply_hub_agent_threads, apply_hub_agents, apply_hub_inbox, apply_hub_links,
-    apply_hub_notification_acked, apply_hub_notifications, apply_hub_providers, apply_hub_runs,
-    apply_hub_session_events, apply_hub_sse_event, apply_hub_status, apply_hub_tasks,
-    apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token, apply_hub_workspaces,
-    selected_orchestrator_id,
+    ActiveModal, HubSseAction, apply_hub_agent_threads, apply_hub_agents, apply_hub_inbox,
+    apply_hub_links, apply_hub_notification_acked, apply_hub_notifications, apply_hub_providers,
+    apply_hub_runs, apply_hub_session_events, apply_hub_sse_event, apply_hub_status,
+    apply_hub_tasks, apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token,
+    apply_hub_workspaces, selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 
@@ -257,32 +257,107 @@ pub(super) fn fetch_agent_threads(handle: StoreHandle, agent_id: String) {
     });
 }
 
-pub(super) fn register_workspace(handle: StoreHandle, req: RegisterWorkspaceRequest) {
+pub(super) fn create_workspace(handle: StoreHandle, req: CreateWorkspaceRequest) {
     spawn_local(async move {
         let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
-        match session_request("POST", "/api/hub/workspaces", Some(&payload)).await {
-            Ok(body) => match serde_json::from_str::<WorkspaceOverviewDto>(&body) {
+        match session_request("POST", "/api/hub/workspaces/create", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<HubWorkspaceDto>(&body) {
                 Ok(ws) => {
                     let path = ws.workspace.clone();
                     handle.update(|state| {
+                        state.hub.workspace_form.reset();
                         state.hub.workspace_form.open = false;
-                        state.hub.workspace_form.path.replace_text(String::new());
-                        state
-                            .hub
-                            .workspace_form
-                            .orchestrator_name
-                            .replace_text(String::new());
+                        if matches!(state.modal, Some(ActiveModal::HubWorkspaceCreate)) {
+                            state.modal = None;
+                        }
                         state.hub.selected_workspace = Some(path.clone());
                         state.hub.session.session_id = None;
                         state.hub.session.threads.clear();
                         state.hub.session.events = None;
-                        state.hub.notice = Some(format!("Registered workspace {path}"));
+                        state.hub.notice = Some(format!("Created workspace {path}"));
                     });
                     fetch_workspaces(handle);
                     refresh_workspace_scoped(handle);
                 }
                 Err(err) => set_hub_error(handle, format!("Invalid workspace response: {err}")),
             },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn generate_instructions(handle: StoreHandle, req: GenerateInstructionsRequest) {
+    handle.update(|state| {
+        state.hub.workspace_form.generating = true;
+        state.hub.workspace_form.generation_error = None;
+    });
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces/instructions", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<GenerateInstructionsResponse>(&body) {
+                Ok(resp) => {
+                    handle.update(|state| {
+                        state.hub.workspace_form.generating = false;
+                        state
+                            .hub
+                            .workspace_form
+                            .orchestrator_instructions
+                            .replace_text(resp.instructions);
+                    });
+                }
+                Err(err) => handle.update(|state| {
+                    state.hub.workspace_form.generating = false;
+                    state.hub.workspace_form.generation_error =
+                        Some(format!("Invalid instructions response: {err}"));
+                }),
+            },
+            Err(err) => handle.update(|state| {
+                state.hub.workspace_form.generating = false;
+                state.hub.workspace_form.generation_error = Some(err);
+            }),
+        }
+    });
+}
+
+pub(super) fn workspace_lifecycle(handle: StoreHandle, action: &'static str, workspace: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/workspaces/{action}");
+        let payload = serde_json::to_string(&WorkspaceLifecycleRequest {
+            workspace: workspace.clone(),
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice = Some(format!("{action} {workspace}"));
+                });
+                fetch_workspaces(handle);
+                refresh_workspace_scoped(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_workspace(handle: StoreHandle, workspace: String) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&WorkspaceLifecycleRequest {
+            workspace: workspace.clone(),
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces/delete", Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    if state.hub.selected_workspace.as_deref() == Some(workspace.as_str()) {
+                        state.hub.selected_workspace = None;
+                        state.hub.session.session_id = None;
+                        state.hub.session.threads.clear();
+                        state.hub.session.events = None;
+                    }
+                    state.hub.notice = Some(format!("Deleted workspace {workspace}"));
+                });
+                fetch_workspaces(handle);
+            }
             Err(err) => set_hub_error(handle, err),
         }
     });
@@ -547,7 +622,12 @@ pub(super) fn fetch_session_events(handle: StoreHandle, session_id: String, befo
         };
         match session_request("GET", &path, None).await {
             Ok(body) => match serde_json::from_str::<HubSessionEventsResponse>(&body) {
-                Ok(resp) => handle.update(|state| apply_hub_session_events(state, resp)),
+                Ok(resp) => {
+                    handle.update(|state| apply_hub_session_events(state, resp));
+                    handle.effect(crate::text::UiEffect::ScrollToBottomIfNear(
+                        "hub-messages".to_owned(),
+                    ));
+                }
                 Err(err) => set_hub_error(handle, format!("Invalid session events: {err}")),
             },
             Err(err) => set_hub_error(handle, err),

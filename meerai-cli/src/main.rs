@@ -9,6 +9,8 @@ mod cli;
 mod config_cmd;
 mod headless;
 mod hooks_cmd;
+#[cfg(feature = "web")]
+mod instruction_writer;
 mod sessions_cmd;
 mod store_cmd;
 #[cfg(test)]
@@ -857,6 +859,14 @@ async fn main() -> Result<()> {
     } else {
         let meta = session.meta();
         let events = session.events();
+        let session_effort = user_settings
+            .context
+            .as_ref()
+            .and_then(|context| context.effort);
+        let session_temperature = user_settings
+            .context
+            .as_ref()
+            .and_then(|context| context.temperature);
         let agent = host
             .build_agent(
                 session,
@@ -875,6 +885,8 @@ async fn main() -> Result<()> {
             model: active_model.clone(),
             approval_mode,
             transient: false,
+            effort: session_effort,
+            temperature: session_temperature,
             events,
             cmd_tx,
             event_rx,

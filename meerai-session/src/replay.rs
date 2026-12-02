@@ -71,6 +71,7 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
                 replaced: Some(replaced),
                 ..
             } => Some(*replaced),
+            SessionEvent::ConversationReset { replaced } => Some(*replaced),
             _ => None,
         })
         .collect();

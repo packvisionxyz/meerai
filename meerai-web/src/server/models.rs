@@ -53,6 +53,43 @@ pub(super) async fn handle_set_model(
         Err(err) => host_err_response(err),
     }
 }
+pub(super) async fn handle_set_sampling(
+    state: &AppState,
+    raw_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let session_id = match parse_session_id(raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let body: SetSamplingRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let temperature = body
+        .temperature
+        .filter(|value| value.is_finite())
+        .map(meerai_common::settings::Temperature::new);
+    match state.registry.set_sampling(
+        &session_id,
+        body.effort.map(mapper::unmap_effort),
+        temperature,
+    ) {
+        Ok(()) => {
+            let Some(summary) = state.registry.session_summary(&session_id) else {
+                return not_found();
+            };
+            json_response(
+                StatusCode::OK,
+                &SetSamplingResponse {
+                    session: mapper::map_summary(summary),
+                },
+            )
+        }
+        Err(err) => host_err_response(err),
+    }
+}
+
 pub(super) async fn handle_set_mode(
     state: &AppState,
     raw_id: &str,

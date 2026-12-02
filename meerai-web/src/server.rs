@@ -33,9 +33,9 @@ use meerai_web_protocol::{
     HostActionResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, QuestionAnswerRequest,
     ReloadResponse, RewindRequest, RewindResponse, RoutesResponse, RunShellRequest,
     RunShellResponse, SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest,
-    SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest, StoredSessionDto,
-    SubmitPromptRequest, SubmitPromptResponse, UpdateSettingsRequest, ViewEvent,
-    WorkspaceFilesResponse,
+    SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
+    SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
+    SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -51,6 +51,7 @@ use crate::auth::{
 use crate::mapper;
 
 mod hub;
+pub mod hub_instructions;
 mod memory;
 mod models;
 mod prompts;
@@ -97,6 +98,7 @@ pub struct HubMountConfig {
     pub engine: meerai_hub::HubEngine,
     pub opener: Arc<dyn SessionOpener>,
     pub registry: Arc<SessionRegistry>,
+    pub instructions: Arc<dyn crate::server::hub_instructions::OrchestratorInstructionWriter>,
 }
 
 impl std::fmt::Debug for HubMountConfig {
@@ -145,6 +147,7 @@ struct HubMount {
     engine: meerai_hub::HubEngine,
     opener: Arc<dyn SessionOpener>,
     registry: Arc<SessionRegistry>,
+    instructions: Arc<dyn crate::server::hub_instructions::OrchestratorInstructionWriter>,
 }
 
 pub fn is_hub_path(path: &str) -> bool {
@@ -181,6 +184,7 @@ pub async fn start_server(
             engine: mount.engine,
             opener: mount.opener,
             registry: mount.registry,
+            instructions: mount.instructions,
         })
     });
 
@@ -510,7 +514,7 @@ async fn dispatch_privileged_route(
                 return handle_simple_session_cmd(raw_id, |id| state.registry.cancel_turn(id));
             }
             if let Some(raw_id) = extract_session_action(path, "compact") {
-                return handle_simple_session_cmd(raw_id, |id| state.registry.compact(id));
+                return handle_compact_session(state, raw_id, req).await;
             }
             if let Some(raw_id) = extract_session_action(path, "reset") {
                 return handle_simple_session_cmd(raw_id, |id| state.registry.reset(id));
@@ -520,6 +524,9 @@ async fn dispatch_privileged_route(
             }
             if let Some(raw_id) = extract_session_action(path, "model") {
                 return handle_set_model(state, raw_id, req).await;
+            }
+            if let Some(raw_id) = extract_session_action(path, "sampling") {
+                return handle_set_sampling(state, raw_id, req).await;
             }
             if let Some(raw_id) = extract_session_action(path, "mode") {
                 return handle_set_mode(state, raw_id, req).await;

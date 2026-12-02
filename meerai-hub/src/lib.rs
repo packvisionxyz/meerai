@@ -12,6 +12,7 @@ pub mod supervisor;
 pub mod threads;
 pub mod tools;
 pub mod webhook;
+pub mod workspace;
 pub mod worktree;
 
 pub use blueprint::import_workspace_blueprint;
@@ -33,6 +34,10 @@ pub use dto::{
     SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustTargetKind,
     TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
     WebhookTokenResponse, WorkspaceLinkRequest, WorkspaceOverviewDto,
+};
+pub use dto::{
+    HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto,
+    ResetWorkspaceCounts, ResetWorkspaceResponse,
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use error::HubError;

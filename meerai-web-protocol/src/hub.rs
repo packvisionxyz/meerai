@@ -230,6 +230,11 @@ pub struct RegisterWorkspaceRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveWorkspaceRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustWorkspaceRequest {
     pub workspace: String,
     pub kind: TrustTargetKind,
@@ -642,10 +647,93 @@ pub struct HubNotificationDto {
     pub acknowledged: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubWorkspaceStateDto {
+    Active,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubDirPermissionDto {
+    Read,
+    Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceDirDto {
+    pub path: String,
+    pub permission: HubDirPermissionDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubWorkspaceDto {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub root_dir: String,
+    pub state: HubWorkspaceStateDto,
+    pub orchestrator_provider: Option<String>,
+    pub orchestrator_model: Option<String>,
+    pub dirs: Vec<HubWorkspaceDirDto>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CreateWorkspaceRequest {
+    pub name: String,
+    pub path: String,
+    pub root_dir: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dirs: Vec<HubWorkspaceDirDto>,
+    #[serde(default)]
+    pub orchestrator_instructions: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLifecycleRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetWorkspaceCounts {
+    pub runs: usize,
+    pub tasks: usize,
+    pub sessions: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetWorkspaceResponse {
+    pub cleared: ResetWorkspaceCounts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerateInstructionsRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerateInstructionsResponse {
+    pub instructions: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
     WorkspaceUpdated { workspace: String },
+    WorkspaceRemoved { workspace: String },
     AgentUpdated { agent: HubAgentDto },
     AgentDeleted { agent_id: String },
     RunUpdated { run: HubRunDto },

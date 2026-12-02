@@ -115,7 +115,13 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
         && !ev.is_composing()
         && store.with(|s| s.modal.is_none())
     {
-        store.update(|s| s.session_panel.reveal(None));
+        store.update(|s| {
+            if s.app_mode.is_hub() {
+                s.hub.rail_open = !s.hub.rail_open;
+            } else {
+                s.session_panel.reveal(None);
+            }
+        });
         ev.prevent_default();
         return;
     }
@@ -265,7 +271,13 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
     }
 
     if ctrl && !alt && !meta && code == "KeyB" {
-        store.update(|s| s.sidebar_open = !s.sidebar_open);
+        store.update(|s| {
+            if s.app_mode.is_hub() {
+                s.hub.inspector_open = !s.hub.inspector_open;
+            } else {
+                s.sidebar_open = !s.sidebar_open;
+            }
+        });
         ev.prevent_default();
         return;
     }
@@ -518,29 +530,7 @@ fn handle_modal_key(
                     } else {
                         custom
                     };
-                    match scope {
-                        ModelScope::Hub => {
-                            if let (Some((provider, model)), Some(id), Some(t)) = (
-                                target,
-                                store.with(|s| s.hub.session.session_id.clone()),
-                                crate::transport::current(),
-                            ) {
-                                let (effort, temperature) = store
-                                    .with(|s| (s.hub.session.effort, s.hub.session.temperature));
-                                t.hub_set_session_model(id, provider, model, effort, temperature);
-                            }
-                        }
-                        ModelScope::Agent => {
-                            if let (Some((provider, model)), Some(id), Some(t)) = (
-                                target,
-                                store.with(|s| s.active_session_id.clone()),
-                                crate::transport::current(),
-                            ) {
-                                t.set_model(id, provider, model);
-                            }
-                        }
-                    }
-                    store.update(|s| s.modal = None);
+                    crate::state::use_model_choice(store, target);
                     ev.prevent_default();
                     true
                 }
@@ -948,10 +938,7 @@ pub fn handle_composer_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
         }
     }
 
-    if key == "Enter" && !ev.shift_key() && !ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() {
-        if ev.is_composing() {
-            return;
-        }
+    if crate::views::composer_controls::is_submit_key(ev) {
         ev.prevent_default();
         store.update(submit_or_queue_composer);
         return;

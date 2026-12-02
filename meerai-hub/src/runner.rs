@@ -44,7 +44,7 @@ use crate::webhook::{
 };
 use crate::worktree::remove_agent_worktree;
 
-const DEFAULT_DEADLINE_SECS: u64 = 1_800;
+pub(crate) const DEFAULT_DEADLINE_SECS: u64 = 1_800;
 const SSE_CAPACITY: usize = 512;
 const DEFAULT_RUN_MAX_TURN_SECS: u64 = 0;
 const MAX_AUTH_FAILURE_LOG: usize = 128;
@@ -53,7 +53,7 @@ const MAX_THREAD_KEY_CHARS: usize = 256;
 type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
 
 pub struct HubRunner {
-    store: Store,
+    pub(crate) store: Store,
     registry: Arc<SessionRegistry>,
     opener: Arc<dyn SessionOpener>,
     secrets: Arc<dyn SecretStore>,
@@ -213,7 +213,7 @@ impl HubRunner {
         self.sse_tx.subscribe()
     }
 
-    fn emit_sse(&self, event: HubSseEvent) {
+    pub(crate) fn emit_sse(&self, event: HubSseEvent) {
         let _ = self.sse_tx.send(event);
     }
 
@@ -364,6 +364,8 @@ impl HubRunner {
                     run_deadline_secs: DEFAULT_DEADLINE_SECS,
                     max_cost_usd: None,
                     max_concurrency: None,
+                    effort: None,
+                    temperature: None,
                 })?;
                 self.emit_sse(HubSseEvent::AgentUpdated { agent });
             }
@@ -378,7 +380,21 @@ impl HubRunner {
             .ok_or_else(|| HubError::Internal(anyhow::anyhow!("registered workspace missing")))
     }
 
-    fn unique_agent_name(&self, base: &str) -> Result<String, HubError> {
+    pub fn remove_workspace(&self, workspace: &str) -> Result<bool, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let removed = self
+            .store
+            .hub()
+            .remove_workspace(&canonical)
+            .map_err(|err| HubError::Conflict(err.to_string()))?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical,
+        });
+        Ok(removed)
+    }
+
+    pub(crate) fn unique_agent_name(&self, base: &str) -> Result<String, HubError> {
         let hub = self.store.hub();
         if hub.get_agent_by_name(base)?.is_none() {
             return Ok(base.to_string());
@@ -472,6 +488,8 @@ impl HubRunner {
             run_deadline_secs: req.run_deadline_secs,
             max_cost_usd: req.max_cost_usd,
             max_concurrency: req.max_concurrency,
+            effort: None,
+            temperature: None,
         })?;
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: agent.clone(),
@@ -522,6 +540,8 @@ impl HubRunner {
                     max_cost_usd: req.max_cost_usd,
                     max_concurrency: req.max_concurrency,
                     state: req.state,
+                    effort: None,
+                    temperature: None,
                 },
             )?
             .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;

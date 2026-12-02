@@ -45,7 +45,7 @@
 | :--- | :--- |
 | `meerai-core/` | `Toolset` trait (`effect_of`, `effect_of_call`, `invoke_structured`), `ToolOutput`, `ToolError`, `EffectClass`, `ToolObservation`, `ToolRun`, `FileDiff`; re-exports `genai`, `async_trait`, `schemars::JsonSchema` |
 | `meerai-macros/` | Proc-macros `#[tool]` and `#[derive(Toolset)]` (`darling` + `syn` + `quote`), `insta` snapshot tests; test-only dependencies are dev-dependencies |
-| `meerai-store/` | Embedded SQLite store (`meerai.db`): WAL, FTS5, schema v2, private-file permissions, typed repositories (`config`, `memory`, `packs`, `routes`, `usage`) |
+| `meerai-store/` | Embedded SQLite store (`meerai.db`): WAL, FTS5, schema v4 via a `MIGRATIONS` table, private-file permissions, typed repositories (`config`, `memory`, `packs`, `routes`, `usage`, `hub`, `workspace`) |
 | `meerai-session/` | `Session` append-only `SessionEvent` log in SQLite, recovery, `derive_messages`, replay projection (`replay`), fork/rewind (`latest_closed_turn`, `fork_latest`, `create_child`), SQLite snapshot store (`session_snapshots`), SQLite blob store (`session_blobs`), spill, compaction primitives, the serde `LoopState` DTO and `last_loop` (legacy `GoalState` still deserializes), session list/delete/prune support |
 | `meerai-policy/` | `PolicyEngine`: ordered permission rules, `ApprovalMode`, turn/session grants, YAML parsing |
 | `meerai-tools/` | `code` (`CodeTools`, seven `code-*` tools, path guards, unified diffs, `ToolRun` observations, secret env scrub), `repo_map` (`RepoMapToolset`), `lsp` (`LspToolset`; opt-in post-edit diagnostics via `context.post_edit_diagnostics`), `search_as_code` (`SearchAsCodeToolset`), `web` (`WebTools`; `web-fetch`, `web-search`, private-address guard) |
@@ -59,7 +59,7 @@
 | `meerai-engine/` | Shared host/runtime composition (`SessionHost`, `EngineAcpSpawner`, `boot_profile_runtime`, `boot_hub_runtime`) powering both `meerai tui` and `meerai web` with isolated `RuntimeProfile::{Agent, Hub}` state |
 | `meerai-web-protocol/` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `HostInfoDto`, `ProvidersResponse`, `SettingsSnapshotDto`, `ApiError`, and `hub::*`) |
 | `meerai-web/` | Single-instance (`web.lock`) loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, parity REST/SSE routes, unconditional `/api/hub/` mount, embedded Wasm bundle serving) |
-| `meerai-web-client/` | Leptos 0.8 CSR Wasm browser client ([browser-ui.md](../../docs/browser-ui.md)): Agent mode (DOM transcript, Markdown, Sessions rail, Inspector, modals) and native Hub mode (`/hub`, Chat with Agent-parity rows and in-thread approvals, notification bell overlay, workspace rail stats and live runs, effort and temperature chips, multi-LLM Workers, Tasks, Runs, Triggers, Inbox, Directory, isolated Hub Providers), built via `scripts/build-web.py` |
+| `meerai-web-client/` | Leptos 0.8 CSR Wasm browser client ([browser-ui.md](../../docs/browser-ui.md)): Agent mode (DOM transcript, Markdown, Sessions rail, Inspector, modals) and native Hub mode (`/hub`, Chat with Agent-parity rows and in-thread approvals, notification bell overlay, collapsible workspace rail with stats and live runs, collapsible workspace inspector, TopBar parity with Agent mode, three-step `+ Workspace` wizard (name/root/provider, per-directory read or edit permissions, model-written orchestrator instructions), workspace lifecycle (start, stop, reset, delete), Team (orchestrator + workers) with role choice, effort and temperature chips, multi-LLM Workers, Tasks, Runs, Triggers, Inbox, Directory, isolated Hub Providers), built via `scripts/build-web.py` |
 | `meerai-web-bindgen/` | Internal build helper binary wrapping `wasm-bindgen-cli-support` for `scripts/build-web.py` |
 | `meerai-tui/` | Modal TUI library (`ratatui` + `crossterm`) split into `ui/` panels and `app/` modules, transcript replay, tabs, collapsible digests, sidebar `AGENTS`/`MCP`/`DIAGNOSE`/`File Changes`, statusline `mcp <connected>/<total>`, per-turn clock times, turn-anchor rail, diff/search, re-exporting `meerai-host` seams (no `meerai-hub`, `meerai-tools`, `meerai-providers`, or `meerai-web` dependency) |
 | `meerai-syntax/` | Tree-sitter highlighting for Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, and JSON plus a lexical fallback; `highlight_block` returns per-line `Token`s; depends only on grammar crates |
@@ -436,7 +436,8 @@ Canonical implementations live in [`patterns.md`](patterns.md). Summary:
 | Hooks | `HookEngine` + `HookContext` + `HookReport`; loader in `meerai-common::hooks`; trust gate in `meerai-cli`; live `AgentEvent::HookCompleted` to the TUI/headless | `meerai-agents/src/hooks.rs`, `meerai-agents/src/events.rs`, `meerai-common/src/hooks.rs`, `meerai-cli/src/main.rs` |
 | ACP delegation | `AcpRunToolset` (`acp-run`) uses `SUBAGENT_BRIDGE`, creates a child session, forwards permissions, emits `SubagentRun`, returns the report; `AcpSpawner` is injected by the CLI | `meerai-agents/src/acp_subagent.rs`, `meerai-cli/src/main.rs` |
 | User questions | `question-ask` tool + `QuestionAsked`/`QuestionResolved` events + `AnswerQuestion`; TUI overlay; headless auto-cancel | `meerai-agents/src/question.rs`, `meerai-tui/src/app/modals.rs` |
-| Rewind | capture before write tools, `Rewind { turn_id, scope }`, `/rewind` menu, one `RewindApplied` event | `meerai-session/src/snapshot.rs`, `meerai-agents/src/multi_turn_agent/tools.rs`, `meerai-tui/src/app/modals.rs` |
+| Rewind | capture before write tools, `Rewind { turn_id, scope }`, `/rewind [turn]` menu, one `RewindApplied` event | `meerai-session/src/snapshot.rs`, `meerai-agents/src/multi_turn_agent/tools.rs`, `meerai-tui/src/app/modals.rs` |
+| Conversation reset | `/reset` appends one `ConversationReset { replaced }`; shadows to just before the newest `SystemMessage`, so the prompt survives | `meerai-session/src/session/rewind.rs`, `meerai-session/src/projection.rs` |
 | TUI overlay | `ActiveModal` variant + `handle_agent_event` queue + key handler | `meerai-tui/src/app.rs` (`ActiveModal::Approval`) |
 | Markdown | `comrak` AST walker; the TUI emits width-aware `MarkdownLine`s with a hang prefix, the browser emits Leptos views | `meerai-tui/src/markdown.rs`, `meerai-web-client/src/markdown.rs` |
 | ACP bridge | `connect_with` spawns `AcpAgent`, handshake/`session/load`, typed `AcpEvent`, `AcpWorker` to `AgentCommand`/`AgentEvent`, permission oneshot replies, cancel | `meerai-acp/src/{client,events,worker}.rs`, `meerai-cli/src/{acp_cmd,main,headless}.rs`, `meerai-tui/src/{lib,app,ui}` |
@@ -610,6 +611,14 @@ Detail in [`infra.md`](infra.md). Summary:
   conversation. `Session::rewind` appends one `RewindApplied` event and never a `RevertApplied`
   event. Capture happens before write-class tools only; shell edits, gitignored
   files, symlinks, and files over 2 MiB are not restored.
+- Conversation reset: `/reset` appends one `ConversationReset { replaced }` event through
+  `Session::reset_conversation`. The shadow range starts at `Seq(0)` and ends just before the
+  newest `SystemMessage`, so the live system prompt survives and the next request carries no
+  earlier turns. Nothing is deleted. `/clear` is view-only in both clients.
+- Command parity: `meerai_commands::COMMANDS` is the single table. Two tests read the client
+  dispatch source (`meerai-tui/src/completion.rs`, `meerai-web-client/src/state.rs`) and fail when
+  a command declared for a client has no `match` arm there. Aliases (`/ctx`, `/routes`,
+  `/subagents`, `/find`, `/tv`, `/q`) are declared rows, not hidden arms.
 - Questions are not approvals. `question-ask` is read-classified, runs before the rest of the
   batch, uses `QuestionAsked`/`AnswerQuestion`, records no grant, and is not registered for
   subagents. Headless auto-cancels with a hint.
@@ -761,7 +770,12 @@ Detail in [`infra.md`](infra.md). Summary:
   `/api/hub/providers` and `/api/hub/agents/{id}/update` and never read Agent provider state; host
   theme tokens, context limits, retention, sandbox, and permissions stay Agent-only because
   `HubSettings` has no field for them. The Hub composer matches Agent mode through
-  `POST /api/hub/sessions/{id}/{cancel|model|mode}`, and `register_workspace` stays create-only: an
+  `POST /api/hub/sessions/{id}/{cancel|model|mode}` and shares `views/composer_controls.rs`
+  (`tool`/`stop`/`submit`/`hints`, `is_submit_key`) and `views/transcript.rs` `TranscriptScroll`, so
+  only queueing and dispatch stay mode-specific. In-thread approvals and questions reuse the Ops
+  tab's `render_inbox_item` and the shared `views/question_option.rs` row; the provider forms share
+  `views/provider_fields.rs` while each profile keeps its own credential state and endpoints.
+  `register_workspace` stays create-only: an
   existing orchestrator's provider/model is changed through the `Team` card or the `Orchestrator`
   settings section.
 - `validate_state_changing_with_method` requires `Content-Type: application/json` only for methods
@@ -783,10 +797,11 @@ Detail in [`infra.md`](infra.md). Summary:
   leaves orphaned transcript files. Thread deletion is deliberately **not** in the worker-session
   mutation guard: a worker may clean up its own thread. Deleting a message or a single reply is not
   supported; `rewind` is the only truncation and it shadows the projection from a turn forward.
-- The Hub model picker is Hub-scoped end to end. `ModelInput` carries `ModelScope`, and every read
-  in the picker (provider list, model list, custom-id fallback, loading flag) and in the keyboard
-  handler resolves the catalog by scope: `s.hub.providers` for `Hub`, `s.providers` for `Agent`.
-  Never read the Agent catalog in Hub, or a Hub thread is offered Agent-vault providers.
+- The Hub model picker is Hub-scoped end to end. `ModelInput` carries `ModelScope`, and
+  `state::model_scope` resolves the provider list, active pair, and return target by scope, while
+  `state::use_model_choice` performs the selection; both keyboard paths call it, so a Hub pick cannot
+  fall back to the Agent path. The recent-model badge reads the same scoped catalog. Never read the
+  Agent catalog in Hub, or a Hub thread is offered Agent-vault providers.
   `HubSessionEventsResponse` carries `provider` and `model` from the live session, so the composer
   chip reflects a model change without a reload; `HubRunner::set_session_model` also rewrites the
   `sessions` row through `HubRepo::update_thread_model` so a reopened thread keeps the selection.

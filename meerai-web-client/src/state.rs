@@ -51,6 +51,28 @@ mod tests {
     use super::*;
     use meerai_web_protocol::{ApprovalModeDto, BackendKind, SessionStatus, UsageDto};
 
+    #[test]
+    fn every_web_command_is_listed_once_and_dispatched() {
+        let listed: Vec<&str> = meerai_commands::COMMANDS
+            .iter()
+            .filter(|spec| spec.clients.has_web())
+            .map(|spec| spec.name)
+            .collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), listed.len(), "duplicate command in the table");
+
+        let source = include_str!("state/commands.rs");
+        for name in &listed {
+            let arm = format!("\"{name}\"");
+            assert!(
+                source.contains(&arm),
+                "{name} is listed for the web client but has no dispatch arm"
+            );
+        }
+    }
+
     fn user(id: &str, turn: Option<&str>, text: &str) -> TranscriptEntryDto {
         TranscriptEntryDto::User {
             id: id.to_owned(),
@@ -246,6 +268,8 @@ mod tests {
             active_tool: None,
             turn_started_at_ms: None,
             user_shell_running: false,
+            effort: None,
+            temperature: None,
             transient: false,
             shell_runs: Vec::new(),
         });
@@ -343,8 +367,40 @@ mod tests {
             .collect();
         assert!(names.contains(&"/mcp"));
         assert!(names.contains(&"/settings"));
-        assert!(!names.contains(&"/auth"), "/auth is a TUI-only command");
+        assert!(
+            names.contains(&"/auth"),
+            "/auth is a status read in both clients"
+        );
         assert!(names.contains(&"/open"));
+        assert!(
+            !names.contains(&"/ctx"),
+            "aliases stay out of the palette to keep canonical commands visible"
+        );
+    }
+
+    #[test]
+    fn slash_palette_hides_aliases_but_keeps_the_canonical_rows() {
+        let palette: Vec<&str> = filtered_commands("").into_iter().map(|s| s.name).collect();
+        for alias in ["/ctx", "/find", "/tv", "/q", "/subagents"] {
+            assert!(
+                !palette.contains(&alias),
+                "{alias} is an alias and must not crowd the palette"
+            );
+        }
+        for canonical in ["/context", "/search", "/quit", "/subagent"] {
+            assert!(
+                palette.contains(&canonical),
+                "{canonical} must stay reachable from the palette"
+            );
+        }
+        let filtered: Vec<&str> = filtered_commands("ctx")
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(
+            filtered.is_empty(),
+            "a query for an alias name must not surface the alias row"
+        );
     }
 
     #[test]

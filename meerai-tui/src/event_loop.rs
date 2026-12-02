@@ -929,6 +929,26 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                     app.pending_quiet_reload = true;
                 }
             }
+            PendingSessionAction::SetSampling {
+                tab_id,
+                effort,
+                temperature,
+            } => {
+                let Some(reg) = app.registry.clone() else {
+                    continue;
+                };
+                let Some(tab) = app.tabs.iter().find(|tab| tab.tab_id == tab_id) else {
+                    continue;
+                };
+                let _ = reg.set_sampling(
+                    &tab.session_id,
+                    effort,
+                    temperature
+                        .filter(|value| (0.0..=2.0).contains(value))
+                        .map(meerai_common::settings::Temperature::new),
+                );
+                changed = true;
+            }
         }
     }
     changed
@@ -1402,6 +1422,8 @@ fn mount_opened_session(
             model: opened.model.clone(),
             approval_mode: opened.approval_mode,
             transient: opened.transient,
+            effort: opened.effort,
+            temperature: opened.temperature,
             events: opened.events.clone(),
             cmd_tx: opened.cmd_tx.clone(),
             event_rx: dummy_rx,
@@ -1433,6 +1455,8 @@ fn mount_registry_detail(app: &mut AppState, detail: LiveSessionDetail, mode: Se
         model: detail.summary.model.clone(),
         approval_mode: detail.summary.approval_mode,
         transient: detail.summary.transient,
+        effort: detail.summary.effort,
+        temperature: detail.summary.temperature,
         events: Vec::new(),
         cmd_tx,
         event_rx: dummy_rx,

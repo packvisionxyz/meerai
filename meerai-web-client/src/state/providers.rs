@@ -82,6 +82,71 @@ pub fn open_hub_model_input(state: &mut AppState) {
     });
 }
 
+pub type ModelPickerScope = (
+    Option<String>,
+    Vec<ProviderItemDto>,
+    Option<(String, String)>,
+    ProviderModalReturn,
+);
+
+pub fn model_scope(state: &AppState) -> ModelPickerScope {
+    let (provider_id, return_to, scope) = match &state.modal {
+        Some(ActiveModal::ModelInput {
+            provider_id,
+            return_to,
+            scope,
+            ..
+        }) => (provider_id.clone(), *return_to, *scope),
+        _ => (None, ProviderModalReturn::Close, ModelScope::Agent),
+    };
+    let (catalog, active_pair) = match scope {
+        ModelScope::Hub => {
+            let pair = (
+                state.hub.session.provider.clone(),
+                state.hub.session.model.clone(),
+            );
+            let pair = (!pair.0.is_empty() || !pair.1.is_empty()).then_some(pair);
+            (state.hub.providers.as_ref(), pair)
+        }
+        ModelScope::Agent => (
+            state.providers.as_ref(),
+            state
+                .active_session()
+                .map(|session| (session.provider.clone(), session.model.clone())),
+        ),
+    };
+    (
+        provider_id,
+        catalog.map(|c| c.providers.clone()).unwrap_or_default(),
+        active_pair,
+        return_to,
+    )
+}
+
+pub fn use_model_choice(store: crate::store::StoreHandle, target: Option<(String, String)>) {
+    let (scope, session, effort, temperature) = store.with(|s| match &s.modal {
+        Some(ActiveModal::ModelInput {
+            scope: ModelScope::Hub,
+            ..
+        }) => (
+            ModelScope::Hub,
+            s.hub.session.session_id.clone(),
+            s.hub.session.effort,
+            s.hub.session.temperature,
+        ),
+        _ => (ModelScope::Agent, s.active_session_id.clone(), None, None),
+    });
+    if let (Some((provider, model)), Some(id), Some(t)) =
+        (target, session, crate::transport::current())
+    {
+        match scope {
+            ModelScope::Hub => t.hub_set_session_model(id, provider, model, effort, temperature),
+            ModelScope::Agent => t.set_model(id, provider, model),
+        }
+    }
+    store.update(|s| s.modal = None);
+}
+
 pub fn return_from_provider_modal(state: &mut AppState, return_to: ProviderModalReturn) {
     match return_to {
         ProviderModalReturn::Close => state.modal = None,
@@ -433,4 +498,55 @@ pub fn parse_provider_model_arg(raw: &str, fallback_provider: &str) -> (String, 
         }
     }
     (fallback_provider.to_owned(), trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(id: &str) -> ProviderItemDto {
+        ProviderItemDto {
+            id: id.to_owned(),
+            display_name: id.to_owned(),
+            adapter: id.to_owned(),
+            auth_kind: meerai_web_protocol::AuthKindDto::ApiKey,
+            configured: true,
+            status_badge: "ready".to_owned(),
+            env_vars: Vec::new(),
+            default_model: None,
+            base_url: None,
+            is_custom: false,
+        }
+    }
+
+    #[test]
+    fn model_scope_reads_the_hub_catalog_for_a_hub_picker() {
+        let mut state = AppState::default();
+        state.hub.providers = Some(ProvidersResponse {
+            providers: vec![provider("qwen-cloud")],
+            ..Default::default()
+        });
+        state.hub.session.provider = "qwen-cloud".to_owned();
+        state.hub.session.model = "deepseek-v4.1".to_owned();
+        state.modal = Some(ActiveModal::ModelInput {
+            filter: TextBuffer::new(""),
+            provider_id: None,
+            selected: 0,
+            return_to: ProviderModalReturn::Close,
+            scope: ModelScope::Hub,
+        });
+        state.providers = Some(ProvidersResponse {
+            providers: vec![provider("openai")],
+            ..Default::default()
+        });
+
+        let (provider_id, providers, active_pair, _) = model_scope(&state);
+        assert_eq!(provider_id, None);
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "qwen-cloud");
+        assert_eq!(
+            active_pair,
+            Some(("qwen-cloud".to_owned(), "deepseek-v4.1".to_owned()))
+        );
+    }
 }

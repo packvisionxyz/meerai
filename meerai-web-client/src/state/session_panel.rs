@@ -198,6 +198,8 @@ mod tests {
             active_tool: None,
             turn_started_at_ms: None,
             user_shell_running: false,
+            effort: None,
+            temperature: None,
             transient: false,
             shell_runs: Vec::new(),
         }

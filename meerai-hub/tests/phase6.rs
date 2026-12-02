@@ -105,6 +105,8 @@ impl FakeOpener {
             model: "gpt-4o".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events,
             cmd_tx,
             event_rx,
@@ -457,6 +459,8 @@ async fn ac_6_3_single_active_orchestrator_per_workspace_pause_promote_and_cross
                 run_deadline_secs: 300,
                 max_cost_usd: None,
                 max_concurrency: None,
+                effort: None,
+                temperature: None,
             })
             .is_err()
     );

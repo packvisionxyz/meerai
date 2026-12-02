@@ -339,6 +339,9 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaced: Option<SeqRange>,
     },
+    ConversationReset {
+        replaced: SeqRange,
+    },
     HookFired {
         event: String,
         decision: String,

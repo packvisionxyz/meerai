@@ -167,6 +167,18 @@ impl AgentHarness {
             agent_id: None,
         }
     }
+
+    pub fn set_sampling(
+        &mut self,
+        effort: Option<meerai_common::settings::EffortLevel>,
+        temperature: Option<f32>,
+    ) {
+        if let Some(effort) = effort {
+            self.config.effort = Some(effort);
+        }
+        self.config.temperature = temperature
+            .and_then(|value| meerai_common::settings::Temperature::new(value).effective());
+    }
 }
 
 impl std::fmt::Debug for AgentHarness {

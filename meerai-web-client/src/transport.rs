@@ -9,12 +9,12 @@ mod wasm;
 use crate::store::StoreHandle;
 use meerai_web_protocol::hub::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
-    RegisterWorkspaceRequest, RewindSessionRequest, TrustWorkspaceRequest, UpdateAgentRequest,
-    UpsertTaskRequest, WorkspaceLinkRequest,
+    CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    DeleteWorkspaceLinkRequest, GenerateInstructionsRequest, RewindSessionRequest,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WorkspaceLinkRequest,
 };
 use meerai_web_protocol::{
-    ApprovalDecisionDto, ApprovalModeDto, BackendKind, GrantScopeDto, RewindScopeDto,
+    ApprovalDecisionDto, ApprovalModeDto, BackendKind, EffortDto, GrantScopeDto, RewindScopeDto,
     SearchModeDto, UpdateSettingsRequest,
 };
 
@@ -125,12 +125,11 @@ impl TransportClient {
         let _ = session_id;
     }
 
-    pub fn compact_session(&self, session_id: String) {
+    pub fn compact_session(&self, session_id: String, focus: Option<String>) {
         #[cfg(target_arch = "wasm32")]
-        self.inner
-            .post_empty(format!("/api/sessions/{session_id}/compact"));
+        self.inner.compact_session(session_id, focus);
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = session_id;
+        let _ = (session_id, focus);
     }
 
     pub fn reset_session(&self, session_id: String) {
@@ -237,6 +236,18 @@ impl TransportClient {
         self.inner.set_mode(session_id, mode);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (session_id, mode);
+    }
+
+    pub fn set_sampling(
+        &self,
+        session_id: String,
+        effort: Option<EffortDto>,
+        temperature: Option<f32>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.inner.set_sampling(session_id, effort, temperature);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, effort, temperature);
     }
 
     pub fn apply_agent(&self, session_id: String, name: String) {
@@ -415,11 +426,46 @@ impl TransportClient {
         hub_wasm::fetch_workspaces(self.inner.handle);
     }
 
-    pub fn hub_register_workspace(&self, req: RegisterWorkspaceRequest) {
+    pub fn hub_create_workspace(&self, req: CreateWorkspaceRequest) {
         #[cfg(target_arch = "wasm32")]
-        hub_wasm::register_workspace(self.inner.handle, req);
+        hub_wasm::create_workspace(self.inner.handle, req);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = req;
+    }
+
+    pub fn hub_generate_instructions(&self, req: GenerateInstructionsRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::generate_instructions(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_start_workspace(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::workspace_lifecycle(self.inner.handle, "start", workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_stop_workspace(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::workspace_lifecycle(self.inner.handle, "stop", workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_reset_workspace(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::workspace_lifecycle(self.inner.handle, "reset", workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_delete_workspace(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_workspace(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
     }
 
     pub fn hub_trust_workspace(&self, req: TrustWorkspaceRequest) {

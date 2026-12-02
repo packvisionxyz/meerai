@@ -42,7 +42,7 @@ fn typed_config_persists_and_upserts() -> Result<()> {
 }
 
 #[test]
-fn initializes_v3_and_refuses_unknown_versions() -> Result<()> {
+fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");
     let store = Store::open(&path)?;
@@ -50,7 +50,7 @@ fn initializes_v3_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 3),
+            ("user_version", 4),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_v3_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "3");
+        assert_eq!(version, "4");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -77,7 +77,7 @@ fn initializes_v3_and_refuses_unknown_versions() -> Result<()> {
 }
 
 #[test]
-fn migrates_v1_sessions_to_v3_with_provider_and_hub_columns() -> Result<()> {
+fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
@@ -91,12 +91,16 @@ fn migrates_v1_sessions_to_v3_with_provider_and_hub_columns() -> Result<()> {
     ] {
         conn.execute(&format!("DROP TABLE {table}"), [])?;
     }
+    conn.execute("DROP TABLE hub_workspace_dirs", [])?;
+    conn.execute("DROP TABLE hub_workspaces", [])?;
     conn.execute("DROP INDEX usage_ledger_by_agent_time", [])?;
     conn.execute("DROP INDEX sessions_by_agent", [])?;
     conn.execute("DROP INDEX sessions_by_agent_thread_key", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN external_thread_key", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN agent_id", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN provider", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.pragma_update(None, "user_version", 1)?;
     conn.execute(
         "UPDATE meta SET value = '1' WHERE key = 'schema_version'",
@@ -106,7 +110,7 @@ fn migrates_v1_sessions_to_v3_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -117,7 +121,7 @@ fn migrates_v1_sessions_to_v3_with_provider_and_hub_columns() -> Result<()> {
 }
 
 #[test]
-fn migrates_v2_to_v3_with_hub_tables() -> Result<()> {
+fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
@@ -131,11 +135,15 @@ fn migrates_v2_to_v3_with_hub_tables() -> Result<()> {
     ] {
         conn.execute(&format!("DROP TABLE {table}"), [])?;
     }
+    conn.execute("DROP TABLE hub_workspace_dirs", [])?;
+    conn.execute("DROP TABLE hub_workspaces", [])?;
     conn.execute("DROP INDEX usage_ledger_by_agent_time", [])?;
     conn.execute("DROP INDEX sessions_by_agent", [])?;
     conn.execute("DROP INDEX sessions_by_agent_thread_key", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN external_thread_key", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN agent_id", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.pragma_update(None, "user_version", 2)?;
     conn.execute(
         "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
@@ -145,10 +153,47 @@ fn migrates_v2_to_v3_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("store.db");
+    drop(Store::open(&path)?);
+    let conn = Connection::open(&path)?;
+    conn.execute("DROP TABLE hub_workspace_dirs", [])?;
+    conn.execute("DROP TABLE hub_workspaces", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
+    conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN effort", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN temperature", [])?;
+    conn.pragma_update(None, "user_version", 3)?;
+    conn.execute(
+        "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+    let store = Store::open(&path)?;
+    store.read(|conn| {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 4);
+        conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
+        conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
+        conn.execute(
+            "SELECT id, path, root_dir, state FROM hub_workspaces LIMIT 0",
+            [],
+        )?;
+        conn.execute(
+            "SELECT workspace_id, path, can_read, can_edit FROM hub_workspace_dirs LIMIT 0",
+            [],
+        )?;
         Ok(())
     })?;
     Ok(())
@@ -366,6 +411,8 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         run_deadline_secs: 1800,
         max_cost_usd: Some(5.0),
         max_concurrency: None,
+        effort: None,
+        temperature: None,
     };
 
     let orch_a = hub.create_agent(&draft_orch("orch-a", "/tmp/biz-a/"))?;
@@ -405,6 +452,8 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         run_deadline_secs: 300,
         max_cost_usd: Some(1.0),
         max_concurrency: Some(2),
+        effort: None,
+        temperature: None,
     })?;
 
     store.immediate(|tx| {
@@ -475,6 +524,8 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         run_deadline_secs: 600,
         max_cost_usd: Some(2.0),
         max_concurrency: None,
+        effort: None,
+        temperature: None,
     })?;
 
     store.immediate(|tx| {
@@ -605,6 +656,8 @@ fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Res
         run_deadline_secs: 300,
         max_cost_usd: None,
         max_concurrency: None,
+        effort: None,
+        temperature: None,
     })?;
 
     let trig = hub.create_trigger(&NewHubTrigger {
@@ -698,6 +751,8 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         run_deadline_secs: 600,
         max_cost_usd: None,
         max_concurrency: None,
+        effort: None,
+        temperature: None,
     })?;
     let worker = hub.create_agent(&NewHubAgent {
         name: "fb-support".into(),
@@ -718,6 +773,8 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         run_deadline_secs: 300,
         max_cost_usd: None,
         max_concurrency: Some(2),
+        effort: None,
+        temperature: None,
     })?;
 
     assert_eq!(
@@ -796,6 +853,8 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
         run_deadline_secs: 600,
         max_cost_usd: None,
         max_concurrency: None,
+        effort: None,
+        temperature: None,
     })?;
     let updated_agent = hub
         .update_agent(
@@ -845,5 +904,146 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
     assert!(hub.is_workspace_link_enabled("/tmp/biz-a", "/tmp/biz-b")?);
     assert!(hub.delete_workspace_link("/tmp/biz-a", "/tmp/biz-b")?);
     assert!(!hub.is_workspace_link_enabled("/tmp/biz-a", "/tmp/biz-b")?);
+    Ok(())
+}
+
+#[test]
+fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
+    use meerai_store::{
+        HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".to_string(),
+        workspace: "/w".to_string(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: Some("anthropic".to_string()),
+        model: Some("claude".to_string()),
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 60,
+        max_cost_usd: None,
+        max_concurrency: None,
+        effort: Some("high".to_string()),
+        temperature: Some(0.8),
+    })?;
+    assert_eq!(agent.effort.as_deref(), Some("high"));
+    assert_eq!(agent.temperature, Some(0.8));
+
+    let patched = hub
+        .update_agent(
+            &agent.id,
+            &HubAgentPatch {
+                effort: Some(Some("max".to_string())),
+                ..Default::default()
+            },
+        )?
+        .expect("agent");
+    assert_eq!(patched.effort.as_deref(), Some("max"));
+    assert_eq!(
+        patched.temperature,
+        Some(0.8),
+        "an effort patch must not clear the temperature"
+    );
+
+    let patched = hub
+        .update_agent(
+            &agent.id,
+            &HubAgentPatch {
+                temperature: Some(Some(0.1)),
+                ..Default::default()
+            },
+        )?
+        .expect("agent");
+    assert_eq!(patched.effort.as_deref(), Some("max"));
+    assert_eq!(patched.temperature, Some(0.1));
+    Ok(())
+}
+
+#[test]
+fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
+    use meerai_store::{HubDirPermission, HubWorkspaceDir, NewHubWorkspace};
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+    let workspace = hub.create_workspace(&NewHubWorkspace {
+        name: "acme".to_string(),
+        path: "/work/acme".to_string(),
+        root_dir: "/work/acme/.meerai".to_string(),
+        orchestrator_provider: Some("anthropic".to_string()),
+        orchestrator_model: Some("claude".to_string()),
+        dirs: vec![
+            HubWorkspaceDir {
+                path: "/work/acme".to_string(),
+                permission: HubDirPermission::Edit,
+            },
+            HubWorkspaceDir {
+                path: "/shared/libs".to_string(),
+                permission: HubDirPermission::Read,
+            },
+        ],
+    })?;
+    assert_eq!(workspace.name, "acme");
+    assert_eq!(workspace.state, meerai_store::HubWorkspaceState::Active);
+    assert_eq!(workspace.dirs.len(), 2);
+    let edit = workspace
+        .dirs
+        .iter()
+        .find(|dir| dir.path == "/work/acme")
+        .expect("editable dir");
+    let read = workspace
+        .dirs
+        .iter()
+        .find(|dir| dir.path == "/shared/libs")
+        .expect("read-only dir");
+    assert_eq!(edit.permission, HubDirPermission::Edit);
+    assert_eq!(read.permission, HubDirPermission::Read);
+
+    let fetched = hub.get_workspace_by_path("/work/acme")?.expect("by path");
+    assert_eq!(fetched.id, workspace.id);
+
+    let stopped = hub
+        .update_workspace(
+            &workspace.id,
+            &meerai_store::HubWorkspacePatch {
+                state: Some(meerai_store::HubWorkspaceState::Stopped),
+                ..Default::default()
+            },
+        )?
+        .expect("workspace");
+    assert_eq!(stopped.state, meerai_store::HubWorkspaceState::Stopped);
+    assert_eq!(stopped.dirs.len(), 2, "a state patch keeps the dirs");
+
+    let replaced = hub
+        .update_workspace(
+            &workspace.id,
+            &meerai_store::HubWorkspacePatch {
+                dirs: Some(vec![HubWorkspaceDir {
+                    path: "/work/acme".to_string(),
+                    permission: HubDirPermission::Read,
+                }]),
+                ..Default::default()
+            },
+        )?
+        .expect("workspace");
+    assert_eq!(replaced.dirs.len(), 1);
+    assert_eq!(replaced.dirs[0].permission, HubDirPermission::Read);
+
+    assert!(hub.delete_workspace(&workspace.id)?);
+    assert!(hub.get_workspace(&workspace.id)?.is_none());
+    assert_eq!(hub.list_hub_workspaces()?.len(), 0);
     Ok(())
 }

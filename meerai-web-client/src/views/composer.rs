@@ -4,14 +4,16 @@ use meerai_web_protocol::{ApprovalModeDto, BackendKind, SessionStatus};
 
 use crate::state::{
     CompletionKind, MentionCategory, RunKindDto, accept_completion, cycle_approval_mode,
-    open_model_input, open_queued_edit, open_runs, remove_mention_token, remove_queued,
-    reopen_pending_request, resolved_mention_chips, running_shell_count, running_subagent_count,
-    steer_or_send_queued, submit_or_queue_composer, update_completion,
+    cycle_session_effort, cycle_session_temperature, open_model_input, open_queued_edit, open_runs,
+    remove_mention_token, remove_queued, reopen_pending_request, resolved_mention_chips,
+    running_shell_count, running_subagent_count, steer_or_send_queued, submit_or_queue_composer,
+    update_completion,
 };
 use crate::store::StoreHandle;
 
 use super::app::mode_label;
-use super::icons::{IconClose, IconSend};
+use super::composer_controls as controls;
+use super::icons::IconClose;
 
 #[derive(Clone, Default, PartialEq)]
 struct ComposerView {
@@ -22,6 +24,8 @@ struct ComposerView {
     model_text: String,
     model_tooltip: String,
     model_locked: bool,
+    effort_text: String,
+    temperature_text: String,
     pending_label: Option<String>,
     modal_open: bool,
     completion_active: bool,
@@ -90,6 +94,14 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                 ),
             };
             let tab = s.active_tab();
+            let effort_text = match crate::state::session_effort(s) {
+                Some(effort) => format!("effort {}", crate::state::effort_label(effort)),
+                None => "effort —".to_owned(),
+            };
+            let temperature_text = match crate::state::session_temperature(s) {
+                Some(value) => format!("temp {value:.2}"),
+                None => "temp —".to_owned(),
+            };
             let pending_label = tab.and_then(|tab| {
                 if let Some(req) = tab.pending_approvals.first() {
                     Some(format!("Approval needed: {}", req.title))
@@ -107,6 +119,8 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                 model_text,
                 model_tooltip,
                 model_locked,
+                effort_text,
+                temperature_text,
                 pending_label,
                 modal_open: s.modal.is_some(),
                 completion_active: s.completion.active,
@@ -274,23 +288,17 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                                 let mode = v.mode;
                                 view! {
                                     <>
-                                        <button
-                                            type="button"
-                                            class="composer-tool"
-                                            disabled=v.model_locked
-                                            title=v.model_tooltip
-                                            on:click=move |_| store.update(open_model_input)
-                                        >
-                                            <span class="composer-tool-text">{v.model_text}</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class=format!("composer-tool mode {}", mode_label(mode))
-                                            title="Approval mode — click to cycle (Alt+M)"
-                                            on:click=move |_| store.update(cycle_approval_mode)
-                                        >
-                                            <span class="composer-tool-text">{mode_label(mode)}</span>
-                                        </button>
+                                        {controls::tool(v.model_text, v.model_tooltip, "composer-tool", v.model_locked,
+                                            move |_| store.update(open_model_input))}
+                                        {controls::tool(v.effort_text, "Reasoning effort — click to cycle (per session)",
+                                            "composer-tool effort", v.model_locked,
+                                            move |_| store.update(cycle_session_effort))}
+                                        {controls::tool(v.temperature_text, "Temperature — click to cycle (per session)",
+                                            "composer-tool temperature", v.model_locked,
+                                            move |_| store.update(cycle_session_temperature))}
+                                        {controls::tool(mode_label(mode), "Approval mode — click to cycle (Alt+M)",
+                                            format!("composer-tool mode {}", mode_label(mode)), false,
+                                            move |_| store.update(cycle_approval_mode))}
                                     </>
                                 }
                             }}
@@ -329,59 +337,20 @@ pub fn Composer(store: StoreHandle) -> impl IntoView {
                                 let v = composer_state.get();
                                 busy.get().then(|| {
                                     let waiting = v.waiting();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="composer-status"
-                                            class:waiting=waiting
-                                            title="Stop running turn (Alt+X)"
-                                            aria-label="Stop running turn"
-                                            on:click=move |_| {
-                                                if let (Some(id), Some(t)) = (
-                                                    store.with(|s| s.active_session_id.clone()),
-                                                    crate::transport::current(),
-                                                ) {
-                                                    t.cancel_turn(id);
-                                                }
-                                            }
-                                        >
-                                            <span class="working-dots" class:waiting=waiting aria-hidden="true">
-                                                <span></span><span></span><span></span>
-                                            </span>
-                                            <span class="composer-status-text">{v.activity_label()}</span>
-                                        </button>
-                                    }
+                                    controls::stop(v.activity_label(), "Stop running turn (Alt+X)", waiting, move |_| {
+                                        if let (Some(id), Some(t)) = (
+                                            store.with(|s| s.active_session_id.clone()), crate::transport::current(),
+                                        ) {
+                                            t.cancel_turn(id);
+                                        }
+                                    })
                                 })
                             }}
-                            {move || {
-                                let is_busy = busy.get();
-                                let ready = can_send.get();
-                                view! {
-                                    <button
-                                        type="submit"
-                                        class="composer-action send"
-                                        class:queue=is_busy
-                                        disabled=!ready
-                                        title=if is_busy { "Queue prompt (Enter)" } else { "Send message (Enter)" }
-                                        aria-label=if is_busy { "Queue prompt" } else { "Send message" }
-                                    >
-                                        {is_busy.then(|| view! { <span class="action-label">"Queue"</span> }.into_any())}
-                                        <IconSend />
-                                    </button>
-                                }
-                            }}
+                            {move || controls::submit(can_send.get(), busy.get())}
                         </div>
                     </div>
                 </form>
-                <div class="composer-hint">
-                    <kbd>"/"</kbd>" commands"
-                    <span class="hint-sep">"·"</span>
-                    <kbd>"@"</kbd>" mentions"
-                    <span class="hint-sep">"·"</span>
-                    <kbd>"!"</kbd>" shell"
-                    <span class="hint-sep">"·"</span>
-                    <kbd>"Shift+Enter"</kbd>" newline"
-                </div>
+                {controls::hints(true)}
             </div>
         </div>
     }

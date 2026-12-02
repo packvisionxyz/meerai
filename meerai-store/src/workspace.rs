@@ -1,0 +1,351 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Row, params};
+use serde::{Deserialize, Serialize};
+
+use meerai_core::env::now_millis;
+
+use crate::hub::HubRepo;
+
+string_enum!(HubWorkspaceState {
+    Active => "active",
+    Stopped => "stopped",
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubDirPermission {
+    Read,
+    Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubWorkspaceDir {
+    pub path: String,
+    pub permission: HubDirPermission,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubWorkspace {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub root_dir: String,
+    pub state: HubWorkspaceState,
+    pub orchestrator_provider: Option<String>,
+    pub orchestrator_model: Option<String>,
+    pub dirs: Vec<HubWorkspaceDir>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewHubWorkspace {
+    pub name: String,
+    pub path: String,
+    pub root_dir: String,
+    pub orchestrator_provider: Option<String>,
+    pub orchestrator_model: Option<String>,
+    pub dirs: Vec<HubWorkspaceDir>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubWorkspacePatch {
+    pub name: Option<String>,
+    pub state: Option<HubWorkspaceState>,
+    pub orchestrator_provider: Option<Option<String>>,
+    pub orchestrator_model: Option<Option<String>>,
+    pub dirs: Option<Vec<HubWorkspaceDir>>,
+}
+
+impl HubRepo {
+    pub fn create_workspace(&self, draft: &NewHubWorkspace) -> Result<HubWorkspace> {
+        let name = normalize_nonempty(&draft.name, "workspace name")?;
+        let path = normalize_path(&draft.path, "workspace path")?;
+        let root_dir = normalize_path(&draft.root_dir, "workspace root dir")?;
+        let id = new_id()?;
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        let dirs = normalize_dirs(&draft.dirs)?;
+
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_workspaces (
+                    id, name, path, root_dir, state,
+                    orchestrator_provider, orchestrator_model, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    name,
+                    path,
+                    root_dir,
+                    HubWorkspaceState::Active.as_str(),
+                    draft.orchestrator_provider,
+                    draft.orchestrator_model,
+                    ts,
+                    ts,
+                ],
+            )
+            .context("insert hub_workspaces row")?;
+            for dir in &dirs {
+                tx.execute(
+                    "INSERT INTO hub_workspace_dirs (workspace_id, path, can_read, can_edit)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        id,
+                        dir.path,
+                        i64::from(matches!(
+                            dir.permission,
+                            HubDirPermission::Read | HubDirPermission::Edit
+                        )),
+                        i64::from(matches!(dir.permission, HubDirPermission::Edit)),
+                    ],
+                )
+                .context("insert hub_workspace_dirs row")?;
+            }
+            Ok(())
+        })?;
+
+        self.get_workspace(&id)?
+            .ok_or_else(|| anyhow::anyhow!("created workspace {id} vanished"))
+    }
+
+    pub fn get_workspace(&self, id: &str) -> Result<Option<HubWorkspace>> {
+        self.store.read(|conn| {
+            let mut workspace = conn
+                .query_row(
+                    &format!("SELECT {WORKSPACE_COLUMNS} FROM hub_workspaces WHERE id = ?1"),
+                    [id],
+                    workspace_row,
+                )
+                .optional_workspace()?;
+            if let Some(workspace) = workspace.as_mut() {
+                workspace.dirs = read_dirs(conn, &workspace.id)?;
+            }
+            Ok(workspace)
+        })
+    }
+
+    pub fn get_workspace_by_path(&self, path: &str) -> Result<Option<HubWorkspace>> {
+        let path = normalize_path(path, "workspace path")?;
+        self.store.read(|conn| {
+            let mut workspace = conn
+                .query_row(
+                    &format!("SELECT {WORKSPACE_COLUMNS} FROM hub_workspaces WHERE path = ?1"),
+                    [path],
+                    workspace_row,
+                )
+                .optional_workspace()?;
+            if let Some(workspace) = workspace.as_mut() {
+                workspace.dirs = read_dirs(conn, &workspace.id)?;
+            }
+            Ok(workspace)
+        })
+    }
+
+    pub fn list_hub_workspaces(&self) -> Result<Vec<HubWorkspace>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {WORKSPACE_COLUMNS} FROM hub_workspaces ORDER BY created_at_ms ASC"
+            ))?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut workspace = workspace_row(row)?;
+                workspace.dirs = read_dirs(conn, &workspace.id)?;
+                out.push(workspace);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn update_workspace(
+        &self,
+        id: &str,
+        patch: &HubWorkspacePatch,
+    ) -> Result<Option<HubWorkspace>> {
+        let Some(mut current) = self.get_workspace(id)? else {
+            return Ok(None);
+        };
+        if let Some(name) = &patch.name {
+            current.name = normalize_nonempty(name, "workspace name")?;
+        }
+        if let Some(state) = patch.state {
+            current.state = state;
+        }
+        if let Some(provider) = &patch.orchestrator_provider {
+            current.orchestrator_provider = provider.clone();
+        }
+        if let Some(model) = &patch.orchestrator_model {
+            current.orchestrator_model = model.clone();
+        }
+        if let Some(dirs) = &patch.dirs {
+            current.dirs = normalize_dirs(dirs)?;
+        }
+        current.updated_at_ms = now_millis();
+        let ts = i64::try_from(current.updated_at_ms)?;
+        let dirs = current.dirs.clone();
+        let workspace_id = current.id.clone();
+
+        self.store.immediate(|tx| {
+            let count = tx.execute(
+                "UPDATE hub_workspaces SET
+                    name = ?2, state = ?3, orchestrator_provider = ?4,
+                    orchestrator_model = ?5, updated_at_ms = ?6
+                 WHERE id = ?1",
+                params![
+                    workspace_id,
+                    current.name,
+                    current.state.as_str(),
+                    current.orchestrator_provider,
+                    current.orchestrator_model,
+                    ts,
+                ],
+            )?;
+            anyhow::ensure!(count == 1, "workspace not found: {workspace_id}");
+            if patch.dirs.is_some() {
+                tx.execute(
+                    "DELETE FROM hub_workspace_dirs WHERE workspace_id = ?1",
+                    [&workspace_id],
+                )?;
+                for dir in &dirs {
+                    tx.execute(
+                        "INSERT INTO hub_workspace_dirs (workspace_id, path, can_read, can_edit)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            workspace_id,
+                            dir.path,
+                            i64::from(matches!(
+                                dir.permission,
+                                HubDirPermission::Read | HubDirPermission::Edit
+                            )),
+                            i64::from(matches!(dir.permission, HubDirPermission::Edit)),
+                        ],
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+
+        self.get_workspace(&workspace_id)
+    }
+
+    pub fn delete_workspace(&self, id: &str) -> Result<bool> {
+        let deleted = self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_workspace_dirs WHERE workspace_id = ?1",
+                [id],
+            )?;
+            Ok(tx.execute("DELETE FROM hub_workspaces WHERE id = ?1", [id])? == 1)
+        })?;
+        Ok(deleted)
+    }
+}
+
+const WORKSPACE_COLUMNS: &str = "id, name, path, root_dir, state, orchestrator_provider, \
+    orchestrator_model, created_at_ms, updated_at_ms";
+
+fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
+    let state_raw: String = row.get(4)?;
+    Ok(HubWorkspace {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        path: row.get(2)?,
+        root_dir: row.get(3)?,
+        state: HubWorkspaceState::parse(&state_raw)
+            .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
+        orchestrator_provider: row.get(5)?,
+        orchestrator_model: row.get(6)?,
+        dirs: Vec::new(),
+        created_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+    })
+}
+
+fn read_dirs(conn: &rusqlite::Connection, workspace_id: &str) -> Result<Vec<HubWorkspaceDir>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, can_edit FROM hub_workspace_dirs WHERE workspace_id = ?1 ORDER BY path ASC",
+    )?;
+    let rows = stmt.query_map([workspace_id], |row| {
+        let can_edit: i64 = row.get(1)?;
+        Ok(HubWorkspaceDir {
+            path: row.get(0)?,
+            permission: if can_edit != 0 {
+                HubDirPermission::Edit
+            } else {
+                HubDirPermission::Read
+            },
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn normalize_dirs(dirs: &[HubWorkspaceDir]) -> Result<Vec<HubWorkspaceDir>> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let path = normalize_path(&dir.path, "workspace dir")?;
+        if out
+            .iter()
+            .any(|existing: &HubWorkspaceDir| existing.path == path)
+        {
+            bail!("duplicate workspace dir: {path}");
+        }
+        out.push(HubWorkspaceDir {
+            path,
+            permission: dir.permission,
+        });
+    }
+    Ok(out)
+}
+
+fn normalize_nonempty(value: &str, what: &str) -> Result<String> {
+    let trimmed = value.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "{what} must not be empty");
+    Ok(trimmed.to_string())
+}
+
+fn normalize_path(value: &str, what: &str) -> Result<String> {
+    let trimmed = value.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "{what} must not be empty");
+    let path = PathBuf::from(trimmed);
+    anyhow::ensure!(
+        path.is_absolute(),
+        "{what} must be an absolute path: {trimmed}"
+    );
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+fn new_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("could not generate workspace id"))?;
+    let mut out = String::with_capacity(2 + bytes.len() * 2);
+    out.push_str("ws_");
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+trait OptionalWorkspace<T> {
+    fn optional_workspace(self) -> Result<Option<T>>;
+}
+
+impl<T> OptionalWorkspace<T> for rusqlite::Result<T> {
+    fn optional_workspace(self) -> Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+pub fn workspace_root_exists(root_dir: &str) -> bool {
+    Path::new(root_dir).is_dir()
+}

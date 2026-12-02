@@ -87,6 +87,8 @@ impl SessionOpener for FakeOpener {
             model: "gpt-4o".to_string(),
             approval_mode: ApprovalMode::Ask,
             transient: false,
+            effort: None,
+            temperature: None,
             events: Vec::new(),
             cmd_tx,
             event_rx,

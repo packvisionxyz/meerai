@@ -320,6 +320,11 @@ pub enum PendingSessionAction {
     },
     ReplaceLastTab,
     SyncContext,
+    SetSampling {
+        tab_id: u64,
+        effort: Option<meerai_common::settings::EffortLevel>,
+        temperature: Option<f32>,
+    },
     CreateAcpTab {
         preset: String,
     },
@@ -810,6 +815,8 @@ pub struct SessionTab {
     pub usage: UsageStats,
     pub metrics: TurnMetrics,
     pub context: Option<meerai_session::ContextBreakdown>,
+    pub sampling_effort: Option<meerai_common::settings::EffortLevel>,
+    pub sampling_temperature: Option<f32>,
     pub loop_state: Option<meerai_session::LoopState>,
     pub is_running: bool,
     pub queued: Vec<String>,
@@ -870,6 +877,8 @@ impl SessionTab {
             usage: UsageStats::default(),
             metrics: TurnMetrics::default(),
             context: None,
+            sampling_effort: None,
+            sampling_temperature: None,
             loop_state: None,
             is_running: false,
             queued: Vec::new(),
@@ -2254,6 +2263,33 @@ impl AppState {
             .user_turns
             .iter()
             .max_by_key(|(index, _)| *index)
+            .map(|(_, turn_id)| turn_id.clone())
+    }
+    /// Resolves the `/rewind` target: an explicit turn id or index wins, otherwise the latest turn.
+    pub(super) fn rewind_target(&self, arg: &str) -> Option<TurnId> {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            return self.latest_user_turn();
+        }
+        if let Ok(parsed) = TurnId::parse(arg) {
+            return Some(parsed);
+        }
+        if let Ok(index) = arg.parse::<usize>() {
+            let mut turns: Vec<(usize, TurnId)> = self
+                .tab()
+                .user_turns
+                .iter()
+                .map(|(index, turn_id)| (*index, turn_id.clone()))
+                .collect();
+            turns.sort_by_key(|(index, _)| *index);
+            return turns
+                .get(index.saturating_sub(1))
+                .map(|(_, turn_id)| turn_id.clone());
+        }
+        self.tab()
+            .user_turns
+            .iter()
+            .find(|(_, turn_id)| turn_id.as_str() == arg)
             .map(|(_, turn_id)| turn_id.clone())
     }
 

@@ -61,6 +61,18 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                         <IconSidebarLeft />
                     </button>
                 </Show>
+                <Show when=move || hub_active.get()>
+                    <button
+                        class="icon-action"
+                        class:active=move || store.with(|s| s.hub.rail_open)
+                        aria-expanded=move || store.with(|s| s.hub.rail_open).to_string()
+                        title="Workspace rail (Alt+S)"
+                        aria-label="Toggle workspace rail"
+                        on:click=move |_| store.update(|s| s.hub.rail_open = !s.hub.rail_open)
+                    >
+                        <IconSidebarLeft />
+                    </button>
+                </Show>
                 <div class="brand">
                     <BrandMark />
                     <span class="brand-mark">"meerai"</span>
@@ -86,13 +98,14 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                         return view! {
                             <>
                                 <button
-                                    class="icon-action"
-                                    title="Hub configuration (theme, providers, orchestrator)"
-                                    aria-label="Hub configuration"
+                                    class="topbar-btn"
+                                    title="Hub settings"
                                     on:click=move |_| store.update(|s| crate::state::open_hub_config(s, None))
                                 >
                                     <IconSettings />
+                                    <span class="topbar-btn-label">"Settings"</span>
                                 </button>
+                                <span class="header-sep" aria-hidden="true"></span>
                                 <button
                                     class="icon-action"
                                     title="Help (?)"
@@ -100,6 +113,16 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                                     on:click=move |_| store.update(|s| s.modal = Some(ActiveModal::Help))
                                 >
                                     <IconHelp />
+                                </button>
+                                <button
+                                    class="icon-action"
+                                    class:active=move || store.with(|s| s.hub.inspector_open)
+                                    aria-expanded=move || store.with(|s| s.hub.inspector_open).to_string()
+                                    title="Toggle inspector (Ctrl+B)"
+                                    aria-label="Toggle inspector"
+                                    on:click=move |_| store.update(|s| s.hub.inspector_open = !s.hub.inspector_open)
+                                >
+                                    <IconSidebarRight />
                                 </button>
                             </>
                         }

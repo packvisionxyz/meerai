@@ -197,6 +197,8 @@ mod tests {
                 run_deadline_secs: 600,
                 max_cost_usd: None,
                 max_concurrency: None,
+                effort: None,
+                temperature: None,
             })
             .unwrap();
         hub.create_task(&NewHubTask {
