@@ -1027,12 +1027,131 @@ async fn double_encoded_tool_arguments_are_normalized() {
     let events = session_events(&session);
     assert!(events.iter().any(|event| matches!(
         event,
+        SessionEvent::AssistantMessage { tool_calls, .. }
+            if tool_calls.len() == 1 && tool_calls[0].args == r#"{"text":"hi"}"#
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
         SessionEvent::ToolCall { args, .. } if args == r#"{"text":"hi"}"#
     )));
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::ToolResult { output, .. } if output.render().contains("echoed:hi")
     )));
+    let requests = streamer.requests.lock().unwrap();
+    let replayed_calls = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.content.tool_calls())
+        .collect::<Vec<_>>();
+    assert_eq!(replayed_calls.len(), 1);
+    assert_eq!(
+        replayed_calls[0].fn_arguments,
+        serde_json::json!({ "text": "hi" })
+    );
+}
+
+#[tokio::test]
+async fn streamed_string_tool_chunks_adopt_captured_object_arguments() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![
+            ChatStreamEvent::ToolCallChunk(genai::chat::ToolChunk {
+                tool_call: ToolCall {
+                    call_id: "c1".to_string(),
+                    fn_name: "echo-say".to_string(),
+                    fn_arguments: serde_json::Value::String(r#"{"text":"hi"}"#.to_string()),
+                    thought_signatures: None,
+                },
+            }),
+            ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "echo-say".to_string(),
+                fn_arguments: serde_json::json!({ "text": "hi" }),
+                thought_signatures: Some(vec!["sig-1".to_string()]),
+            }])),
+        ],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(EchoToolset)],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+
+    let events = session_events(&session);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AssistantMessage { tool_calls, call_signatures, .. }
+            if tool_calls.len() == 1
+                && tool_calls[0].args == r#"{"text":"hi"}"#
+                && call_signatures == &[Some(vec!["sig-1".to_string()])]
+    )));
+
+    let requests = streamer.requests.lock().unwrap();
+    let replayed_calls = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.content.tool_calls())
+        .collect::<Vec<_>>();
+    assert_eq!(replayed_calls.len(), 1);
+    assert_eq!(
+        replayed_calls[0].fn_arguments,
+        serde_json::json!({ "text": "hi" })
+    );
+}
+
+#[tokio::test]
+async fn null_tool_arguments_are_logged_and_replayed_as_empty_object() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c1".to_string(),
+            fn_name: "echo-say".to_string(),
+            fn_arguments: serde_json::Value::Null,
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(EchoToolset)],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+
+    let events = session_events(&session);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AssistantMessage { tool_calls, .. }
+            if tool_calls.len() == 1 && tool_calls[0].args == "{}"
+    )));
+
+    let requests = streamer.requests.lock().unwrap();
+    let replayed_calls = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.content.tool_calls())
+        .collect::<Vec<_>>();
+    assert_eq!(replayed_calls.len(), 1);
+    assert_eq!(replayed_calls[0].fn_arguments, serde_json::json!({}));
 }
 
 struct WrongArgsToolset {

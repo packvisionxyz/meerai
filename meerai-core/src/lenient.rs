@@ -178,12 +178,24 @@ pub fn parse_tool_arguments(text: &str) -> Option<Value> {
     None
 }
 
-/// Unwrap common argument wrappers: a JSON string that contains JSON, a
-/// single-key object like `{"arguments": ...}`, and escaped text such as
-/// `{\"command\": ...}`. Models emit all of these.
-pub fn normalize_tool_arguments(value: &Value) -> Value {
+fn unwrap_to_object(value: &Value, remaining: usize) -> Option<Value> {
+    if remaining == 0 {
+        return None;
+    }
+    match value {
+        Value::Object(_) => Some(value.clone()),
+        Value::String(text) => {
+            let parsed = parse_tool_arguments(text)?;
+            let normalized = normalize_tool_arguments_depth(&parsed, remaining - 1);
+            normalized.is_object().then_some(normalized)
+        }
+        _ => None,
+    }
+}
+
+fn normalize_tool_arguments_depth(value: &Value, remaining: usize) -> Value {
     let mut current = value.clone();
-    for _ in 0..64 {
+    for _ in 0..remaining {
         let next = match &current {
             Value::String(text) => {
                 parse_tool_arguments(text).and_then(|inner| nested_value(&inner))
@@ -193,7 +205,7 @@ pub fn normalize_tool_arguments(value: &Value) -> Value {
                     break;
                 };
                 if is_argument_wrapper(key) {
-                    nested_value(inner)
+                    unwrap_to_object(inner, remaining.saturating_sub(1))
                 } else {
                     None
                 }
@@ -203,15 +215,45 @@ pub fn normalize_tool_arguments(value: &Value) -> Value {
                 .or_else(|| map.get("args"))
                 .or_else(|| map.get("tool_input"))
                 .or_else(|| map.get("tool_args"))
-                .and_then(nested_value),
+                .and_then(|inner| unwrap_to_object(inner, remaining.saturating_sub(1))),
             _ => None,
         };
         match next {
-            Some(next) => current = next,
-            None => break,
+            Some(next) if next != current => current = next,
+            _ => break,
         }
     }
     current
+}
+
+pub fn normalize_tool_arguments(value: &Value) -> Value {
+    normalize_tool_arguments_depth(value, 64)
+}
+
+pub fn tool_arguments_object_from_value(value: &Value) -> Value {
+    match normalize_tool_arguments(value) {
+        Value::Object(map) => Value::Object(map),
+        Value::Null => Value::Object(serde_json::Map::new()),
+        Value::String(text) if text.trim().is_empty() => Value::Object(serde_json::Map::new()),
+        other => {
+            let mut map = serde_json::Map::new();
+            map.insert("raw".to_string(), other);
+            Value::Object(map)
+        }
+    }
+}
+
+pub fn tool_arguments_object(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Value::Object(serde_json::Map::new());
+    }
+    if let Some(parsed) = parse_tool_arguments(trimmed) {
+        return tool_arguments_object_from_value(&parsed);
+    }
+    let mut map = serde_json::Map::new();
+    map.insert("raw".to_string(), Value::String(raw.to_string()));
+    Value::Object(map)
 }
 
 pub fn option_bool_value<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
@@ -615,6 +657,50 @@ mod tests {
         assert_eq!(
             super::normalize_tool_arguments(&serde_json::Value::String(quoted.to_string())),
             serde_json::json!({"command": "grep -n 'a\\|b' src/app.rs"})
+        );
+    }
+
+    #[test]
+    fn preserves_plain_wrapper_named_fields_when_not_nested_objects() {
+        use serde_json::json;
+        let plain_input = json!({ "input": "hello world" });
+        assert_eq!(super::normalize_tool_arguments(&plain_input), plain_input);
+
+        let cmd_with_args = json!({ "command": "ls", "args": ["-la"] });
+        assert_eq!(
+            super::normalize_tool_arguments(&cmd_with_args),
+            cmd_with_args
+        );
+    }
+
+    #[test]
+    fn tool_arguments_object_always_returns_json_object() {
+        use serde_json::json;
+        assert_eq!(super::tool_arguments_object(""), json!({}));
+        assert_eq!(super::tool_arguments_object("   "), json!({}));
+        assert_eq!(super::tool_arguments_object("null"), json!({}));
+        assert_eq!(super::tool_arguments_object(r#""""#), json!({}));
+        assert_eq!(
+            super::tool_arguments_object(r#"{"path":"a.rs"}"#),
+            json!({ "path": "a.rs" })
+        );
+        assert_eq!(
+            super::tool_arguments_object(r#""{\"command\":\"ls\"}""#),
+            json!({ "command": "ls" })
+        );
+        assert_eq!(
+            super::tool_arguments_object(
+                r#""{\"arguments\": \"\\\"{\\\\\\\"command\\\\\\\": \\\\\\\"ls\\\\\\\"}\\\"\"}""#
+            ),
+            json!({ "command": "ls" })
+        );
+        assert_eq!(
+            super::tool_arguments_object("not json"),
+            json!({ "raw": "not json" })
+        );
+        assert_eq!(
+            super::tool_arguments_object("[1, 2]"),
+            json!({ "raw": [1, 2] })
         );
     }
 

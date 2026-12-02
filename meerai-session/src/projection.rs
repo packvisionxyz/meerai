@@ -197,8 +197,7 @@ fn to_genai_tool_call(
     GenaiToolCall {
         call_id: call.id.clone(),
         fn_name: call.name.clone(),
-        fn_arguments: serde_json::from_str(&call.args)
-            .unwrap_or_else(|_| serde_json::Value::String(call.args.clone())),
+        fn_arguments: meerai_core::lenient::tool_arguments_object(&call.args),
         thought_signatures: signature.cloned(),
     }
 }
@@ -715,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_unparsable_tool_arguments_as_text() {
+    fn wraps_unparsable_tool_arguments_in_an_object() {
         let events = vec![logged(
             1,
             assistant(vec![], vec![tool_call("call-1", "shell", "not json")]),
@@ -726,8 +725,44 @@ mod tests {
 
         assert_eq!(
             calls[0].fn_arguments,
-            serde_json::Value::String("not json".to_string())
+            serde_json::json!({ "raw": "not json" })
         );
+    }
+
+    #[test]
+    fn normalizes_stringified_and_wrapped_tool_arguments_into_objects() {
+        let double_encoded =
+            serde_json::Value::String(r#"{"command":"ls"}"#.to_string()).to_string();
+        let wrapped = serde_json::Value::String(
+            serde_json::json!({
+                "arguments": serde_json::Value::String(r#"{"path":"a.rs"}"#.to_string()).to_string()
+            })
+            .to_string(),
+        )
+        .to_string();
+        let events = vec![logged(
+            1,
+            assistant(
+                vec![],
+                vec![
+                    tool_call("call-1", "code-shell", &double_encoded),
+                    tool_call("call-2", "code-read_file", &wrapped),
+                    tool_call("call-3", "loop-status", "null"),
+                    tool_call("call-4", "loop-status", ""),
+                ],
+            ),
+        )];
+
+        let messages = derive_messages(&events, &ProjectionPolicy::default());
+        let calls = messages[0].content.tool_calls();
+
+        assert_eq!(
+            calls[0].fn_arguments,
+            serde_json::json!({ "command": "ls" })
+        );
+        assert_eq!(calls[1].fn_arguments, serde_json::json!({ "path": "a.rs" }));
+        assert_eq!(calls[2].fn_arguments, serde_json::json!({}));
+        assert_eq!(calls[3].fn_arguments, serde_json::json!({}));
     }
 
     #[test]

@@ -739,11 +739,29 @@ impl MultiTurnAgent {
                     .find(|existing| existing.call_id == call.call_id)
                 {
                     Some(existing) => {
-                        if existing.thought_signatures.is_none() {
+                        if !call.fn_name.is_empty() {
+                            existing.fn_name = call.fn_name.clone();
+                        }
+                        if !call.fn_arguments.is_null() {
+                            existing.fn_arguments = call.fn_arguments.clone();
+                        }
+                        if call.thought_signatures.is_some() {
                             existing.thought_signatures = call.thought_signatures.clone();
                         }
                     }
                     None => tool_calls.push(call.clone()),
+                }
+            }
+            for call in &mut tool_calls {
+                let normalized = meerai_core::lenient::normalize_tool_arguments(&call.fn_arguments);
+                if normalized.is_object() {
+                    call.fn_arguments = normalized;
+                } else if normalized.is_null()
+                    || normalized
+                        .as_str()
+                        .is_some_and(|text| text.trim().is_empty())
+                {
+                    call.fn_arguments = serde_json::Value::Object(serde_json::Map::new());
                 }
             }
             let core_calls: Vec<meerai_core::ToolCall> =
@@ -784,11 +802,36 @@ impl MultiTurnAgent {
                     self.chat_history
                         .push(ChatMessage::assistant(final_text.clone()));
                 }
-            } else if let Some(assistant_msg) = end.into_assistant_message_for_tool_use() {
+            } else if let Some(mut assistant_msg) = end.into_assistant_message_for_tool_use() {
+                let parts: Vec<genai::chat::ContentPart> = assistant_msg
+                    .content
+                    .into_parts()
+                    .into_iter()
+                    .map(|part| match part {
+                        genai::chat::ContentPart::ToolCall(mut call) => {
+                            call.fn_arguments =
+                                meerai_core::lenient::tool_arguments_object_from_value(
+                                    &call.fn_arguments,
+                                );
+                            genai::chat::ContentPart::ToolCall(call)
+                        }
+                        other => other,
+                    })
+                    .collect();
+                assistant_msg.content = genai::chat::MessageContent::from_parts(parts);
                 self.chat_history.push(assistant_msg);
             } else {
-                self.chat_history
-                    .push(ChatMessage::from(tool_calls.clone()));
+                let history_calls: Vec<ToolCall> = tool_calls
+                    .iter()
+                    .cloned()
+                    .map(|mut call| {
+                        call.fn_arguments = meerai_core::lenient::tool_arguments_object_from_value(
+                            &call.fn_arguments,
+                        );
+                        call
+                    })
+                    .collect();
+                self.chat_history.push(ChatMessage::from(history_calls));
             }
 
             if tool_calls.is_empty() {

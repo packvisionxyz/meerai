@@ -622,7 +622,12 @@ implementation invariants.
 #### Tool names and arguments
 
 - Runtime names are `code-<tool>`; permission checks strip `code-`/`code_`
-  before mapping. Arguments are normalized before parsing
+  before mapping. Streamed tool calls adopt finalized `fn_arguments` from
+  `StreamEnd.captured_tool_calls`, normalize object/empty arguments before
+  logging `AssistantMessage`, and project through
+  `meerai_core::lenient::tool_arguments_object` so wire requests (including
+  Gemini `google.protobuf.Struct` and Anthropic `tool_use.input`) always
+  receive a JSON object. Arguments are normalized before parsing
   (`meerai_core::lenient::normalize_tool_arguments`: JSON-in-string
   unwrap, wrapper objects, up to 64 levels) and coerced to
   the schema (`coerce_to_schema`: string numbers/booleans, scalar→array,
