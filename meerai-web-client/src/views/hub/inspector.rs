@@ -101,12 +101,16 @@ pub fn HubInspector(store: StoreHandle) -> impl IntoView {
                     .map(|o| o.workspace.clone())
                     .unwrap_or_default();
                 let discovery = overview.as_ref().map(|o| o.discovery.clone());
+                let config_dir = crate::state::workspace_config_dir(&workspace);
                 view! {
                     <div class="hub-card">
                         <div class="hub-card-head">
                             <strong>{short_name(&workspace)}</strong>
                         </div>
                         <p class="hub-muted hub-path">{path}</p>
+                        <div class="hub-card-meta">
+                            <span>{format!("config: {config_dir}")}</span>
+                        </div>
                         <div class="hub-card-meta">
                             <span>{format!(
                                 "orchestrator: {}",

@@ -672,7 +672,6 @@ pub struct HubWorkspaceDto {
     pub id: String,
     pub name: String,
     pub workspace: String,
-    pub root_dir: String,
     pub state: HubWorkspaceStateDto,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
@@ -685,7 +684,6 @@ pub struct HubWorkspaceDto {
 pub struct CreateWorkspaceRequest {
     pub name: String,
     pub path: String,
-    pub root_dir: String,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]

@@ -156,7 +156,6 @@ pub struct HubWorkspaceForm {
     pub step: HubWizardStep,
     pub name: TextBuffer,
     pub path: TextBuffer,
-    pub root_dir: TextBuffer,
     pub dirs: Vec<HubWorkspaceDirDraft>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -173,7 +172,6 @@ impl Default for HubWorkspaceForm {
             step: HubWizardStep::default(),
             name: TextBuffer::new(""),
             path: TextBuffer::new(""),
-            root_dir: TextBuffer::new(""),
             dirs: Vec::new(),
             provider: None,
             model: None,
@@ -189,9 +187,7 @@ impl HubWorkspaceForm {
     pub fn can_advance(&self) -> bool {
         match self.step {
             HubWizardStep::Identity => {
-                !self.name.text().trim().is_empty()
-                    && !self.path.text().trim().is_empty()
-                    && !self.root_dir.text().trim().is_empty()
+                !self.name.text().trim().is_empty() && !self.path.text().trim().is_empty()
             }
             HubWizardStep::Directories => true,
             HubWizardStep::Orchestrator => !self.orchestrator_instructions.text().trim().is_empty(),
@@ -2159,15 +2155,16 @@ mod tests {
     }
 
     #[test]
-    fn workspace_wizard_blocks_step_one_until_name_path_and_root_are_set() {
+    fn workspace_wizard_blocks_step_one_until_name_and_path_are_set() {
         let mut form = super::HubWorkspaceForm::default();
         assert!(!form.can_advance(), "an empty step one cannot advance");
         form.name.replace_text("acme");
         assert!(!form.can_advance(), "the directory is still missing");
         form.path.replace_text("/work/acme");
-        assert!(!form.can_advance(), "the config dir is still missing");
-        form.root_dir.replace_text("/work/acme/.meerai");
-        assert!(form.can_advance());
+        assert!(
+            form.can_advance(),
+            "the config directory is always <workspace>/.meerai, so it is never a field"
+        );
     }
 
     #[test]
@@ -2198,7 +2195,6 @@ mod tests {
         };
         form.name.replace_text("acme");
         form.path.replace_text("/work/acme");
-        form.root_dir.replace_text("/work/acme/.meerai");
         assert!(
             form.can_advance(),
             "extra directories are optional, so the step never blocks"

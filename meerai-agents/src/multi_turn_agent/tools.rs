@@ -1302,7 +1302,7 @@ impl MultiTurnAgent {
             })
             .and(self.harness.as_ref())
             .and_then(|harness| {
-                outside_workspace(harness.policy.workspace_root(), &check.resource)
+                outside_workspace(&harness.policy.workspace_roots(), &check.resource)
             });
         let outside = outside.as_deref();
 
@@ -2299,9 +2299,13 @@ async fn run_tool_from(
     unreachable!("loop always returns on final attempt")
 }
 
-fn outside_workspace(workspace: &std::path::Path, resource: &str) -> Option<std::path::PathBuf> {
+fn outside_workspace(
+    workspaces: &[&std::path::Path],
+    resource: &str,
+) -> Option<std::path::PathBuf> {
     use std::path::{Component, Path, PathBuf};
 
+    let workspace = *workspaces.first()?;
     let raw = resource.trim();
     if raw.is_empty() {
         return None;
@@ -2328,7 +2332,7 @@ fn outside_workspace(workspace: &std::path::Path, resource: &str) -> Option<std:
             other => normalized.push(other.as_os_str()),
         }
     }
-    if normalized.starts_with(workspace) {
+    if workspaces.iter().any(|root| normalized.starts_with(root)) {
         None
     } else {
         Some(normalized)
@@ -2344,15 +2348,35 @@ mod outside_tests {
     #[test]
     fn detects_paths_outside_the_workspace() {
         let workspace = Path::new("/tmp/work");
-        assert!(outside_workspace(workspace, "src/main.rs").is_none());
-        assert!(outside_workspace(workspace, "./src/main.rs").is_none());
+        let roots = [workspace];
+        assert!(outside_workspace(&roots, "src/main.rs").is_none());
+        assert!(outside_workspace(&roots, "./src/main.rs").is_none());
         assert_eq!(
-            outside_workspace(workspace, "../secret.txt"),
+            outside_workspace(&roots, "../secret.txt"),
             Some(Path::new("/tmp/secret.txt").to_path_buf())
         );
         assert_eq!(
-            outside_workspace(workspace, "/etc/passwd"),
+            outside_workspace(&roots, "/etc/passwd"),
             Some(Path::new("/etc/passwd").to_path_buf())
+        );
+    }
+
+    #[test]
+    fn a_declared_extra_root_is_inside_the_workspace() {
+        let workspace = Path::new("/tmp/work");
+        let shared = Path::new("/tmp/shared");
+        let roots = [workspace, shared];
+        assert!(
+            outside_workspace(&roots, "/tmp/shared/libs/lib.rs").is_none(),
+            "a workspace directory declared read or edit is not outside the workspace"
+        );
+        assert!(
+            outside_workspace(&roots, "../shared/libs/lib.rs").is_none(),
+            "a parent-relative path that lands in a declared root is inside it"
+        );
+        assert!(
+            outside_workspace(&roots, "/tmp/elsewhere/lib.rs").is_some(),
+            "an undeclared root is still outside"
         );
     }
 }

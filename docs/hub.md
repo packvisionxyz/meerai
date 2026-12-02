@@ -345,18 +345,22 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 4.
+### D4 — Database. One `Store`, schema version 5.
 
 The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
 each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
-is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub tables, and version 4
+is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub tables, version 4
 adds per-session and per-hub-agent `effort`/`temperature` columns plus the `hub_workspaces` and
-`hub_workspace_dirs` tables. No second database file, because the hub's cost, task, and identity rows
+`hub_workspace_dirs` tables, and version 5 drops the unused `hub_workspaces.root_dir` column. No
+second database file, because the hub's cost, task, and identity rows
 must join `sessions` and `usage_ledger` for FK and for one read path.
 
 The database always lives in the app data directory, never inside a workspace. A workspace keeps its
-custom config and skills as plain files under its config directory, so removing the store never
-touches a user's files and removing a workspace never touches the store's other rows.
+config, agents, skills, and instructions as plain files under `<workspace>/.meerai`, so removing the
+store never touches a user's files and removing a workspace never touches the store's other rows.
+There is one config directory per workspace and it is derived, not stored: the project root is
+`find_project_root` from the workspace directory, so a workspace cannot point its config at a
+second location.
 
 ### D5 — Process shape. One single-instance daemon, lightweight `tokio` tasks, no actor framework.
 
@@ -413,7 +417,7 @@ UI **Import blueprint**, bound to SHA-256). Imported agents default to `ask` (or
 
 ## 4. Target behavior
 
-### 4.1 Data model (`v3.sql` plus the `v4.sql` workspace and sampling columns)
+### 4.1 Data model (`v3.sql` plus the `v4.sql` workspace and sampling columns; `v5.sql` drops `hub_workspaces.root_dir`)
 
 ```sql
 CREATE TABLE hub_agents (
@@ -749,7 +753,7 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
 
 | Surface | Content | Endpoint |
 | --- | --- | --- |
-| Workspaces rail | Compact list of registered workspaces with a running/failed dot and worker count. `+ Workspace` opens a three-step **New workspace** wizard, so one action registers the directory, writes its directory permissions, and creates its orchestrator; registering an already-registered workspace does not recreate its orchestrator. The rail collapses from the top-bar left toggle or `Alt+S` | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/create`, `POST /api/hub/workspaces/trust`, `POST /api/hub/workspaces/import-blueprint` |
+| Workspaces rail | Compact list of registered workspaces with a running/failed dot and worker count. `+ Workspace` opens a three-step **New workspace** wizard, so one action registers the directory, writes its directory permissions, and creates its orchestrator; registering an already-registered workspace does not recreate its orchestrator. Creating a workspace writes a starter `.meerai/instructions.md` when the workspace has none, and never overwrites an existing one; the config directory is always `<workspace>/.meerai` and is derived, not a wizard field. The rail collapses from the top-bar left toggle or `Alt+S` | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/create`, `POST /api/hub/workspaces/trust`, `POST /api/hub/workspaces/import-blueprint` |
 | Worker and orchestrator model changes | A live thread takes the agent's stored `provider` + `model` as truth. `POST /api/hub/agents/{id}/update` pushes a changed selection into every live thread immediately, and each queued run re-applies it before submitting, so a thread opened under an earlier provider does not keep running it. `POST /api/hub/sessions/{id}/model` changes one thread: it updates the live session, the agent row, and the `sessions` row, and `GET /api/hub/sessions/{id}/events` returns the live `provider`/`model` so the composer chip reflects the change. The Hub model picker reads `hub.providers`, never the Agent catalog | `POST /api/hub/agents/{id}/update`, `POST /api/hub/sessions/{id}/model` |
 | Chat | Direct operator chat with the selected workspace's orchestrator (plus thread switcher, Markdown rendering, load-earlier history, and per-row `Rewind`). The composer and transcript reuse the Agent components (`views/composer_controls.rs`, `views/transcript.rs` `TranscriptScroll`): a model chip, a sampling chip that cycles effort, an approval-mode chip, a live run status that doubles as `Stop`, Enter to send, Shift+Enter for a newline, a `/`-command hint row, and the same log container and jump-to-latest affordance. In-thread approvals and questions reuse `render_inbox_item` from the Ops tab. Maintenance actions are slash commands, not header chrome: `/compact [focus]`, `/cancel`, `/mode plan\|ask\|auto`, `/model`, `/rewind [both\|code\|conversation]`, `/new [first message]`, `/delete`, and `/help`. An unknown command sets an error banner and never submits as a prompt. `/rewind` shadows the projection from a turn forward: it never deletes events, and it cannot remove one message inside a turn. `/new` creates a **distinct** thread with a fresh `external_thread_key`; it never falls back to `default_thread_for_agent`, so a "new" thread is genuinely empty. `/delete` asks for confirmation, then removes the thread row and its on-disk transcript | `GET /api/hub/agents/{id}/threads`, `GET /api/hub/sessions/{id}/events`, `POST /api/hub/sessions/{id}/{prompt\|compact\|rewind\|cancel\|model\|mode}`, `DELETE /api/hub/sessions/{id}`, `POST /api/hub/agents/{id}/run` (`new_thread: true` for `/new`) |
 | Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ Agent` opens one form with a **Role** choice (`Worker` always, `Orchestrator` only while the workspace has no **active** orchestrator, plus the role of the agent being edited) and a visible `Workspace:` line, so a new agent never lands in an unshown directory. A paused orchestrator does not count as active: it drops out of the partial unique index, so the option returns and the form hints that the paused one must stay paused or be resumed instead. The orchestrator card offers `Run`, `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`; a worker card offers `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`, because operator work normally flows through orchestrator chat and `hub-assign`. Provider and model are per agent, backed by Hub's isolated credentials | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |

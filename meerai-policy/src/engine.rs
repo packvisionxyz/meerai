@@ -164,6 +164,7 @@ pub fn default_sensitive_rules() -> Vec<PermissionRule> {
 pub struct PolicyEngine {
     mode: ApprovalMode,
     workspace_root: PathBuf,
+    extra_workspace_roots: Vec<PathBuf>,
     default_rules: Vec<PermissionRule>,
     rules: Vec<PermissionRule>,
     agent_rules: Vec<PermissionRule>,
@@ -179,6 +180,7 @@ impl PolicyEngine {
         let mut engine = Self {
             mode,
             workspace_root: PathBuf::from("."),
+            extra_workspace_roots: Vec::new(),
             default_rules: default_sensitive_rules(),
             rules: Vec::new(),
             agent_rules: Vec::new(),
@@ -218,6 +220,18 @@ impl PolicyEngine {
         self.workspace_root = workspace_root.into();
         self.recompile();
         self
+    }
+
+    pub fn with_extra_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra_workspace_roots = roots;
+        self.recompile();
+        self
+    }
+
+    pub fn workspace_roots(&self) -> Vec<&Path> {
+        std::iter::once(self.workspace_root.as_path())
+            .chain(self.extra_workspace_roots.iter().map(PathBuf::as_path))
+            .collect()
     }
 
     pub fn from_yaml(mode: ApprovalMode, permissions: &serde_yaml::Value) -> anyhow::Result<Self> {
@@ -884,6 +898,17 @@ permissions:
                 EffectClass::Read
             )),
             Decision::Allow
+        );
+    }
+
+    #[test]
+    fn extra_workspace_roots_are_named_alongside_the_primary_root() {
+        let engine = PolicyEngine::new(ApprovalMode::Ask)
+            .with_workspace_root("/tmp/ws")
+            .with_extra_workspace_roots(vec![PathBuf::from("/tmp/shared")]);
+        assert_eq!(
+            engine.workspace_roots(),
+            vec![Path::new("/tmp/ws"), Path::new("/tmp/shared")]
         );
     }
 

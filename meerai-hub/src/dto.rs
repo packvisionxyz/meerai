@@ -96,7 +96,6 @@ pub struct HubWorkspaceDto {
     pub id: String,
     pub name: String,
     pub workspace: String,
-    pub root_dir: String,
     pub state: HubWorkspaceState,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
@@ -111,7 +110,6 @@ impl From<HubWorkspace> for HubWorkspaceDto {
             id: value.id,
             name: value.name,
             workspace: value.path,
-            root_dir: value.root_dir,
             state: value.state,
             orchestrator_provider: value.orchestrator_provider,
             orchestrator_model: value.orchestrator_model,
@@ -136,7 +134,6 @@ impl From<HubWorkspace> for HubWorkspaceDto {
 pub struct HubCreateWorkspaceRequest {
     pub name: String,
     pub path: String,
-    pub root_dir: String,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]

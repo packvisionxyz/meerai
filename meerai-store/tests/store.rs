@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 4),
+            ("user_version", 5),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "4");
+        assert_eq!(version, "5");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -110,7 +110,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -153,7 +153,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -183,13 +183,10 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
-        conn.execute(
-            "SELECT id, path, root_dir, state FROM hub_workspaces LIMIT 0",
-            [],
-        )?;
+        conn.execute("SELECT id, path, state FROM hub_workspaces LIMIT 0", [])?;
         conn.execute(
             "SELECT workspace_id, path, can_read, can_edit FROM hub_workspace_dirs LIMIT 0",
             [],
@@ -973,6 +970,46 @@ fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
 }
 
 #[test]
+fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("store.db");
+    drop(Store::open(&path)?);
+    let conn = Connection::open(&path)?;
+    conn.execute(
+        "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO hub_workspaces (id, name, path, root_dir, state, created_at_ms, updated_at_ms)
+         VALUES ('ws_legacy', 'legacy', '/work/legacy', '/work/legacy/.meerai', 'active', 1, 1)",
+        [],
+    )?;
+    conn.pragma_update(None, "user_version", 4)?;
+    conn.execute(
+        "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+    let store = Store::open(&path)?;
+    let workspace = store
+        .hub()
+        .get_workspace("ws_legacy")?
+        .expect("the v4 row survives the migration");
+    assert_eq!(workspace.path, "/work/legacy");
+    store.read(|conn| {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 5);
+        assert!(
+            conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
+                .is_err(),
+            "v5 drops hub_workspaces.root_dir"
+        );
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
 fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
     use meerai_store::{HubDirPermission, HubWorkspaceDir, NewHubWorkspace};
 
@@ -982,7 +1019,6 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
     let workspace = hub.create_workspace(&NewHubWorkspace {
         name: "acme".to_string(),
         path: "/work/acme".to_string(),
-        root_dir: "/work/acme/.meerai".to_string(),
         orchestrator_provider: Some("anthropic".to_string()),
         orchestrator_model: Some("claude".to_string()),
         dirs: vec![

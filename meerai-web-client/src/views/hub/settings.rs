@@ -120,6 +120,7 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                     Some(crate::state::HubConfirmAction::RemoveWorkspace { path: target }) if target == &path
                 );
                 let selected_path = selected.clone().unwrap_or_default();
+                let config_dir = crate::state::workspace_config_dir(&path);
                 view! {
                     <>
                         <div class="hub-card">
@@ -129,6 +130,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     <span class="hub-badge">{worker_label(ws.worker_count)}</span>
                                 </div>
                                 <span class="hub-muted">{selected_path}</span>
+                            </div>
+                            <div class="hub-card-meta hub-paths">
+                                <span>{format!("config: {config_dir}")}</span>
                             </div>
                             <div class="hub-card-meta">
                                 <span>{format!("running: {}", ws.running_runs)}</span>
@@ -228,6 +232,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     "A project file can tighten policy but never grant it. Trust binds to the file's bytes: editing it drops trust and asks again."
                                 </p>
                             })}
+                            <p class="hub-muted">
+                                "The config directory is derived from the workspace directory, not stored: project settings, agents, skills, hooks, and instructions always load from <workspace>/.meerai. The Hub database stays in the app data directory."
+                            </p>
 
                         </div>
                         <HubDirectoryView store=store />

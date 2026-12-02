@@ -45,7 +45,7 @@
 | :--- | :--- |
 | `meerai-core/` | `Toolset` trait (`effect_of`, `effect_of_call`, `invoke_structured`), `ToolOutput`, `ToolError`, `EffectClass`, `ToolObservation`, `ToolRun`, `FileDiff`; re-exports `genai`, `async_trait`, `schemars::JsonSchema` |
 | `meerai-macros/` | Proc-macros `#[tool]` and `#[derive(Toolset)]` (`darling` + `syn` + `quote`), `insta` snapshot tests; test-only dependencies are dev-dependencies |
-| `meerai-store/` | Embedded SQLite store (`meerai.db`): WAL, FTS5, schema v4 via a `MIGRATIONS` table, private-file permissions, typed repositories (`config`, `memory`, `packs`, `routes`, `usage`, `hub`, `workspace`) |
+| `meerai-store/` | Embedded SQLite store (`meerai.db`): WAL, FTS5, schema v5 via a `MIGRATIONS` table, private-file permissions, typed repositories (`config`, `memory`, `packs`, `routes`, `usage`, `hub`, `workspace`) |
 | `meerai-session/` | `Session` append-only `SessionEvent` log in SQLite, recovery, `derive_messages`, replay projection (`replay`), fork/rewind (`latest_closed_turn`, `fork_latest`, `create_child`), SQLite snapshot store (`session_snapshots`), SQLite blob store (`session_blobs`), spill, compaction primitives, the serde `LoopState` DTO and `last_loop` (legacy `GoalState` still deserializes), session list/delete/prune support |
 | `meerai-policy/` | `PolicyEngine`: ordered permission rules, `ApprovalMode`, turn/session grants, YAML parsing |
 | `meerai-tools/` | `code` (`CodeTools`, seven `code-*` tools, path guards, unified diffs, `ToolRun` observations, secret env scrub), `repo_map` (`RepoMapToolset`), `lsp` (`LspToolset`; opt-in post-edit diagnostics via `context.post_edit_diagnostics`), `search_as_code` (`SearchAsCodeToolset`), `web` (`WebTools`; `web-fetch`, `web-search`, private-address guard) |

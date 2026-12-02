@@ -27,7 +27,7 @@ use meerai_mcp::McpRegistry;
 use meerai_policy::{ApprovalMode, Effect, parse_approval_mode};
 use meerai_session::{Session, SessionConfig, SessionId};
 use meerai_skills::{LoopToolset, SkillToolset, new_loop_handle};
-use meerai_store::{HubAgentRole, HubToolProfile, Store};
+use meerai_store::{HubAgentRole, HubDirPermission, HubToolProfile, Store};
 use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tools::{CodeTools, ExecutionWorld, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 
@@ -348,6 +348,22 @@ impl SessionHost {
             .unwrap_or_else(|| find_project_root(&workspace_root));
         let settings = self.settings_for(&policy_project_root);
         let mut policy = build_policy(mode, settings.permissions.as_ref(), &workspace_root)?;
+        if let Some(agent) = &hub_agent
+            && let Ok(Some(workspace)) = self
+                .store()
+                .map(|store| store.hub().get_workspace_by_path(&agent.workspace))
+                .unwrap_or(Ok(None))
+        {
+            let extra: Vec<PathBuf> = workspace
+                .dirs
+                .iter()
+                .map(|dir| PathBuf::from(&dir.path))
+                .filter(|root| root != &workspace_root)
+                .collect();
+            if !extra.is_empty() {
+                policy = policy.with_extra_workspace_roots(extra);
+            }
+        }
 
         let ws_catalog =
             is_hub_agent.then(|| load_definitions_for_paths(&self.paths, &policy_project_root));
@@ -409,8 +425,28 @@ impl SessionHost {
         let custom_agents = self.custom_agents.clone();
 
         let mut readable_roots = vec![workspace_root.clone()];
+        let mut writable_roots = vec![workspace_root.clone()];
         if let Some(dir) = session.dir() {
             readable_roots.push(dir.to_path_buf());
+        }
+        if let Some(agent) = &hub_agent
+            && let Ok(Some(workspace)) = self
+                .store()
+                .map(|store| store.hub().get_workspace_by_path(&agent.workspace))
+                .unwrap_or(Ok(None))
+        {
+            for dir in &workspace.dirs {
+                let root = PathBuf::from(&dir.path);
+                if root == workspace_root {
+                    continue;
+                }
+                if !readable_roots.contains(&root) {
+                    readable_roots.push(root.clone());
+                }
+                if dir.permission == HubDirPermission::Edit && !writable_roots.contains(&root) {
+                    writable_roots.push(root);
+                }
+            }
         }
 
         let require_for_shell = settings
@@ -430,7 +466,7 @@ impl SessionHost {
             .unwrap_or(false);
 
         let code_tools = CodeTools::new(workspace_root.clone())
-            .with_writable_roots(vec![workspace_root.clone()])
+            .with_writable_roots(writable_roots)
             .with_readable_roots(readable_roots.clone())
             .with_sensitive_env_vars(self.sensitive_env_vars.clone())
             .with_execution_world(self.execution_world.clone())

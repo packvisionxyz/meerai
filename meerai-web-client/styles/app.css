@@ -742,6 +742,11 @@ kbd {
   color: var(--m-muted);
 }
 
+.hub-paths {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  word-break: break-all;
+}
+
 .hub-approval-card {
   border-color: var(--m-accent);
 }

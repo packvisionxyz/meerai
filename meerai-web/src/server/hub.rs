@@ -254,7 +254,6 @@ async fn dispatch_hub_post(
             let mapped = meerai_hub::HubCreateWorkspaceRequest {
                 name: body.name,
                 path: body.path,
-                root_dir: body.root_dir,
                 provider: body.provider,
                 model: body.model,
                 dirs: body

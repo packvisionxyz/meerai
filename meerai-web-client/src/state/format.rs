@@ -99,3 +99,29 @@ pub fn now_ms() -> u64 {
 pub fn now_ms() -> u64 {
     0
 }
+
+pub fn workspace_config_dir(workspace: &str) -> String {
+    let trimmed = workspace.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return ".meerai".to_owned();
+    }
+    format!("{trimmed}/.meerai")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_config_dir_is_derived_from_the_workspace_path() {
+        assert_eq!(workspace_config_dir("/work/acme"), "/work/acme/.meerai");
+        assert_eq!(
+            workspace_config_dir("/work/acme/"),
+            "/work/acme/.meerai",
+            "a trailing separator must not double the slash"
+        );
+        assert_eq!(workspace_config_dir("/work/acme//"), "/work/acme/.meerai");
+        assert_eq!(workspace_config_dir(""), ".meerai");
+        assert_eq!(workspace_config_dir("/"), ".meerai");
+    }
+}

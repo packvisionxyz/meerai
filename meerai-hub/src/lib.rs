@@ -21,8 +21,8 @@ pub use context::{
 };
 pub use discovery::{
     TrustState, WorkspaceDiscovery, canonicalize_workspace, inspect_workspace,
-    trust_workspace_hooks, trust_workspace_hooks_in_store, trust_workspace_mcp,
-    trust_workspace_mcp_in_store,
+    scaffold_workspace_config, trust_workspace_hooks, trust_workspace_hooks_in_store,
+    trust_workspace_mcp, trust_workspace_mcp_in_store,
 };
 pub use dto::{
     AgentActionResponse, AgentThreadsResponse, AmendRunRequest, AnswerQuestionRequest,

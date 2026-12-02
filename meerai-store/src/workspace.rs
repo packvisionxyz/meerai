@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Row, params};
@@ -31,7 +31,6 @@ pub struct HubWorkspace {
     pub id: String,
     pub name: String,
     pub path: String,
-    pub root_dir: String,
     pub state: HubWorkspaceState,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
@@ -44,7 +43,6 @@ pub struct HubWorkspace {
 pub struct NewHubWorkspace {
     pub name: String,
     pub path: String,
-    pub root_dir: String,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
     pub dirs: Vec<HubWorkspaceDir>,
@@ -63,7 +61,6 @@ impl HubRepo {
     pub fn create_workspace(&self, draft: &NewHubWorkspace) -> Result<HubWorkspace> {
         let name = normalize_nonempty(&draft.name, "workspace name")?;
         let path = normalize_path(&draft.path, "workspace path")?;
-        let root_dir = normalize_path(&draft.root_dir, "workspace root dir")?;
         let id = new_id()?;
         let now = now_millis();
         let ts = i64::try_from(now)?;
@@ -72,14 +69,13 @@ impl HubRepo {
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO hub_workspaces (
-                    id, name, path, root_dir, state,
+                    id, name, path, state,
                     orchestrator_provider, orchestrator_model, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
                     name,
                     path,
-                    root_dir,
                     HubWorkspaceState::Active.as_str(),
                     draft.orchestrator_provider,
                     draft.orchestrator_model,
@@ -243,23 +239,22 @@ impl HubRepo {
     }
 }
 
-const WORKSPACE_COLUMNS: &str = "id, name, path, root_dir, state, orchestrator_provider, \
+const WORKSPACE_COLUMNS: &str = "id, name, path, state, orchestrator_provider, \
     orchestrator_model, created_at_ms, updated_at_ms";
 
 fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
-    let state_raw: String = row.get(4)?;
+    let state_raw: String = row.get(3)?;
     Ok(HubWorkspace {
         id: row.get(0)?,
         name: row.get(1)?,
         path: row.get(2)?,
-        root_dir: row.get(3)?,
         state: HubWorkspaceState::parse(&state_raw)
             .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
-        orchestrator_provider: row.get(5)?,
-        orchestrator_model: row.get(6)?,
+        orchestrator_provider: row.get(4)?,
+        orchestrator_model: row.get(5)?,
         dirs: Vec::new(),
-        created_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
     })
 }
 
@@ -344,8 +339,4 @@ impl<T> OptionalWorkspace<T> for rusqlite::Result<T> {
             Err(err) => Err(err.into()),
         }
     }
-}
-
-pub fn workspace_root_exists(root_dir: &str) -> bool {
-    Path::new(root_dir).is_dir()
 }

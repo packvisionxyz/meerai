@@ -11,6 +11,24 @@ use sha2::{Digest, Sha256};
 
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
 
+const WORKSPACE_INSTRUCTIONS: &str = "# Workspace instructions\n\n\
+Standing rules for every agent in this workspace. Edit this file to change them.\n";
+
+pub fn scaffold_workspace_config(workspace: &Path) -> Result<bool> {
+    let dir = workspace.join(".meerai");
+    let path = dir.join("instructions.md");
+    if path.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("create workspace config directory {}", dir.display()))?;
+    match fs::write(&path, WORKSPACE_INSTRUCTIONS) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("write {}", path.display())),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {

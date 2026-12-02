@@ -103,7 +103,6 @@ fn identity_panel(
 ) -> AnyView {
     let name = form.name.text.clone();
     let path = form.path.text.clone();
-    let root_dir = form.root_dir.text.clone();
     let sel_prov = sel_prov.to_owned();
     let sel_model = sel_model.to_owned();
     let prov_list = prov_list.to_vec();
@@ -133,20 +132,15 @@ fn identity_panel(
                 }
             />
         </label>
-        <label class="field">
-            <span class="field-label">"Config and skills directory"</span>
-            <input
-                class="input"
-                placeholder="/path/to/repo/.meerai"
-                prop:value=root_dir
-                on:input=move |ev| {
-                    let v = event_target_value(&ev);
-                    store.update(|s| s.hub.workspace_form.root_dir.replace_text(v));
-                }
-            />
-        </label>
         <div class="hint">
-            "Workspace config, skills, and project files live here as plain files. The Hub database stays in the app data directory."
+            {move || {
+                let dir = store.with(|s| s.hub.workspace_form.path.text().trim().to_owned());
+                if dir.is_empty() {
+                    "Project files load from the workspace directory. The config directory is <workspace>/.meerai.".to_owned()
+                } else {
+                    format!("Config and skills directory: {}/.meerai (created with a starter instructions.md)", dir.trim_end_matches('/'))
+                }
+            }}
         </div>
         <label class="field">
             <span class="field-label">"Default provider"</span>
@@ -412,11 +406,9 @@ fn advance_or_create(store: StoreHandle) {
     }
     let name = form.name.text.trim().to_owned();
     let path = form.path.text.trim().to_owned();
-    let root_dir = form.root_dir.text.trim().to_owned();
-    if name.is_empty() || path.is_empty() || root_dir.is_empty() {
+    if name.is_empty() || path.is_empty() {
         store.update(|s| {
-            s.hub.error =
-                Some("Workspace name, directory, and config directory are required".to_owned());
+            s.hub.error = Some("Workspace name and directory are required".to_owned());
             s.hub.workspace_form.step = HubWizardStep::Identity;
         });
         return;
@@ -444,7 +436,6 @@ fn advance_or_create(store: StoreHandle) {
         transport.hub_create_workspace(CreateWorkspaceRequest {
             name,
             path,
-            root_dir,
             provider: form.provider.clone(),
             model: form.model.clone(),
             dirs,

@@ -662,7 +662,6 @@ async fn workspace_lifecycle_pauses_resumes_resets_and_deletes_without_touching_
         .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
             name: "life".into(),
             path: ws.to_string_lossy().to_string(),
-            root_dir: root.to_string_lossy().to_string(),
             provider: None,
             model: None,
             dirs: Vec::new(),
@@ -748,5 +747,62 @@ async fn workspace_lifecycle_pauses_resumes_resets_and_deletes_without_touching_
     assert!(
         root.is_dir(),
         "delete must never touch the config directory"
+    );
+}
+
+#[tokio::test]
+async fn create_workspace_writes_a_starter_config_file_and_never_overwrites_it() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-scaffold");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let _ = &server;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "scaffold".into(),
+            path: ws.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("keep the api stable".into()),
+        })
+        .expect("create");
+    let instructions = ws.join(".meerai/instructions.md");
+    let scaffolded = std::fs::read_to_string(&instructions).expect("starter instructions");
+    assert!(
+        scaffolded.contains("# Workspace instructions"),
+        "create writes a starter instructions.md: {scaffolded}"
+    );
+
+    let overview = runner
+        .list_workspaces()
+        .expect("workspaces")
+        .into_iter()
+        .find(|item| item.workspace == created.workspace)
+        .expect("created workspace");
+    assert!(
+        overview.discovery.has_instructions_md,
+        "the scaffolded file shows up in workspace discovery"
+    );
+
+    std::fs::write(&instructions, "# Edited\n\nKeep it.").unwrap();
+    runner.delete_workspace(&created.workspace).expect("delete");
+    runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "scaffold".into(),
+            path: ws.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .expect("recreate");
+    assert_eq!(
+        std::fs::read_to_string(&instructions).expect("kept instructions"),
+        "# Edited\n\nKeep it.",
+        "a second create must not overwrite operator edits"
     );
 }

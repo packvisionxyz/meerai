@@ -145,23 +145,16 @@ impl HubRunner {
     ) -> Result<HubWorkspaceDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(&req.path))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let root_dir = req.root_dir.trim();
-        if root_dir.is_empty() {
-            return Err(HubError::BadRequest(
-                "workspace root dir must not be empty".to_string(),
-            ));
-        }
-        if !Path::new(root_dir).is_absolute() {
-            return Err(HubError::BadRequest(
-                "workspace root dir must be an absolute path".to_string(),
-            ));
+        if let Err(err) = crate::discovery::scaffold_workspace_config(Path::new(&canonical)) {
+            return Err(HubError::BadRequest(format!(
+                "cannot create the workspace .meerai directory: {err:#}"
+            )));
         }
         let hub = self.store.hub();
         hub.register_workspace(&canonical)?;
         let record = hub.create_workspace(&NewHubWorkspace {
             name: req.name,
             path: canonical.clone(),
-            root_dir: root_dir.to_string(),
             orchestrator_provider: req.provider.clone(),
             orchestrator_model: req.model.clone(),
             dirs: req

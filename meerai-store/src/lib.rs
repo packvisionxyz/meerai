@@ -27,5 +27,5 @@ pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};
 pub use usage::{UsageEntry, UsageRepo};
 pub use workspace::{
     HubDirPermission, HubWorkspace, HubWorkspaceDir, HubWorkspacePatch, HubWorkspaceState,
-    NewHubWorkspace, workspace_root_exists,
+    NewHubWorkspace,
 };
