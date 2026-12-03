@@ -295,7 +295,7 @@ fn orchestrator_card(
                         "Approval: Auto (fixed)"
                     </span>
                     {is_delegate_only.then(|| view! {
-                        <span class="hub-badge" title="Restricted to read-only inspection and Hub coordination tools">
+                        <span class="hub-badge" title="Restricted to read-only inspection and Hub coordination tools; runs non-blocking alongside active writers">
                             "Delegate only"
                         </span>
                     })}

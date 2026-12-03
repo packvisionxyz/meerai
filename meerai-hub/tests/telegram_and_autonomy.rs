@@ -2210,5 +2210,42 @@ workers:
     let run_b = res_b.unwrap().run.id;
     assert_eq!(run_a, run_b);
 
+    // Blueprint with `orchestrator.delegate_only: true` imports non-writing allowlist and preserves `Full`.
+    let ws3 = dir.path().join("biz-bp-delegate");
+    std::fs::create_dir_all(ws3.join(".meerai")).unwrap();
+    std::fs::write(
+        ws3.join(".meerai").join("hub.yml"),
+        r#"
+orchestrator:
+  name: bp-delegate-orch
+  delegate_only: true
+workers:
+  - name: dept-writer
+    tool_profile: full
+"#,
+    )
+    .unwrap();
+    let imported_delegate = engine
+        .runner()
+        .import_blueprint(&ws3.to_string_lossy())
+        .unwrap();
+    assert!(imported_delegate.orchestrator_id.is_some());
+    let imported_orch = store
+        .hub()
+        .get_agent(&imported_delegate.orchestrator_id.unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(imported_orch.tool_profile, HubToolProfile::Full);
+    assert_eq!(imported_orch.approval_mode, "auto");
+    let expected_delegate: Vec<String> = meerai_hub::ORCHESTRATOR_DELEGATE_ONLY_TOOLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(imported_orch.allowed_tools, Some(expected_delegate));
+    assert!(
+        !meerai_hub::allowed_tools_can_write_workspace(imported_orch.allowed_tools.as_deref()),
+        "blueprint delegate_only orchestrator must skip write lock"
+    );
+
     engine.shutdown();
 }

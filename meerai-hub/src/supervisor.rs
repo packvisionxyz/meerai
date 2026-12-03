@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,10 +11,11 @@ use meerai_session::{
     SessionEvent, SessionId,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubNotificationRecord, HubNotifyMode,
-    HubParkedReason, HubRun, HubRunOrigin, HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
+    HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess, HubDirPermission,
+    HubNotificationRecord, HubNotifyMode, HubParkedReason, HubPermissionLevel, HubRun,
+    HubRunOrigin, HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
 };
-use tokio::sync::{Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::context::{
@@ -21,7 +23,8 @@ use crate::context::{
 };
 use crate::dto::{HubNotificationDto, HubRuntimeConfig, HubSseEvent};
 use crate::error::HubError;
-use crate::profile::ToolProfileSpec;
+use crate::permissions::{canonicalize_path_allowing_missing, match_tool_permission};
+use crate::profile::{ToolProfileSpec, allowed_tools_can_write_workspace};
 use crate::runner::sync_thread_model;
 
 const DEFAULT_MAX_TURN_SECS: u64 = 0;
@@ -48,7 +51,6 @@ struct ActiveRunState {
     agent_id: String,
     workspace: String,
     chain_depth: u32,
-    write_lock_key: Option<String>,
     max_cost_usd: Option<f64>,
     cost_window: HubCostWindow,
     window_start_ms: Option<u64>,
@@ -67,7 +69,7 @@ struct ActiveRunState {
     active_since: Option<Instant>,
     deadline_task: Option<JoinHandle<()>>,
     active_permit: Option<OwnedSemaphorePermit>,
-    write_guard: Option<OwnedMutexGuard<()>>,
+    write_guard: Option<WriteLockGuard>,
     parked: bool,
     pending_input: Option<ParkedInput>,
     budget_exceeded: Option<String>,
@@ -75,10 +77,53 @@ struct ActiveRunState {
 }
 
 #[derive(Default)]
+struct WriteLockTable {
+    next_id: u64,
+    leases: HashMap<u64, Vec<PathBuf>>,
+}
+
+struct WriteLockGuard {
+    id: u64,
+    table: Arc<Mutex<WriteLockTable>>,
+}
+
+impl Drop for WriteLockGuard {
+    fn drop(&mut self) {
+        if let Ok(mut table) = self.table.lock() {
+            table.leases.remove(&self.id);
+        }
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn try_acquire_write_lock(
+    table: &Arc<Mutex<WriteLockTable>>,
+    paths: &[PathBuf],
+) -> Option<WriteLockGuard> {
+    let mut table_guard = table.lock().ok()?;
+    let conflicts = table_guard.leases.values().any(|held| {
+        held.iter()
+            .any(|existing| paths.iter().any(|req| paths_overlap(existing, req)))
+    });
+    if conflicts {
+        return None;
+    }
+    let id = table_guard.next_id;
+    table_guard.next_id = id.wrapping_add(1);
+    table_guard.leases.insert(id, paths.to_vec());
+    Some(WriteLockGuard {
+        id,
+        table: Arc::clone(table),
+    })
+}
+
+#[derive(Default)]
 struct SupervisorState {
     queue: VecDeque<QueuedRun>,
     active: HashMap<SessionId, ActiveRunState>,
-    workspace_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl SupervisorState {
@@ -87,13 +132,6 @@ impl SupervisorState {
             .values()
             .filter(|run| run.agent_id == agent_id && !run.parked)
             .count()
-    }
-
-    fn workspace_lock(&mut self, workspace: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.workspace_locks
-            .entry(workspace.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
     }
 }
 
@@ -106,6 +144,7 @@ pub struct HubSupervisor {
     active_semaphore: Arc<Semaphore>,
     dispatch_notify: Arc<Notify>,
     state: Mutex<SupervisorState>,
+    write_locks: Arc<Mutex<WriteLockTable>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stalled_notified: Mutex<HashSet<String>>,
@@ -130,6 +169,7 @@ impl HubSupervisor {
             dispatch_notify: Arc::new(Notify::new()),
             runtime: runtime.clone(),
             state: Mutex::new(SupervisorState::default()),
+            write_locks: Arc::new(Mutex::new(WriteLockTable::default())),
             tasks: Mutex::new(Vec::new()),
             wakeup_locks: Mutex::new(HashMap::new()),
             stalled_notified: Mutex::new(HashSet::new()),
@@ -589,7 +629,7 @@ impl HubSupervisor {
                 break;
             }
 
-            let mut picked: Option<(QueuedRun, HubAgent, Option<OwnedMutexGuard<()>>)> = None;
+            let mut picked: Option<(QueuedRun, HubAgent, Option<WriteLockGuard>)> = None;
             let mut drop_failed: Vec<(String, String)> = Vec::new();
 
             for (_, item) in candidates {
@@ -626,19 +666,14 @@ impl HubSupervisor {
                     continue;
                 }
 
-                let write_guard = if needs_workspace_write_lock(&agent) {
-                    let ws_lock = {
-                        let Ok(mut state) = self.state.lock() else {
-                            break;
-                        };
-                        state.workspace_lock(&agent.workspace)
-                    };
-                    match ws_lock.try_lock_owned() {
-                        Ok(guard) => Some(guard),
-                        Err(_) => continue,
-                    }
-                } else {
+                let lock_paths = resolve_write_lock_paths(&self.store, &agent);
+                let write_guard = if lock_paths.is_empty() {
                     None
+                } else {
+                    match try_acquire_write_lock(&self.write_locks, &lock_paths) {
+                        Some(guard) => Some(guard),
+                        None => continue,
+                    }
                 };
 
                 picked = Some((item, agent, write_guard));
@@ -707,7 +742,7 @@ impl HubSupervisor {
         queued: QueuedRun,
         agent: HubAgent,
         permit: OwnedSemaphorePermit,
-        write_guard: Option<OwnedMutexGuard<()>>,
+        write_guard: Option<WriteLockGuard>,
     ) {
         if !self.registry.has_session(&queued.session_id) {
             match self
@@ -801,8 +836,6 @@ impl HubSupervisor {
                     agent_id: agent.id.clone(),
                     workspace: agent.workspace.clone(),
                     chain_depth: queued.chain_depth,
-                    write_lock_key: needs_workspace_write_lock(&agent)
-                        .then(|| agent.workspace.clone()),
                     max_cost_usd: agent.max_cost_usd,
                     cost_window: agent.cost_window,
                     window_start_ms,
@@ -1048,15 +1081,9 @@ impl HubSupervisor {
             .active
             .iter()
             .filter(|(_, run)| run.parked && run.pending_input.is_some())
-            .map(|(sid, run)| {
-                (
-                    sid.clone(),
-                    run.agent_id.clone(),
-                    run.write_lock_key.clone(),
-                )
-            })
+            .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
             .collect();
-        for (sid, agent_id, lock_key) in ready {
+        for (sid, agent_id) in ready {
             let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) else {
                 continue;
             };
@@ -1067,13 +1094,14 @@ impl HubSupervisor {
             {
                 continue;
             }
-            let write_guard = if let Some(key) = lock_key {
-                let Ok(guard) = state.workspace_lock(&key).try_lock_owned() else {
+            let lock_paths = resolve_write_lock_paths(&self.store, &agent);
+            let write_guard = if lock_paths.is_empty() {
+                None
+            } else {
+                let Some(guard) = try_acquire_write_lock(&self.write_locks, &lock_paths) else {
                     continue;
                 };
                 Some(guard)
-            } else {
-                None
             };
             let Some(active) = state.active.get_mut(&sid) else {
                 continue;
@@ -1787,6 +1815,68 @@ fn needs_workspace_write_lock(agent: &HubAgent) -> bool {
     agent.workspace_isolation == HubWorkspaceIsolation::SharedLock
         && ToolProfileSpec::for_profile(agent.tool_profile).allow_workspace_write
         && !agent.approval_mode.eq_ignore_ascii_case("plan")
+        && allowed_tools_can_write_workspace(agent.allowed_tools.as_deref())
+}
+
+fn push_unique_lock_path(paths: &mut Vec<PathBuf>, raw: &str) {
+    let path = canonicalize_path_allowing_missing(raw);
+    if !path.as_os_str().is_empty() && !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
+    }
+}
+
+fn resolve_write_lock_paths(store: &Store, agent: &HubAgent) -> Vec<PathBuf> {
+    if !needs_workspace_write_lock(agent) {
+        return Vec::new();
+    }
+    let effective_caps = if agent.capabilities.is_some() {
+        agent.capabilities.clone()
+    } else if agent.role == HubAgentRole::Worker {
+        store
+            .hub()
+            .active_orchestrator_for_workspace(&agent.workspace)
+            .ok()
+            .flatten()
+            .and_then(|orch| orch.capabilities)
+    } else {
+        None
+    };
+
+    if let Some(caps) = effective_caps.as_ref()
+        && !caps.working_dirs.is_empty()
+    {
+        let mut paths = Vec::new();
+        for grant in &caps.working_dirs {
+            if grant.permission == HubDirAccess::ReadWrite {
+                push_unique_lock_path(&mut paths, &grant.path);
+            }
+        }
+        if !paths.is_empty() {
+            return paths;
+        }
+        if !ToolProfileSpec::for_profile(agent.tool_profile).allow_shell {
+            return Vec::new();
+        }
+        if !caps.tools.is_empty()
+            && match_tool_permission(&caps.tools, "code-shell").unwrap_or(HubPermissionLevel::Deny)
+                == HubPermissionLevel::Deny
+        {
+            return Vec::new();
+        }
+        push_unique_lock_path(&mut paths, &agent.workspace);
+        return paths;
+    }
+
+    let mut paths = Vec::new();
+    push_unique_lock_path(&mut paths, &agent.workspace);
+    if let Ok(Some(ws)) = store.hub().get_workspace_by_path(&agent.workspace) {
+        for dir in &ws.dirs {
+            if dir.permission == HubDirPermission::Edit {
+                push_unique_lock_path(&mut paths, &dir.path);
+            }
+        }
+    }
+    paths
 }
 
 pub(crate) fn check_agent_and_workspace_budget(
@@ -1821,4 +1911,74 @@ pub(crate) fn check_agent_and_workspace_budget(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        WriteLockTable, canonicalize_path_allowing_missing, paths_overlap, try_acquire_write_lock,
+    };
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn paths_overlap_checks_components_and_ancestors() {
+        assert!(paths_overlap(
+            Path::new("/ws/marketing"),
+            Path::new("/ws/marketing")
+        ));
+        assert!(paths_overlap(
+            Path::new("/ws/marketing"),
+            Path::new("/ws/marketing/campaigns")
+        ));
+        assert!(paths_overlap(
+            Path::new("/ws/marketing/campaigns"),
+            Path::new("/ws/marketing")
+        ));
+        assert!(!paths_overlap(
+            Path::new("/ws/marketing"),
+            Path::new("/ws/marketing-ops")
+        ));
+        assert!(!paths_overlap(
+            Path::new("/ws/marketing"),
+            Path::new("/ws/engineering")
+        ));
+        let escaped = canonicalize_path_allowing_missing("/tmp/hub-test/../outside");
+        let root = canonicalize_path_allowing_missing("/tmp/hub-test");
+        assert!(!paths_overlap(&root, &escaped));
+    }
+
+    #[test]
+    fn write_lock_table_releases_on_drop_and_rejects_partial_conflicts() {
+        let table = Arc::new(Mutex::new(WriteLockTable::default()));
+        let g1 = try_acquire_write_lock(&table, &[Path::new("/ws/marketing").to_path_buf()])
+            .expect("marketing lock");
+        let g2 = try_acquire_write_lock(&table, &[Path::new("/ws/engineering").to_path_buf()])
+            .expect("disjoint engineering lock");
+
+        // Multi-path acquire conflicting on the second path leaves no partial lease.
+        assert!(
+            try_acquire_write_lock(
+                &table,
+                &[
+                    Path::new("/ws/ops").to_path_buf(),
+                    Path::new("/ws/marketing/campaigns").to_path_buf(),
+                ],
+            )
+            .is_none()
+        );
+        let g_ops = try_acquire_write_lock(&table, &[Path::new("/ws/ops").to_path_buf()])
+            .expect("ops was not partially locked");
+        drop(g_ops);
+
+        drop(g1);
+        let g1_again = try_acquire_write_lock(
+            &table,
+            &[Path::new("/ws/marketing/campaigns").to_path_buf()],
+        )
+        .expect("marketing released on drop");
+        drop(g1_again);
+        drop(g2);
+        assert!(table.lock().unwrap().leases.is_empty());
+    }
 }

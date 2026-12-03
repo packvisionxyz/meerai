@@ -13,6 +13,7 @@ use crate::discovery::{canonicalize_workspace, file_sha256};
 use crate::dto::BlueprintImportResponse;
 use crate::error::HubError;
 use crate::permissions::{clamp_worker_capabilities, clamp_worker_capabilities_for_workspace};
+use crate::profile::{ORCHESTRATOR_DELEGATE_ONLY_TOOLS, is_non_writing_tool_pattern};
 use crate::schedule::{ScheduleSpec, parse_timezone};
 
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
@@ -45,6 +46,10 @@ struct BlueprintOrchestrator {
     model: Option<String>,
     #[serde(default)]
     approval_mode: Option<String>,
+    #[serde(default)]
+    delegate_only: bool,
+    #[serde(default)]
+    allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     max_cost_usd: Option<f64>,
     #[serde(default)]
@@ -176,6 +181,26 @@ pub fn import_workspace_blueprint(
     if let Some(orch_spec) = blueprint.orchestrator {
         let _ = orch_spec.approval_mode;
         let mode = "auto".to_string();
+        let resolved_allowed_tools = if orch_spec.delegate_only {
+            let base: Vec<String> = ORCHESTRATOR_DELEGATE_ONLY_TOOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let list = match orch_spec.allowed_tools {
+                Some(custom) => {
+                    let narrowed: Vec<String> = custom
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && is_non_writing_tool_pattern(s))
+                        .collect();
+                    if narrowed.is_empty() { base } else { narrowed }
+                }
+                None => base,
+            };
+            Some(list)
+        } else {
+            orch_spec.allowed_tools
+        };
         if let Some(existing_id) = orchestrator_id.clone() {
             hub.update_agent(
                 &existing_id,
@@ -185,6 +210,7 @@ pub fn import_workspace_blueprint(
                     provider: Some(orch_spec.provider),
                     model: Some(orch_spec.model),
                     approval_mode: Some(mode),
+                    allowed_tools: Some(resolved_allowed_tools),
                     run_deadline_secs: Some(orch_spec.run_deadline_secs),
                     max_cost_usd: Some(orch_spec.max_cost_usd),
                     cost_window: Some(orch_spec.cost_window),
@@ -204,7 +230,7 @@ pub fn import_workspace_blueprint(
                 model: orch_spec.model,
                 approval_mode: mode,
                 tool_profile: HubToolProfile::Full,
-                allowed_tools: None,
+                allowed_tools: resolved_allowed_tools,
                 permissions_yaml: None,
                 capabilities: None,
                 workspace_isolation: HubWorkspaceIsolation::SharedLock,

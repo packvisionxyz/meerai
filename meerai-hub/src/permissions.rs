@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubMcpGrant,
@@ -746,7 +747,10 @@ fn match_subagent_permission(
         .map(|g| g.permission)
 }
 
-fn match_tool_permission(grants: &[HubToolGrant], tool: &str) -> Option<HubPermissionLevel> {
+pub(crate) fn match_tool_permission(
+    grants: &[HubToolGrant],
+    tool: &str,
+) -> Option<HubPermissionLevel> {
     if let Some(exact) = grants
         .iter()
         .rev()
@@ -769,6 +773,67 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
         return value.starts_with(prefix);
     }
     pattern == value
+}
+
+pub(crate) fn canonicalize_path_allowing_missing(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+    let mut normalized = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(part) => normalized.push(part),
+            Component::ParentDir => {
+                let last_is_normal = matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                );
+                if last_is_normal {
+                    normalized.pop();
+                } else if !normalized.has_root() {
+                    normalized.push(comp.as_os_str());
+                }
+            }
+        }
+    }
+    let mut cur = normalized.clone();
+    let mut tail: Vec<OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name().map(OsString::from) else {
+            break;
+        };
+        if cur.parent().is_none() || !cur.pop() {
+            tail.clear();
+            return normalized;
+        }
+        tail.push(name);
+    }
+    if cur.exists() {
+        let mut resolved = std::fs::canonicalize(&cur).unwrap_or(cur);
+        for part in tail.into_iter().rev() {
+            resolved.push(part);
+        }
+        resolved
+    } else {
+        normalized
+    }
+}
+
+pub(crate) fn path_to_clean_string(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return String::new();
+    }
+    let text = path.to_string_lossy();
+    let clean = text.trim_end_matches(['/', '\\']);
+    if clean.is_empty() {
+        "/".to_string()
+    } else {
+        clean.to_string()
+    }
 }
 
 pub(crate) fn normalize_dir_path(raw: &str) -> String {

@@ -383,14 +383,14 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                                 "Full access (can edit files & run tools directly)"
                                             </option>
                                             <option value="delegate" prop:selected=delegate>
-                                                "Delegate only (read workspace & coordinate workers)"
+                                                "Delegate only (read workspace & coordinate workers; non-blocking)"
                                             </option>
                                         </>
                                     }
                                 }}
                             </select>
                             <span class="hub-field-hint">
-                                "Delegate-only restricts the Orchestrator to read-only inspection and Hub coordination tools without limiting its workers."
+                                "Delegate-only restricts the Orchestrator to read-only inspection and Hub coordination tools without limiting its workers, and skips the workspace write lock so it runs concurrently with active writers."
                             </span>
                         </div>
                     </div>
@@ -744,7 +744,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                         view! {
                                             <>
                                                 <option value="shared_lock" prop:selected=iso == HubWorkspaceIsolation::SharedLock>
-                                                    "Shared lock (wait if workspace is busy)"
+                                                    "Shared lock (parallel on disjoint dirs; waits on overlap)"
                                                 </option>
                                                 <option value="git_worktree" prop:selected=iso == HubWorkspaceIsolation::GitWorktree>
                                                     "Isolated git worktree (own branch)"

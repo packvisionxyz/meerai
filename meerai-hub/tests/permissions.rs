@@ -414,3 +414,109 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
     let _ = HubToolProfile::Readonly;
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn hub_agent_create_subordinate_subdir_scopes_working_dirs_and_rejects_traversal() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("company-root");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let engine = new_engine(dir.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "company-root".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: Some("Manage company-root.".into()),
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let missing_marketing = ws.join("marketing");
+    let created_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "marketing-dept",
+                "template": "content",
+                "workspace": missing_marketing.to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let worker: HubAgent = serde_json::from_str(&ok_text(created_out)).unwrap();
+    assert_eq!(worker.workspace, orch.workspace);
+
+    let expected_marketing = format!("{}/marketing", orch.workspace.trim_end_matches('/'));
+    let w_caps = worker.capabilities.expect("subdir capability");
+    assert!(
+        w_caps
+            .working_dirs
+            .iter()
+            .any(|g| g.path == expected_marketing && g.permission == HubDirAccess::ReadWrite),
+        "expected ReadWrite working_dir {expected_marketing}, got {:?}",
+        w_caps.working_dirs
+    );
+
+    let updated_out = orch_tools
+        .invoke(
+            "hub-agent_update",
+            &serde_json::json!({
+                "agent_id": worker.id,
+                "instructions": "Manage marketing campaigns",
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let updated: HubAgent = serde_json::from_str(&ok_text(updated_out)).unwrap();
+    assert_eq!(
+        updated.instructions.as_deref(),
+        Some("Manage marketing campaigns")
+    );
+
+    let assign_out = orch_tools
+        .invoke(
+            "hub-assign",
+            &serde_json::json!({
+                "agent_id": worker.id,
+                "prompt": "Draft Q1 campaign",
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    assert!(ok_text(assign_out).contains("agent_id"));
+
+    let traversal_err = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "escape-worker",
+                "workspace": ws.join("..").join("nonexistent-outside").to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        traversal_err.contains("403"),
+        "expected 403 for .. traversal, got: {traversal_err}"
+    );
+
+    engine.shutdown();
+}

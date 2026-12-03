@@ -47,7 +47,7 @@ use crate::custom_tools::CustomWorkspaceToolset;
 use crate::toolsets::{
     AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
     build_workspace_toolsets, build_workspace_toolsets_for_profile, last_loop_state,
-    parse_allowed_tools, tighten_only_rules,
+    matches_tool_pattern, parse_allowed_tools, tighten_only_rules,
 };
 
 #[cfg(feature = "host")]
@@ -926,19 +926,20 @@ impl SessionHost {
                 })
                 .collect();
         }
-        if let Some(agent) = &hub_agent {
-            let allowlist = parse_allowed_tools(agent.allowed_tools.as_deref());
-            if !allowlist.is_empty() {
-                initial_tools = initial_tools
-                    .into_iter()
-                    .map(|inner| {
-                        Box::new(AllowlistToolset {
-                            inner,
-                            patterns: allowlist.clone(),
-                        }) as Box<dyn Toolset>
-                    })
-                    .collect();
-            }
+        let agent_allowlist = hub_agent
+            .as_ref()
+            .map(|agent| parse_allowed_tools(agent.allowed_tools.as_deref()))
+            .unwrap_or_default();
+        if !agent_allowlist.is_empty() {
+            initial_tools = initial_tools
+                .into_iter()
+                .map(|inner| {
+                    Box::new(AllowlistToolset {
+                        inner,
+                        patterns: agent_allowlist.clone(),
+                    }) as Box<dyn Toolset>
+                })
+                .collect();
         }
         if !settings.disabled_tools.is_empty() {
             let disabled = settings.disabled_tools.clone();
@@ -1048,26 +1049,33 @@ impl SessionHost {
                 .and_then(|context| context.post_edit_diagnostics)
                 .unwrap_or(false),
         );
-        let subagent_access =
-            resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref())
-                .and_then(|allowed_types| {
-                    if settings.disabled_subagents.is_empty() {
-                        return Some(allowed_types);
-                    }
-                    let filtered: Vec<String> = match allowed_types {
-                        Some(list) => list
-                            .into_iter()
-                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                            .collect(),
-                        None => meerai_agents::builtin_agents()
-                            .iter()
-                            .map(|a| a.id.to_string())
-                            .chain(custom_agents.iter().map(|a| a.id.clone()))
-                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                            .collect(),
-                    };
-                    (!filtered.is_empty()).then_some(Some(filtered))
-                });
+        let allowlist_permits_subagent = agent_allowlist.is_empty()
+            || agent_allowlist
+                .iter()
+                .any(|pattern| matches_tool_pattern(pattern, "subagent-run"));
+        let subagent_access = allowlist_permits_subagent
+            .then(|| {
+                resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref())
+            })
+            .flatten()
+            .and_then(|allowed_types| {
+                if settings.disabled_subagents.is_empty() {
+                    return Some(allowed_types);
+                }
+                let filtered: Vec<String> = match allowed_types {
+                    Some(list) => list
+                        .into_iter()
+                        .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                        .collect(),
+                    None => meerai_agents::builtin_agents()
+                        .iter()
+                        .map(|a| a.id.to_string())
+                        .chain(custom_agents.iter().map(|a| a.id.clone()))
+                        .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                        .collect(),
+                };
+                (!filtered.is_empty()).then_some(Some(filtered))
+            });
         if let Some(allowed_types) = subagent_access {
             let mut subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
                 .with_hooks(effective_hooks)

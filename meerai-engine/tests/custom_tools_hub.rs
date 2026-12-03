@@ -408,7 +408,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             temperature: None,
         })
         .unwrap();
-    let s5 = Session::open_or_create(&session_config, SessionId::new(), canon_ws)
+    let s5 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
         .await
         .unwrap();
     let built_ro = host
@@ -429,6 +429,68 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             .registered_tool_names()
             .contains(&"subagent-run".to_string())
     );
+
+    // Delegate-only Orchestrator omits write tools, code-shell, and subagent-run while keeping code-read_file.
+    let delegate_list: Vec<String> = meerai_hub::ORCHESTRATOR_DELEGATE_ONLY_TOOLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let delegate_orch = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "delegate-orch".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Orchestrator,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: Some("Route across departments.".to_string()),
+            provider: None,
+            model: None,
+            approval_mode: "auto".to_string(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: Some(delegate_list),
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let s6 = Session::open_or_create(&session_config, SessionId::new(), canon_ws)
+        .await
+        .unwrap();
+    let built_orch = host
+        .build_agent_with_options(
+            s6,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Auto,
+            Some(delegate_orch.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let orch_names = built_orch.registered_tool_names();
+    assert!(orch_names.contains(&"code-read_file".to_string()));
+    for forbidden in [
+        "code-write_file",
+        "code-edit_file",
+        "code-shell",
+        "subagent-run",
+    ] {
+        assert!(
+            !orch_names.contains(&forbidden.to_string()),
+            "delegate-only orchestrator must omit {forbidden}"
+        );
+    }
 }
 
 fn uuid_like() -> u64 {

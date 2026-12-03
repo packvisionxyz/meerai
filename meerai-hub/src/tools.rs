@@ -8,20 +8,22 @@ use meerai_core::{
 };
 use meerai_session::QuestionAnswer;
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
-    HubPermissionRequestStatus, HubTaskStatus, HubToolProfile, HubTriggerKind,
-    HubWorkspaceIsolation,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess,
+    HubDirGrant, HubNotifyMode, HubPermissionRequestStatus, HubTaskStatus, HubToolProfile,
+    HubTriggerKind, HubWorkspaceIsolation,
 };
 use serde::Deserialize;
 
-use crate::discovery::canonicalize_workspace;
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
     CreateTriggerRequest, PermissionDecisionAction, UpdateAgentRequest, UpsertTaskRequest,
     deserialize_double_option,
 };
 use crate::error::HubError;
-use crate::permissions::{clamp_worker_capabilities, default_capabilities_for_template};
+use crate::permissions::{
+    canonicalize_path_allowing_missing, clamp_worker_capabilities,
+    default_capabilities_for_template, path_to_clean_string,
+};
 use crate::runner::{HubRunner, clamp_approval_mode};
 use crate::templates::{
     compose_template_instructions, default_worker_templates, find_worker_template,
@@ -80,17 +82,14 @@ impl HubManagerToolset {
         orch: &HubAgent,
         workspace: Option<&str>,
     ) -> Result<String, ToolError> {
+        let orch_norm = path_to_clean_string(&canonicalize_path_allowing_missing(&orch.workspace));
         let Some(raw) = workspace.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(orch.workspace.clone());
+            return Ok(orch_norm);
         };
-        let target = if Path::new(raw).exists() {
-            canonicalize_workspace(Path::new(raw)).map_err(|e| tool_err(e.to_string()))?
-        } else {
-            raw.trim_end_matches(['/', '\\']).to_string()
-        };
-        let orch_path = Path::new(&orch.workspace);
+        let target = path_to_clean_string(&canonicalize_path_allowing_missing(raw));
+        let orch_path = Path::new(&orch_norm);
         let target_path = Path::new(&target);
-        if target == orch.workspace || target_path.starts_with(orch_path) {
+        if !target.is_empty() && (target == orch_norm || target_path.starts_with(orch_path)) {
             Ok(target)
         } else {
             Err(tool_err(format!(
@@ -128,7 +127,9 @@ impl HubManagerToolset {
         orch: &HubAgent,
         req: WorkerCreateArgs,
     ) -> Result<HubAgent, ToolError> {
-        let workspace = Self::check_subordinate_workspace(orch, req.workspace.as_deref())?;
+        let target_dir = Self::check_subordinate_workspace(orch, req.workspace.as_deref())?;
+        let orch_norm = path_to_clean_string(&canonicalize_path_allowing_missing(&orch.workspace));
+        let scoped_subdir = (target_dir != orch_norm).then_some(target_dir);
         let hub = self.runner.store().hub();
         let existing_workers = hub
             .list_agents(Some(&orch.workspace))
@@ -203,9 +204,38 @@ impl HubManagerToolset {
             .unwrap_or(HubNotifyMode::Always);
 
         let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
-        let requested_caps = req
-            .capabilities
-            .or_else(|| template.map(|tpl| default_capabilities_for_template(tpl.id, &workspace)));
+        let template_dir = scoped_subdir.as_deref().unwrap_or(&orch.workspace);
+        let mut requested_caps = req.capabilities.or_else(|| {
+            template.map(|tpl| default_capabilities_for_template(tpl.id, template_dir))
+        });
+        if let Some(subdir) = scoped_subdir {
+            let subdir_access = if tool_profile == HubToolProfile::Readonly
+                || tool_profile == HubToolProfile::Support
+                || approval_mode.eq_ignore_ascii_case("plan")
+            {
+                HubDirAccess::Read
+            } else {
+                HubDirAccess::ReadWrite
+            };
+            if let Some(caps) = &mut requested_caps {
+                if !caps.working_dirs.iter().any(|g| {
+                    path_to_clean_string(&canonicalize_path_allowing_missing(&g.path)) == subdir
+                }) {
+                    caps.working_dirs.push(HubDirGrant {
+                        path: subdir,
+                        permission: subdir_access,
+                    });
+                }
+            } else {
+                requested_caps = Some(HubAgentCapabilities {
+                    working_dirs: vec![HubDirGrant {
+                        path: subdir,
+                        permission: subdir_access,
+                    }],
+                    ..Default::default()
+                });
+            }
+        }
         let capabilities = requested_caps.map(|caps| {
             clamp_worker_capabilities(&caps, orch, &workspace_dirs, tool_profile, &approval_mode)
         });
@@ -213,7 +243,7 @@ impl HubManagerToolset {
         self.runner
             .create_agent(CreateAgentRequest {
                 name: req.name,
-                workspace,
+                workspace: orch.workspace.clone(),
                 role: HubAgentRole::Worker,
                 agent_definition: req.definition,
                 instructions,
@@ -907,7 +937,7 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_AGENT_CREATE,
                 &format!(
-                    "Create a persistent worker in this workspace, optionally seeded from a starter template ({template_list}) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions."
+                    "Create a persistent worker in this workspace, optionally seeded from a starter template ({template_list}) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions. Passing a workspace subdirectory scopes capabilities.working_dirs while keeping the worker registered on the workspace root."
                 ),
                 serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":template_ids},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
             ),

@@ -67,7 +67,10 @@ pub use permissions::{
     clamp_worker_capabilities, default_capabilities_for_template, format_capabilities_brief,
     is_manager_only_tool, is_read_only_subagent,
 };
-pub use profile::{ToolProfileSpec, allowed_code_tools};
+pub use profile::{
+    ORCHESTRATOR_DELEGATE_ONLY_TOOLS, ToolProfileSpec, allowed_code_tools,
+    allowed_tools_can_write_workspace, is_non_writing_tool_pattern,
+};
 pub use runner::HubRunner;
 pub use schedule::{ScheduleSpec, parse_timezone};
 pub use scheduler::HubScheduler;

@@ -312,12 +312,17 @@ eventually loses exact IDs (`agent_id`, `run_id`, `trigger_id`) and active assig
     `CheckpointCreated` snapshots to roll back partial file edits) or asks the operator before
     continuing.
 
-### Q9 — Concurrent write safety inside one workspace. **Per-workspace write lock by default, opt-in `git_worktree`.** Decided.
+### Q9 — Concurrent write safety inside one workspace. **Directory-scoped write locks by default, opt-in `git_worktree`.** Decided.
 
 - **Default (`shared_lock`):** Parallel read-only (`plan` / `readonly`) explorers and external-only
-  (`support`) workers run concurrently inside a workspace, while workspace-writing workers acquire a
-  per-workspace write lock (at most one active writer per workspace) so parallel writers cannot
-  corrupt each other's files or `CheckpointInterceptor` snapshots.
+  (`support`) workers — as well as **Delegate-only** Orchestrators whose `allowed_tools`
+  restricts them to non-writing inspection and coordination tools (`hub-*`, read-only `code-*`,
+  `retrieval-*`, `lsp-*`, `memory-*`, `question-*`, `skill-*`; also disallowed `subagent-run`) —
+  run concurrently without taking a write lock, while workspace-writing workers acquire write locks
+  over their effective writable directory set (`capabilities.working_dirs` `read_write` paths when
+  scoped, or the workspace root plus `edit` extra dirs when unscoped). Department workers with
+  disjoint writable directories run concurrently, while overlapping directories serialize so parallel
+  writers cannot corrupt each other's files or `CheckpointInterceptor` snapshots.
 - **Opt-in parallel code edits (`git_worktree`):** For git-backed repositories, a write-capable
   worker may set `workspace_isolation = git_worktree`, assigning it a dedicated git worktree under
   the workspace so multiple developers can edit and test concurrently while the orchestrator
@@ -632,7 +637,9 @@ The hub inbox is a **projection of the session log**, not a new table:
 
 - **Two-layer concurrency + write lock.** The hub dispatcher owns a global active-run semaphore
   (`hub.max_concurrent_runs`) that bounds live turns (releasing permits while a run is `parked`),
-  plus per-workspace write locks for `shared_lock` writers. Every session receives one shared
+  plus directory-scoped write locks for `shared_lock` writers (overlapping writable paths serialize;
+  disjoint department directories and Delegate-only Orchestrators run in parallel). Every session
+  receives one shared
   `RoutingCoordinator` for provider-level HTTP stream concurrency.
 - **Spend-cap isolation (`AcceptForSession` guard).** `enforce_spend_cap`
   (`meerai-agents/src/multi_turn_agent/compaction.rs:510-512`) calls `coordinator.set_cap(None)` on
@@ -903,7 +910,7 @@ my-business/
 | R28 | Orchestrator turns receive a fresh injected workspace `RuntimeContext` brief and use durable `hub_tasks` so repeated compactions never lose active orders, IDs, or roster state | NEED |
 | R29 | `SessionRegistry` emits a terminal exit event on unexpected worker crash and exposes a lossless lifecycle channel separate from token deltas; a stall watchdog wakes the workspace orchestrator on silent stalls | INSIST |
 | R30 | Interrupted, stopped, or failed runs support same-thread continuation (`hub-continue`) with post-restart `hub_restarted` manager wake-up, read-only vs. write/external idempotency guards, and `CheckpointCreated`/`Rewind` rollback for partial edits | NEED |
-| R31 | Workspace-writing workers serialize via a per-workspace write lock by default (or isolate in opt-in `git_worktree`), while read-only and external-only workers run concurrently | INSIST |
+| R31 | Workspace-writing workers serialize via directory-scoped write locks by default (disjoint `working_dirs` run concurrently; overlapping paths serialize) or isolate in opt-in `git_worktree`, while read-only and external-only workers run concurrently | INSIST |
 | R32 | Hub agents support per-agent least-privilege `tool_profile`/`allowed_tools`/tighten-only `permissions_yaml`, `notify_manager` modes (`always \| on_exception \| never`), and multi-conversation `thread_key` webhook routing with untrusted-input screening | INSIST |
 | R33 | Single-instance hub engine manages all workspaces (with lockfile and Hub UI **New workspace**), discovers existing workspace conventions automatically, and applies optional `.meerai/hub.yml` blueprints only on explicit operator trust/sync (SHA-256 bound, tighten-only, no secrets, no MCP duplication) | INSIST |
 | R34 | Cross-workspace orchestrator messaging is deny-all by default and permitted only over operator-configured directed `hub_workspace_links` via `hub-message_orchestrator`, bounded, screened as untrusted input, depth-capped by `hub.max_chain_depth`, and with zero cross-workspace file/roster/worker access | INSIST |
@@ -1286,6 +1293,8 @@ a schedule that fires into an unobservable process is worse than no schedule at 
 19. **Role separation & fixed orchestrator mode.** Hub Orchestrators always run in `auto` approval
     mode (`ApprovalMode::Auto`, non-editable in UI and normalized across create/update/import/amend/startup),
     and support an optional **Delegate only** preset (`allowed_tools` restricted to read-only
-    inspection plus `hub-*` coordination tools, keeping `tool_profile: full` so Worker ceilings stay
-    intact). Workers support per-agent approval modes, tool profiles, isolation, notify-manager rules,
-    and workspace-only capability pickers.
+    inspection plus `hub-*` coordination tools, also configurable via `orchestrator.delegate_only` in
+    `.meerai/hub.yml`, keeping `tool_profile: full` so Worker ceilings stay intact while skipping
+    write locks and `subagent-run` so the Orchestrator runs concurrently with active writers).
+    Workers support per-agent approval modes, tool profiles, isolation, notify-manager rules, and
+    workspace-only capability pickers.
