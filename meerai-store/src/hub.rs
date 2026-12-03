@@ -355,7 +355,7 @@ pub struct HubWorkspaceLink {
     pub created_at_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubThreadSummary {
     pub session_id: String,
     pub agent_id: String,
@@ -364,6 +364,8 @@ pub struct HubThreadSummary {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub approval_mode: Option<String>,
+    pub effort: Option<String>,
+    pub temperature: Option<f32>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -916,6 +918,21 @@ impl HubRepo {
         })
     }
 
+    pub fn latest_thread_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id FROM sessions
+                 WHERE agent_id = ?1
+                 ORDER BY updated_at_ms DESC, id
+                 LIMIT 1",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
     pub fn find_thread_by_key(&self, agent_id: &str, thread_key: &str) -> Result<Option<String>> {
         self.store.read(|conn| {
             conn.query_row(
@@ -934,7 +951,7 @@ impl HubRepo {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, agent_id, external_thread_key, title, provider, model, approval_mode,
-                        created_at_ms, updated_at_ms
+                        created_at_ms, updated_at_ms, effort, temperature
                  FROM sessions
                  WHERE agent_id = ?1
                  ORDER BY updated_at_ms DESC, id",
@@ -948,6 +965,8 @@ impl HubRepo {
                     provider: row.get(4)?,
                     model: row.get(5)?,
                     approval_mode: row.get(6)?,
+                    effort: row.get(9)?,
+                    temperature: row.get(10)?,
                     created_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
                     updated_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
                 })

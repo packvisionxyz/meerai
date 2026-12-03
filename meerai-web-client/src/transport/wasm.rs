@@ -1530,7 +1530,8 @@ pub(super) async fn session_request(
     path: &str,
     payload: Option<&str>,
 ) -> Result<String, String> {
-    match fetch_text(method, path, payload).await? {
+    let body = super::request_body(method, payload);
+    match fetch_text(method, path, body).await? {
         (200..=299, body) => Ok(body),
         (status, body) => Err(format_api_error(status, &body)),
     }

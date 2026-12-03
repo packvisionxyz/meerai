@@ -9,7 +9,6 @@ use meerai_core::Toolset;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_hub::{
     HubEngine, HubEngineConfig, HubManagerToolset, HubRunner, HubRuntimeConfig, HubWorkerToolset,
-    RegisterWorkspaceRequest, canonicalize_workspace,
 };
 use meerai_store::HubAgentRole;
 
@@ -100,28 +99,6 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
 
     let _ = runner_slot.set(Arc::downgrade(engine.runner()));
 
-    if let Some(ws) = cfg.launch_workspace.as_deref()
-        && let Ok(canonical) = canonicalize_workspace(ws)
-    {
-        let already_registered = engine
-            .runner()
-            .list_workspaces()
-            .map(|list| list.iter().any(|item| item.workspace == canonical))
-            .unwrap_or(false);
-        if !already_registered {
-            let _ = engine
-                .runner()
-                .register_workspace(RegisterWorkspaceRequest {
-                    path: canonical.clone(),
-                    orchestrator_name: None,
-                    create_orchestrator: true,
-                    model: None,
-                    provider: None,
-                });
-            let _ = engine.runner().seed_starter_workers(&canonical, None, None);
-        }
-    }
-
     Ok(HubRuntime {
         profile,
         registry,
@@ -160,7 +137,54 @@ fn merge_hub_settings(
 
 #[cfg(test)]
 mod tests {
+    use meerai_hub::{RegisterWorkspaceRequest, canonicalize_workspace};
+
     use super::*;
+
+    fn register_project(hub: &HubRuntime, ws: &std::path::Path) {
+        let runner = hub.engine.runner();
+        let canonical = canonicalize_workspace(ws).unwrap();
+        runner
+            .register_workspace(RegisterWorkspaceRequest {
+                path: canonical.clone(),
+                orchestrator_name: None,
+                create_orchestrator: true,
+                model: None,
+                provider: None,
+            })
+            .unwrap();
+        runner.seed_starter_workers(&canonical, None, None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn booting_the_hub_never_registers_the_launch_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            launch_workspace: Some(ws),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        assert!(hub.engine.runner().list_workspaces().unwrap().is_empty());
+
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
 
     #[tokio::test]
     async fn agent_and_hub_runtimes_side_by_side_keep_stores_vaults_and_registries_isolated() {
@@ -238,6 +262,7 @@ mod tests {
         assert!(agent_reg.has_session(&sid));
         assert!(!hub.registry.has_session(&sid));
 
+        register_project(&hub, &ws);
         let workspaces = hub.engine.runner().list_workspaces().unwrap();
         assert_eq!(workspaces.len(), 1);
         assert!(workspaces[0].orchestrator.is_some());
@@ -272,6 +297,7 @@ mod tests {
         .await
         .unwrap();
 
+        register_project(&hub, &ws);
         let runner = hub.engine.runner();
         let overview = runner.list_workspaces().unwrap().remove(0);
         let orch = overview.orchestrator.expect("orchestrator");
@@ -328,6 +354,7 @@ mod tests {
         .await
         .unwrap();
 
+        register_project(&hub, &ws);
         let runner = hub.engine.runner();
         let overview = runner.list_workspaces().unwrap().remove(0);
         let orch = overview.orchestrator.expect("orchestrator");
@@ -380,6 +407,7 @@ mod tests {
         .await
         .unwrap();
 
+        register_project(&hub, &ws);
         let runner = hub.engine.runner();
         let overview = runner.list_workspaces().unwrap().remove(0);
         let orch = overview.orchestrator.expect("orchestrator");

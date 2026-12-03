@@ -26,6 +26,7 @@ use crate::error::HubError;
 use crate::permissions::{canonicalize_path_allowing_missing, match_tool_permission};
 use crate::profile::{ToolProfileSpec, allowed_tools_can_write_workspace};
 use crate::runner::sync_thread_model;
+use crate::threads::open_or_create_latest_thread;
 
 const DEFAULT_MAX_TURN_SECS: u64 = 0;
 const STALL_TICK_SECS: u64 = 15;
@@ -505,45 +506,15 @@ impl HubSupervisor {
             return None;
         }
 
-        let session_id = match hub.default_thread_for_agent(&orchestrator.id) {
-            Ok(Some(existing)) => {
-                let sid = SessionId::from(existing.as_str());
-                if !self.registry.has_session(&sid) {
-                    let Ok(opened) = self
-                        .opener
-                        .open_hub_session(&sid, &orchestrator.id, DEFAULT_MAX_TURN_SECS)
-                        .await
-                    else {
-                        return None;
-                    };
-                    self.registry.register_opened(opened);
-                }
-                sid
-            }
-            Ok(None) => {
-                let Ok(opened) = self
-                    .opener
-                    .create_hub_session(
-                        std::path::Path::new(&orchestrator.workspace),
-                        &orchestrator.id,
-                        DEFAULT_MAX_TURN_SECS,
-                    )
-                    .await
-                else {
-                    return None;
-                };
-                let sid = opened.session_id.clone();
-                if hub
-                    .attach_session_to_agent(sid.as_str(), &orchestrator.id, None)
-                    .is_err()
-                {
-                    return None;
-                }
-                self.registry.register_opened(opened);
-                sid
-            }
-            Err(_) => return None,
-        };
+        let session_id = open_or_create_latest_thread(
+            &self.store,
+            &self.registry,
+            &self.opener,
+            &orchestrator,
+            DEFAULT_MAX_TURN_SECS,
+        )
+        .await
+        .ok()?;
 
         self.enqueue_run_with_depth(
             &orchestrator,
@@ -1609,6 +1580,76 @@ impl HubSupervisor {
                 }
             }
         }
+    }
+
+    pub fn edit_queued_prompt(&self, run_id: &str, prompt: &str) -> Result<HubRun, HubError> {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            let item = state
+                .queue
+                .iter_mut()
+                .find(|queued| queued.run_id == run_id)
+                .ok_or_else(|| HubError::Conflict(format!("run {run_id} is not queued")))?;
+            item.prompt = prompt.to_string();
+        }
+        let hub = self.store.hub();
+        hub.update_run_prompt(run_id, prompt)?;
+        let updated = hub
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub fn steer_queued_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+        let (session_id, prompt) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            let item = state
+                .queue
+                .iter()
+                .find(|queued| queued.run_id == run_id)
+                .ok_or_else(|| HubError::Conflict(format!("run {run_id} is not queued")))?;
+            (item.session_id.clone(), item.prompt.clone())
+        };
+        if self.active_run_id(&session_id).is_none() {
+            return Err(HubError::Conflict(
+                "no active run on this thread to steer".to_string(),
+            ));
+        }
+        self.registry
+            .steer_prompt(&session_id, prompt, None)
+            .map_err(|err| HubError::Conflict(err.to_string()))?;
+        if let Ok(mut state) = self.state.lock() {
+            state.queue.retain(|queued| queued.run_id != run_id);
+        }
+        let updated = self
+            .store
+            .hub()
+            .update_run_state(
+                run_id,
+                HubRunState::Cancelled,
+                None,
+                None,
+                Some("steered into the active run"),
+            )?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: updated.clone(),
+        });
+        self.dispatch_notify.notify_one();
+        Ok(updated)
     }
 
     pub fn cancel_run(&self, run_id: &str) -> Result<HubRun, HubError> {

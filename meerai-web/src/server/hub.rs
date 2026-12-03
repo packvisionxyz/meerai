@@ -4,8 +4,8 @@ use meerai_hub::{
     ClearWorkspaceTelegramTokenRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
     CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
-    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
+    DeleteWorkspaceToolRequest, EditQueuedRunRequest, HubError, HubRunner, HubSseEvent,
+    ImportBlueprintRequest, RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
     SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
     SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest, SubmitPromptRequest,
     TestWorkspaceTelegramRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
@@ -764,6 +764,22 @@ async fn dispatch_hub_post(
             Err(err) => hub_err_response(err),
         };
     }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/queued-prompt") {
+        let body: EditQueuedRunRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.edit_queued_run(run_id, &body.prompt) {
+            Ok(run) => json_response(StatusCode::OK, &run),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/steer-queued") {
+        return match runner.steer_queued_run(run_id) {
+            Ok(run) => json_response(StatusCode::OK, &run),
+            Err(err) => hub_err_response(err),
+        };
+    }
     if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/amend") {
         let body: AmendRunRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -870,6 +886,25 @@ async fn dispatch_hub_post(
                         .temperature
                         .map(meerai_common::settings::Temperature::new),
                 },
+            )
+            .await
+        {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/sampling") {
+        let body: SetSamplingRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner
+            .set_session_sampling(
+                session_id,
+                body.effort.map(mapper::unmap_effort),
+                body.temperature
+                    .filter(|value| value.is_finite())
+                    .map(meerai_common::settings::Temperature::new),
             )
             .await
         {

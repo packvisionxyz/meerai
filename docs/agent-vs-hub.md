@@ -100,7 +100,7 @@ In Hub workspaces, operators can register additional directories outside `<works
 ### 6.2 MCP trust and secret storage split
 
 1. **Standalone Agent / TUI trust:** Project `.mcp.json` trust binds to the SHA-256 hash of file bytes; editing the file drops trust and prompts again. Headless/non-interactive runs remain untrusted.
-2. **Hub workspace trust:** Hub workspaces auto-trust workspace MCP config only on explicit workspace creation (`create_workspace`) and Workspace Settings edits. Pre-existing `.mcp.json` files on auto-registered directories stay `NeedsTrust` until the operator explicitly clicks **Trust workspace MCP**.
+2. **Hub workspace trust:** Hub workspaces auto-trust workspace MCP config only on explicit workspace creation (`create_workspace`) and Workspace Settings edits. Pre-existing `.mcp.json` files on directories registered with an existing path stay `NeedsTrust` until the operator explicitly clicks **Trust workspace MCP**.
 3. **Secrets stay out of JSON files:** Connect-time `${VAR}` / `{env:VAR}` / `${VAR|default}` expansion runs in `meerai-mcp`, and Hub UI-configured MCP credentials (OAuth 2.1 tokens, Bearer tokens, and Env secrets) are encrypted inside Hub's SQLite `vault_secrets` (`kind = 'mcp'`) using `McpAuthResolver` ([`meerai-mcp/src/auth.rs`](../meerai-mcp/src/auth.rs), [`meerai-hub/src/workspace_catalog.rs`](../meerai-hub/src/workspace_catalog.rs)) — never written into `.mcp.json` or `.meerai/mcp.json`.
 
 ### 6.3 Hub governance rules

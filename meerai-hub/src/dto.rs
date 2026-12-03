@@ -571,6 +571,11 @@ pub struct AmendRunRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EditQueuedRunRequest {
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContinueRunRequest {
     pub prompt: String,
     #[serde(default)]

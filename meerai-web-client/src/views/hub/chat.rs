@@ -2,15 +2,132 @@ use leptos::prelude::*;
 use meerai_web_protocol::SessionStatus;
 
 use crate::state::{
-    HubCommandOutcome, current_session_is_orchestrator, cycle_hub_approval_mode, cycle_hub_effort,
+    HubCommandOutcome, HubRunPromptForm, cancel_hub_queued_edit, commit_hub_queued_edit,
+    current_session_is_orchestrator, cycle_hub_approval_mode, cycle_hub_effort,
     cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label, hub_effort_label,
-    hub_temperature_label, open_hub_model_input, selected_orchestrator_id,
+    hub_queued_runs, hub_temperature_label, open_hub_model_input, open_hub_queued_edit,
+    remove_hub_queued, selected_orchestrator_id, steer_hub_queued, steer_oldest_hub_queued,
 };
 use crate::store::StoreHandle;
 use crate::views::composer_controls as controls;
+use crate::views::icons::IconClose;
 use crate::views::transcript::{TranscriptScroll, render_hub_transcript, render_streaming};
 
 use super::inline_inbox::inbox_cards;
+
+#[component]
+fn HubQueueStrip(store: StoreHandle) -> impl IntoView {
+    let queue_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let sid = s.hub.session.session_id.clone().unwrap_or_default();
+            let items: Vec<(String, String)> = hub_queued_runs(&s.hub, &sid)
+                .into_iter()
+                .map(|run| (run.id, run.prompt))
+                .collect();
+            let editing = match &s.hub.run_prompt_form {
+                Some(HubRunPromptForm::EditQueued { run_id, .. }) => Some(run_id.clone()),
+                _ => None,
+            };
+            (items, editing)
+        })
+    });
+
+    view! {
+        <Show when=move || !queue_memo.get().0.is_empty()>
+            <div class="queue-strip" role="list" aria-label="Queued prompts">
+                {move || {
+                    let (items, editing) = queue_memo.get();
+                    items
+                        .into_iter()
+                        .map(|(run_id, prompt)| {
+                            if editing.as_deref() == Some(run_id.as_str()) {
+                                return render_queue_edit(store, run_id).into_any();
+                            }
+                            let rid_steer = run_id.clone();
+                            let rid_edit = run_id.clone();
+                            let rid_remove = run_id;
+                            view! {
+                                <div class="queue-row" role="listitem">
+                                    <button
+                                        type="button"
+                                        class="queue-item"
+                                        title="Steer this prompt into the running turn now (Alt+G)"
+                                        on:click=move |_| store.update(|s| steer_hub_queued(s, &rid_steer))
+                                    >
+                                        <span class="queue-text">{crate::views::app::truncate(&prompt, 96)}</span>
+                                    </button>
+                                    <div class="queue-actions">
+                                        <button
+                                            type="button"
+                                            class="queue-act"
+                                            title="Edit this queued prompt"
+                                            on:click=move |_| store.update(|s| open_hub_queued_edit(s, &rid_edit))
+                                        >"Edit"</button>
+                                        <button
+                                            type="button"
+                                            class="queue-act"
+                                            title="Remove from queue"
+                                            aria-label="Remove from queue"
+                                            on:click=move |_| store.update(|s| remove_hub_queued(s, &rid_remove))
+                                        ><IconClose /></button>
+                                    </div>
+                                </div>
+                            }
+                            .into_any()
+                        })
+                        .collect_view()
+                }}
+            </div>
+        </Show>
+    }
+}
+
+fn render_queue_edit(store: StoreHandle, run_id: String) -> impl IntoView {
+    let prompt_val = store.with(|s| match &s.hub.run_prompt_form {
+        Some(HubRunPromptForm::EditQueued { prompt, .. }) => prompt.text.clone(),
+        _ => String::new(),
+    });
+    view! {
+        <div class="hub-inline-form" role="listitem" data-run-id=run_id>
+            <textarea
+                class="input multiline"
+                rows="2"
+                aria-label="Edit queued message"
+                prop:value=prompt_val
+                on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    store.update(|s| {
+                        if let Some(HubRunPromptForm::EditQueued { prompt, .. }) = &mut s.hub.run_prompt_form {
+                            prompt.replace_text(v);
+                        }
+                    });
+                }
+                on:keydown=move |ev| {
+                    if controls::is_submit_key(&ev) {
+                        ev.prevent_default();
+                        store.update(commit_hub_queued_edit);
+                    } else if ev.key() == "Escape" {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        store.update(cancel_hub_queued_edit);
+                    }
+                }
+            ></textarea>
+            <div class="hub-form-actions">
+                <button
+                    type="button"
+                    class="btn small primary"
+                    on:click=move |_| store.update(commit_hub_queued_edit)
+                >"Save"</button>
+                <button
+                    type="button"
+                    class="btn small"
+                    on:click=move |_| store.update(cancel_hub_queued_edit)
+                >"Cancel"</button>
+            </div>
+        </div>
+    }
+}
 
 #[component]
 pub fn HubChatView(store: StoreHandle) -> impl IntoView {
@@ -180,6 +297,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
 
                         <div class="composer">
                             <div class="composer-shell conversation-column">
+                                <HubQueueStrip store=store />
                                 <form
                                     class="composer-card"
                                     class:busy=running
@@ -197,7 +315,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                         placeholder=move || if !has_target {
                                             "Configure an orchestrator to start."
                                         } else if running {
-                                            "The orchestrator is working… press Stop to cancel."
+                                            "The orchestrator is working… Enter queues your message, Stop cancels."
                                         } else {
                                             "Message the Hub orchestrator… (Enter sends, Shift+Enter newline)"
                                         }
@@ -207,6 +325,11 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                             store.update(|s| s.hub.session.draft.replace_text(v));
                                         }
                                         on:keydown=move |ev| {
+                                            if ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() && ev.code() == "KeyG" {
+                                                ev.prevent_default();
+                                                store.update(steer_oldest_hub_queued);
+                                                return;
+                                            }
                                             if controls::is_submit_key(&ev)                                            {
                                                 ev.prevent_default();
                                                 send_chat(store, sid_for_send.clone(), orch_for_send.clone());
@@ -218,10 +341,10 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                             {controls::tool(model_text, model_tooltip, "composer-tool", false,
                                                 move |_| store.update(open_hub_model_input))}
                                             {controls::tool(effort_badge, "Reasoning effort — click to cycle",
-                                                "composer-tool effort", !has_thread,
+                                                "composer-tool effort", !has_target,
                                                 move |_| store.update(cycle_hub_effort))}
                                             {controls::tool(temperature_badge, "Temperature — click to cycle",
-                                                "composer-tool temperature", !has_thread,
+                                                "composer-tool temperature", !has_target,
                                                 move |_| store.update(cycle_hub_temperature))}
                                             {if is_orch {
                                                 view! {

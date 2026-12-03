@@ -871,6 +871,185 @@ async fn ac_5_7_coalesced_chain_wakeups_and_max_chain_depth_cap() {
 }
 
 #[tokio::test]
+async fn chain_wakeup_reuses_keyed_orchestrator_thread_without_creating_a_session() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-wakeup-thread");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-wakeup-thread")
+        .orchestrator
+        .unwrap();
+    let chat = engine
+        .runner()
+        .run_new_thread(&orch.id, "chat".to_string())
+        .await
+        .unwrap();
+    let hw = wait_for_worker(&opener, &chat.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+    assert_eq!(store.hub().list_agent_threads(&orch.id).unwrap().len(), 1);
+
+    let wake = engine
+        .runner()
+        .supervisor()
+        .enqueue_coalesced_wakeup(&orch.workspace, None, 1, "worker failed")
+        .await
+        .expect("wakeup should enqueue");
+    assert_eq!(wake.session_id, chat.session_id);
+    assert_eq!(store.hub().list_agent_threads(&orch.id).unwrap().len(), 1);
+
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-chat"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &chat.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn queued_chat_prompts_can_be_edited_steered_and_drain_in_order() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-queued-chat");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-queued-chat")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let first = runner.run_manual(&orch.id, "first".into()).await.unwrap();
+    let hw = wait_for_worker(&opener, &first.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    let q1 = runner
+        .submit_session_prompt(&first.session_id, "second".into())
+        .await
+        .unwrap();
+    let q2 = runner
+        .submit_session_prompt(&first.session_id, "third".into())
+        .await
+        .unwrap();
+    assert_eq!(q1.state, HubRunState::Queued);
+    assert_eq!(q2.state, HubRunState::Queued);
+
+    assert!(runner.edit_queued_run(&q1.id, "   ").is_err());
+    let edited = runner.edit_queued_run(&q1.id, " second, edited ").unwrap();
+    assert_eq!(edited.prompt, "second, edited");
+    assert_eq!(
+        store.hub().get_run(&q1.id).unwrap().unwrap().prompt,
+        "second, edited"
+    );
+
+    let steered = runner.steer_queued_run(&q1.id).unwrap();
+    assert_eq!(steered.state, HubRunState::Cancelled);
+    let mut seen = Vec::new();
+    let mut steered_seen = false;
+    for _ in 0..4 {
+        let cmd = next_cmd(&hw).await;
+        if matches!(&cmd, AgentCommand::Steer(prompt) if prompt == "second, edited") {
+            steered_seen = true;
+            break;
+        }
+        seen.push(format!("{cmd:?}"));
+    }
+    assert!(steered_seen, "no steer command, saw {seen:?}");
+    assert!(runner.steer_queued_run(&q1.id).is_err());
+    assert!(runner.edit_queued_run(&q1.id, "late").is_err());
+
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-first"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &first.id, HubRunState::Done).await;
+    wait_for_run_state(&engine, &q2.id, HubRunState::Running).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt(prompt) if prompt == "third"
+    ));
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn session_sampling_changes_reach_a_running_thread_without_a_model_switch() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-sampling");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-sampling")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let run = runner.run_manual(&orch.id, "work".into()).await.unwrap();
+    let hw = wait_for_worker(&opener, &run.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    assert!(
+        runner
+            .set_session_sampling(&run.session_id, None, None)
+            .await
+            .is_err()
+    );
+    runner
+        .set_session_sampling(
+            &run.session_id,
+            Some(meerai_common::settings::EffortLevel::High),
+            Some(meerai_common::settings::Temperature::new(0.7)),
+        )
+        .await
+        .unwrap();
+
+    let mut sampling = None;
+    for _ in 0..4 {
+        if let AgentCommand::SetSampling {
+            effort,
+            temperature,
+        } = next_cmd(&hw).await
+        {
+            sampling = Some((effort, temperature));
+            break;
+        }
+    }
+    let (effort, temperature) = sampling.expect("a SetSampling command");
+    assert_eq!(effort, Some(meerai_common::settings::EffortLevel::High));
+    assert_eq!(temperature, Some(0.7));
+
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-sampling"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
 async fn ac_5_8_worker_question_routes_to_orchestrator_while_approval_stays_in_operator_inbox() {
     let dir = TempDir::new().unwrap();
     let ws = dir.path().join("biz-5-8");

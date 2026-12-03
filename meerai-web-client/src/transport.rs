@@ -25,6 +25,15 @@ use meerai_web_protocol::{
     SearchModeDto, UpdateSettingsRequest,
 };
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn request_body<'a>(method: &str, payload: Option<&'a str>) -> Option<&'a str> {
+    match payload {
+        Some(body) => Some(body),
+        None if matches!(method, "POST" | "PUT" | "PATCH") => Some("{}"),
+        None => None,
+    }
+}
+
 #[derive(Clone)]
 pub struct TransportClient {
     #[cfg(target_arch = "wasm32")]
@@ -598,6 +607,20 @@ impl TransportClient {
         let _ = (run_id, req);
     }
 
+    pub fn hub_edit_queued_run(&self, run_id: String, prompt: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::edit_queued_run(self.inner.handle, run_id, prompt);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (run_id, prompt);
+    }
+
+    pub fn hub_steer_queued_run(&self, run_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::steer_queued_run(self.inner.handle, run_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = run_id;
+    }
+
     pub fn hub_continue_run(&self, run_id: String, req: ContinueRunRequest) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::continue_run(self.inner.handle, run_id, req);
@@ -645,6 +668,18 @@ impl TransportClient {
         );
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (session_id, provider, model, effort, temperature);
+    }
+
+    pub fn hub_set_session_sampling(
+        &self,
+        session_id: String,
+        effort: Option<meerai_web_protocol::EffortDto>,
+        temperature: Option<f32>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_session_sampling(self.inner.handle, session_id, effort, temperature);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (session_id, effort, temperature);
     }
 
     pub fn hub_set_session_mode(
@@ -1006,5 +1041,20 @@ impl TransportClient {
         hub_wasm::browse_dirs(self.inner.handle, path);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_body;
+
+    #[test]
+    fn bodyless_state_changing_requests_send_json_body() {
+        assert_eq!(request_body("POST", None), Some("{}"));
+        assert_eq!(request_body("PUT", None), Some("{}"));
+        assert_eq!(request_body("PATCH", None), Some("{}"));
+        assert_eq!(request_body("GET", None), None);
+        assert_eq!(request_body("DELETE", None), None);
+        assert_eq!(request_body("POST", Some("{\"a\":1}")), Some("{\"a\":1}"));
     }
 }

@@ -118,7 +118,7 @@ The replay projection reconstructs transcript entries from logged events ([`meer
 | --- | --- |
 | Layout, theme, transcript | Implemented: responsive shell, theme tokens, sidebar, turn rail, activity digests, Markdown, highlighted code. |
 | Keyboard, navigation, copy | Implemented for the shortcuts in §4.3. Browser find, selection, zoom, and copy work on the DOM. |
-| Composer and active turns | Implemented: multiline editing, IME, queue, steer, cancel, compact, reset. Clicking a queued row steers it; hover or focus reveals `Edit` and `Remove`; `Edit` opens the narrow queued-edit dialog and saves the new text in place. |
+| Composer and active turns | Implemented: multiline editing, IME, queue, steer, cancel, compact, reset. Clicking a queued row steers it; hover or focus reveals `Edit` and `Remove`; `Edit` opens the narrow queued-edit dialog and saves the new text in place. Hub `Chat` shows the same queue strip above its composer. Its rows are the open thread's `queued` runs, so the queue is server-side and survives a reload. Clicking a row calls `POST /api/hub/runs/{id}/steer-queued`, `Edit` swaps the row for an inline editor that calls `POST /api/hub/runs/{id}/queued-prompt`, and `Remove` calls `POST /api/hub/runs/{id}/stop`. The Hub composer effort and temperature buttons work with or without an open thread, apply while a turn runs (`POST /api/hub/sessions/{id}/sampling`), and show the open thread's saved values after a switch or reload. |
 | Slash commands and palette | Implemented for the dispatcher's current command set plus `/settings` for in-browser configuration. `/effort` with no argument and `/sampling` open Settings → Context, where effort and temperature are edited together; the effort choices follow the active model's catalog levels and `/effort xhigh` or `/effort max` clamps to the nearest accepted tier. `/diagnose` toggles the inspector's Diagnose block. `/btw` opens a transient, read-only tab seeded from the active session; its summary has `transient: true`, so it stays out of the Sessions panel and never persists. Unknown commands stay errors, never prompts. |
 | Mentions and definitions | Implemented: completion, apply, and resolved agent/skill chips with remove controls; the raw text stays in the textarea. The built-in `goal` and `orchestrate` skills accept `@goal` and `@orchestrate` as aliases for `@skill/goal` and `@skill/orchestrate`. |
 | Approvals | Implemented: once, turn, session, decline, reason, cancel. A resolved request closes in every client. |
@@ -234,7 +234,7 @@ The launch surfaces always configure Basic auth. The four open rows are a librar
 | Model picker | `Alt+L` | Opens the same modal as `/models`. |
 | Workspace diff | `Alt+Shift+D` | Opens the same view as `/diff`. |
 | Workspace search | `Alt+Shift+F` | Opens the same view as `/search`. |
-| Steer queued prompt or draft | `Alt+G` | Steers the oldest queued prompt, or the active draft when the queue is empty; does not use `Ctrl+G`. |
+| Steer queued prompt or draft | `Alt+G` | Steers the oldest queued prompt, or the active draft when the queue is empty; does not use `Ctrl+G`. In Hub `Chat`, it steers the oldest queued message of the open thread into the running turn. |
 | Cancel turn | `Alt+X` | Also available as a visible button. |
 | Copy latest answer | `Alt+C` | Requires a user gesture for the Clipboard API. |
 | Help | `?` | Only when focus is not in a text field. |

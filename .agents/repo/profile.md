@@ -793,6 +793,12 @@ Detail in [`infra.md`](infra.md). Summary:
   `HubRunner::run_new_thread` → `meerai_store::new_hub_thread_key`, so a fresh thread is a distinct
   registry thread rather than a reused default. `/new` also sets `pending_new_thread` so the next
   composer send takes the `new_thread` path instead of `hub_submit_prompt` on the old thread.
+  One thread is one `sessions` row. Prompts sent while a thread is busy are `queued` runs in the
+  supervisor queue. The Hub chat queue strip lists them (`state/hub_queue.rs`), and `Edit`, `Remove`
+  and steer-now use `HubRunner::edit_queued_run`, `stop_run` and `steer_queued_run`. A coalesced
+  `chain` wake-up (worker failure, stall, restart)
+  reuses the orchestrator's most recently updated thread through
+  `HubRepo::latest_thread_for_agent` and creates one only when the orchestrator has none.
   `/delete` confirms through `HubConfirmAction::DeleteThread`, then calls
   `DELETE /api/hub/sessions/{id}` → `HubRunner::delete_thread`, which closes the live session, drops
   the queue, deletes the `sessions` row, and calls `SessionOpener::delete_session` for the transcript
@@ -805,6 +811,10 @@ Detail in [`infra.md`](infra.md). Summary:
   `state::use_model_choice` performs the selection; both keyboard paths call it, so a Hub pick cannot
   fall back to the Agent path. The recent-model badge reads the same scoped catalog. Never read the
   Agent catalog in Hub, or a Hub thread is offered Agent-vault providers.
+  Hub effort and temperature use `POST /api/hub/sessions/{id}/sampling` (`HubRunner::set_session_sampling`),
+  never `/model`, which needs an idle thread. `HubThreadSummary` carries `effort` and `temperature`,
+  and `sync_hub_session_controls` restores them per thread; with no thread open, the composer patches
+  the orchestrator agent instead.
   `HubSessionEventsResponse` carries `provider` and `model` from the live session, so the composer
   chip reflects a model change without a reload; `HubRunner::set_session_model` also rewrites the
   `sessions` row through `HubRepo::update_thread_model` so a reopened thread keeps the selection.

@@ -674,6 +674,11 @@ pub struct AmendRunRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditQueuedRunRequest {
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContinueRunRequest {
     pub prompt: String,
     #[serde(default)]
@@ -813,7 +818,7 @@ pub struct InboxActionResponse {
     pub rerun: Option<HubRunDto>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HubThreadSummaryDto {
     pub session_id: String,
     pub agent_id: String,
@@ -827,6 +832,10 @@ pub struct HubThreadSummaryDto {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }

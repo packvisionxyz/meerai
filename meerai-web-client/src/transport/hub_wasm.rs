@@ -9,10 +9,10 @@ use meerai_web_protocol::hub::{
     CopyProvidersFromAgentResponse, CreateAgentRequest, CreateTriggerRequest,
     CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
-    HubAgentDto, HubAgentThreadsResponse, HubCleanupScope, HubNotificationDto,
-    HubPermissionRequestDto, HubRunDto, HubRunState, HubSessionEventsResponse, HubSseEvent,
-    HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
+    DeleteWorkspaceToolRequest, EditQueuedRunRequest, GenerateInstructionsRequest,
+    GenerateInstructionsResponse, HubAgentDto, HubAgentThreadsResponse, HubCleanupScope,
+    HubNotificationDto, HubPermissionRequestDto, HubRunDto, HubRunState, HubSessionEventsResponse,
+    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
     ImportBlueprintRequest, InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
     SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
     SeedStarterWorkersResponse, SetHubSessionModeRequest, SetHubSessionModelRequest,
@@ -27,7 +27,7 @@ use meerai_web_protocol::hub::{
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
-    SetApiKeyRequest, SetProviderBaseUrlRequest,
+    SetApiKeyRequest, SetProviderBaseUrlRequest, SetSamplingRequest,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -677,6 +677,42 @@ pub(super) fn amend_run(handle: StoreHandle, run_id: String, req: AmendRunReques
     });
 }
 
+pub(super) fn edit_queued_run(handle: StoreHandle, run_id: String, prompt: String) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/runs/{run_id}/queued-prompt");
+        let payload = serde_json::to_string(&EditQueuedRunRequest { prompt })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.run_prompt_form = None;
+                    state.hub.notice = Some("Queued message updated".to_owned());
+                });
+                fetch_runs(handle, ws, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn steer_queued_run(handle: StoreHandle, run_id: String) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/runs/{run_id}/steer-queued");
+        match session_request("POST", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.notice =
+                        Some("Steered queued message into the running turn".to_owned());
+                });
+                fetch_runs(handle, ws, None);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
 pub(super) fn continue_run(handle: StoreHandle, run_id: String, req: ContinueRunRequest) {
     spawn_local(async move {
         let ws = selected_workspace(handle);
@@ -773,6 +809,37 @@ pub(super) fn set_session_model(
                 fetch_session_events(handle, session_id, None);
             }
             Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn set_session_sampling(
+    handle: StoreHandle,
+    session_id: String,
+    effort: Option<meerai_web_protocol::EffortDto>,
+    temperature: Option<f32>,
+) {
+    spawn_local(async move {
+        let path = format!("/api/hub/sessions/{session_id}/sampling");
+        let payload = serde_json::to_string(&SetSamplingRequest {
+            effort,
+            temperature,
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
+        if let Err(err) = session_request("POST", &path, Some(&payload)).await {
+            let agent_id = handle.with(|state| {
+                state
+                    .hub
+                    .session
+                    .threads
+                    .iter()
+                    .find(|thread| thread.session_id == session_id)
+                    .map(|thread| thread.agent_id.clone())
+            });
+            set_hub_error(handle, err);
+            if let Some(agent_id) = agent_id {
+                fetch_agent_threads(handle, agent_id);
+            }
         }
     });
 }

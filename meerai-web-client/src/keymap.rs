@@ -249,7 +249,13 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
                 return;
             }
             "KeyG" => {
-                store.update(|s| steer_or_send_queued(s, 0));
+                store.update(|s| {
+                    if s.app_mode.is_hub() {
+                        crate::state::steer_oldest_hub_queued(s);
+                    } else {
+                        steer_or_send_queued(s, 0);
+                    }
+                });
                 ev.prevent_default();
                 return;
             }

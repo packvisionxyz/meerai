@@ -8,9 +8,10 @@ use meerai_web_protocol::hub::{
     HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
     HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto,
     HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse,
-    TriggerCreatedResponse, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
-    WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
+    TriggerCreatedResponse, UpdateAgentRequest, WebhookTokenResponse, WorkerTemplateDto,
+    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
+    WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect,
+    WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -476,6 +477,10 @@ pub enum HubRunPromptForm {
         approval_mode: String,
     },
     Continue {
+        run_id: String,
+        prompt: TextBuffer,
+    },
+    EditQueued {
         run_id: String,
         prompt: TextBuffer,
     },
@@ -1536,6 +1541,8 @@ pub fn current_session_is_orchestrator(state: &AppState) -> bool {
 
 fn sync_hub_session_controls(state: &mut AppState) {
     let sid = state.hub.session.session_id.clone();
+    let (_, _, _, default_effort, default_temperature) =
+        resolve_draft_hub_session_defaults(&state.hub);
     if let Some(sid) = sid
         && let Some(thread) = state
             .hub
@@ -1546,6 +1553,16 @@ fn sync_hub_session_controls(state: &mut AppState) {
     {
         state.hub.session.provider = thread.provider.clone().unwrap_or_default();
         state.hub.session.model = thread.model.clone().unwrap_or_default();
+        match thread.effort.as_deref().and_then(EffortDto::parse) {
+            Some(effort) => {
+                state.hub.session.effort = Some(effort);
+                state.hub.session.temperature = thread.temperature;
+            }
+            None => {
+                state.hub.session.effort = default_effort;
+                state.hub.session.temperature = thread.temperature.or(default_temperature);
+            }
+        }
         if current_session_is_orchestrator(state) {
             state.hub.session.approval_mode = ApprovalModeDto::Auto;
         } else if let Some(mode) = thread
@@ -1897,17 +1914,7 @@ pub fn cycle_hub_effort(state: &mut AppState) {
     if temperature_was_derived {
         state.hub.session.temperature = None;
     }
-    let (sid, provider, model) = (
-        state.hub.session.session_id.clone(),
-        state.hub.session.provider.clone(),
-        state.hub.session.model.clone(),
-    );
-    if provider.is_empty() || model.is_empty() {
-        return;
-    }
-    if let (Some(sid), Some(transport)) = (sid, crate::transport::current()) {
-        transport.hub_set_session_model(sid, provider, model, Some(next), None);
-    }
+    persist_hub_sampling(state, Some(next), temperature_was_derived);
 }
 
 pub fn cycle_hub_temperature(state: &mut AppState) {
@@ -1924,16 +1931,58 @@ pub fn cycle_hub_temperature(state: &mut AppState) {
         .find(|step| *step > current + 0.001)
         .unwrap_or(steps[0]);
     state.hub.session.temperature = Some(next);
-    let (sid, provider, model) = (
-        state.hub.session.session_id.clone(),
-        state.hub.session.provider.clone(),
-        state.hub.session.model.clone(),
-    );
-    if provider.is_empty() || model.is_empty() {
+    persist_hub_sampling(state, None, false);
+}
+
+fn persist_hub_sampling(
+    state: &mut AppState,
+    effort: Option<EffortDto>,
+    cleared_temperature: bool,
+) {
+    let temperature = state.hub.session.temperature;
+    let Some(sid) = state.hub.session.session_id.clone() else {
+        persist_draft_hub_sampling(state, effort, temperature, cleared_temperature);
         return;
+    };
+    if let Some(thread) = state
+        .hub
+        .session
+        .threads
+        .iter_mut()
+        .find(|thread| thread.session_id == sid)
+    {
+        if let Some(level) = effort {
+            thread.effort = Some(level.keyword().to_owned());
+        }
+        if temperature.is_some() || cleared_temperature {
+            thread.temperature = temperature;
+        }
     }
-    if let (Some(sid), Some(transport)) = (sid, crate::transport::current()) {
-        transport.hub_set_session_model(sid, provider, model, None, Some(next));
+    if let Some(transport) = crate::transport::current() {
+        transport.hub_set_session_sampling(sid, effort, temperature.filter(|_| effort.is_none()));
+    }
+}
+
+fn persist_draft_hub_sampling(
+    state: &mut AppState,
+    effort: Option<EffortDto>,
+    temperature: Option<f32>,
+    cleared_temperature: bool,
+) {
+    let Some(agent_id) = selected_orchestrator_id(&state.hub) else {
+        return;
+    };
+    let patch = UpdateAgentRequest {
+        effort: effort.map(|level| Some(level.keyword().to_owned())),
+        temperature: if cleared_temperature {
+            Some(None)
+        } else {
+            temperature.filter(|_| effort.is_none()).map(Some)
+        },
+        ..Default::default()
+    };
+    if let Some(transport) = crate::transport::current() {
+        transport.hub_update_agent(agent_id, patch);
     }
 }
 
@@ -3433,6 +3482,7 @@ mod tests {
             approval_mode: mode.map(str::to_owned),
             created_at_ms: 1,
             updated_at_ms: 1,
+            ..Default::default()
         }
     }
 
@@ -3656,6 +3706,52 @@ mod tests {
         cycle_hub_temperature(&mut state);
         assert_eq!(state.hub.session.temperature, Some(0.0), "then wrap");
         assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+    }
+
+    #[test]
+    fn thread_sampling_is_restored_when_switching_threads() {
+        let mut state = AppState::default();
+        let mut tuned = sample_thread("tuned", Some("ask"));
+        tuned.effort = Some("high".to_owned());
+        tuned.temperature = Some(0.7);
+        let plain = sample_thread("plain", Some("ask"));
+        apply_hub_agent_threads(&mut state, vec![tuned, plain]);
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.temperature, Some(0.7));
+
+        open_hub_session(&mut state, "plain".to_owned());
+        assert_eq!(state.hub.session.effort, None);
+        assert_eq!(state.hub.session.temperature, None);
+
+        open_hub_session(&mut state, "tuned".to_owned());
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.temperature, Some(0.7));
+    }
+
+    #[test]
+    fn cycling_sampling_updates_the_thread_row_so_a_resync_keeps_it() {
+        let mut state = AppState::default();
+        apply_hub_agent_threads(&mut state, vec![sample_thread("sess-1", Some("ask"))]);
+
+        cycle_hub_effort(&mut state);
+        open_hub_session(&mut state, "sess-1".to_owned());
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.threads[0].effort.as_deref(), Some("high"));
+
+        cycle_hub_temperature(&mut state);
+        open_hub_session(&mut state, "sess-1".to_owned());
+        assert_eq!(state.hub.session.temperature, Some(0.7));
+        assert_eq!(state.hub.session.threads[0].temperature, Some(0.7));
+    }
+
+    #[test]
+    fn cycling_sampling_without_a_thread_changes_the_draft_only() {
+        let mut state = AppState::default();
+        cycle_hub_effort(&mut state);
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        cycle_hub_temperature(&mut state);
+        assert_eq!(state.hub.session.temperature, Some(0.7));
+        assert!(state.hub.session.session_id.is_none());
     }
 
     #[test]
@@ -4720,6 +4816,7 @@ mod tests {
                 approval_mode: None,
                 created_at_ms: 100,
                 updated_at_ms: 100,
+                ..Default::default()
             }],
         );
         assert!(selected.is_none());
@@ -4891,6 +4988,7 @@ mod tests {
             approval_mode: None,
             created_at_ms: 100,
             updated_at_ms: 100,
+            ..Default::default()
         }];
 
         let mut updated_orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
@@ -5029,6 +5127,7 @@ mod tests {
                 approval_mode: Some("auto".to_owned()),
                 created_at_ms: 1,
                 updated_at_ms: 1,
+                ..Default::default()
             }],
         );
         assert_eq!(state.hub.session.provider, "gemini");

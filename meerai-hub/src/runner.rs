@@ -2657,6 +2657,24 @@ impl HubRunner {
             .map_err(|err| HubError::Conflict(err.to_string()))
     }
 
+    pub async fn set_session_sampling(
+        &self,
+        session_id: &str,
+        effort: Option<EffortLevel>,
+        temperature: Option<Temperature>,
+    ) -> Result<(), HubError> {
+        if effort.is_none() && temperature.is_none() {
+            return Err(HubError::BadRequest(
+                "effort or temperature is required".to_string(),
+            ));
+        }
+        let (sid, owner) = self.open_live_thread(session_id)?;
+        self.ensure_live_thread(&sid, &owner).await?;
+        self.registry
+            .set_sampling(&sid, effort, temperature)
+            .map_err(|err| HubError::Conflict(err.to_string()))
+    }
+
     pub async fn set_session_model(
         &self,
         session_id: &str,
@@ -2760,6 +2778,14 @@ impl HubRunner {
             .get_run(run_id)?
             .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
         self.supervisor.cancel_run(run_id)
+    }
+
+    pub fn edit_queued_run(&self, run_id: &str, prompt: &str) -> Result<HubRun, HubError> {
+        self.supervisor.edit_queued_prompt(run_id, prompt)
+    }
+
+    pub fn steer_queued_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+        self.supervisor.steer_queued_run(run_id)
     }
 
     pub async fn amend_run(
