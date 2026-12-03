@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 6),
+            ("user_version", 7),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "6");
+        assert_eq!(version, "7");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -111,7 +111,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -155,7 +155,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -187,10 +187,13 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
-        conn.execute("SELECT id, path, state FROM hub_workspaces LIMIT 0", [])?;
+        conn.execute(
+            "SELECT id, path, state, default_effort, default_temperature FROM hub_workspaces LIMIT 0",
+            [],
+        )?;
         conn.execute(
             "SELECT workspace_id, path, can_read, can_edit FROM hub_workspace_dirs LIMIT 0",
             [],
@@ -989,6 +992,11 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     let conn = Connection::open(&path)?;
     conn.execute("DROP TABLE hub_permission_requests", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN default_effort", [])?;
+    conn.execute(
+        "ALTER TABLE hub_workspaces DROP COLUMN default_temperature",
+        [],
+    )?;
     conn.execute(
         "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
         [],
@@ -1012,7 +1020,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1035,6 +1043,8 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
         path: "/work/acme".to_string(),
         orchestrator_provider: Some("anthropic".to_string()),
         orchestrator_model: Some("claude".to_string()),
+        default_effort: Some("high".to_string()),
+        default_temperature: Some(0.3),
         dirs: vec![
             HubWorkspaceDir {
                 path: "/work/acme".to_string(),
@@ -1092,8 +1102,106 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
     assert_eq!(replaced.dirs.len(), 1);
     assert_eq!(replaced.dirs[0].permission, HubDirPermission::Read);
 
+    assert_eq!(workspace.default_effort.as_deref(), Some("high"));
+    assert_eq!(workspace.default_temperature, Some(0.3));
+
     assert!(hub.delete_workspace(&workspace.id)?);
     assert!(hub.get_workspace(&workspace.id)?.is_none());
     assert_eq!(hub.list_hub_workspaces()?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".to_string(),
+        workspace: "/tmp/ws-clean".to_string(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "auto".to_string(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 60,
+        max_cost_usd: None,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+
+    store.immediate(|tx| {
+        for sid in ["ses-done", "ses-active", "ses-other"] {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES (?1, '/tmp/ws-clean', '/tmp/ws-clean', 1, 10)",
+                [sid],
+            )?;
+        }
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("ses-done", &agent.id, None)?;
+    hub.attach_session_to_agent("ses-active", &agent.id, None)?;
+    hub.attach_session_to_agent("ses-other", &agent.id, None)?;
+
+    let run_done = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "ses-done".to_string(),
+        prompt: "finished".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+    let run_failed = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "ses-other".to_string(),
+        prompt: "failed".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Failed,
+    })?;
+    let run_active = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "ses-active".to_string(),
+        prompt: "running".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Running,
+    })?;
+
+    assert!(hub.delete_thread("ses-done")?);
+    assert!(hub.get_run(&run_done.id)?.is_none());
+    assert!(hub.get_run(&run_failed.id)?.is_some());
+    assert!(hub.get_run(&run_active.id)?.is_some());
+
+    let active_sids = hub.list_active_run_session_ids("/tmp/ws-clean")?;
+    assert!(active_sids.contains("ses-active"));
+    assert!(!active_sids.contains("ses-done"));
+
+    let deleted_finished = hub.delete_finished_runs_for_workspace("/tmp/ws-clean")?;
+    assert_eq!(deleted_finished, 1);
+    assert!(hub.get_run(&run_failed.id)?.is_none());
+    assert!(hub.get_run(&run_active.id)?.is_some());
     Ok(())
 }

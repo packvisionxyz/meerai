@@ -54,6 +54,7 @@ store, and AEAD vault. Depth lives in the owning documents: product behavior in
 | `meerai-acp` | ACP client bridge: `agy` preset, handshake, typed `AcpEvent` stream, `AcpWorker` (event mapping + session log), permission replies, cancel, `session/load` |
 | `meerai-mcp` | MCP client on `rmcp`: `.mcp.json` parse and content-hash trust, stdio and streamable HTTP connect, `McpToolset` on `PermissionAction::Mcp`, and a per-server connection registry |
 | `meerai-cli` | Binary crate (`meerai`): CLI flags, headless runner, `auth [--hub]`/`config [--hub]`/`sessions`/`memory`/`routes`/`pack`/`hooks`/`acp doctor`/`tui`/`web` (feature `web`, includes Hub) subcommands, and engine wiring |
+| `meerai-autonomy` | Dev-only external supervisor (`lib` + `bin`, excluded from `meerai-cli` releases): Hub-only staged swap/rollback, protected-path git gate, async verification runner, loopback Streamable HTTP MCP control server, and circuit breaker ([autonomy.md](autonomy.md)) |
 
 ### 2.2 Dependency direction
 

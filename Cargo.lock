@@ -2612,6 +2612,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "meerai-autonomy"
+version = "0.4.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "getrandom 0.4.3",
+ "globset",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff 0.2.46",
+ "meerai-mcp",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "meerai-cli"
 version = "0.4.1"
 dependencies = [

@@ -359,6 +359,10 @@ pub struct HubAgentDto {
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
     pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -366,6 +370,14 @@ pub struct HubAgentDto {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceOverviewDto {
     pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
     pub orchestrator: Option<HubAgentDto>,
     pub worker_count: usize,
     pub running_runs: usize,
@@ -446,6 +458,10 @@ pub struct CreateAgentRequest {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -514,6 +530,18 @@ pub struct UpdateAgentRequest {
         deserialize_with = "deserialize_double_option"
     )]
     pub max_concurrency: Option<Option<u32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub effort: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub temperature: Option<Option<f32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<HubAgentState>,
 }
@@ -895,6 +923,10 @@ pub struct HubWorkspaceDto {
     pub state: HubWorkspaceStateDto,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -1062,9 +1094,17 @@ pub struct WorkspaceToolItemDto {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceCatalogDto {
     pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
     #[serde(default)]
     pub mcp_servers: Vec<WorkspaceMcpItemDto>,
     #[serde(default)]
@@ -1227,6 +1267,42 @@ pub struct UpdateWorkspaceDirsRequest {
     pub workspace: String,
     #[serde(default)]
     pub dirs: Vec<HubWorkspaceDirDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceModelsRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub default_temperature: Option<f32>,
+    #[serde(default)]
+    pub apply_to_agents: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubCleanupScope {
+    IdleSessions,
+    FinishedRuns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupWorkspaceRequest {
+    pub workspace: String,
+    pub scope: HubCleanupScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupWorkspaceResponse {
+    pub deleted_sessions: usize,
+    pub deleted_runs: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

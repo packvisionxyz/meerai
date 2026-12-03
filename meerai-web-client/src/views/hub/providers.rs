@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::{AuthKindDto, ProviderItemDto};
 
-use crate::state::{open_hub_provider_credential, select_hub_provider};
+use crate::state::open_hub_provider_credential;
 use crate::store::StoreHandle;
 
 #[component]
@@ -16,75 +16,12 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
             (providers, active)
         })
     });
-    let model_memo = Memo::new(move |_| {
-        store.with(|s| {
-            let provider = s.hub.session.provider.clone();
-            let badge = s.hub.providers.as_ref().and_then(|resp| {
-                resp.providers
-                    .iter()
-                    .find(|p| p.id == provider)
-                    .map(|p| (p.status_badge.clone(), p.configured))
-            });
-            let default_provider = s
-                .hub
-                .providers
-                .as_ref()
-                .and_then(|p| p.default_provider.clone());
-            (
-                provider,
-                s.hub.session.model.clone(),
-                s.hub.session.session_id.is_some(),
-                badge,
-                default_provider,
-            )
-        })
-    });
     let reset_open_memo = Memo::new(move |_| store.with(|s| s.hub.provider_form.vault_reset_open));
 
     view! {
         <div class="settings-section">
-            <h3>"Active model"</h3>
-            {move || {
-                let (provider, model, has_thread, active_badge, default_provider) = model_memo.get();
-                let label = if provider.is_empty() && model.is_empty() {
-                    "No model selected".to_owned()
-                } else {
-                    format!("{provider}/{model}")
-                };
-                view! {
-                    <div class="settings-summary-card">
-                        <div class="settings-summary-main">
-                            <div class="settings-summary-title">
-                                <strong>{label}</strong>
-                                {active_badge.map(|(badge, configured)| view! {
-                                    <span class=format!("badge {}", if configured { "ok" } else { "warn" })>
-                                        {badge}
-                                    </span>
-                                })}
-                            </div>
-                            <div class="hint">
-                                {if has_thread {
-                                    "Model for the open Hub thread. Changes apply to the next run."
-                                } else {
-                                    "Open a Hub thread to change the model."
-                                }}
-                                {default_provider.map(|dp| format!(" · Host default provider: {dp}")).unwrap_or_default()}
-                            </div>
-                        </div>
-                        <button
-                            class="btn primary"
-                            disabled=!has_thread
-                            on:click=move |_| store.update(crate::state::open_hub_model_input)
-                        >
-                            "Choose model…"
-                        </button>
-                    </div>
-                }
-                .into_any()
-            }}
-
             <div class="settings-section-head">
-                <h3>"Providers"</h3>
+                <h3>"Connect providers"</h3>
                 <button
                     type="button"
                     class="btn tiny"
@@ -99,7 +36,7 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                 </button>
             </div>
             <p class="hint">
-                "Connect API keys, ChatGPT plan sign-in, or custom Base URLs. Credentials stay in the isolated Hub vault, separate from Agent mode."
+                "Connect API keys, ChatGPT plan sign-in, or custom Base URLs for Hub. Credentials stay in the isolated Hub vault, separate from Agent mode. Configure default provider and models per workspace in Workspace settings."
             </p>
             <input
                 class="input settings-filter-input"
@@ -230,7 +167,6 @@ fn hub_provider_row(
     active: Option<&str>,
 ) -> AnyView {
     let is_active = active == Some(provider.id.as_str());
-    let model_id = provider.id.clone();
     let cred_provider = provider.clone();
     let action_label = if !provider.configured {
         "Connect"
@@ -267,16 +203,6 @@ fn hub_provider_row(
                 <div class="hint">{meta_parts.join(" · ")}</div>
             </div>
             <div class="settings-provider-actions">
-                <button
-                    class="btn tiny"
-                    disabled=!provider.configured
-                    title="Browse or set Hub models for this provider"
-                    on:click=move |_| {
-                        let id = model_id.clone();
-                        store.update(|s| select_hub_provider(s, &id));
-                        store.update(crate::state::open_hub_model_input);
-                    }
-                >"Models"</button>
                 <button
                     class="btn tiny"
                     on:click=move |_| {

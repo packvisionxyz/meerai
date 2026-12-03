@@ -66,6 +66,23 @@ pub fn canonicalize_workspace(path: &Path) -> Result<String> {
     }
 }
 
+pub(crate) fn resolve_stored_workspace_path(path: &Path) -> Result<String> {
+    if let Ok(canonical) = canonicalize_workspace(path) {
+        return Ok(canonical);
+    }
+    let raw = path.to_string_lossy();
+    let trimmed_ws = raw.trim();
+    if trimmed_ws.is_empty() {
+        anyhow::bail!("workspace path must not be empty");
+    }
+    let trimmed = trimmed_ws.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        Ok("/".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 pub fn inspect_workspace(
     workspace: &Path,
     _config_dir: Option<&Path>,

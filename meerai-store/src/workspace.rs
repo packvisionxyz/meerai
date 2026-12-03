@@ -34,6 +34,8 @@ pub struct HubWorkspace {
     pub state: HubWorkspaceState,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub default_temperature: Option<f32>,
     pub dirs: Vec<HubWorkspaceDir>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -45,6 +47,8 @@ pub struct NewHubWorkspace {
     pub path: String,
     pub orchestrator_provider: Option<String>,
     pub orchestrator_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub default_temperature: Option<f32>,
     pub dirs: Vec<HubWorkspaceDir>,
 }
 
@@ -54,6 +58,8 @@ pub struct HubWorkspacePatch {
     pub state: Option<HubWorkspaceState>,
     pub orchestrator_provider: Option<Option<String>>,
     pub orchestrator_model: Option<Option<String>>,
+    pub default_effort: Option<Option<String>>,
+    pub default_temperature: Option<Option<f32>>,
     pub dirs: Option<Vec<HubWorkspaceDir>>,
 }
 
@@ -70,8 +76,10 @@ impl HubRepo {
             tx.execute(
                 "INSERT INTO hub_workspaces (
                     id, name, path, state,
-                    orchestrator_provider, orchestrator_model, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    orchestrator_provider, orchestrator_model,
+                    default_effort, default_temperature,
+                    created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     name,
@@ -79,6 +87,8 @@ impl HubRepo {
                     HubWorkspaceState::Active.as_str(),
                     draft.orchestrator_provider,
                     draft.orchestrator_model,
+                    draft.default_effort,
+                    draft.default_temperature,
                     ts,
                     ts,
                 ],
@@ -176,6 +186,12 @@ impl HubRepo {
         if let Some(model) = &patch.orchestrator_model {
             current.orchestrator_model = model.clone();
         }
+        if let Some(effort) = &patch.default_effort {
+            current.default_effort = effort.clone();
+        }
+        if let Some(temperature) = patch.default_temperature {
+            current.default_temperature = temperature;
+        }
         if let Some(dirs) = &patch.dirs {
             current.dirs = normalize_dirs(dirs)?;
         }
@@ -188,7 +204,8 @@ impl HubRepo {
             let count = tx.execute(
                 "UPDATE hub_workspaces SET
                     name = ?2, state = ?3, orchestrator_provider = ?4,
-                    orchestrator_model = ?5, updated_at_ms = ?6
+                    orchestrator_model = ?5, default_effort = ?6,
+                    default_temperature = ?7, updated_at_ms = ?8
                  WHERE id = ?1",
                 params![
                     workspace_id,
@@ -196,6 +213,8 @@ impl HubRepo {
                     current.state.as_str(),
                     current.orchestrator_provider,
                     current.orchestrator_model,
+                    current.default_effort,
+                    current.default_temperature,
                     ts,
                 ],
             )?;
@@ -240,7 +259,7 @@ impl HubRepo {
 }
 
 const WORKSPACE_COLUMNS: &str = "id, name, path, state, orchestrator_provider, \
-    orchestrator_model, created_at_ms, updated_at_ms";
+    orchestrator_model, default_effort, default_temperature, created_at_ms, updated_at_ms";
 
 fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
     let state_raw: String = row.get(3)?;
@@ -252,9 +271,11 @@ fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
             .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
         orchestrator_provider: row.get(4)?,
         orchestrator_model: row.get(5)?,
+        default_effort: row.get(6)?,
+        default_temperature: row.get(7)?,
         dirs: Vec::new(),
-        created_at_ms: u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
     })
 }
 

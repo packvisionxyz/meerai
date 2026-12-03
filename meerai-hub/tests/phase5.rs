@@ -264,6 +264,8 @@ fn create_worker(
             run_deadline_secs: 300,
             max_cost_usd,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap()
 }
@@ -1491,4 +1493,89 @@ async fn multi_llm_worker_creation_update_and_assign_preserve_provider_and_model
     assert_eq!(persisted.model.as_deref(), Some("gpt-4.1-mini"));
 
     engine.shutdown();
+}
+
+#[tokio::test]
+async fn reconcile_skips_auto_wakeup_and_queued_resume_when_orchestrator_run_interrupted() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-5-broken-orch");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-broken")
+        .orchestrator
+        .unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "worker-broken",
+        "auto",
+        HubToolProfile::Readonly,
+        HubNotifyMode::Always,
+        None,
+    );
+
+    let orch_running = engine
+        .runner()
+        .run_manual(&orch.id, "initial orchestrator run".into())
+        .await
+        .unwrap();
+    let orch_hw = wait_for_worker(&opener, &orch_running.session_id).await;
+    assert!(matches!(
+        next_cmd(&orch_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    let worker_running = engine
+        .runner()
+        .run_manual(&worker.id, "worker run".into())
+        .await
+        .unwrap();
+    let worker_hw = wait_for_worker(&opener, &worker_running.session_id).await;
+    assert!(matches!(
+        next_cmd(&worker_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    engine.shutdown();
+
+    let queued_orch = store
+        .hub()
+        .create_run(&meerai_store::NewHubRun {
+            agent_id: orch.id.clone(),
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            session_id: orch_running.session_id.clone(),
+            prompt: "queued follow-up on broken session".into(),
+            origin: HubRunOrigin::Manual,
+            state: HubRunState::Queued,
+        })
+        .unwrap();
+
+    let engine2 = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let held = store.hub().get_run(&queued_orch.id).unwrap().unwrap();
+    assert_eq!(held.state, HubRunState::Interrupted);
+    assert!(
+        held.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("skipped automatic resume")
+    );
+
+    let post_restart_runs = store
+        .hub()
+        .list_runs(Some(&orch.workspace), None, 20)
+        .unwrap();
+    assert!(
+        !post_restart_runs
+            .iter()
+            .any(|r| r.origin == HubRunOrigin::Chain && r.prompt.contains("hub_restarted"))
+    );
+
+    engine2.shutdown();
 }

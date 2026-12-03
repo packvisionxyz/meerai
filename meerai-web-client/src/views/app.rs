@@ -126,16 +126,21 @@ pub fn App(store: StoreHandle) -> impl IntoView {
             }
         }
     });
-    let vars = Memo::new(move |_| {
+    let host_theme = Memo::new(move |_| {
         (theme.get() == BrowserTheme::Host)
-            .then(|| store.with(|s| UiTheme::resolve(&s.host_info.settings.theme).vars))
+            .then(|| store.with(|s| UiTheme::resolve(&s.host_info.settings.theme)))
     });
     let hub_mode_active = Memo::new(move |_| store.with(|s| s.app_mode.is_hub()));
     let sidebar_open =
         Memo::new(move |_| store.with(|s| s.sidebar_open && !s.session_panel.narrow_open()));
 
     view! {
-        <div class="app" data-theme=move || theme.get().key() style=move || vars.get()>
+        <div
+            class="app"
+            data-theme=move || theme.get().key()
+            data-host-scheme=move || host_theme.get().map(|t| if t.light { "light" } else { "dark" })
+            style=move || host_theme.get().map(|t| t.vars)
+        >
             <header::TopBar store=store />
             <header::BannerStack store=store />
             <div class="workspace">

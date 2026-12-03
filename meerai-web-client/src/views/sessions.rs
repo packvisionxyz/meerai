@@ -183,12 +183,15 @@ pub(super) fn SessionPanel(store: StoreHandle) -> impl IntoView {
                     {move || rows.get().into_iter().enumerate().map(|(index, row)| {
                         let id = row.id.clone();
                         let open_id = id.clone();
+                        let aria_current_id = id.clone();
                         let fork_id = id.clone();
                         let delete_id = id.clone();
                         let confirm_id = id.clone();
                         let current_id = id.clone();
                         let confirming = Memo::new(move |_| store.with(|s| s.session_panel.confirm_delete.as_deref() == Some(confirm_id.as_str())));
                         let title = row.title.unwrap_or_else(|| "Untitled session".to_owned());
+                        let fork_label = format!("Fork {title}");
+                        let delete_label = format!("Delete {title}");
                         let details = match row.model {
                             Some(model) => format!("{model} · {id}"),
                             None => id,
@@ -198,41 +201,95 @@ pub(super) fn SessionPanel(store: StoreHandle) -> impl IntoView {
                                 class="sessions-row"
                                 id=format!("session-panel-row-{index}")
                                 class:active=move || index == selected.get()
+                                class:current=move || store.with(|s| s.active_session_id.as_deref() == Some(current_id.as_str()))
                                 class:confirming=move || confirming.get()
                             >
-                                <button
-                                    class="sessions-open"
-                                    aria-current=move || store.with(|s| (s.active_session_id.as_deref() == Some(current_id.as_str())).then_some("true"))
-                                    aria-disabled=move || pending.get().to_string()
-                                    on:click=move |_| act(SessionPanelAction::Open, open_id.clone())
-                                >
-                                    <span class="sessions-title-row">
-                                        <span
-                                            class=format!("session-dot {}", if row.live { "live" } else { "stored" })
-                                            title=if row.live { "Live session" } else { "Stored session" }
-                                            aria-hidden="true"
-                                        ></span>
-                                        <span class="sessions-title">{title}</span>
-                                        <span class="sr-only">{if row.live { " (live)" } else { " (stored)" }}</span>
-                                    </span>
-                                    <span class="sessions-detail" title=details.clone()>{details.clone()}</span>
-                                </button>
-                                <div class="sessions-row-actions">
-                                    <button class="btn tiny" aria-disabled=move || pending.get().to_string() on:click=move |_| act(SessionPanelAction::Fork, fork_id.clone())>"Fork"</button>
-                                    <button class="btn tiny danger" aria-disabled=move || pending.get().to_string() on:click=move |_| {
-                                        if pending.get_untracked() {
-                                            return;
-                                        }
-                                        if confirming.get_untracked() {
-                                            act(SessionPanelAction::Delete, delete_id.clone());
-                                        } else {
-                                            store.update(|s| s.session_panel.confirm_delete = Some(delete_id.clone()));
-                                        }
-                                    }>{move || if confirming.get() { "Confirm delete" } else { "Delete" }}</button>
-                                    <Show when=move || confirming.get()>
-                                        <button class="btn tiny" on:click=move |_| store.update(|s| s.session_panel.confirm_delete = None)>"Cancel"</button>
-                                    </Show>
+                                <div class="sessions-row-main">
+                                    <button
+                                        id=format!("session-panel-open-{index}")
+                                        class="sessions-open"
+                                        aria-current=move || store.with(|s| (s.active_session_id.as_deref() == Some(aria_current_id.as_str())).then_some("true"))
+                                        aria-disabled=move || pending.get().to_string()
+                                        on:click=move |_| act(SessionPanelAction::Open, open_id.clone())
+                                    >
+                                        <span class="sessions-title-row">
+                                            <span
+                                                class=format!("session-dot {}", if row.live { "live" } else { "stored" })
+                                                title=if row.live { "Live session" } else { "Stored session" }
+                                                aria-hidden="true"
+                                            ></span>
+                                            <span class="sessions-title">{title}</span>
+                                            <span class="sr-only">{if row.live { " (live)" } else { " (stored)" }}</span>
+                                        </span>
+                                        <span class="sessions-detail" title=details.clone()>{details.clone()}</span>
+                                    </button>
+                                    <div class="sessions-row-actions">
+                                        <button
+                                            type="button"
+                                            class="sessions-action-btn"
+                                            title="Fork session"
+                                            aria-label=fork_label
+                                            aria-disabled=move || pending.get().to_string()
+                                            on:click=move |_| act(SessionPanelAction::Fork, fork_id.clone())
+                                        >
+                                            <super::icons::IconGitBranch />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="sessions-action-btn danger"
+                                            title="Delete session"
+                                            aria-label=delete_label
+                                            aria-disabled=move || pending.get().to_string()
+                                            on:click=move |_| {
+                                                if !pending.get_untracked() {
+                                                    store.update_with_effects(|s, tx| {
+                                                        s.session_panel.confirm_delete = Some(delete_id.clone());
+                                                        tx.focus("sessions-confirm-cancel");
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            <super::icons::IconTrash />
+                                        </button>
+                                    </div>
                                 </div>
+                                <Show when=move || confirming.get()>
+                                    <div class="sessions-confirm" role="group" aria-label="Confirm session deletion">
+                                        <span class="sessions-confirm-label">"Delete?"</span>
+                                        <div class="sessions-confirm-actions">
+                                            <button
+                                                id="sessions-confirm-cancel"
+                                                type="button"
+                                                class="btn tiny"
+                                                aria-disabled=move || pending.get().to_string()
+                                                on:click=move |_| {
+                                                    if !pending.get_untracked() {
+                                                        store.update_with_effects(|s, tx| {
+                                                            s.session_panel.confirm_delete = None;
+                                                            tx.focus(&format!("session-panel-open-{index}"));
+                                                        });
+                                                    }
+                                                }
+                                            >
+                                                "Cancel"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn tiny danger-solid"
+                                                aria-disabled=move || pending.get().to_string()
+                                                on:click=move |_| {
+                                                    if !pending.get_untracked()
+                                                        && let Some(id) = store.with(|s| s.session_panel.confirm_delete.clone())
+                                                    {
+                                                        act(SessionPanelAction::Delete, id);
+                                                    }
+                                                }
+                                            >
+                                                {move || if pending.get() { "Deleting…" } else { "Delete" }}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </Show>
                             </li>
                         }
                     }).collect::<Vec<_>>()}

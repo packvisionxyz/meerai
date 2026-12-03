@@ -13,6 +13,7 @@ mod triggers;
 mod workers;
 mod workspace_items;
 mod workspace_mcp;
+mod workspace_models;
 
 pub use credential::HubCredentialModal;
 pub use providers::HubProvidersView;

@@ -21,6 +21,12 @@ BIN_NAME := meerai
 BIN_PKG  := meerai-cli
 DIST_DIR := dist
 
+AUTONOMY_HOME     ?= $(HOME)/.local/state/meerai-autonomy
+AUTONOMY_WORKTREE ?= $(CURDIR)
+AUTONOMY_BASE_REF ?=
+AUTONOMY_PORT     ?= 28960
+AUTONOMY_MCP_PORT ?= 28961
+
 UNAME_S := $(shell uname -s 2>/dev/null || echo Windows)
 UNAME_M := $(shell uname -m 2>/dev/null || echo x86_64)
 
@@ -48,8 +54,9 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .DEFAULT_GOAL := help
 .SILENT:
 
-.PHONY: build build-debug build-web check ci clean clean-dist dev fmt fmt-check format help \
-	install lint package run run-web test verify watch sync-models models-check
+.PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug build-web \
+	check ci clean clean-dist dev fmt fmt-check format help install lint package run run-web \
+	test verify watch sync-models models-check
 
 # =============================================================================
 # Help & Information
@@ -86,6 +93,33 @@ watch: ## Watch source changes and rerun meerai (requires watchexec)
 
 dev: ## Watch, rebuild, and restart `meerai serve` only after a green build (requires watchexec)
 	python3 scripts/dev.py $(DEV_ARGS)
+
+autonomy: build-web ## Build and run the dev-only Hub autonomy supervisor on the current branch
+	cargo build -p $(BIN_PKG) --features web
+	cargo build -p meerai-autonomy
+	@mkdir -p "$(AUTONOMY_HOME)/bin"
+	@cp "target/debug/meerai-autonomy$(BIN_EXT)" "$(AUTONOMY_HOME)/bin/meerai-autonomy$(BIN_EXT)"
+	"$(AUTONOMY_HOME)/bin/meerai-autonomy$(BIN_EXT)" run \
+		--worktree "$(AUTONOMY_WORKTREE)" \
+		--home "$(AUTONOMY_HOME)" \
+		$(if $(AUTONOMY_BASE_REF),--base-ref "$(AUTONOMY_BASE_REF)",) \
+		--port "$(AUTONOMY_PORT)" \
+		--mcp-port "$(AUTONOMY_MCP_PORT)" \
+		--initial-bin "target/debug/$(BIN_NAME)$(BIN_EXT)" \
+		$(if $(AUTONOMY_ORCHESTRATOR),--orchestrator "$(AUTONOMY_ORCHESTRATOR)",) \
+		$(AUTONOMY_ARGS)
+
+autonomy-auth: ## Manage Hub provider credentials inside the isolated autonomy profile (pass ARGS="...")
+	env -u MEERAI_DB_PATH -u MEERAI_HUB_DB_PATH -u MEERAI_SESSION_DIR \
+		XDG_CONFIG_HOME="$(AUTONOMY_HOME)/xdg/config" \
+		XDG_DATA_HOME="$(AUTONOMY_HOME)/xdg/data" \
+		cargo run -p $(BIN_PKG) -- auth --hub $(ARGS)
+
+autonomy-status: ## Print the current autonomy supervisor manifest (upgrade.json)
+	cargo run -p meerai-autonomy -- status --home "$(AUTONOMY_HOME)"
+
+autonomy-check: ## Check protected paths in the autonomy repository
+	cargo run -p meerai-autonomy -- check-paths --worktree "$(AUTONOMY_WORKTREE)" $(if $(AUTONOMY_BASE_REF),--base-ref "$(AUTONOMY_BASE_REF)",)
 
 fmt: ## Format all workspace Rust crates
 	cargo fmt --all

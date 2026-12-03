@@ -124,24 +124,64 @@ pub fn model_scope(state: &AppState) -> ModelPickerScope {
 }
 
 pub fn use_model_choice(store: crate::store::StoreHandle, target: Option<(String, String)>) {
-    let (scope, session, effort, temperature) = store.with(|s| match &s.modal {
-        Some(ActiveModal::ModelInput {
-            scope: ModelScope::Hub,
-            ..
-        }) => (
-            ModelScope::Hub,
-            s.hub.session.session_id.clone(),
-            s.hub.session.effort,
-            s.hub.session.temperature,
-        ),
-        _ => (ModelScope::Agent, s.active_session_id.clone(), None, None),
-    });
-    if let (Some((provider, model)), Some(id), Some(t)) =
-        (target, session, crate::transport::current())
-    {
+    let (scope, session, workspace, effort, temperature, ws_sampling) =
+        store.with(|s| match &s.modal {
+            Some(ActiveModal::ModelInput {
+                scope: ModelScope::Hub,
+                ..
+            }) => {
+                let ws_sampling = s
+                    .hub
+                    .selected_workspace
+                    .as_deref()
+                    .map(|ws| crate::state::workspace_default_sampling(&s.hub, ws))
+                    .unwrap_or((None, None));
+                (
+                    ModelScope::Hub,
+                    s.hub.session.session_id.clone(),
+                    s.hub.selected_workspace.clone(),
+                    s.hub.session.effort,
+                    s.hub.session.temperature,
+                    ws_sampling,
+                )
+            }
+            _ => (
+                ModelScope::Agent,
+                s.active_session_id.clone(),
+                None,
+                None,
+                None,
+                (None, None),
+            ),
+        });
+    if let (Some((provider, model)), Some(t)) = (target, crate::transport::current()) {
         match scope {
-            ModelScope::Hub => t.hub_set_session_model(id, provider, model, effort, temperature),
-            ModelScope::Agent => t.set_model(id, provider, model),
+            ModelScope::Hub => {
+                if let Some(id) = session {
+                    t.hub_set_session_model(id, provider, model, effort, temperature);
+                } else if let Some(ws) = workspace {
+                    store.update(|s| {
+                        s.hub.session.provider = provider.clone();
+                        s.hub.session.model = model.clone();
+                        s.hub.session.version = s.hub.session.version.wrapping_add(1);
+                    });
+                    t.hub_update_workspace_models(
+                        meerai_web_protocol::hub::UpdateWorkspaceModelsRequest {
+                            workspace: ws,
+                            default_provider: Some(provider),
+                            default_model: Some(model),
+                            default_effort: ws_sampling.0,
+                            default_temperature: ws_sampling.1,
+                            apply_to_agents: false,
+                        },
+                    );
+                }
+            }
+            ModelScope::Agent => {
+                if let Some(id) = session {
+                    t.set_model(id, provider, model);
+                }
+            }
         }
     }
     store.update(|s| s.modal = None);

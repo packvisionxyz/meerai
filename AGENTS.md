@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Rust workspace for Pack Vision's terminal agent harness: twenty-one library crates plus the
-`meerai` binary (`meerai-cli`) and `meerai-web-bindgen`. This file holds working rules only.
+`meerai` binary (`meerai-cli`), `meerai-web-bindgen`, and the dev-only `meerai-autonomy`
+supervisor (excluded from `meerai-cli` releases). This file holds working rules only.
 
 It is injected into the system prompt with a 32 KiB cap. Keep it rules-only and short. Put
 implementation detail in `docs/`, not here.
@@ -19,6 +20,7 @@ implementation detail in `docs/`, not here.
 | ACP client and trust boundary | [docs/acp.md](docs/acp.md) |
 | Long-running agent hub (hub mode of the web client) | [docs/hub.md](docs/hub.md) |
 | Agent mode vs. Hub mode comparison & `.meerai/` rules | [docs/agent-vs-hub.md](docs/agent-vs-hub.md) |
+| Autonomy supervisor (dev-only Hub self-coding harness) | [docs/autonomy.md](docs/autonomy.md) |
 | MCP config, trust, and policy | [README.md](README.md#mcp-servers), [docs/threat-model.md](docs/threat-model.md) §2.10 |
 
 ## Commands

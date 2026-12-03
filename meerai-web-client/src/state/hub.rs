@@ -2,18 +2,19 @@ use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
     BrowseDirectoriesResponse, DirectoryEntryDto, HubAgentCapabilities, HubAgentDto, HubAgentRole,
-    HubAgentState, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant, HubNotificationDto,
-    HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto, HubPermissionRequestStatus,
-    HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
-    HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile,
-    HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
-    HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
-    WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceMcpAuthKind,
-    WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto,
-    WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
+    HubAgentState, HubCleanupScope, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant,
+    HubNotificationDto, HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto,
+    HubPermissionRequestStatus, HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent,
+    HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
+    HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto,
+    HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse,
+    TriggerCreatedResponse, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
+    WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
+    WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
+    SessionStatus,
 };
 
 use crate::state::{
@@ -91,7 +92,7 @@ impl HubTab {
             Self::Work => "Task board and run history for this workspace.",
             Self::Triggers => "Cron schedules and authenticated webhooks.",
             Self::Ops => "Approvals, questions, and run notifications.",
-            Self::Settings => "Workspace trust, discovery, and lifecycle.",
+            Self::Settings => "Workspace provider, models, trust, discovery, and lifecycle.",
         }
     }
 }
@@ -305,6 +306,8 @@ pub struct HubAgentForm {
     pub provider: Option<String>,
     pub model: TextBuffer,
     pub custom_model_mode: bool,
+    pub effort: Option<String>,
+    pub temperature: TextBuffer,
     pub approval_mode: String,
     pub delegate_only: bool,
     pub tool_profile: HubToolProfile,
@@ -334,6 +337,8 @@ impl Default for HubAgentForm {
             provider: None,
             model: TextBuffer::new(""),
             custom_model_mode: false,
+            effort: None,
+            temperature: TextBuffer::new(""),
             approval_mode: "ask".to_owned(),
             delegate_only: false,
             tool_profile: HubToolProfile::Full,
@@ -473,11 +478,45 @@ pub enum HubRunPromptForm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubSessionRecoveryModal {
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub run_id: String,
+    pub session_id: String,
+    pub run_state: HubRunState,
+    pub last_prompt: String,
+    pub error: Option<String>,
+    pub continue_prompt: TextBuffer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubConfirmAction {
-    DeleteAgent { id: String, name: String },
-    DeleteTrigger { id: String },
-    DeleteThread { id: String, label: String },
-    RemoveWorkspace { path: String },
+    DeleteAgent {
+        id: String,
+        name: String,
+        role: HubAgentRole,
+    },
+    DeleteTrigger {
+        id: String,
+        label: String,
+    },
+    DeleteThread {
+        id: String,
+        label: String,
+    },
+    CleanupWorkspace {
+        workspace: String,
+        scope: HubCleanupScope,
+        agent_id: Option<String>,
+        agent_name: Option<String>,
+    },
+    ResetWorkspace {
+        path: String,
+    },
+    RemoveWorkspace {
+        path: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -679,8 +718,22 @@ impl Default for HubToolFormState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubWorkspaceModelsFormState {
+    pub workspace: String,
+    pub default_provider: Option<String>,
+    pub default_model: String,
+    pub custom_model_mode: bool,
+    pub default_effort: Option<String>,
+    pub default_temperature: TextBuffer,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct HubWorkspaceSettingsState {
+    pub models_form: HubWorkspaceModelsFormState,
+    pub agent_custom_models: HashSet<String>,
     pub mcp_form: HubMcpFormState,
     pub mcp_auth: Option<HubMcpAuthPanelState>,
     pub subagent_form: HubSubagentFormState,
@@ -692,6 +745,8 @@ pub struct HubWorkspaceSettingsState {
 impl Default for HubWorkspaceSettingsState {
     fn default() -> Self {
         Self {
+            models_form: HubWorkspaceModelsFormState::default(),
+            agent_custom_models: HashSet::new(),
             mcp_form: HubMcpFormState::default(),
             mcp_auth: None,
             subagent_form: HubSubagentFormState::default(),
@@ -741,6 +796,8 @@ pub struct HubState {
     pub trigger_form: HubTriggerForm,
     pub run_prompt_form: Option<HubRunPromptForm>,
     pub confirm: Option<HubConfirmAction>,
+    pub prompted_recovery_runs: HashSet<String>,
+    pub prompted_resume_workspaces: HashSet<String>,
     pub link_form: HubLinkForm,
     pub provider_form: HubProviderForm,
     pub dir_browser: Option<HubDirBrowserState>,
@@ -836,6 +893,8 @@ impl Default for HubState {
             trigger_form: HubTriggerForm::default(),
             run_prompt_form: None,
             confirm: None,
+            prompted_recovery_runs: HashSet::new(),
+            prompted_resume_workspaces: HashSet::new(),
             link_form: HubLinkForm::default(),
             provider_form: HubProviderForm::default(),
             dir_browser: None,
@@ -861,6 +920,7 @@ pub fn set_app_mode(state: &mut AppState, mode: AppMode, tx: Option<&mut UiEffec
         if changing {
             super::misc::set_status_notice(state, "Switched to Hub mode");
         }
+        maybe_open_hub_session_recovery(state);
     } else if changing {
         super::misc::set_status_notice(state, "Switched to Agent mode");
     }
@@ -908,12 +968,17 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
     state.hub.selected_workspace = Some(workspace.clone());
     state.hub.workspace_catalog = None;
     state.hub.workspace_catalog_loading = true;
+    state.hub.settings.models_form = HubWorkspaceModelsFormState::default();
+    state.hub.settings.agent_custom_models.clear();
     state.hub.settings.mcp_auth = None;
     state.hub.session.session_id = None;
     state.hub.session.threads.clear();
     state.hub.session.events = None;
+    state.hub.session.pending_new_thread = false;
     state.hub.session.provider.clear();
     state.hub.session.model.clear();
+    state.hub.session.effort = None;
+    state.hub.session.temperature = None;
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
     state.hub.link_form.from_workspace = workspace;
 }
@@ -1078,15 +1143,22 @@ pub fn dispatch_hub_command(state: &mut AppState, raw: &str) -> HubCommandOutcom
         }
         "/new" => match orchestrator {
             Some(agent_id) => {
-                state.hub.session.session_id = None;
-                state.hub.session.events = None;
-                state.hub.session.pending_new_thread = true;
-                state.hub.session.version = state.hub.session.version.wrapping_add(1);
                 if arg.is_empty() {
-                    state.hub.notice =
-                        Some("New thread ready. Send a message to start it.".to_owned());
-                } else if let Some(t) = crate::transport::current() {
-                    t.hub_run_agent_new_thread(agent_id, arg);
+                    start_new_hub_orchestrator_session(state);
+                } else {
+                    close_hub_session_recovery(state);
+                    state.hub.session.session_id = None;
+                    state.hub.session.events = None;
+                    state.hub.session.pending_new_thread = true;
+                    state.hub.session.provider.clear();
+                    state.hub.session.model.clear();
+                    state.hub.session.effort = None;
+                    state.hub.session.temperature = None;
+                    sync_hub_session_controls(state);
+                    state.hub.session.version = state.hub.session.version.wrapping_add(1);
+                    if let Some(t) = crate::transport::current() {
+                        t.hub_run_agent_new_thread(agent_id, arg);
+                    }
                 }
             }
             None => {
@@ -1103,7 +1175,7 @@ pub fn dispatch_hub_command(state: &mut AppState, raw: &str) -> HubCommandOutcom
                     .find(|t| t.session_id == sid)
                     .and_then(|t| t.title.clone())
                     .unwrap_or_else(|| sid.clone());
-                state.hub.confirm = Some(HubConfirmAction::DeleteThread { id: sid, label });
+                open_hub_confirm(state, HubConfirmAction::DeleteThread { id: sid, label });
             }
             None => {
                 state.hub.error = Some("/delete needs an open thread".to_owned());
@@ -1116,12 +1188,261 @@ pub fn dispatch_hub_command(state: &mut AppState, raw: &str) -> HubCommandOutcom
     HubCommandOutcome::Handled
 }
 
+pub fn open_hub_confirm(state: &mut AppState, action: HubConfirmAction) {
+    state.hub.confirm = None;
+    state.modal = Some(ActiveModal::HubConfirm(action));
+}
+
+pub fn close_hub_confirm(state: &mut AppState) {
+    state.hub.confirm = None;
+    if matches!(state.modal, Some(ActiveModal::HubConfirm(_))) {
+        state.modal = None;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubSessionTabItem {
+    pub id: Option<String>,
+    pub title: String,
+    pub status_class: &'static str,
+    pub active: bool,
+    pub is_draft: bool,
+}
+
+fn hub_session_status_class(hub: &HubState, session_id: &str) -> &'static str {
+    if hub.session.session_id.as_deref() == Some(session_id)
+        && let Some(events) = &hub.session.events
+    {
+        return match events.status {
+            SessionStatus::Running => "running",
+            SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion => "waiting",
+            SessionStatus::Idle => "idle",
+        };
+    }
+    if hub.runs.iter().any(|run| {
+        run.session_id == session_id
+            && matches!(run.state, HubRunState::Queued | HubRunState::Running)
+    }) {
+        return "running";
+    }
+    if hub
+        .runs
+        .iter()
+        .any(|run| run.session_id == session_id && run.state == HubRunState::Parked)
+    {
+        return "waiting";
+    }
+    "idle"
+}
+
+pub fn hub_session_tabs(hub: &HubState) -> Vec<HubSessionTabItem> {
+    if hub.selected_workspace.is_none() {
+        return Vec::new();
+    }
+    let active_sid = hub.session.session_id.as_deref();
+    let in_chat = hub.tab == HubTab::Chat;
+    let is_draft = hub.session.pending_new_thread;
+    let mut tabs: Vec<HubSessionTabItem> = hub
+        .session
+        .threads
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| {
+            let title = t
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("Session {}", idx + 1));
+            HubSessionTabItem {
+                id: Some(t.session_id.clone()),
+                title,
+                status_class: hub_session_status_class(hub, &t.session_id),
+                active: in_chat && !is_draft && active_sid == Some(t.session_id.as_str()),
+                is_draft: false,
+            }
+        })
+        .collect();
+
+    if let Some(open_sid) = active_sid
+        && !hub.session.threads.iter().any(|t| t.session_id == open_sid)
+    {
+        let title = hub
+            .runs
+            .iter()
+            .find(|r| r.session_id == open_sid)
+            .and_then(|r| {
+                hub.agents
+                    .iter()
+                    .find(|a| a.id == r.agent_id)
+                    .map(|a| a.name.clone())
+            })
+            .unwrap_or_else(|| {
+                let short: String = open_sid.chars().take(8).collect();
+                format!("Session {short}")
+            });
+        tabs.push(HubSessionTabItem {
+            id: Some(open_sid.to_owned()),
+            title,
+            status_class: hub_session_status_class(hub, open_sid),
+            active: in_chat && !is_draft,
+            is_draft: false,
+        });
+    }
+
+    if is_draft {
+        tabs.push(HubSessionTabItem {
+            id: None,
+            title: "New session".to_owned(),
+            status_class: "idle",
+            active: in_chat,
+            is_draft: true,
+        });
+    }
+
+    tabs
+}
+
 pub fn open_hub_session(state: &mut AppState, session_id: String) {
     state.hub.session.session_id = Some(session_id);
+    state.hub.session.pending_new_thread = false;
     state.hub.session.events = None;
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
     state.hub.tab = HubTab::Chat;
     sync_hub_session_controls(state);
+}
+
+pub fn cancel_hub_new_session_draft(state: &mut AppState) {
+    if !state.hub.session.pending_new_thread {
+        return;
+    }
+    state.hub.session.pending_new_thread = false;
+    if state.hub.session.session_id.is_none()
+        && let Some(first) = state.hub.session.threads.first()
+    {
+        state.hub.session.session_id = Some(first.session_id.clone());
+    }
+    state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    sync_hub_session_controls(state);
+}
+
+pub fn is_broken_run_state(state: HubRunState) -> bool {
+    matches!(
+        state,
+        HubRunState::Interrupted | HubRunState::Failed | HubRunState::Cancelled
+    )
+}
+
+pub fn latest_broken_orchestrator_run(state: &HubState) -> Option<HubRunDto> {
+    let orch_id = selected_orchestrator_id(state)?;
+    let latest = state.runs.iter().find(|run| run.agent_id == orch_id)?;
+    is_broken_run_state(latest.state).then(|| latest.clone())
+}
+
+pub fn latest_resumable_orchestrator_run(state: &HubState) -> Option<HubRunDto> {
+    let orch_id = selected_orchestrator_id(state)?;
+    let latest = state.runs.iter().find(|run| run.agent_id == orch_id)?;
+    (is_broken_run_state(latest.state) || latest.state == HubRunState::Done).then(|| latest.clone())
+}
+
+pub fn open_hub_session_recovery(state: &mut AppState, run: &HubRunDto) {
+    state.hub.prompted_recovery_runs.insert(run.id.clone());
+    let agent = state.hub.agents.iter().find(|a| a.id == run.agent_id);
+    let agent_name = agent
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| "Orchestrator".to_owned());
+    let workspace = agent
+        .map(|a| a.workspace.clone())
+        .or_else(|| state.hub.selected_workspace.clone())
+        .unwrap_or_default();
+    if !workspace.is_empty() {
+        state
+            .hub
+            .prompted_resume_workspaces
+            .insert(workspace.clone());
+    }
+    let default_prompt = match run.state {
+        HubRunState::Done => "Review repository status and continue.",
+        HubRunState::Interrupted => "Review the interrupted session state and continue.",
+        HubRunState::Failed => "Review the previous error and continue.",
+        HubRunState::Cancelled => "Review where we stopped and continue.",
+        _ => "Continue the previous session.",
+    };
+    state.modal = Some(ActiveModal::HubSessionRecovery(HubSessionRecoveryModal {
+        workspace,
+        agent_id: run.agent_id.clone(),
+        agent_name,
+        run_id: run.id.clone(),
+        session_id: run.session_id.clone(),
+        run_state: run.state,
+        last_prompt: run.prompt.clone(),
+        error: run.error.clone(),
+        continue_prompt: TextBuffer::new(default_prompt),
+    }));
+}
+
+pub fn maybe_open_hub_session_recovery(state: &mut AppState) {
+    if state.app_mode != AppMode::Hub || state.modal.is_some() {
+        return;
+    }
+    if let Some(run) = latest_broken_orchestrator_run(&state.hub) {
+        if !state.hub.prompted_recovery_runs.contains(&run.id) {
+            open_hub_session_recovery(state, &run);
+        }
+        return;
+    }
+    let Some(run) = latest_resumable_orchestrator_run(&state.hub) else {
+        return;
+    };
+    if state.hub.prompted_recovery_runs.contains(&run.id) {
+        return;
+    }
+    let workspace = state
+        .hub
+        .agents
+        .iter()
+        .find(|a| a.id == run.agent_id)
+        .map(|a| a.workspace.as_str())
+        .or(state.hub.selected_workspace.as_deref())
+        .unwrap_or_default();
+    if !workspace.is_empty() && state.hub.prompted_resume_workspaces.contains(workspace) {
+        return;
+    }
+    open_hub_session_recovery(state, &run);
+}
+
+pub fn reopen_hub_session_recovery(state: &mut AppState) {
+    let Some(run) = latest_broken_orchestrator_run(&state.hub)
+        .or_else(|| latest_resumable_orchestrator_run(&state.hub))
+    else {
+        return;
+    };
+    open_hub_session_recovery(state, &run);
+}
+
+pub fn close_hub_session_recovery(state: &mut AppState) {
+    if matches!(state.modal, Some(ActiveModal::HubSessionRecovery(_))) {
+        state.modal = None;
+    }
+}
+
+pub fn start_new_hub_orchestrator_session(state: &mut AppState) {
+    close_hub_session_recovery(state);
+    if let Some(ws) = state.hub.selected_workspace.clone() {
+        state.hub.prompted_resume_workspaces.insert(ws);
+    }
+    state.hub.session.session_id = None;
+    state.hub.session.events = None;
+    state.hub.session.pending_new_thread = true;
+    state.hub.session.provider.clear();
+    state.hub.session.model.clear();
+    state.hub.session.effort = None;
+    state.hub.session.temperature = None;
+    state.hub.tab = HubTab::Chat;
+    sync_hub_session_controls(state);
+    state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    state.hub.notice = Some("New thread ready. Send a message to start it.".to_owned());
 }
 
 pub fn current_session_is_orchestrator(state: &AppState) -> bool {
@@ -1170,21 +1491,254 @@ fn sync_hub_session_controls(state: &mut AppState) {
     sync_hub_session_defaults(state);
 }
 
+fn resolve_draft_hub_session_defaults(
+    hub: &HubState,
+) -> (
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<EffortDto>,
+    Option<f32>,
+) {
+    let ws = hub
+        .selected_workspace
+        .as_deref()
+        .and_then(|sel| hub.workspaces.iter().find(|w| w.workspace == sel));
+    let orch = selected_orchestrator_id(hub)
+        .and_then(|id| hub.agents.iter().find(|a| a.id == id))
+        .or_else(|| ws.and_then(|w| w.orchestrator.as_ref()));
+    let has_record = ws.is_some() || orch.is_some();
+
+    let agent_provider = orch
+        .and_then(|a| a.provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_provider = ws
+        .and_then(|w| w.default_provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider = agent_provider.or(ws_provider).map(ToOwned::to_owned);
+
+    let agent_model = orch
+        .and_then(|a| a.model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_model = ws
+        .and_then(|w| w.default_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|_| agent_provider.is_none() || agent_provider == ws_provider);
+    let model = agent_model.or(ws_model).map(ToOwned::to_owned);
+
+    let effort = orch
+        .and_then(|a| a.effort.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            ws.and_then(|w| w.default_effort.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .and_then(EffortDto::parse);
+    let temperature = orch
+        .and_then(|a| a.temperature)
+        .or_else(|| ws.and_then(|w| w.default_temperature));
+
+    (has_record, provider, model, effort, temperature)
+}
+
 fn sync_hub_session_defaults(state: &mut AppState) {
+    let (has_record, provider, model, effort, temperature) =
+        resolve_draft_hub_session_defaults(&state.hub);
+    if !has_record {
+        return;
+    }
+    if state.hub.session.session_id.is_none() {
+        state.hub.session.provider = provider.unwrap_or_default();
+        state.hub.session.model = model.unwrap_or_default();
+        state.hub.session.effort = effort;
+        state.hub.session.temperature = temperature;
+        return;
+    }
     if !state.hub.session.provider.is_empty() && !state.hub.session.model.is_empty() {
         return;
     }
-    let Some(orch_id) = selected_orchestrator_id(&state.hub) else {
-        return;
-    };
-    let Some(agent) = state.hub.agents.iter().find(|a| a.id == orch_id) else {
-        return;
-    };
     if state.hub.session.provider.is_empty() {
-        state.hub.session.provider = agent.provider.clone().unwrap_or_default();
+        state.hub.session.provider = provider.unwrap_or_default();
     }
     if state.hub.session.model.is_empty() {
-        state.hub.session.model = agent.model.clone().unwrap_or_default();
+        state.hub.session.model = model.unwrap_or_default();
+    }
+}
+
+pub fn resolved_workspace_provider_model(hub: &HubState) -> (Option<String>, Option<String>) {
+    let ws = hub
+        .selected_workspace
+        .as_deref()
+        .and_then(|sel| hub.workspaces.iter().find(|w| w.workspace == sel));
+    let ws_orch = selected_orchestrator_id(hub)
+        .and_then(|id| hub.agents.iter().find(|a| a.id == id))
+        .or_else(|| ws.and_then(|w| w.orchestrator.as_ref()));
+    let ws_prov = ws
+        .and_then(|w| w.default_provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let orch_prov = ws_orch
+        .and_then(|a| a.provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let default_prov = hub
+        .providers
+        .as_ref()
+        .and_then(|p| p.default_provider.clone());
+    let provider = ws_prov.clone().or(orch_prov.clone()).or(default_prov);
+
+    let ws_model = ws
+        .and_then(|w| w.default_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|_| ws_prov.is_none() || ws_prov == provider)
+        .map(ToOwned::to_owned);
+    let orch_model = ws_orch
+        .and_then(|a| a.model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|_| orch_prov.is_none() || orch_prov == provider)
+        .map(ToOwned::to_owned);
+    let default_model = provider.as_ref().and_then(|pid| {
+        hub.providers
+            .as_ref()
+            .and_then(|p| p.providers.iter().find(|item| &item.id == pid))
+            .and_then(|item| item.default_model.clone())
+    });
+    let model = ws_model.or(orch_model).or(default_model);
+    (provider, model)
+}
+
+pub fn agent_model_badge(agent: &HubAgentDto, hub: &HubState) -> String {
+    let (ws_prov, ws_model) = resolved_workspace_provider_model(hub);
+    if agent.role == HubAgentRole::Orchestrator {
+        let p = agent
+            .provider
+            .as_deref()
+            .or(ws_prov.as_deref())
+            .unwrap_or("Workspace default");
+        let m = agent
+            .model
+            .as_deref()
+            .or_else(|| {
+                agent.provider.as_deref().and_then(|pid| {
+                    hub.providers
+                        .as_ref()
+                        .and_then(|resp| resp.providers.iter().find(|item| item.id == pid))
+                        .and_then(|item| item.default_model.as_deref())
+                })
+            })
+            .or(ws_model.as_deref())
+            .unwrap_or("provider default");
+        return format!("{p} / {m}");
+    }
+    match (&agent.provider, &agent.model) {
+        (Some(p), Some(m)) => format!("{p} / {m}"),
+        (Some(p), None) => {
+            let m = hub
+                .providers
+                .as_ref()
+                .and_then(|resp| resp.providers.iter().find(|item| item.id == *p))
+                .and_then(|item| item.default_model.as_deref())
+                .unwrap_or("default");
+            format!("{p} / {m}")
+        }
+        (None, Some(m)) => {
+            let p = ws_prov.as_deref().unwrap_or("default");
+            format!("{p} / {m}")
+        }
+        (None, None) => match (ws_prov.as_deref(), ws_model.as_deref()) {
+            (Some(p), Some(m)) => format!("{p} / {m} (inherited)"),
+            (Some(p), None) => format!("{p} / default (inherited)"),
+            (None, Some(m)) => format!("default / {m} (inherited)"),
+            (None, None) => "inherit workspace default".to_owned(),
+        },
+    }
+}
+
+pub fn parse_optional_temperature(raw: &str) -> Result<Option<f32>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value = trimmed
+        .parse::<f32>()
+        .map_err(|_| "Temperature must be a number between 0.0 and 2.0.".to_owned())?;
+    if !value.is_finite() || !(0.0..=2.0).contains(&value) {
+        return Err("Temperature must be between 0.0 and 2.0.".to_owned());
+    }
+    Ok(Some(value))
+}
+
+pub fn format_optional_temperature(temp: Option<f32>) -> String {
+    temp.map(|v| {
+        let s = format!("{v:.2}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        if s.is_empty() {
+            "0".to_owned()
+        } else {
+            s.to_owned()
+        }
+    })
+    .unwrap_or_default()
+}
+
+pub fn workspace_default_sampling(
+    hub: &HubState,
+    workspace: &str,
+) -> (Option<String>, Option<f32>) {
+    if let Some(cat) = hub
+        .workspace_catalog
+        .as_ref()
+        .filter(|c| c.workspace == workspace)
+    {
+        return (cat.default_effort.clone(), cat.default_temperature);
+    }
+    hub.workspaces
+        .iter()
+        .find(|ws| ws.workspace == workspace)
+        .map(|ws| (ws.default_effort.clone(), ws.default_temperature))
+        .unwrap_or((None, None))
+}
+
+pub fn agent_sampling_summary(agent: &HubAgentDto, hub: &HubState) -> String {
+    let (ws_effort, ws_temp) = workspace_default_sampling(hub, &agent.workspace);
+    let eff = match (
+        agent
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        ws_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(own), _) => Some(format!("effort: {own}")),
+        (None, Some(ws)) => Some(format!("effort: {ws} (ws)")),
+        (None, None) => None,
+    };
+    let temp = match (agent.temperature, ws_temp) {
+        (Some(own), _) => Some(format!("temp: {}", format_optional_temperature(Some(own)))),
+        (None, Some(ws)) => Some(format!(
+            "temp: {} (ws)",
+            format_optional_temperature(Some(ws))
+        )),
+        (None, None) => None,
+    };
+    match (eff, temp) {
+        (Some(e), Some(t)) => format!("{e} · {t}"),
+        (Some(e), None) => e,
+        (None, Some(t)) => t,
+        (None, None) => "sampling: default".to_owned(),
     }
 }
 
@@ -1340,12 +1894,16 @@ pub fn apply_hub_workspaces(state: &mut AppState, workspaces: Vec<WorkspaceOverv
     }
     state.hub.workspaces = workspaces;
     state.hub.bootstrapped = true;
+    sync_hub_session_controls(state);
+    state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    maybe_open_hub_session_recovery(state);
 }
 
 pub fn apply_hub_agents(state: &mut AppState, agents: Vec<HubAgentDto>) {
     state.hub.agents = agents;
     sync_hub_session_controls(state);
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    maybe_open_hub_session_recovery(state);
 }
 
 pub fn apply_hub_worker_templates(state: &mut AppState, templates: Vec<WorkerTemplateDto>) {
@@ -1359,6 +1917,7 @@ pub fn apply_hub_tasks(state: &mut AppState, tasks: Vec<HubTaskDto>) {
 pub fn apply_hub_runs(state: &mut AppState, mut runs: Vec<HubRunDto>) {
     runs.sort_by_key(|a| std::cmp::Reverse(a.started_at_ms));
     state.hub.runs = runs;
+    maybe_open_hub_session_recovery(state);
 }
 
 pub fn apply_hub_triggers(state: &mut AppState, triggers: Vec<HubTriggerDto>) {
@@ -1514,6 +2073,7 @@ pub fn apply_hub_agent_threads(
 ) -> Option<String> {
     state.hub.session.threads = threads;
     if state.hub.session.session_id.is_none()
+        && !state.hub.session.pending_new_thread
         && let Some(first) = state.hub.session.threads.first()
     {
         state.hub.session.session_id = Some(first.session_id.clone());
@@ -1530,7 +2090,34 @@ pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAc
         HubSseEvent::WorkspaceUpdated { .. } => HubSseAction::RefreshWorkspaces,
         HubSseEvent::WorkspaceRemoved { .. } => HubSseAction::RefreshWorkspaces,
         HubSseEvent::AgentUpdated { agent } => {
+            let is_orch = agent.role == HubAgentRole::Orchestrator;
+            let is_selected_ws =
+                state.hub.selected_workspace.as_deref() == Some(agent.workspace.as_str());
+            if is_orch {
+                if let Some(ws) = state
+                    .hub
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.workspace == agent.workspace)
+                {
+                    ws.orchestrator = Some(agent.clone());
+                }
+                if is_selected_ws {
+                    for thread in &mut state.hub.session.threads {
+                        if thread.agent_id == agent.id {
+                            thread.provider = agent.provider.clone();
+                            thread.model = agent.model.clone();
+                        }
+                    }
+                    if state.hub.session.session_id.is_none() {
+                        state.hub.session.provider = agent.provider.clone().unwrap_or_default();
+                        state.hub.session.model = agent.model.clone().unwrap_or_default();
+                    }
+                }
+            }
             upsert_agent(&mut state.hub.agents, agent);
+            sync_hub_session_controls(state);
+            state.hub.session.version = state.hub.session.version.wrapping_add(1);
             HubSseAction::None
         }
         HubSseEvent::AgentDeleted { agent_id } => {
@@ -1538,6 +2125,18 @@ pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAc
             HubSseAction::None
         }
         HubSseEvent::RunUpdated { run } => {
+            if run.state == HubRunState::Done {
+                state.hub.prompted_recovery_runs.insert(run.id.clone());
+            }
+            if let Some(ws) = state
+                .hub
+                .agents
+                .iter()
+                .find(|a| a.id == run.agent_id && a.role == HubAgentRole::Orchestrator)
+                .map(|a| a.workspace.clone())
+            {
+                state.hub.prompted_resume_workspaces.insert(ws);
+            }
             upsert_run(&mut state.hub.runs, run);
             HubSseAction::None
         }
@@ -1600,7 +2199,7 @@ pub fn open_new_workspace_form(state: &mut AppState) {
     state.modal = Some(ActiveModal::HubWorkspaceCreate);
 }
 
-fn provider_has_model(
+pub(crate) fn provider_has_model(
     providers: &Option<ProvidersResponse>,
     provider_id: Option<&str>,
     model_id: &str,
@@ -1692,6 +2291,7 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         role: agent.role,
         provider: agent.provider.clone(),
         custom_model_mode,
+        effort: agent.effort.clone(),
         approval_mode,
         delegate_only,
         tool_profile: agent.tool_profile,
@@ -1705,6 +2305,8 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
     };
     form.name.replace_text(agent.name.clone());
     form.model.replace_text(model_str);
+    form.temperature
+        .replace_text(format_optional_temperature(agent.temperature));
     form.instructions
         .replace_text(agent.instructions.clone().unwrap_or_default());
     form.agent_definition
@@ -1823,8 +2425,45 @@ pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDt
             state.hub.settings.mcp_auth = None;
         }
     }
+    let is_selected = state.hub.selected_workspace.as_deref() == Some(catalog.workspace.as_str());
+    if let Some(ws) = state
+        .hub
+        .workspaces
+        .iter_mut()
+        .find(|w| w.workspace == catalog.workspace)
+    {
+        ws.default_provider = catalog.default_provider.clone();
+        ws.default_model = catalog.default_model.clone();
+        ws.default_effort = catalog.default_effort.clone();
+        ws.default_temperature = catalog.default_temperature;
+    }
+    let default_provider = catalog.default_provider.clone();
+    let default_model = catalog.default_model.clone().unwrap_or_default();
+    let default_effort = catalog.default_effort.clone();
+    let default_temperature =
+        TextBuffer::new(format_optional_temperature(catalog.default_temperature));
+    let custom_model_mode = !default_model.trim().is_empty()
+        && !provider_has_model(
+            &state.hub.providers,
+            default_provider.as_deref(),
+            &default_model,
+        );
+    state.hub.settings.models_form = HubWorkspaceModelsFormState {
+        workspace: catalog.workspace.clone(),
+        default_provider,
+        default_model,
+        custom_model_mode,
+        default_effort,
+        default_temperature,
+        busy: false,
+        error: None,
+    };
     state.hub.workspace_catalog = Some(catalog);
     state.hub.workspace_catalog_loading = false;
+    if is_selected {
+        sync_hub_session_controls(state);
+        state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    }
 }
 
 pub fn start_mcp_auth_panel(state: &mut AppState, item: &WorkspaceMcpItemDto) {
@@ -2340,6 +2979,8 @@ mod tests {
             run_deadline_secs: 1800,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         }
@@ -2379,6 +3020,10 @@ mod tests {
         let mut state = AppState::default();
         let ws = WorkspaceOverviewDto {
             workspace: "/repo/alpha".to_owned(),
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_temperature: None,
             orchestrator: Some(sample_agent(
                 "orch-1",
                 "Orchestrator",
@@ -2692,6 +3337,8 @@ mod tests {
             run_deadline_secs: 60,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         }
@@ -3012,11 +3659,11 @@ mod tests {
             dispatch_hub_command(&mut state, "/delete"),
             HubCommandOutcome::Handled
         );
-        match state.hub.confirm {
-            Some(HubConfirmAction::DeleteThread { ref id, .. }) => {
+        match state.modal {
+            Some(ActiveModal::HubConfirm(HubConfirmAction::DeleteThread { ref id, .. })) => {
                 assert_eq!(id, "sess-1");
             }
-            other => panic!("expected DeleteThread confirm, got {other:?}"),
+            other => panic!("expected HubConfirm DeleteThread modal, got {other:?}"),
         }
     }
 
@@ -3024,7 +3671,7 @@ mod tests {
     fn hub_delete_command_requires_an_open_thread() {
         let mut state = AppState::default();
         dispatch_hub_command(&mut state, "/delete");
-        assert!(state.hub.confirm.is_none());
+        assert!(state.modal.is_none());
         assert!(
             state
                 .hub
@@ -3475,6 +4122,10 @@ mod tests {
             &mut state,
             WorkspaceCatalogDto {
                 workspace: "/ws/main".to_owned(),
+                default_provider: None,
+                default_model: None,
+                default_effort: None,
+                default_temperature: None,
                 mcp_servers: vec![
                     WorkspaceMcpItemDto {
                         name: "github".to_owned(),
@@ -3635,5 +4286,679 @@ mod tests {
         );
         select_dir_browser_path(&mut state, "/repos/target".to_owned());
         assert_eq!(state.hub.link_form.to_workspace.text(), "/repos/target");
+    }
+
+    #[test]
+    fn workspace_models_form_syncs_from_catalog_and_clears_on_switch() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        apply_hub_workspaces(
+            &mut state,
+            vec![WorkspaceOverviewDto {
+                workspace: "/ws/main".to_owned(),
+                default_provider: None,
+                default_model: None,
+                default_effort: None,
+                default_temperature: None,
+                orchestrator: None,
+                worker_count: 0,
+                running_runs: 0,
+                failed_runs: 0,
+                discovery: WorkspaceDiscoveryDto {
+                    workspace: "/ws/main".to_owned(),
+                    has_agents_md: false,
+                    has_instructions_md: false,
+                    has_settings_yml: false,
+                    agent_definitions: Vec::new(),
+                    skills: Vec::new(),
+                    mcp_trust: TrustState::Absent,
+                    hooks_trust: TrustState::Absent,
+                    hub_yml_trust: TrustState::Absent,
+                    warnings: Vec::new(),
+                },
+            }],
+        );
+        apply_workspace_catalog(
+            &mut state,
+            WorkspaceCatalogDto {
+                workspace: "/ws/main".to_owned(),
+                default_provider: Some("anthropic".to_owned()),
+                default_model: Some("claude-custom-x".to_owned()),
+                default_effort: Some("high".to_owned()),
+                default_temperature: Some(0.35),
+                mcp_servers: Vec::new(),
+                subagents: Vec::new(),
+                tools: Vec::new(),
+                external_dirs: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+        assert_eq!(
+            state.hub.settings.models_form.default_provider.as_deref(),
+            Some("anthropic")
+        );
+        assert_eq!(
+            state.hub.settings.models_form.default_model,
+            "claude-custom-x"
+        );
+        assert_eq!(
+            state.hub.settings.models_form.default_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            state.hub.settings.models_form.default_temperature.text,
+            "0.35"
+        );
+        assert_eq!(
+            state.hub.workspaces[0].default_provider.as_deref(),
+            Some("anthropic")
+        );
+        assert_eq!(
+            state.hub.workspaces[0].default_model.as_deref(),
+            Some("claude-custom-x")
+        );
+        assert_eq!(
+            state.hub.workspaces[0].default_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(state.hub.workspaces[0].default_temperature, Some(0.35));
+
+        state
+            .hub
+            .settings
+            .agent_custom_models
+            .insert("ag-1".to_owned());
+        select_hub_workspace(&mut state, "/ws/other".to_owned());
+        assert!(state.hub.settings.models_form.default_provider.is_none());
+        assert!(state.hub.settings.models_form.default_model.is_empty());
+        assert!(state.hub.settings.models_form.default_effort.is_none());
+        assert!(
+            state
+                .hub
+                .settings
+                .models_form
+                .default_temperature
+                .text
+                .is_empty()
+        );
+        assert!(state.hub.settings.agent_custom_models.is_empty());
+    }
+
+    fn test_agent(id: &str, workspace: &str, role: HubAgentRole) -> HubAgentDto {
+        let mut agent = sample_agent(id, id, role);
+        agent.workspace = workspace.to_owned();
+        agent.provider = None;
+        agent.model = None;
+        agent.approval_mode = "auto".to_owned();
+        agent
+    }
+
+    fn test_run(
+        id: &str,
+        agent_id: &str,
+        session_id: &str,
+        state: HubRunState,
+        started_at_ms: u64,
+    ) -> HubRunDto {
+        HubRunDto {
+            id: id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            session_id: session_id.to_owned(),
+            prompt: "work on task".to_owned(),
+            origin: HubRunOrigin::Manual,
+            state,
+            parked_reason: None,
+            started_at_ms,
+            ended_at_ms: Some(started_at_ms + 10),
+            last_event_at_ms: Some(started_at_ms + 10),
+            est_cost_usd: None,
+            error: Some("interrupted by hub restart".to_owned()),
+        }
+    }
+
+    #[test]
+    fn opens_recovery_modal_once_for_broken_orchestrator_run_regardless_of_load_order() {
+        let mut state = AppState::default();
+        let _ = set_app_mode(&mut state, AppMode::Hub, None);
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+
+        apply_hub_runs(
+            &mut state,
+            vec![test_run(
+                "run-1",
+                "orch-1",
+                "ses-1",
+                HubRunState::Interrupted,
+                200,
+            )],
+        );
+        assert!(state.modal.is_none());
+
+        apply_hub_agents(
+            &mut state,
+            vec![test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator)],
+        );
+        assert!(matches!(
+            state.modal,
+            Some(ActiveModal::HubSessionRecovery(ref modal))
+                if modal.run_id == "run-1" && modal.session_id == "ses-1"
+        ));
+
+        close_hub_session_recovery(&mut state);
+        assert!(state.modal.is_none());
+
+        apply_hub_runs(
+            &mut state,
+            vec![test_run(
+                "run-1",
+                "orch-1",
+                "ses-1",
+                HubRunState::Interrupted,
+                200,
+            )],
+        );
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn opens_resume_modal_once_for_idle_done_orchestrator_and_skips_active_or_worker_runs() {
+        let mut state = AppState::default();
+        let _ = set_app_mode(&mut state, AppMode::Hub, None);
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+
+        apply_hub_agents(
+            &mut state,
+            vec![
+                test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator),
+                test_agent("worker-1", "/ws/main", HubAgentRole::Worker),
+            ],
+        );
+        apply_hub_runs(
+            &mut state,
+            vec![
+                test_run(
+                    "run-orch-running",
+                    "orch-1",
+                    "ses-o",
+                    HubRunState::Running,
+                    300,
+                ),
+                test_run(
+                    "run-worker-broken",
+                    "worker-1",
+                    "ses-w",
+                    HubRunState::Failed,
+                    400,
+                ),
+            ],
+        );
+        assert!(state.modal.is_none());
+
+        apply_hub_runs(
+            &mut state,
+            vec![test_run(
+                "run-orch-done",
+                "orch-1",
+                "ses-o",
+                HubRunState::Done,
+                500,
+            )],
+        );
+        assert!(latest_broken_orchestrator_run(&state.hub).is_none());
+        assert!(matches!(
+            state.modal,
+            Some(ActiveModal::HubSessionRecovery(ref modal))
+                if modal.run_id == "run-orch-done" && modal.run_state == HubRunState::Done
+        ));
+
+        close_hub_session_recovery(&mut state);
+        assert!(state.modal.is_none());
+
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::RunUpdated {
+                run: test_run("run-orch-done-2", "orch-1", "ses-o", HubRunState::Done, 600),
+            },
+        );
+        apply_hub_runs(
+            &mut state,
+            vec![test_run(
+                "run-orch-done-2",
+                "orch-1",
+                "ses-o",
+                HubRunState::Done,
+                600,
+            )],
+        );
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn start_new_hub_orchestrator_session_closes_modal_and_blocks_thread_reselect() {
+        let mut state = AppState::default();
+        let _ = set_app_mode(&mut state, AppMode::Hub, None);
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.session.session_id = Some("ses-old".to_owned());
+
+        apply_hub_agents(
+            &mut state,
+            vec![test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator)],
+        );
+        apply_hub_runs(
+            &mut state,
+            vec![test_run(
+                "run-broken",
+                "orch-1",
+                "ses-old",
+                HubRunState::Failed,
+                200,
+            )],
+        );
+        assert!(matches!(
+            state.modal,
+            Some(ActiveModal::HubSessionRecovery(_))
+        ));
+
+        start_new_hub_orchestrator_session(&mut state);
+        assert!(state.modal.is_none());
+        assert!(state.hub.session.session_id.is_none());
+        assert!(state.hub.session.pending_new_thread);
+
+        let selected = apply_hub_agent_threads(
+            &mut state,
+            vec![HubThreadSummaryDto {
+                session_id: "ses-old".to_owned(),
+                agent_id: "orch-1".to_owned(),
+                external_thread_key: None,
+                title: Some("Broken".to_owned()),
+                provider: None,
+                model: None,
+                approval_mode: None,
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            }],
+        );
+        assert!(selected.is_none());
+        assert!(state.hub.session.session_id.is_none());
+    }
+
+    #[test]
+    fn agent_model_badge_resolves_overrides_and_inherited_workspace_defaults() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspaces = vec![WorkspaceOverviewDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: Some("anthropic".to_owned()),
+            default_model: Some("claude-sonnet-4".to_owned()),
+            default_effort: None,
+            default_temperature: None,
+            orchestrator: None,
+            worker_count: 0,
+            running_runs: 0,
+            failed_runs: 0,
+            discovery: WorkspaceDiscoveryDto {
+                workspace: "/ws/main".to_owned(),
+                has_agents_md: false,
+                has_instructions_md: false,
+                has_settings_yml: false,
+                agent_definitions: Vec::new(),
+                skills: Vec::new(),
+                mcp_trust: TrustState::Absent,
+                hooks_trust: TrustState::Absent,
+                hub_yml_trust: TrustState::Absent,
+                warnings: Vec::new(),
+            },
+        }];
+
+        let mut inherited_worker = test_agent("w-inh", "/ws/main", HubAgentRole::Worker);
+        assert_eq!(
+            agent_model_badge(&inherited_worker, &state.hub),
+            "anthropic / claude-sonnet-4 (inherited)"
+        );
+
+        inherited_worker.provider = Some("openai".to_owned());
+        inherited_worker.model = Some("gpt-5".to_owned());
+        assert_eq!(
+            agent_model_badge(&inherited_worker, &state.hub),
+            "openai / gpt-5"
+        );
+
+        let orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
+        assert_eq!(
+            agent_model_badge(&orch, &state.hub),
+            "anthropic / claude-sonnet-4"
+        );
+    }
+
+    #[test]
+    fn parse_optional_temperature_validates_bounds() {
+        assert_eq!(parse_optional_temperature(""), Ok(None));
+        assert_eq!(parse_optional_temperature("  "), Ok(None));
+        assert_eq!(parse_optional_temperature("0.25"), Ok(Some(0.25)));
+        assert_eq!(parse_optional_temperature("2.0"), Ok(Some(2.0)));
+        assert!(parse_optional_temperature("-0.1").is_err());
+        assert!(parse_optional_temperature("2.5").is_err());
+        assert!(parse_optional_temperature("abc").is_err());
+    }
+
+    #[test]
+    fn agent_sampling_summary_inherits_workspace_defaults() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspaces = vec![WorkspaceOverviewDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: None,
+            default_model: None,
+            default_effort: Some("high".to_owned()),
+            default_temperature: Some(0.3),
+            orchestrator: None,
+            worker_count: 0,
+            running_runs: 0,
+            failed_runs: 0,
+            discovery: WorkspaceDiscoveryDto {
+                workspace: "/ws/main".to_owned(),
+                has_agents_md: false,
+                has_instructions_md: false,
+                has_settings_yml: false,
+                agent_definitions: Vec::new(),
+                skills: Vec::new(),
+                mcp_trust: TrustState::Absent,
+                hooks_trust: TrustState::Absent,
+                hub_yml_trust: TrustState::Absent,
+                warnings: Vec::new(),
+            },
+        }];
+
+        let mut worker = test_agent("w-1", "/ws/main", HubAgentRole::Worker);
+        assert_eq!(
+            agent_sampling_summary(&worker, &state.hub),
+            "effort: high (ws) · temp: 0.3 (ws)"
+        );
+
+        worker.effort = Some("low".to_owned());
+        worker.temperature = Some(0.1);
+        assert_eq!(
+            agent_sampling_summary(&worker, &state.hub),
+            "effort: low · temp: 0.1"
+        );
+    }
+
+    #[test]
+    fn open_hub_confirm_opens_modal_and_close_clears_it() {
+        let mut state = AppState::default();
+        open_hub_confirm(
+            &mut state,
+            HubConfirmAction::DeleteAgent {
+                id: "ag-1".to_owned(),
+                name: "builder".to_owned(),
+                role: HubAgentRole::Worker,
+            },
+        );
+        assert!(matches!(
+            state.modal,
+            Some(ActiveModal::HubConfirm(
+                HubConfirmAction::DeleteAgent { .. }
+            ))
+        ));
+        close_hub_confirm(&mut state);
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn agent_updated_sse_syncs_workspace_orchestrator_threads_and_session() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspaces = vec![WorkspaceOverviewDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_temperature: None,
+            orchestrator: None,
+            worker_count: 0,
+            running_runs: 0,
+            failed_runs: 0,
+            discovery: WorkspaceDiscoveryDto {
+                workspace: "/ws/main".to_owned(),
+                has_agents_md: false,
+                has_instructions_md: false,
+                has_settings_yml: false,
+                agent_definitions: Vec::new(),
+                skills: Vec::new(),
+                mcp_trust: TrustState::Absent,
+                hooks_trust: TrustState::Absent,
+                hub_yml_trust: TrustState::Absent,
+                warnings: Vec::new(),
+            },
+        }];
+        state.hub.session.threads = vec![HubThreadSummaryDto {
+            session_id: "ses-1".to_owned(),
+            agent_id: "orch-1".to_owned(),
+            external_thread_key: None,
+            title: Some("Main".to_owned()),
+            provider: None,
+            model: None,
+            approval_mode: None,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        }];
+
+        let mut updated_orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
+        updated_orch.provider = Some("openai".to_owned());
+        updated_orch.model = Some("gpt-5".to_owned());
+
+        let action = apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::AgentUpdated {
+                agent: updated_orch,
+            },
+        );
+        assert_eq!(action, HubSseAction::None);
+        assert_eq!(state.hub.session.provider, "openai");
+        assert_eq!(state.hub.session.model, "gpt-5");
+        assert_eq!(
+            state.hub.session.threads[0].provider.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(state.hub.session.threads[0].model.as_deref(), Some("gpt-5"));
+        assert_eq!(
+            state.hub.workspaces[0]
+                .orchestrator
+                .as_ref()
+                .and_then(|o| o.model.as_deref()),
+            Some("gpt-5")
+        );
+    }
+
+    #[test]
+    fn hub_session_tabs_include_threads_status_draft_and_inspected_runs() {
+        let mut state = AppState::default();
+        assert!(hub_session_tabs(&state.hub).is_empty());
+
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.tab = HubTab::Chat;
+        state.hub.agents = vec![
+            test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator),
+            test_agent("worker-1", "/ws/main", HubAgentRole::Worker),
+        ];
+        state.hub.session.threads = vec![
+            HubThreadSummaryDto {
+                title: None,
+                ..sample_thread("ses-1", None)
+            },
+            HubThreadSummaryDto {
+                title: Some("Fix login bug".to_owned()),
+                ..sample_thread("ses-2", None)
+            },
+        ];
+        state.hub.runs = vec![test_run(
+            "run-2",
+            "orch-1",
+            "ses-2",
+            HubRunState::Running,
+            100,
+        )];
+        state.hub.session.session_id = Some("ses-1".to_owned());
+
+        let tabs = hub_session_tabs(&state.hub);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].title, "Session 1");
+        assert!(tabs[0].active);
+        assert_eq!(tabs[0].status_class, "idle");
+        assert_eq!(tabs[1].title, "Fix login bug");
+        assert!(!tabs[1].active);
+        assert_eq!(tabs[1].status_class, "running");
+
+        start_new_hub_orchestrator_session(&mut state);
+        let with_draft = hub_session_tabs(&state.hub);
+        assert_eq!(with_draft.len(), 3);
+        assert!(with_draft[2].is_draft);
+        assert!(with_draft[2].active);
+        assert!(!with_draft[0].active);
+
+        open_hub_session(&mut state, "ses-2".to_owned());
+        assert!(!state.hub.session.pending_new_thread);
+        let after_open = hub_session_tabs(&state.hub);
+        assert_eq!(after_open.len(), 2);
+        assert!(after_open[1].active);
+
+        state.hub.runs.push(test_run(
+            "run-w",
+            "worker-1",
+            "ses-worker",
+            HubRunState::Done,
+            200,
+        ));
+        open_hub_session(&mut state, "ses-worker".to_owned());
+        let with_inspected = hub_session_tabs(&state.hub);
+        assert_eq!(with_inspected.len(), 3);
+        assert_eq!(with_inspected[2].id.as_deref(), Some("ses-worker"));
+        assert!(with_inspected[2].active);
+    }
+
+    #[test]
+    fn start_new_hub_orchestrator_session_uses_workspace_default_instead_of_previous_thread_model()
+    {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspaces = vec![WorkspaceOverviewDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: Some("gemini".to_owned()),
+            default_model: Some("gemini-hydrogen".to_owned()),
+            default_effort: Some("high".to_owned()),
+            default_temperature: Some(0.4),
+            orchestrator: None,
+            worker_count: 0,
+            running_runs: 0,
+            failed_runs: 0,
+            discovery: WorkspaceDiscoveryDto {
+                workspace: "/ws/main".to_owned(),
+                has_agents_md: false,
+                has_instructions_md: false,
+                has_settings_yml: false,
+                agent_definitions: Vec::new(),
+                skills: Vec::new(),
+                mcp_trust: TrustState::Absent,
+                hooks_trust: TrustState::Absent,
+                hub_yml_trust: TrustState::Absent,
+                warnings: Vec::new(),
+            },
+        }];
+        state.hub.agents = vec![test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator)];
+        apply_hub_agent_threads(
+            &mut state,
+            vec![HubThreadSummaryDto {
+                session_id: "ses-old".to_owned(),
+                agent_id: "orch-1".to_owned(),
+                external_thread_key: None,
+                title: Some("Old session".to_owned()),
+                provider: Some("gemini".to_owned()),
+                model: Some("gemini-neon".to_owned()),
+                approval_mode: Some("auto".to_owned()),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            }],
+        );
+        assert_eq!(state.hub.session.provider, "gemini");
+        assert_eq!(state.hub.session.model, "gemini-neon");
+
+        start_new_hub_orchestrator_session(&mut state);
+
+        assert!(state.hub.session.session_id.is_none());
+        assert!(state.hub.session.pending_new_thread);
+        assert_eq!(state.hub.session.provider, "gemini");
+        assert_eq!(state.hub.session.model, "gemini-hydrogen");
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.temperature, Some(0.4));
+    }
+
+    #[test]
+    fn workspace_default_updates_refresh_draft_session_even_after_agent_sse_order() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspaces = vec![WorkspaceOverviewDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: Some("gemini".to_owned()),
+            default_model: Some("gemini-neon".to_owned()),
+            default_effort: None,
+            default_temperature: None,
+            orchestrator: None,
+            worker_count: 0,
+            running_runs: 0,
+            failed_runs: 0,
+            discovery: WorkspaceDiscoveryDto {
+                workspace: "/ws/main".to_owned(),
+                has_agents_md: false,
+                has_instructions_md: false,
+                has_settings_yml: false,
+                agent_definitions: Vec::new(),
+                skills: Vec::new(),
+                mcp_trust: TrustState::Absent,
+                hooks_trust: TrustState::Absent,
+                hub_yml_trust: TrustState::Absent,
+                warnings: Vec::new(),
+            },
+        }];
+        state.hub.agents = vec![test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator)];
+        start_new_hub_orchestrator_session(&mut state);
+        assert_eq!(state.hub.session.provider, "gemini");
+        assert_eq!(state.hub.session.model, "gemini-neon");
+
+        let mut updated_orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
+        updated_orch.provider = None;
+        updated_orch.model = None;
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::AgentUpdated {
+                agent: updated_orch,
+            },
+        );
+        assert_eq!(state.hub.session.model, "gemini-neon");
+
+        let version_before = state.hub.session.version;
+        apply_workspace_catalog(
+            &mut state,
+            WorkspaceCatalogDto {
+                workspace: "/ws/main".to_owned(),
+                default_provider: Some("gemini".to_owned()),
+                default_model: Some("gemini-hydrogen".to_owned()),
+                default_effort: Some("high".to_owned()),
+                default_temperature: Some(0.3),
+                mcp_servers: Vec::new(),
+                subagents: Vec::new(),
+                tools: Vec::new(),
+                external_dirs: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+
+        assert_eq!(state.hub.session.provider, "gemini");
+        assert_eq!(state.hub.session.model, "gemini-hydrogen");
+        assert_eq!(state.hub.session.effort, Some(EffortDto::High));
+        assert_eq!(state.hub.session.temperature, Some(0.3));
+        assert!(state.hub.session.version > version_before);
     }
 }

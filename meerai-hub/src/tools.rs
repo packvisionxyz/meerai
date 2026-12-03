@@ -230,6 +230,8 @@ impl HubManagerToolset {
                 run_deadline_secs: req.run_deadline_secs.unwrap_or(1_800),
                 max_cost_usd,
                 max_concurrency: req.max_concurrency,
+                effort: None,
+                temperature: None,
             })
             .map_err(hub_err)
     }
@@ -336,6 +338,7 @@ impl HubManagerToolset {
                     max_cost_usd: clamped_cost,
                     max_concurrency: None,
                     state: req.state,
+                    ..Default::default()
                 },
             )
             .map_err(hub_err)?;

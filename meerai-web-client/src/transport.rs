@@ -8,15 +8,16 @@ mod wasm;
 #[cfg(target_arch = "wasm32")]
 use crate::store::StoreHandle;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
+    AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
     CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
     CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
     DeleteWorkspaceToolRequest, GenerateInstructionsRequest, RewindSessionRequest,
     SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
+    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
 };
 use meerai_web_protocol::{
     ApprovalDecisionDto, ApprovalModeDto, BackendKind, EffortDto, GrantScopeDto, RewindScopeDto,
@@ -953,6 +954,20 @@ impl TransportClient {
     pub fn hub_update_workspace_dirs(&self, req: UpdateWorkspaceDirsRequest) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::update_workspace_dirs(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_update_workspace_models(&self, req: UpdateWorkspaceModelsRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::update_workspace_models(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_cleanup_workspace(&self, req: CleanupWorkspaceRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::cleanup_workspace(self.inner.handle, req);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = req;
     }

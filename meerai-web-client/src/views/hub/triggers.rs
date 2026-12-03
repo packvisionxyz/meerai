@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use meerai_web_protocol::hub::{CreateTriggerRequest, HubTriggerKind, HubWebhookAuthMode};
 
-use crate::state::{HubConfirmAction, open_new_trigger_form};
+use crate::state::{HubConfirmAction, open_hub_confirm, open_new_trigger_form};
 use crate::store::{StoreHandle, copy_text};
 
 #[component]
@@ -14,7 +14,6 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                 s.hub.agents.clone(),
                 s.hub.trigger_form.open,
                 s.hub.latest_webhook_secret.clone(),
-                s.hub.confirm.clone(),
             )
         })
     });
@@ -46,7 +45,7 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
             </div>
 
             {move || {
-                let (ws, triggers, agents, form_open, secret_banner, confirm) = trig_memo.get();
+                let (ws, triggers, agents, form_open, secret_banner) = trig_memo.get();
                 let Some(workspace) = ws else {
                     return view! { <div class="hub-empty">"Select a workspace first."</div> }.into_any();
                 };
@@ -100,33 +99,6 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                 </div>
                             }
                         })}
-
-                        {match confirm {
-                            Some(HubConfirmAction::DeleteTrigger { id }) => Some(view! {
-                                <div class="hub-confirm">
-                                    <span>{format!("Delete trigger {id}?")}</span>
-                                    <button
-                                        type="button"
-                                        class="btn small danger"
-                                        on:click=move |_| {
-                                            if let Some(transport) = crate::transport::current() {
-                                                transport.hub_delete_trigger(id.clone());
-                                            }
-                                        }
-                                    >
-                                        "Confirm delete"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="btn small"
-                                        on:click=move |_| store.update(|s| s.hub.confirm = None)
-                                    >
-                                        "Cancel"
-                                    </button>
-                                </div>
-                            }),
-                            _ => None,
-                        }}
 
                         {form_open.then(|| {
                             let f = store.with(|s| s.hub.trigger_form.clone());
@@ -267,10 +239,11 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                     let tid_del = tr.id.clone();
                                     let enabled = tr.enabled;
                                     let kind_label = if is_webhook { "webhook" } else { "schedule" };
+                                    let del_label = format!("{agent_name} · {kind_label} ({})", tr.spec);
                                     view! {
                                         <article class="hub-card">
                                             <div class="hub-card-head">
-                                                <div>
+                                                <div class="hub-card-title-row">
                                                     <strong>{agent_name}</strong>
                                                     <span class="hub-badge">{kind_label}</span>
                                                     <span class="hub-badge" class:ok=enabled class:warn=!enabled>
@@ -320,11 +293,15 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                                 })}
                                                 <button
                                                     type="button"
-                                                    class="btn small danger"
+                                                    class="btn small danger hub-action-end"
                                                     on:click=move |_| store.update(|s| {
-                                                        s.hub.confirm = Some(HubConfirmAction::DeleteTrigger {
-                                                            id: tid_del.clone(),
-                                                        });
+                                                        open_hub_confirm(
+                                                            s,
+                                                            HubConfirmAction::DeleteTrigger {
+                                                                id: tid_del.clone(),
+                                                                label: del_label.clone(),
+                                                            },
+                                                        );
                                                     })
                                                 >
                                                     "Delete"

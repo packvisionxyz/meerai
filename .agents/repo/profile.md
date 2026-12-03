@@ -63,6 +63,7 @@
 | `meerai-tui/` | Modal TUI library (`ratatui` + `crossterm`) split into `ui/` panels and `app/` modules, transcript replay, tabs, collapsible digests, sidebar `AGENTS`/`MCP`/`DIAGNOSE`/`File Changes`, statusline `mcp <connected>/<total>`, per-turn clock times, turn-anchor rail, diff/search, re-exporting `meerai-host` seams (no `meerai-hub`, `meerai-tools`, `meerai-providers`, or `meerai-web` dependency) |
 | `meerai-syntax/` | Tree-sitter highlighting for Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, and JSON plus a lexical fallback; `highlight_block` returns per-line `Token`s; depends only on grammar crates |
 | `meerai-cli/` | Binary crate (`meerai`): CLI flags (`--fork`), headless runner, `auth [--hub]`/`config [--hub]`/`sessions`/`tui`/`web` (feature `web`, includes Hub unconditionally) subcommands, and TUI/Web launcher |
+| `meerai-autonomy/` | Dev-only external supervisor (`lib` + `meerai-autonomy` bin, zero `meerai-cli` dep): Hub-only staged upgrade/rollback, protected-path git gate, async `make verify` runner, XDG/env isolation, loopback HTTP MCP control server, and rollback/spend circuit breaker |
 | `.agents/agents/`, `.agents/skills/` | Default agent (`*.md`) and skill (`*/SKILL.md`) definitions, read at runtime |
 | `.claude/agents/`, `.claude/skills/` | Lower-priority agent and skill definitions, same format |
 | `docs/` | Architecture, harness specification (`docs/harness-spec.md`), and modal TUI spec |

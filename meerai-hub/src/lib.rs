@@ -41,18 +41,19 @@ pub use dto::{
     WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 pub use dto::{
+    CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
+    HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto, ResetWorkspaceCounts,
+    ResetWorkspaceResponse,
+};
+pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, SaveWorkspaceMcpCredentialsRequest,
     StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest,
-    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
-    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
-    WorkspaceMcpTransportKind, WorkspaceSubagentItemDto, WorkspaceToolCategory,
-    WorkspaceToolEffect, WorkspaceToolItemDto,
-};
-pub use dto::{
-    HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto,
-    ResetWorkspaceCounts, ResetWorkspaceResponse,
+    UpdateWorkspaceModelsRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
+    WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceSubagentItemDto,
+    WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use error::HubError;

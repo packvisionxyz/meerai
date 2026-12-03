@@ -1,6 +1,6 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
-    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
+    AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
     CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
     DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
     DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest,
@@ -9,9 +9,9 @@ use meerai_hub::{
     SeedStarterWorkersRequest, SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest,
     SubmitPromptRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
-    WorkspaceLinkRequest,
+    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
 use meerai_store::{HubAgentRole, HubPermissionRequestStatus};
@@ -356,6 +356,16 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/cleanup" => {
+            let body: CleanupWorkspaceRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.cleanup_workspace(body).await {
+                Ok(resp) => json_response(StatusCode::OK, &resp),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/workspaces/delete" => {
             let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -562,6 +572,16 @@ async fn dispatch_hub_post(
                 Err(resp) => return resp,
             };
             return match runner.update_workspace_dirs(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/models" => {
+            let body: UpdateWorkspaceModelsRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.update_workspace_models(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };

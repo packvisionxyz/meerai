@@ -146,6 +146,12 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
         return;
     }
 
+    if key == "Escape" && store.with(|s| s.session_panel.confirm_delete.is_some()) {
+        store.update(|s| s.session_panel.confirm_delete = None);
+        ev.prevent_default();
+        return;
+    }
+
     if key == "Escape" && store.with(|s| s.session_panel.narrow_open()) {
         crate::views::close_sessions(store);
         ev.prevent_default();

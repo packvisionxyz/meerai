@@ -2,10 +2,9 @@ use leptos::prelude::*;
 use meerai_web_protocol::SessionStatus;
 
 use crate::state::{
-    HubCommandOutcome, HubConfirmAction, current_session_is_orchestrator, cycle_hub_approval_mode,
-    cycle_hub_effort, cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label,
-    hub_effort_label, hub_temperature_label, open_hub_model_input, open_hub_session,
-    selected_orchestrator_id,
+    HubCommandOutcome, current_session_is_orchestrator, cycle_hub_approval_mode, cycle_hub_effort,
+    cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label, hub_effort_label,
+    hub_temperature_label, open_hub_model_input, selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 use crate::views::composer_controls as controls;
@@ -18,7 +17,28 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
     let chat_memo = Memo::new(move |_| {
         store.with(|s| {
             let orch_id = selected_orchestrator_id(&s.hub);
-            let orch_name = orch_id
+            let active_agent_id = s
+                .hub
+                .session
+                .session_id
+                .as_deref()
+                .and_then(|sid| {
+                    s.hub
+                        .session
+                        .threads
+                        .iter()
+                        .find(|t| t.session_id == sid)
+                        .map(|t| t.agent_id.clone())
+                        .or_else(|| {
+                            s.hub
+                                .runs
+                                .iter()
+                                .find(|r| r.session_id == sid)
+                                .map(|r| r.agent_id.clone())
+                        })
+                })
+                .or_else(|| orch_id.clone());
+            let agent_name = active_agent_id
                 .as_ref()
                 .and_then(|id| s.hub.agents.iter().find(|a| &a.id == id))
                 .map(|a| a.name.clone())
@@ -26,9 +46,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
             (
                 s.hub.selected_workspace.clone(),
                 orch_id,
-                orch_name,
+                agent_name,
                 s.hub.session.session_id.clone(),
-                s.hub.session.threads.clone(),
                 s.hub.session.events.clone(),
                 s.hub.session.sending,
                 s.hub.session.version,
@@ -44,9 +63,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                 let (
                     ws,
                     orch_id,
-                    orch_name,
+                    agent_name,
                     session_id,
-                    threads,
                     events,
                     sending,
                     _ver,
@@ -72,7 +90,6 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                 let orch_for_submit = orch_id.clone();
                 let has_thread = session_id.is_some();
                 let has_target = has_thread || orch_id.is_some();
-                let confirm = store.with(|s| s.hub.confirm.clone());
                 let is_orch = store.with(current_session_is_orchestrator);
                 let (mode, model_text, model_tooltip) = store.with(|s| {
                     let mode = s.hub.session.approval_mode;
@@ -87,7 +104,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     let tooltip = if s.hub.session.session_id.is_some() {
                         "Switch the model for this Hub thread".to_owned()
                     } else {
-                        "Open a Hub thread to change the model".to_owned()
+                        "Set the default model for this workspace".to_owned()
                     };
                     (mode, text, tooltip)
                 });
@@ -107,24 +124,8 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     <>
                         <div class="hub-chat-bar">
                             <div class="hub-chat-meta">
-                                <strong>{orch_name}</strong>
-                                {threads
-                                    .iter()
-                                    .position(|t| t.session_id == current_sid)
-                                    .map(|idx| {
-                                        let title = threads
-                                            .get(idx)
-                                            .and_then(|t| t.title.clone())
-                                            .unwrap_or_else(|| format!("Session {}", idx + 1));
-                                        view! {
-                                            <span class="hub-thread-title">{title}</span>
-                                            <span class="hub-thread-key">{format!("#{}", idx + 1)}</span>
-                                        }
-                                    })}
+                                <strong>{agent_name}</strong>
                                 <span class="hub-badge">{status_label}</span>
-                                {(!threads.is_empty()).then(|| view! {
-                                    <span class="hub-muted">{thread_count_label(threads.len())}</span>
-                                })}
                                 {(!current_sid.is_empty()).then(|| {
                                     let sid_for_copy = current_sid.clone();
                                     view! {
@@ -142,62 +143,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     }
                                 })}
                             </div>
-                            <div class="hub-chat-controls">
-                                {(!threads.is_empty()).then(|| view! {
-                                    <select
-                                        class="input small-select"
-                                        aria-label="Orchestrator thread"
-                                        title="Switch between this orchestrator's Hub threads"
-                                        on:change=move |ev| {
-                                            let sid = event_target_value(&ev);
-                                            if !sid.is_empty() {
-                                                store.update(|s| open_hub_session(s, sid.clone()));
-                                                if let Some(transport) = crate::transport::current() {
-                                                    transport.hub_fetch_session_events(sid, None);
-                                                }
-                                            }
-                                        }
-                                    >
-                                        {threads.iter().enumerate().map(|(idx, t)| {
-                                            let tid = t.session_id.clone();
-                                            let label = thread_option_label(t.title.as_deref(), idx);
-                                            let selected = current_sid == tid;
-                                            view! {
-                                                <option value=tid prop:selected=selected>{label}</option>
-                                            }
-                                        }).collect_view()}
-                                    </select>
-                                })}
-                            </div>
                         </div>
-
-                        {match confirm {
-                            Some(HubConfirmAction::DeleteThread { id, label }) => Some(view! {
-                                <div class="hub-confirm">
-                                    <span>{format!("Delete thread '{label}'? The transcript is removed from disk.")}</span>
-                                    <button
-                                        type="button"
-                                        class="btn small danger"
-                                        on:click=move |_| {
-                                            if let Some(transport) = crate::transport::current() {
-                                                transport.hub_delete_thread(id.clone());
-                                            }
-                                            store.update(|s| s.hub.confirm = None);
-                                        }
-                                    >
-                                        "Confirm delete"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="btn small"
-                                        on:click=move |_| store.update(|s| s.hub.confirm = None)
-                                    >
-                                        "Cancel"
-                                    </button>
-                                </div>
-                            }),
-                            _ => None,
-                        }}
 
                         <TranscriptScroll store=store id="hub-messages">
                             {has_more.then(|| {
@@ -269,7 +215,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                     ></textarea>
                                     <div class="composer-toolbar">
                                         <div class="composer-toolbar-left">
-                                            {controls::tool(model_text, model_tooltip, "composer-tool", !has_thread,
+                                            {controls::tool(model_text, model_tooltip, "composer-tool", false,
                                                 move |_| store.update(open_hub_model_input))}
                                             {controls::tool(effort_badge, "Reasoning effort — click to cycle",
                                                 "composer-tool effort", !has_thread,
@@ -337,6 +283,9 @@ fn send_chat(store: StoreHandle, session_id: Option<String>, orch_id: Option<Str
     };
     let pending_new_thread = store.with(|s| s.hub.session.pending_new_thread);
     store.update(|s| {
+        if let Some(ws) = s.hub.selected_workspace.clone() {
+            s.hub.prompted_resume_workspaces.insert(ws);
+        }
         s.hub.session.sending = true;
         s.hub.session.pending_new_thread = false;
         s.hub.session.draft.replace_text(String::new());
@@ -356,20 +305,5 @@ fn send_chat(store: StoreHandle, session_id: Option<String>, orch_id: Option<Str
             s.hub.session.sending = false;
             s.hub.error = Some("No orchestrator configured for this workspace".to_owned());
         });
-    }
-}
-
-fn thread_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 thread".to_owned()
-    } else {
-        format!("{count} threads")
-    }
-}
-
-fn thread_option_label(title: Option<&str>, index: usize) -> String {
-    match title {
-        Some(title) if !title.trim().is_empty() => format!("{} · {}", index + 1, title.trim()),
-        _ => format!("New thread {}", index + 1),
     }
 }

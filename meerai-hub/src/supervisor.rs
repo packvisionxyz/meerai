@@ -166,21 +166,32 @@ impl HubSupervisor {
             .hub()
             .reconcile_interrupted_runs("interrupted by hub restart")?;
         let mut restarted_by_ws: HashMap<String, Vec<String>> = HashMap::new();
+        let mut broken_orch_workspaces: HashSet<String> = HashSet::new();
         for run in &reconciled {
             self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
-            if let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id)
-                && agent.role == HubAgentRole::Worker
-            {
-                restarted_by_ws
-                    .entry(agent.workspace)
-                    .or_default()
-                    .push(run.id.clone());
+            if let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) {
+                match agent.role {
+                    HubAgentRole::Worker => {
+                        restarted_by_ws
+                            .entry(agent.workspace)
+                            .or_default()
+                            .push(run.id.clone());
+                    }
+                    HubAgentRole::Orchestrator => {
+                        broken_orch_workspaces.insert(agent.workspace);
+                    }
+                }
             }
         }
         if !reconciled.is_empty() {
             self.emit_sse(HubSseEvent::InboxUpdated);
         }
         for (workspace, run_ids) in restarted_by_ws {
+            if broken_orch_workspaces.contains(&workspace)
+                || self.workspace_orchestrator_has_broken_latest_run(&workspace)
+            {
+                continue;
+            }
             let summary = format!(
                 "hub_restarted: {} worker run(s) interrupted by hub restart ({})",
                 run_ids.len(),
@@ -193,6 +204,48 @@ impl HubSupervisor {
             });
         }
         Ok(reconciled)
+    }
+
+    fn is_broken_run_state(state: HubRunState) -> bool {
+        matches!(
+            state,
+            HubRunState::Interrupted | HubRunState::Failed | HubRunState::Cancelled
+        )
+    }
+
+    fn workspace_orchestrator_has_broken_latest_run(&self, workspace: &str) -> bool {
+        let hub = self.store.hub();
+        let Ok(Some(orch)) = hub.active_orchestrator_for_workspace(workspace) else {
+            return false;
+        };
+        let Ok(runs) = hub.list_runs(Some(workspace), Some(&orch.id), 10) else {
+            return false;
+        };
+        runs.into_iter()
+            .filter(|run| run.state != HubRunState::Queued)
+            .max_by_key(|run| run.started_at_ms)
+            .is_some_and(|latest| Self::is_broken_run_state(latest.state))
+    }
+
+    fn should_hold_queued_run_for_recovery(&self, run: &HubRun) -> bool {
+        let hub = self.store.hub();
+        let Ok(Some(agent)) = hub.get_agent(&run.agent_id) else {
+            return false;
+        };
+        if agent.role != HubAgentRole::Orchestrator {
+            return false;
+        }
+        let Ok(runs) = hub.list_runs(Some(&agent.workspace), Some(&agent.id), 20) else {
+            return false;
+        };
+        runs.into_iter()
+            .filter(|candidate| {
+                candidate.session_id == run.session_id
+                    && candidate.id != run.id
+                    && candidate.state != HubRunState::Queued
+            })
+            .max_by_key(|candidate| candidate.started_at_ms)
+            .is_some_and(|latest| Self::is_broken_run_state(latest.state))
     }
 
     pub fn enqueue_run(
@@ -276,6 +329,18 @@ impl HubSupervisor {
 
     pub fn resume_queued_runs(&self) -> Result<(), HubError> {
         for run in self.store.hub().list_queued_runs()? {
+            if self.should_hold_queued_run_for_recovery(&run) {
+                if let Ok(Some(held)) = self.store.hub().update_run_state(
+                    &run.id,
+                    HubRunState::Interrupted,
+                    None,
+                    None,
+                    Some("skipped automatic resume: previous orchestrator run on this session did not complete cleanly"),
+                ) {
+                    self.emit_sse(HubSseEvent::RunUpdated { run: held });
+                }
+                continue;
+            }
             self.adopt_persisted_run(run)?;
         }
         self.dispatch_notify.notify_one();
@@ -639,12 +704,14 @@ impl HubSupervisor {
             for thread in threads {
                 let sid = SessionId::from(thread.session_id.as_str());
                 if self.registry.has_session(&sid) {
+                    let (effective_provider, effective_model) =
+                        crate::runner::resolve_agent_effective_provider_model(&self.store, agent);
                     sync_thread_model(
                         self.opener.as_ref(),
                         &self.registry,
                         &sid,
-                        agent.provider.as_deref().unwrap_or_default(),
-                        agent.model.as_deref(),
+                        effective_provider.as_deref().unwrap_or_default(),
+                        effective_model.as_deref(),
                     );
                 }
             }

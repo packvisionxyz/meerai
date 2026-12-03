@@ -1,7 +1,10 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::hub::{TrustState, TrustTargetKind, TrustWorkspaceRequest};
+use meerai_web_protocol::hub::{
+    HubCleanupScope, TrustState, TrustTargetKind, TrustWorkspaceRequest,
+};
 
+use crate::state::{HubConfirmAction, open_hub_confirm};
 use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
@@ -9,6 +12,7 @@ use super::workspace_items::{
     HubWorkspaceExternalDirsCard, HubWorkspaceSubagentsCard, HubWorkspaceToolsCard,
 };
 use super::workspace_mcp::HubWorkspaceMcpCard;
+use super::workspace_models::HubWorkspaceModelsCard;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
@@ -20,7 +24,7 @@ pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
                 <div>
                     <h3>"Workspace"</h3>
                     <p class="hub-muted">
-                        "Configuration stored in <workspace>/.meerai, trust status, and lifecycle for the selected workspace."
+                        "Provider, models, <workspace>/.meerai configuration, trust status, and lifecycle for the selected workspace."
                     </p>
                 </div>
                 {move || selected_memo.get().map(|path| view! {
@@ -52,18 +56,14 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 .as_ref()
                 .and_then(|ws| s.hub.workspaces.iter().find(|w| &w.workspace == ws))
                 .cloned();
-            (
-                s.hub.selected_workspace.clone(),
-                overview,
-                s.hub.confirm.clone(),
-            )
+            (s.hub.selected_workspace.clone(), overview)
         })
     });
 
     view! {
         <div class="hub-settings-detail">
             {move || {
-                let (selected, overview, confirm) = state_memo.get();
+                let (selected, overview) = state_memo.get();
                 let Some(ws) = overview else {
                     return view! {
                         <div class="hub-empty">
@@ -75,15 +75,14 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 let bp_path = path.clone();
                 let mcp_path = path.clone();
                 let hooks_path = path.clone();
+                let cleanup_sessions_path = path.clone();
+                let cleanup_runs_path = path.clone();
+                let reset_path = path.clone();
                 let remove_path = path.clone();
                 let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
                 let mcp_trusted = matches!(ws.discovery.mcp_trust, TrustState::Trusted);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
                 let needs_bp = matches!(ws.discovery.hub_yml_trust, TrustState::NeedsTrust);
-                let removing = matches!(
-                    &confirm,
-                    Some(crate::state::HubConfirmAction::RemoveWorkspace { path: target }) if target == &path
-                );
                 let selected_path = selected.unwrap_or_default();
                 let config_dir = crate::state::workspace_config_dir(&path);
                 let d = &ws.discovery;
@@ -228,59 +227,100 @@ fn workspace_body(store: StoreHandle) -> AnyView {
 
                             <div class="hub-danger-row">
                                 <div class="hub-settings-card-title-group">
-                                    <strong>"Delete workspace"</strong>
+                                    <strong>"Session & history cleanup"</strong>
                                     <p class="hub-settings-card-desc">
-                                        "Removes this workspace, its agents, runs, tasks, triggers, and sessions from Hub. Files on disk stay untouched."
+                                        "Delete idle chat sessions or clear finished runs in this workspace without stopping active work."
                                     </p>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="btn small danger"
-                                    title="Remove this workspace from the Hub roster"
-                                    on:click=move |_| {
-                                        let path = remove_path.clone();
-                                        store.update(move |s| {
-                                            s.hub.confirm = Some(
-                                                crate::state::HubConfirmAction::RemoveWorkspace { path }
-                                            );
-                                        });
-                                    }
-                                >
-                                    "Delete workspace"
-                                </button>
+                                <div class="hub-settings-card-actions">
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| {
+                                            let workspace = cleanup_sessions_path.clone();
+                                            store.update(move |s| {
+                                                open_hub_confirm(
+                                                    s,
+                                                    HubConfirmAction::CleanupWorkspace {
+                                                        workspace,
+                                                        scope: HubCleanupScope::IdleSessions,
+                                                        agent_id: None,
+                                                        agent_name: None,
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    >
+                                        "Clean up idle sessions"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| {
+                                            let workspace = cleanup_runs_path.clone();
+                                            store.update(move |s| {
+                                                open_hub_confirm(
+                                                    s,
+                                                    HubConfirmAction::CleanupWorkspace {
+                                                        workspace,
+                                                        scope: HubCleanupScope::FinishedRuns,
+                                                        agent_id: None,
+                                                        agent_name: None,
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    >
+                                        "Clear finished runs"
+                                    </button>
+                                </div>
                             </div>
 
-                            {removing.then(|| {
-                                let confirm_path = path.clone();
-                                view! {
-                                    <div class="hub-confirm">
-                                        <span>{format!("Confirm deleting {confirm_path} from Hub?")}</span>
-                                        <div class="hub-settings-card-actions">
-                                            <button
-                                                type="button"
-                                                class="btn small"
-                                                on:click=move |_| store.update(|s| s.hub.confirm = None)
-                                            >
-                                                "Cancel"
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn small danger"
-                                                on:click=move |_| {
-                                                    if let Some(transport) = crate::transport::current() {
-                                                        transport.hub_delete_workspace(path.clone());
-                                                    }
-                                                    store.update(|s| s.hub.confirm = None);
-                                                }
-                                            >
-                                                "Confirm delete"
-                                            </button>
-                                        </div>
-                                    </div>
-                                }
-                            })}
+                            <div class="hub-danger-row">
+                                <div class="hub-settings-card-title-group">
+                                    <strong>"Reset or delete workspace"</strong>
+                                    <p class="hub-settings-card-desc">
+                                        "Reset clears stored Hub runs, tasks, and sessions while keeping agents. Delete unregisters this workspace from Hub. Files on disk stay untouched."
+                                    </p>
+                                </div>
+                                <div class="hub-settings-card-actions">
+                                    <button
+                                        type="button"
+                                        class="btn small danger"
+                                        title="Clear runs, tasks, and sessions while keeping agents and config"
+                                        on:click=move |_| {
+                                            let path = reset_path.clone();
+                                            store.update(move |s| {
+                                                open_hub_confirm(
+                                                    s,
+                                                    HubConfirmAction::ResetWorkspace { path },
+                                                );
+                                            });
+                                        }
+                                    >
+                                        "Reset workspace"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn small danger"
+                                        title="Remove this workspace from the Hub roster"
+                                        on:click=move |_| {
+                                            let path = remove_path.clone();
+                                            store.update(move |s| {
+                                                open_hub_confirm(
+                                                    s,
+                                                    HubConfirmAction::RemoveWorkspace { path },
+                                                );
+                                            });
+                                        }
+                                    >
+                                        "Delete workspace"
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
+                        <HubWorkspaceModelsCard store=store />
                         <HubWorkspaceMcpCard store=store />
                         <HubWorkspaceSubagentsCard store=store />
                         <HubWorkspaceToolsCard store=store />
@@ -329,8 +369,7 @@ fn trust_badge_class(state: TrustState) -> &'static str {
 
 fn lifecycle_buttons(path: String) -> AnyView {
     let start_path = path.clone();
-    let stop_path = path.clone();
-    let reset_path = path;
+    let stop_path = path;
     view! {
         <button
             type="button"
@@ -355,18 +394,6 @@ fn lifecycle_buttons(path: String) -> AnyView {
             }
         >
             "Stop"
-        </button>
-        <button
-            type="button"
-            class="btn small"
-            title="Clear runs, tasks, and sessions but keep the agents and configuration"
-            on:click=move |_| {
-                if let Some(transport) = crate::transport::current() {
-                    transport.hub_reset_workspace(reset_path.clone());
-                }
-            }
-        >
-            "Reset"
         </button>
     }
     .into_any()

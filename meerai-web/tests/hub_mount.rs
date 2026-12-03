@@ -491,6 +491,8 @@ async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mu
             run_deadline_secs: 300,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap();
 
@@ -636,6 +638,76 @@ async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mu
             .iter()
             .any(|m| m.name == "local_echo")
     );
+
+    let (s_models_worker, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces/models",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(
+            &serde_json::json!({
+                "workspace": overview.workspace,
+                "default_provider": "anthropic",
+                "default_model": "claude-sonnet-4-5",
+                "apply_to_agents": false
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(s_models_worker, 403);
+
+    let (s_models_ok, _, body_models) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces/models",
+        Some(TEST_SECRET),
+        &[],
+        Some(
+            &serde_json::json!({
+                "workspace": overview.workspace,
+                "default_provider": "anthropic",
+                "default_model": "claude-sonnet-4-5",
+                "default_effort": "high",
+                "default_temperature": 0.4,
+                "apply_to_agents": true
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(s_models_ok, 200, "update models body: {body_models}");
+    let models_cat: meerai_hub::WorkspaceCatalogDto =
+        serde_json::from_str(&body_models).expect("models catalog response");
+    assert_eq!(models_cat.default_provider.as_deref(), Some("anthropic"));
+    assert_eq!(
+        models_cat.default_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(models_cat.default_effort.as_deref(), Some("high"));
+    assert_eq!(models_cat.default_temperature, Some(0.4));
+
+    let (s_cleanup, _, body_cleanup) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces/cleanup",
+        Some(TEST_SECRET),
+        &[],
+        Some(
+            &serde_json::json!({
+                "workspace": overview.workspace,
+                "scope": "finished_runs"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(s_cleanup, 200, "cleanup body: {body_cleanup}");
+    let cleanup_resp: meerai_hub::CleanupWorkspaceResponse =
+        serde_json::from_str(&body_cleanup).expect("cleanup response");
+    assert_eq!(cleanup_resp.deleted_runs, 0);
+    assert_eq!(cleanup_resp.deleted_sessions, 0);
 
     server.shutdown().await.expect("shutdown");
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use meerai_core::env::now_millis;
@@ -838,8 +838,43 @@ impl HubRepo {
 
     pub fn delete_thread(&self, session_id: &str) -> Result<bool> {
         let sid = normalize_nonempty(session_id, "session id")?;
-        self.store
-            .immediate(|tx| Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [sid])? > 0))
+        self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_permission_requests WHERE session_id = ?1",
+                [&sid],
+            )?;
+            tx.execute("DELETE FROM hub_runs WHERE session_id = ?1", [&sid])?;
+            Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&sid])? > 0)
+        })
+    }
+
+    pub fn delete_finished_runs_for_workspace(&self, workspace: &str) -> Result<usize> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.immediate(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM hub_runs
+                 WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
+                   AND state IN ('done', 'failed', 'cancelled', 'interrupted')",
+                [workspace],
+            )?)
+        })
+    }
+
+    pub fn list_active_run_session_ids(&self, workspace: &str) -> Result<HashSet<String>> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT session_id FROM hub_runs
+                 WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
+                   AND state IN ('queued', 'running', 'parked')",
+            )?;
+            let rows = stmt.query_map([workspace], |row| row.get::<_, String>(0))?;
+            let mut out = HashSet::new();
+            for row in rows {
+                out.insert(row?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn update_thread_model(&self, session_id: &str, provider: &str, model: &str) -> Result<()> {

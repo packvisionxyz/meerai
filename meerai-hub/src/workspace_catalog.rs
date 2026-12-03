@@ -22,7 +22,10 @@ use meerai_mcp::{
     refresh_oauth_token, set_workspace_server_enabled, start_oauth_flow, upsert_workspace_server,
     wait_for_oauth_callback,
 };
-use meerai_store::{HubDirPermission, HubWorkspaceDir, HubWorkspacePatch};
+use meerai_store::{
+    HubAgentPatch, HubAgentRole, HubAgentState, HubDirPermission, HubWorkspaceDir,
+    HubWorkspacePatch,
+};
 
 use crate::discovery::{canonicalize_workspace, trust_workspace_mcp_in_store};
 use crate::dto::{
@@ -30,10 +33,11 @@ use crate::dto::{
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, HubDirPermissionDto, HubSseEvent,
     HubWorkspaceDirDto, SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
     StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
-    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceCatalogDto,
-    WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
-    WorkspaceSubagentItemDto, WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
+    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
+    WorkspaceMcpTransportKind, WorkspaceSubagentItemDto, WorkspaceToolCategory,
+    WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use crate::error::HubError;
 use crate::runner::HubRunner;
@@ -265,8 +269,36 @@ impl HubRunner {
             })
             .collect();
 
+        let hub = self.store.hub();
+        let hub_ws = hub.get_workspace_by_path(&canonical)?;
+        let ws_agents = hub.list_agents(Some(&canonical))?;
+        let orchestrator = ws_agents
+            .iter()
+            .find(|agent| {
+                agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
+            })
+            .or_else(|| {
+                ws_agents
+                    .iter()
+                    .find(|agent| agent.role == HubAgentRole::Orchestrator)
+            });
+        let default_provider = hub_ws
+            .as_ref()
+            .and_then(|ws| ws.orchestrator_provider.clone())
+            .or_else(|| orchestrator.and_then(|o| o.provider.clone()));
+        let default_model = hub_ws
+            .as_ref()
+            .and_then(|ws| ws.orchestrator_model.clone())
+            .or_else(|| orchestrator.and_then(|o| o.model.clone()));
+        let default_effort = hub_ws.as_ref().and_then(|ws| ws.default_effort.clone());
+        let default_temperature = hub_ws.as_ref().and_then(|ws| ws.default_temperature);
+
         Ok(WorkspaceCatalogDto {
             workspace: canonical,
+            default_provider,
+            default_model,
+            default_effort,
+            default_temperature,
             mcp_servers,
             subagents,
             tools,
@@ -1046,9 +1078,95 @@ impl HubRunner {
                 path: canonical.clone(),
                 orchestrator_provider: None,
                 orchestrator_model: None,
+                default_effort: None,
+                default_temperature: None,
                 dirs: next_dirs,
             })?;
         }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn update_workspace_models(
+        &self,
+        req: UpdateWorkspaceModelsRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let default_provider = req
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let default_model = req
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let default_effort = crate::runner::normalize_effort(req.default_effort.as_deref())?;
+        let default_temperature = crate::runner::normalize_temperature(req.default_temperature)?;
+
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+            hub.update_workspace(
+                &existing.id,
+                &HubWorkspacePatch {
+                    orchestrator_provider: Some(default_provider.clone()),
+                    orchestrator_model: Some(default_model.clone()),
+                    default_effort: Some(default_effort.clone()),
+                    default_temperature: Some(default_temperature),
+                    ..Default::default()
+                },
+            )?;
+        } else {
+            let name = Path::new(&canonical)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            hub.create_workspace(&meerai_store::NewHubWorkspace {
+                name,
+                path: canonical.clone(),
+                orchestrator_provider: default_provider.clone(),
+                orchestrator_model: default_model.clone(),
+                default_effort: default_effort.clone(),
+                default_temperature,
+                dirs: Vec::new(),
+            })?;
+        }
+
+        let agents = hub.list_agents(Some(&canonical))?;
+        for agent in agents {
+            if req.apply_to_agents {
+                if let Some(updated) = hub.update_agent(
+                    &agent.id,
+                    &HubAgentPatch {
+                        provider: Some(None),
+                        model: Some(None),
+                        effort: Some(None),
+                        temperature: Some(None),
+                        ..Default::default()
+                    },
+                )? {
+                    self.sync_live_agent(&updated, true);
+                    self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+                }
+            } else if agent.provider.is_none()
+                || agent.model.is_none()
+                || agent.effort.is_none()
+                || agent.temperature.is_none()
+            {
+                self.sync_live_agent(&agent, true);
+            }
+        }
+
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });

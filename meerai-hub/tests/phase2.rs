@@ -340,6 +340,8 @@ fn create_worker(
             run_deadline_secs: deadline_secs,
             max_cost_usd,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap()
 }

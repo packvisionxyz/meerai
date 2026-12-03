@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use meerai_agents::{TurnId, screen::screen_untrusted_text};
 use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
-use meerai_common::settings::{AppSettings, load_user_settings};
+use meerai_common::settings::{AppSettings, EffortLevel, Temperature, load_user_settings};
 use meerai_core::env::now_millis;
 use meerai_host::{LiveEntry, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus};
 use meerai_policy::ApprovalMode;
@@ -24,7 +24,7 @@ use tokio::sync::broadcast;
 use crate::blueprint::import_workspace_blueprint;
 use crate::discovery::{
     canonicalize_workspace, default_orchestrator_name, inspect_workspace,
-    trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
+    resolve_stored_workspace_path, trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
 };
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse, ContinueRunRequest,
@@ -286,6 +286,11 @@ impl HubRunner {
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceOverviewDto>, HubError> {
         let hub = self.store.hub();
         let workspaces = hub.list_workspaces()?;
+        let hub_workspaces: HashMap<String, meerai_store::HubWorkspace> = hub
+            .list_hub_workspaces()?
+            .into_iter()
+            .map(|ws| (ws.path.clone(), ws))
+            .collect();
         let agents = hub.list_agents(None)?;
         let runs = hub.list_runs(None, None, 500)?;
         let settings = self.load_user_settings();
@@ -308,6 +313,15 @@ impl HubRunner {
                 })
                 .copied()
                 .cloned();
+            let hub_ws = hub_workspaces.get(&workspace);
+            let default_provider = hub_ws
+                .and_then(|ws| ws.orchestrator_provider.clone())
+                .or_else(|| orchestrator.as_ref().and_then(|o| o.provider.clone()));
+            let default_model = hub_ws
+                .and_then(|ws| ws.orchestrator_model.clone())
+                .or_else(|| orchestrator.as_ref().and_then(|o| o.model.clone()));
+            let default_effort = hub_ws.and_then(|ws| ws.default_effort.clone());
+            let default_temperature = hub_ws.and_then(|ws| ws.default_temperature);
             let worker_count = ws_agents
                 .iter()
                 .filter(|agent| agent.role == HubAgentRole::Worker)
@@ -336,6 +350,10 @@ impl HubRunner {
             );
             out.push(WorkspaceOverviewDto {
                 workspace,
+                default_provider,
+                default_model,
+                default_effort,
+                default_temperature,
                 orchestrator,
                 worker_count,
                 running_runs,
@@ -406,7 +424,7 @@ impl HubRunner {
     }
 
     pub fn remove_workspace(&self, workspace: &str) -> Result<bool, HubError> {
-        let canonical = canonicalize_workspace(Path::new(workspace))
+        let canonical = resolve_stored_workspace_path(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let removed = self
             .store
@@ -535,8 +553,8 @@ impl HubRunner {
             run_deadline_secs: req.run_deadline_secs,
             max_cost_usd: req.max_cost_usd,
             max_concurrency: req.max_concurrency,
-            effort: None,
-            temperature: None,
+            effort: normalize_effort(req.effort.as_deref())?,
+            temperature: normalize_temperature(req.temperature)?,
         })?;
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: agent.clone(),
@@ -611,6 +629,14 @@ impl HubRunner {
             };
             (forced_mode, req.tool_profile, req.capabilities)
         };
+        let effort = match req.effort {
+            None => None,
+            Some(opt) => Some(normalize_effort(opt.as_deref())?),
+        };
+        let temperature = match req.temperature {
+            None => None,
+            Some(opt) => Some(normalize_temperature(opt)?),
+        };
         let updated = hub
             .update_agent(
                 id,
@@ -631,17 +657,20 @@ impl HubRunner {
                     max_cost_usd: req.max_cost_usd,
                     max_concurrency: req.max_concurrency,
                     state: req.state,
-                    effort: None,
-                    temperature: None,
+                    effort,
+                    temperature,
                 },
             )?
             .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
         let provider_or_model_cleared = (existing.provider != updated.provider
             && updated.provider.is_none())
             || (existing.model != updated.model && updated.model.is_none());
+        let sampling_cleared = (existing.effort != updated.effort && updated.effort.is_none())
+            || (existing.temperature != updated.temperature && updated.temperature.is_none());
         let needs_session_refresh = existing.instructions != updated.instructions
             || existing.agent_definition != updated.agent_definition
             || provider_or_model_cleared
+            || sampling_cleared
             || existing.tool_profile != updated.tool_profile
             || existing.allowed_tools != updated.allowed_tools
             || existing.permissions_yaml != updated.permissions_yaml
@@ -1127,6 +1156,12 @@ impl HubRunner {
         let Ok(threads) = self.store.hub().list_agent_threads(&agent.id) else {
             return;
         };
+        let (effective_provider, effective_model) =
+            resolve_agent_effective_provider_model(&self.store, agent);
+        let (effective_effort, effective_temperature) =
+            resolve_agent_effective_sampling(&self.store, agent);
+        let parsed_effort = effective_effort.as_deref().and_then(EffortLevel::parse);
+        let parsed_temp = effective_temperature.map(Temperature::new);
         let parsed_mode = ApprovalMode::parse(&agent.approval_mode);
         for thread in threads {
             let sid = SessionId::from(thread.session_id.as_str());
@@ -1140,9 +1175,12 @@ impl HubRunner {
                 self.opener.as_ref(),
                 &self.registry,
                 &sid,
-                agent.provider.as_deref().unwrap_or_default(),
-                agent.model.as_deref(),
+                effective_provider.as_deref().unwrap_or_default(),
+                effective_model.as_deref(),
             );
+            if parsed_effort.is_some() || parsed_temp.is_some() {
+                let _ = self.registry.set_sampling(&sid, parsed_effort, parsed_temp);
+            }
             if let Some(mode) = parsed_mode {
                 let _ = self.registry.set_approval_mode(&sid, mode);
             }
@@ -2219,14 +2257,16 @@ impl HubRunner {
         if let Ok(Some(mut agent)) = self.store.hub().get_agent(&owner) {
             agent.provider = Some(resolved.provider);
             agent.model = Some(resolved.display_model);
-            let _ = self.store.hub().update_agent(
+            if let Ok(Some(updated)) = self.store.hub().update_agent(
                 &owner,
                 &meerai_store::HubAgentPatch {
                     provider: Some(agent.provider.clone()),
                     model: Some(agent.model.clone()),
                     ..Default::default()
                 },
-            );
+            ) {
+                self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+            }
         }
         Ok(())
     }
@@ -2601,6 +2641,100 @@ pub(crate) fn clamp_approval_mode(requested: &str, ceiling: &str) -> String {
         2 => "auto".to_string(),
         _ => "ask".to_string(),
     }
+}
+
+pub(crate) fn resolve_agent_effective_provider_model(
+    store: &Store,
+    agent: &HubAgent,
+) -> (Option<String>, Option<String>) {
+    let ws = store
+        .hub()
+        .get_workspace_by_path(&agent.workspace)
+        .ok()
+        .flatten();
+    let agent_provider = agent
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_provider = ws
+        .as_ref()
+        .and_then(|w| w.orchestrator_provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider = agent_provider.or(ws_provider).map(ToOwned::to_owned);
+
+    let agent_model = agent
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_model = ws
+        .as_ref()
+        .and_then(|w| w.orchestrator_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|_| agent_provider.is_none() || agent_provider == ws_provider);
+    let model = agent_model.or(ws_model).map(ToOwned::to_owned);
+    (provider, model)
+}
+
+pub(crate) fn normalize_effort(raw: Option<&str>) -> Result<Option<String>, HubError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed = if trimmed.eq_ignore_ascii_case("extra high") {
+        Some(EffortLevel::ExtraHigh)
+    } else {
+        EffortLevel::parse(trimmed)
+    };
+    parsed
+        .map(|level| Some(level.keyword().to_string()))
+        .ok_or_else(|| {
+            HubError::BadRequest(format!(
+                "invalid effort '{trimmed}': expected low, medium, high, xhigh, or max"
+            ))
+        })
+}
+
+pub(crate) fn normalize_temperature(raw: Option<f32>) -> Result<Option<f32>, HubError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if !value.is_finite() || !(0.0..=2.0).contains(&value) {
+        return Err(HubError::BadRequest(format!(
+            "invalid temperature {value}: expected a finite value between 0.0 and 2.0"
+        )));
+    }
+    Ok(Some(value))
+}
+
+pub(crate) fn resolve_agent_effective_sampling(
+    store: &Store,
+    agent: &HubAgent,
+) -> (Option<String>, Option<f32>) {
+    let ws = store
+        .hub()
+        .get_workspace_by_path(&agent.workspace)
+        .ok()
+        .flatten();
+    let effort = agent
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            ws.as_ref()
+                .and_then(|w| w.default_effort.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
+    let temperature = agent
+        .temperature
+        .or_else(|| ws.as_ref().and_then(|w| w.default_temperature));
+    (effort, temperature)
 }
 
 pub(crate) fn sync_thread_model(

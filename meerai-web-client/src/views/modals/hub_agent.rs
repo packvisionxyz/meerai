@@ -6,7 +6,8 @@ use meerai_web_protocol::hub::{
 
 use crate::state::{
     HubCapabilityPickerKind, ORCHESTRATOR_DELEGATE_ONLY_TOOLS, apply_worker_template_to_form,
-    close_hub_agent_form, open_capability_picker,
+    close_hub_agent_form, format_optional_temperature, open_capability_picker,
+    parse_optional_temperature, workspace_default_sampling,
 };
 
 const CUSTOM_MODEL_SENTINEL: &str = "__custom__";
@@ -26,6 +27,15 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
         Memo::new(move |_| store.with(|s| s.hub.agent_form.provider.clone().unwrap_or_default()));
     let model_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.model.text.clone()));
     let custom_model_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.custom_model_mode));
+    let effort_memo =
+        Memo::new(move |_| store.with(|s| s.hub.agent_form.effort.clone().unwrap_or_default()));
+    let temp_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.temperature.text.clone()));
+    let ws_sampling_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let ws = s.hub.selected_workspace.as_deref().unwrap_or_default();
+            workspace_default_sampling(&s.hub, ws)
+        })
+    });
     let name_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.name.text.clone()));
     let approval_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.approval_mode.clone()));
     let delegate_only_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.delegate_only));
@@ -175,7 +185,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                             view! {
                                 <>
                                     <option value="" prop:selected=sel_prov.is_empty()>
-                                        "Inherit Hub default"
+                                        "Inherit workspace default"
                                     </option>
                                     {prov_list.into_iter().map(|p| {
                                         let pid = p.id.clone();
@@ -279,6 +289,70 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                         </div>
                     })
                 }}
+            </div>
+
+            <div class="hub-grid-2">
+                <div>
+                    <label class="hub-label" for="hub-agent-effort">"Reasoning effort"</label>
+                    <select
+                        id="hub-agent-effort"
+                        class="input"
+                        on:change=move |ev| {
+                            let val = event_target_value(&ev);
+                            store.update(|s| {
+                                s.hub.agent_form.effort =
+                                    (!val.trim().is_empty()).then_some(val);
+                            });
+                        }
+                    >
+                        {move || {
+                            let sel_eff = effort_memo.get();
+                            let (ws_eff, _) = ws_sampling_memo.get();
+                            let inherit_label = match ws_eff {
+                                Some(ref e) => format!("Inherit workspace default ({e})"),
+                                None => "Inherit workspace default".to_owned(),
+                            };
+                            view! {
+                                <>
+                                    <option value="" prop:selected=sel_eff.is_empty()>
+                                        {inherit_label}
+                                    </option>
+                                    <option value="low" prop:selected=sel_eff == "low">"low"</option>
+                                    <option value="medium" prop:selected=sel_eff == "medium">"medium"</option>
+                                    <option value="high" prop:selected=sel_eff == "high">"high"</option>
+                                    <option value="xhigh" prop:selected=sel_eff == "xhigh">"xhigh"</option>
+                                    <option value="max" prop:selected=sel_eff == "max">"max"</option>
+                                </>
+                            }
+                        }}
+                    </select>
+                    <span class="hub-field-hint">"Leave empty to inherit workspace default."</span>
+                </div>
+                <div>
+                    <label class="hub-label" for="hub-agent-temperature">"Temperature (0.0–2.0)"</label>
+                    <input
+                        id="hub-agent-temperature"
+                        type="text"
+                        inputmode="decimal"
+                        class="input"
+                        placeholder=move || {
+                            let (_, ws_temp) = ws_sampling_memo.get();
+                            match ws_temp {
+                                Some(t) => format!("Inherit ({})", format_optional_temperature(Some(t))),
+                                None => "Inherit workspace default".to_owned(),
+                            }
+                        }
+                        prop:value=move || temp_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| {
+                                s.hub.agent_form.temperature.replace_text(v);
+                                s.hub.agent_form.error = None;
+                            });
+                        }
+                    />
+                    <span class="hub-field-hint">"Clear to inherit workspace default."</span>
+                </div>
             </div>
 
             {move || match role_memo.get() {
@@ -780,6 +854,20 @@ fn save_agent(store: StoreHandle) {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     let model = (!form.model.text.trim().is_empty()).then(|| form.model.text.trim().to_owned());
+    let effort = form
+        .effort
+        .clone()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let temperature = match parse_optional_temperature(&form.temperature.text) {
+        Ok(val) => val,
+        Err(err) => {
+            store.update(|s| {
+                s.hub.agent_form.error = Some(err);
+            });
+            return;
+        }
+    };
     let instructions =
         (!form.instructions.text.trim().is_empty()).then(|| form.instructions.text.clone());
     let def =
@@ -856,6 +944,8 @@ fn save_agent(store: StoreHandle) {
                 notify_manager: Some(form.notify_manager),
                 run_deadline_secs: Some(deadline),
                 max_cost_usd: Some(max_cost),
+                effort: Some(effort),
+                temperature: Some(temperature),
                 ..Default::default()
             },
         );
@@ -891,6 +981,8 @@ fn save_agent(store: StoreHandle) {
             run_deadline_secs: deadline,
             max_cost_usd: max_cost,
             max_concurrency: None,
+            effort,
+            temperature,
         });
     }
 }

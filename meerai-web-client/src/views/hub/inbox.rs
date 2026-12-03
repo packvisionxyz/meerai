@@ -6,7 +6,10 @@ use meerai_web_protocol::hub::{
     InboxItemDto, InboxItemKind,
 };
 
-use crate::state::{hub_run_state_label, toggle_hub_question_option};
+use crate::state::{
+    hub_run_state_label, latest_broken_orchestrator_run, open_hub_session,
+    reopen_hub_session_recovery, start_new_hub_orchestrator_session, toggle_hub_question_option,
+};
 use crate::store::StoreHandle;
 
 #[component]
@@ -14,6 +17,7 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
     let inbox_memo = Memo::new(move |_| {
         store.with(|s| {
             (
+                latest_broken_orchestrator_run(&s.hub),
                 s.hub.inbox.clone(),
                 s.hub.permission_requests.clone(),
                 s.hub.notifications.clone(),
@@ -25,13 +29,13 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
         <div class="hub-section">
             <div class="hub-section-head">
                 <div>
-                    <h3>"Inbox & Notifications"</h3>
-                    <p class="hub-muted">"Resolve parked worker approvals, permission requests, questions, and notifications."</p>
+                    <h3>"Ops & Alerts"</h3>
+                    <p class="hub-muted">"Resolve session recovery, parked approvals, permission requests, questions, and notifications."</p>
                 </div>
             </div>
 
             {move || {
-                let (inbox, perm_requests, notifications) = inbox_memo.get();
+                let (recovery, inbox, perm_requests, notifications) = inbox_memo.get();
                 let open_perms: Vec<_> = perm_requests
                     .into_iter()
                     .filter(|r| {
@@ -44,6 +48,77 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                     .collect();
                 view! {
                     <>
+                        {recovery.map(|run| {
+                            let sid_inspect = run.session_id.clone();
+                            let sid_compact = run.session_id.clone();
+                            view! {
+                                <section class="hub-recovery-section">
+                                    <h4>"Session recovery"</h4>
+                                    <article class="hub-card hub-recovery-card">
+                                        <div class="hub-card-head">
+                                            <div class="hub-card-title-row">
+                                                <strong>"Last orchestrator session did not finish cleanly"</strong>
+                                                <span class="hub-badge warn">{hub_run_state_label(run.state)}</span>
+                                                <span class="hub-badge mono">{run.session_id}</span>
+                                            </div>
+                                        </div>
+                                        {(!run.prompt.trim().is_empty()).then(|| view! {
+                                            <p class="hub-card-desc">{run.prompt}</p>
+                                        })}
+                                        {run.error.map(|err| view! {
+                                            <div class="hub-entry error">{err}</div>
+                                        })}
+                                        <div class="hub-card-actions">
+                                            <button
+                                                type="button"
+                                                class="btn small primary"
+                                                on:click=move |_| store.update(reopen_hub_session_recovery)
+                                            >
+                                                "Open recovery"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| {
+                                                    let sid = sid_inspect.clone();
+                                                    store.update(|s| open_hub_session(s, sid.clone()));
+                                                    if let Some(t) = crate::transport::current() {
+                                                        t.hub_fetch_session_events(sid, None);
+                                                    }
+                                                }
+                                            >
+                                                "Inspect"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| {
+                                                    let sid = sid_compact.clone();
+                                                    store.update(|s| {
+                                                        open_hub_session(s, sid.clone());
+                                                        s.hub.notice = Some("Compacting session…".to_owned());
+                                                    });
+                                                    if let Some(t) = crate::transport::current() {
+                                                        t.hub_fetch_session_events(sid.clone(), None);
+                                                        t.hub_compact_session(sid, None);
+                                                    }
+                                                }
+                                            >
+                                                "Compact"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| store.update(start_new_hub_orchestrator_session)
+                                            >
+                                                "New session"
+                                            </button>
+                                        </div>
+                                    </article>
+                                </section>
+                            }
+                        })}
+
                         <h4>{format!("Permission requests ({})", open_perms.len())}</h4>
                         {if open_perms.is_empty() {
                             view! { <div class="hub-empty">"No pending worker permission requests."</div> }.into_any()

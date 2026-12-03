@@ -296,6 +296,87 @@ impl SessionHost {
         )
     }
 
+    pub fn resolve_hub_agent_provider_model(
+        &self,
+        agent_id: &str,
+        fallback_provider: Option<&str>,
+        fallback_model: Option<&str>,
+    ) -> (String, String) {
+        let store = self.store().ok();
+        let hub_agent = store
+            .as_ref()
+            .and_then(|store| store.hub().get_agent(agent_id).ok().flatten());
+        let hub_workspace = store.as_ref().and_then(|store| {
+            hub_agent.as_ref().and_then(|agent| {
+                store
+                    .hub()
+                    .get_workspace_by_path(&agent.workspace)
+                    .ok()
+                    .flatten()
+            })
+        });
+        let agent_provider = hub_agent
+            .as_ref()
+            .and_then(|a| a.provider.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ws_provider = hub_workspace
+            .as_ref()
+            .and_then(|w| w.orchestrator_provider.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let pref_provider = agent_provider.or(ws_provider).or(fallback_provider);
+
+        let agent_model = hub_agent
+            .as_ref()
+            .and_then(|a| a.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ws_model = hub_workspace
+            .as_ref()
+            .and_then(|w| w.orchestrator_model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|_| agent_provider.is_none() || agent_provider == ws_provider);
+        let pref_model = agent_model.or(ws_model).or(fallback_model);
+        self.resolve_session_provider_model(pref_provider, pref_model)
+    }
+
+    pub fn resolve_hub_agent_sampling(&self, agent_id: &str) -> (Option<String>, Option<f32>) {
+        let store = self.store().ok();
+        let hub_agent = store
+            .as_ref()
+            .and_then(|store| store.hub().get_agent(agent_id).ok().flatten());
+        let hub_workspace = store.as_ref().and_then(|store| {
+            hub_agent.as_ref().and_then(|agent| {
+                store
+                    .hub()
+                    .get_workspace_by_path(&agent.workspace)
+                    .ok()
+                    .flatten()
+            })
+        });
+        let effort = hub_agent
+            .as_ref()
+            .and_then(|a| a.effort.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                hub_workspace
+                    .as_ref()
+                    .and_then(|w| w.default_effort.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+        let temperature = hub_agent
+            .as_ref()
+            .and_then(|a| a.temperature)
+            .or_else(|| hub_workspace.as_ref().and_then(|w| w.default_temperature));
+        (effort, temperature)
+    }
+
     pub async fn build_agent(
         &self,
         session: Session,

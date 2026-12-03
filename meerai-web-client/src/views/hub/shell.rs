@@ -3,7 +3,9 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::HubRunState;
 
 use crate::state::{
-    HubTab, hub_badge_count, open_new_workspace_form, select_hub_tab, select_hub_workspace,
+    HubTab, hub_badge_count, latest_broken_orchestrator_run, open_new_workspace_form,
+    reopen_hub_session_recovery, select_hub_tab, select_hub_workspace,
+    start_new_hub_orchestrator_session,
 };
 use crate::store::StoreHandle;
 
@@ -43,6 +45,25 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                         }
                     }).collect_view()}
                     <div class="hub-tabs-spacer"></div>
+                    {move || {
+                        let recovery = store.with(|s| latest_broken_orchestrator_run(&s.hub));
+                        recovery.map(|run| {
+                            let tip = format!(
+                                "Last orchestrator run ended as {}. Click for recovery options.",
+                                run_state_label(run.state)
+                            );
+                            view! {
+                                <button
+                                    type="button"
+                                    class="hub-recovery-pill"
+                                    title=tip
+                                    on:click=move |_| store.update(reopen_hub_session_recovery)
+                                >
+                                    "Recovery needed"
+                                </button>
+                            }
+                        })
+                    }}
                     <button
                         type="button"
                         class="hub-bell"
@@ -53,19 +74,57 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                     >
                         <span>"Alerts"</span>
                         {move || {
-                            let unacked = store.with(|s| s.hub.notifications.iter().filter(|n| !n.acknowledged).count());
-                            (unacked > 0).then(|| view! { <span class="hub-bell-count">{unacked}</span> })
+                            let count = store.with(|s| {
+                                let unacked = s.hub.notifications.iter().filter(|n| !n.acknowledged).count();
+                                let rec = usize::from(latest_broken_orchestrator_run(&s.hub).is_some());
+                                unacked + rec
+                            });
+                            (count > 0).then(|| view! { <span class="hub-bell-count">{count}</span> })
                         }}
                     </button>
                     {move || store.with(|s| s.hub.notifications_open).then(|| {
-                        let rows = store.with(|s| s.hub.notifications.clone());
+                        let (rows, recovery) = store.with(|s| {
+                            (
+                                s.hub.notifications.clone(),
+                                latest_broken_orchestrator_run(&s.hub),
+                            )
+                        });
                         view! {
                             <aside class="hub-notif-panel" aria-label="Notifications">
                                 <div class="hub-notif-head">
-                                    <h3>"Notifications"</h3>
+                                    <h3>"Alerts"</h3>
                                     <button type="button" class="btn small" on:click=move |_| store.update(|s| s.hub.notifications_open = false)>"Close"</button>
                                 </div>
-                                {(rows.is_empty()).then(|| view! { <p class="hub-muted">"No notifications yet."</p> })}
+                                {recovery.clone().map(|run| view! {
+                                    <div class="hub-notif-row hub-notif-recovery">
+                                        <div class="hub-notif-top">
+                                            <span class="hub-notif-agent">"Session recovery"</span>
+                                            <span class="hub-notif-state">{run_state_label(run.state)}</span>
+                                        </div>
+                                        <div class="hub-notif-summary">
+                                            {if run.prompt.trim().is_empty() {
+                                                "Last orchestrator session did not finish cleanly.".to_owned()
+                                            } else {
+                                                run.prompt.clone()
+                                            }}
+                                        </div>
+                                        <div class="hub-row-actions">
+                                            <button type="button" class="btn small primary" on:click=move |_| {
+                                                store.update(|s| {
+                                                    s.hub.notifications_open = false;
+                                                    reopen_hub_session_recovery(s);
+                                                });
+                                            }>"Review"</button>
+                                            <button type="button" class="btn small" on:click=move |_| {
+                                                store.update(|s| {
+                                                    s.hub.notifications_open = false;
+                                                    start_new_hub_orchestrator_session(s);
+                                                });
+                                            }>"New session"</button>
+                                        </div>
+                                    </div>
+                                })}
+                                {(rows.is_empty() && recovery.is_none()).then(|| view! { <p class="hub-muted">"No alerts or notifications."</p> })}
                                 {rows.into_iter().map(|item| {
                                     let ack_id = item.id.clone();
                                     view! {
@@ -145,6 +204,7 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
         }
         HubTab::Settings => {
             transport.hub_refresh_workspace_scoped();
+            transport.hub_fetch_providers();
         }
     }
 }

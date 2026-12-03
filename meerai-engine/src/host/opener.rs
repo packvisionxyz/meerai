@@ -568,19 +568,21 @@ impl SessionOpener for SessionHost {
         )
         .await?;
         let meta = session.meta();
-        let hub_agent = self
-            .store()
-            .ok()
-            .and_then(|store| store.hub().get_agent(agent_id).ok().flatten());
-        let pref_provider = hub_agent
-            .as_ref()
-            .and_then(|a| a.provider.as_deref())
-            .or(meta.provider.as_deref());
-        let pref_model = hub_agent
-            .as_ref()
-            .and_then(|a| a.model.as_deref())
-            .or(meta.model.as_deref());
-        let (provider, model) = self.resolve_session_provider_model(pref_provider, pref_model);
+        let (provider, model) = self.resolve_hub_agent_provider_model(
+            agent_id,
+            meta.provider.as_deref(),
+            meta.model.as_deref(),
+        );
+        let (ws_effort, ws_temperature) = self.resolve_hub_agent_sampling(agent_id);
+        let fill_effort = meta.effort.is_none().then_some(ws_effort).flatten();
+        let fill_temperature = meta
+            .temperature
+            .is_none()
+            .then_some(ws_temperature)
+            .flatten();
+        if fill_effort.is_some() || fill_temperature.is_some() {
+            session.set_sampling(fill_effort, fill_temperature).await?;
+        }
         self.build_opened_session_inner(
             session,
             provider,
@@ -603,17 +605,14 @@ impl SessionOpener for SessionHost {
             .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
         let session =
             Session::open_or_create(&self.session_config, SessionId::new(), target).await?;
-        let hub_agent = self
-            .store()
-            .ok()
-            .and_then(|store| store.hub().get_agent(agent_id).ok().flatten());
-        let (provider, model) = self.resolve_session_provider_model(
-            hub_agent.as_ref().and_then(|a| a.provider.as_deref()),
-            hub_agent.as_ref().and_then(|a| a.model.as_deref()),
-        );
+        let (provider, model) = self.resolve_hub_agent_provider_model(agent_id, None, None);
         session.set_provider(&provider).await?;
         if !model.trim().is_empty() {
             session.set_model(&model).await?;
+        }
+        let (effort, temperature) = self.resolve_hub_agent_sampling(agent_id);
+        if effort.is_some() || temperature.is_some() {
+            session.set_sampling(effort, temperature).await?;
         }
         self.build_opened_session_inner(
             session,

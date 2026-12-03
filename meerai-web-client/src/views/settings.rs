@@ -205,7 +205,7 @@ pub fn HubSettingsModal(store: StoreHandle) -> impl IntoView {
     });
 
     let tabs = [
-        (HubSettingsSection::Providers, "Providers & models"),
+        (HubSettingsSection::Providers, "Connect providers"),
         (HubSettingsSection::Appearance, "Appearance"),
     ];
 

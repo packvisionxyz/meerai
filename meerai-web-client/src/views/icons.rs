@@ -228,3 +228,13 @@ pub fn IconClock() -> impl IntoView {
         </svg>
     }
 }
+
+#[component]
+pub fn IconTrash() -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25M12 4.25l-.6 8.2a1.25 1.25 0 0 1-1.25 1.15H5.85a1.25 1.25 0 0 1-1.25-1.15L4 4.25" />
+            <path d="M6.75 6.75v4M9.25 6.75v4" />
+        </svg>
+    }
+}

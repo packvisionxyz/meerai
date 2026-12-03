@@ -113,6 +113,9 @@ impl SessionPanel {
 
     pub fn remove_deleted(&mut self, id: &str) {
         self.history.retain(|session| session.id != id);
+        if self.confirm_delete.as_deref() == Some(id) {
+            self.confirm_delete = None;
+        }
         self.history_request = self.history_request.wrapping_add(1);
         self.history_status = HistoryStatus::Idle;
     }
@@ -267,7 +270,9 @@ mod tests {
         );
 
         let request = panel.begin_history_request();
+        panel.confirm_delete = Some("gone".to_owned());
         panel.remove_deleted("gone");
+        assert!(panel.confirm_delete.is_none());
         assert_eq!(panel.history_status, HistoryStatus::Idle);
         panel.finish_history_request(request, Ok(history(vec![stored("late", Some("Late"))])));
         assert!(panel.rows(&[]).is_empty());

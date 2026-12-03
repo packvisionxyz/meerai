@@ -8,10 +8,12 @@ use wasm_bindgen::closure::Closure;
 
 use crate::keymap::open_command_palette;
 use crate::state::{
-    ActiveModal, AppMode, ConnectionState, SettingsSection, activate_and_switch_session,
-    detach_tab_view, format_duration_ms, hub_badge_count, move_tab_to, open_diff_modal,
-    open_provider_select, open_search_modal, open_settings, reopen_pending_request, set_app_mode,
-    set_status_notice,
+    ActiveModal, AppMode, ConnectionState, HubConfirmAction, HubTab, SettingsSection,
+    activate_and_switch_session, cancel_hub_new_session_draft, detach_tab_view, format_duration_ms,
+    hub_badge_count, hub_session_tabs, move_tab_to, open_diff_modal, open_hub_confirm,
+    open_hub_session, open_provider_select, open_search_modal, open_settings,
+    reopen_pending_request, selected_orchestrator_id, set_app_mode, set_status_notice,
+    start_new_hub_orchestrator_session,
 };
 use crate::store::StoreHandle;
 
@@ -90,6 +92,9 @@ pub fn TopBar(store: StoreHandle) -> impl IntoView {
                 }}
                 <Show when=move || !hub_active.get()>
                     <TabStrip store=store />
+                </Show>
+                <Show when=move || hub_active.get()>
+                    <HubTabStrip store=store />
                 </Show>
             </div>
             <div class="topbar-actions">
@@ -322,70 +327,114 @@ pub fn BannerStack(store: StoreHandle) -> impl IntoView {
                     inert=move || sessions::background_inert(store)
                 >
                     {banner.map(|err| view! {
-                        <div class="toast error banner-row" role="alert">
-                            <span>{err}</span>
-                            <button
-                                class="banner-close"
-                                title="Dismiss"
-                                aria-label="Dismiss error"
-                                on:click=move |_| store.update(|s| s.error_banner = None)
-                            ><IconClose /></button>
-                        </div>
+                        <DismissibleToast
+                            kind="error"
+                            alert=true
+                            text=err
+                            close_label="Dismiss error"
+                            on_close=Callback::new(move |_| store.update(|s| s.error_banner = None))
+                        />
                     }.into_any())}
                     {hub_error.map(|err| view! {
-                        <div class="toast error banner-row" role="alert">
-                            <span>{err}</span>
-                            <button
-                                class="banner-close"
-                                title="Dismiss"
-                                aria-label="Dismiss Hub error"
-                                on:click=move |_| store.update(|s| s.hub.error = None)
-                            ><IconClose /></button>
-                        </div>
+                        <DismissibleToast
+                            kind="error"
+                            alert=true
+                            text=err
+                            close_label="Dismiss Hub error"
+                            on_close=Callback::new(move |_| store.update(|s| s.hub.error = None))
+                        />
                     }.into_any())}
                     {notice.map(|msg| view! {
-                        <div class="toast notice banner-row">
-                            <span>{msg}</span>
-                            <button
-                                class="banner-close"
-                                title="Dismiss"
-                                aria-label="Dismiss notice"
-                                on:click=move |_| store.update(|s| s.status_notice = None)
-                            ><IconClose /></button>
-                        </div>
+                        <DismissibleToast
+                            kind="notice"
+                            alert=false
+                            text=msg
+                            close_label="Dismiss notice"
+                            on_close=Callback::new(move |_| store.update(|s| s.status_notice = None))
+                        />
                     }.into_any())}
                     {hub_notice.map(|msg| view! {
-                        <div class="toast notice banner-row">
-                            <span>{msg}</span>
-                            <button
-                                class="banner-close"
-                                title="Dismiss"
-                                aria-label="Dismiss Hub notice"
-                                on:click=move |_| store.update(|s| s.hub.notice = None)
-                            ><IconClose /></button>
-                        </div>
+                        <DismissibleToast
+                            kind="notice"
+                            alert=false
+                            text=msg
+                            close_label="Dismiss Hub notice"
+                            on_close=Callback::new(move |_| store.update(|s| s.hub.notice = None))
+                        />
                     }.into_any())}
-                    {disconnected.then(|| view! {
-                        <div class="toast error banner-row" role="alert">
-                            <span>
-                                "Host disconnected. The session log is safe. Restart with "
-                                <code>{resume_cmd}</code>
-                                " to continue."
-                            </span>
-                            <button
-                                class="btn tiny"
-                                on:click=move |_| {
-                                    if let Some(t) = crate::transport::current() {
-                                        t.resync();
+                    {disconnected.then(|| {
+                        let expanded = RwSignal::new(false);
+                        let title = format!(
+                            "Host disconnected. The session log is safe. Restart with {resume_cmd} to continue."
+                        );
+                        view! {
+                            <div
+                                class=move || {
+                                    if expanded.get() {
+                                        "toast error banner-row expanded"
+                                    } else {
+                                        "toast error banner-row"
                                     }
                                 }
-                            >"Reconnect"</button>
-                        </div>
+                                role="alert"
+                            >
+                                <div class="toast-body">
+                                    <div class="toast-msg" title=title on:click=move |_| expanded.set(true)>
+                                        "Host disconnected. The session log is safe. Restart with "
+                                        <code>{resume_cmd}</code>
+                                        " to continue."
+                                    </div>
+                                </div>
+                                <button
+                                    class="btn tiny"
+                                    on:click=move |_| {
+                                        if let Some(t) = crate::transport::current() {
+                                            t.resync();
+                                        }
+                                    }
+                                >"Reconnect"</button>
+                            </div>
+                        }
                     })}
                 </div>
             }
             .into_any()
         }}
+    }
+}
+
+#[component]
+fn DismissibleToast(
+    kind: &'static str,
+    alert: bool,
+    text: String,
+    close_label: &'static str,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let expanded = RwSignal::new(false);
+    let title = text.clone();
+    let role = alert.then_some("alert");
+    view! {
+        <div
+            class=move || {
+                if expanded.get() {
+                    format!("toast {kind} banner-row expanded")
+                } else {
+                    format!("toast {kind} banner-row")
+                }
+            }
+            role=role
+        >
+            <div class="toast-body">
+                <div class="toast-msg" title=title on:click=move |_| expanded.set(true)>{text}</div>
+            </div>
+            <button
+                class="banner-close"
+                title="Dismiss"
+                aria-label=close_label
+                on:click=move |_| on_close.run(())
+            ><IconClose /></button>
+        </div>
     }
 }
 
@@ -500,6 +549,99 @@ fn TabStrip(store: StoreHandle) -> impl IntoView {
             >
                 <IconPlus />
             </button>
+        </div>
+    }
+}
+
+#[component]
+fn HubTabStrip(store: StoreHandle) -> impl IntoView {
+    let tabs_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let can_add = s.hub.selected_workspace.is_some()
+                && (selected_orchestrator_id(&s.hub).is_some()
+                    || s.hub.session.session_id.is_some());
+            (hub_session_tabs(&s.hub), can_add)
+        })
+    });
+
+    view! {
+        <div class="tabs" role="tablist" aria-label="Hub sessions">
+            {move || {
+                let (tabs, _) = tabs_memo.get();
+                AnyView::from(Fragment::new(
+                    tabs.into_iter()
+                        .map(|tab| {
+                            let title = tab.title.clone();
+                            let title_tip = tab.title.clone();
+                            let close_title = title.clone();
+                            let click_id = tab.id.clone();
+                            let close_id = tab.id.clone();
+                            let is_draft = tab.is_draft;
+                            let active = tab.active;
+                            let status = tab.status_class;
+                            view! {
+                                <div class="tab" class:active=active>
+                                    <button
+                                        type="button"
+                                        class="tab-main"
+                                        role="tab"
+                                        aria-selected=active.to_string()
+                                        title=title_tip
+                                        on:click=move |_| {
+                                            if is_draft {
+                                                store.update(|s| s.hub.tab = HubTab::Chat);
+                                            } else if let Some(sid) = click_id.clone() {
+                                                store.update(|s| open_hub_session(s, sid.clone()));
+                                                if let Some(t) = crate::transport::current() {
+                                                    t.hub_fetch_session_events(sid, None);
+                                                }
+                                            }
+                                        }
+                                    >
+                                        <span class=format!("tab-dot {status}")></span>
+                                        <span class="tab-title">{title}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="tab-close"
+                                        title=if is_draft { "Cancel new session" } else { "Delete session" }
+                                        aria-label=if is_draft { "Cancel new session" } else { "Delete session" }
+                                        on:click=move |_| {
+                                            if is_draft {
+                                                store.update(cancel_hub_new_session_draft);
+                                            } else if let Some(sid) = close_id.clone() {
+                                                let label = close_title.clone();
+                                                store.update(move |s| {
+                                                    open_hub_confirm(
+                                                        s,
+                                                        HubConfirmAction::DeleteThread { id: sid, label },
+                                                    );
+                                                });
+                                            }
+                                        }
+                                    >
+                                        <IconClose />
+                                    </button>
+                                </div>
+                            }
+                            .into_any()
+                        })
+                        .collect(),
+                ))
+            }}
+            {move || {
+                tabs_memo.get().1.then(|| view! {
+                    <button
+                        type="button"
+                        class="tab-add"
+                        title="New session (/new)"
+                        aria-label="New session"
+                        on:click=move |_| store.update(start_new_hub_orchestrator_session)
+                    >
+                        <IconPlus />
+                    </button>
+                })
+            }}
         </div>
     }
 }

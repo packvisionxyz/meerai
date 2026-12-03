@@ -7,17 +7,18 @@ use meerai_agents::TurnId;
 use meerai_common::secrets::{Credential, McpCredential, SecretStore};
 use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
-    CreateAgentRequest, HubDirPermissionDto, HubEngine, HubEngineConfig, HubRuntimeConfig,
-    HubWorkspaceDirDto, RegisterWorkspaceRequest, SaveWorkspaceMcpCredentialsRequest,
-    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceMcpAuthKind,
-    WorkspaceMcpAuthStatus, WorkspaceMcpTransportKind, WorkspaceToolEffect,
+    CleanupWorkspaceRequest, CreateAgentRequest, HubCleanupScope, HubDirPermissionDto, HubEngine,
+    HubEngineConfig, HubError, HubRuntimeConfig, HubWorkspaceDirDto, RegisterWorkspaceRequest,
+    SaveWorkspaceMcpCredentialsRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, UpdateAgentRequest, UpdateWorkspaceDirsRequest,
+    UpdateWorkspaceModelsRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
+    WorkspaceMcpTransportKind, WorkspaceToolEffect,
 };
 use meerai_policy::ApprovalMode;
 use meerai_providers::secrets::VaultSecretStore;
 use meerai_session::{SessionConfig, SessionId, SessionSummary};
-use meerai_store::{HubAgentRole, Store};
+use meerai_store::{HubAgentRole, HubRunOrigin, HubRunState, NewHubRun, Store};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
@@ -158,6 +159,8 @@ async fn orchestrator_approval_mode_is_locked_to_auto() {
             run_deadline_secs: 1800,
             max_cost_usd: None,
             max_concurrency: None,
+            effort: None,
+            temperature: None,
         })
         .unwrap();
     assert_eq!(orch2.approval_mode, "auto");
@@ -435,6 +438,359 @@ async fn workspace_catalog_discovers_only_workspace_dir_and_persists_mcp_creds_i
         after_edit.discovery.mcp_trust,
         meerai_hub::TrustState::Trusted
     );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn workspace_models_update_persists_defaults_and_can_apply_to_agents() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("models-ws");
+    fs::create_dir_all(&ws).unwrap();
+    let (engine, store, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "models-ws".to_string(),
+            path: ws.to_string_lossy().to_string(),
+            provider: Some("openai".to_string()),
+            model: Some("gpt-5".to_string()),
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("Manage models.".to_string()),
+        })
+        .unwrap();
+
+    let initial_cat = runner.workspace_catalog(&created.workspace).await.unwrap();
+    assert_eq!(initial_cat.default_provider.as_deref(), Some("openai"));
+    assert_eq!(initial_cat.default_model.as_deref(), Some("gpt-5"));
+
+    let updated_cat = runner
+        .update_workspace_models(UpdateWorkspaceModelsRequest {
+            workspace: created.workspace.clone(),
+            default_provider: Some("anthropic".to_string()),
+            default_model: Some("claude-sonnet-4-5".to_string()),
+            default_effort: Some("high".to_string()),
+            default_temperature: Some(0.3),
+            apply_to_agents: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated_cat.default_provider.as_deref(), Some("anthropic"));
+    assert_eq!(
+        updated_cat.default_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(updated_cat.default_effort.as_deref(), Some("high"));
+    assert_eq!(updated_cat.default_temperature, Some(0.3));
+
+    let overview = runner
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == created.workspace)
+        .unwrap();
+    assert_eq!(overview.default_provider.as_deref(), Some("anthropic"));
+    assert_eq!(overview.default_model.as_deref(), Some("claude-sonnet-4-5"));
+    assert_eq!(overview.default_effort.as_deref(), Some("high"));
+    assert_eq!(overview.default_temperature, Some(0.3));
+
+    // Agents still keep explicit creation overrides until apply_to_agents is requested.
+    let agents_before = store.hub().list_agents(Some(&created.workspace)).unwrap();
+    assert!(
+        agents_before
+            .iter()
+            .all(|a| a.provider.as_deref() == Some("openai"))
+    );
+
+    runner
+        .update_workspace_models(UpdateWorkspaceModelsRequest {
+            workspace: created.workspace.clone(),
+            default_provider: Some("anthropic".to_string()),
+            default_model: Some("claude-sonnet-4-5".to_string()),
+            default_effort: Some("xhigh".to_string()),
+            default_temperature: Some(0.6),
+            apply_to_agents: true,
+        })
+        .await
+        .unwrap();
+
+    let agents_after = store.hub().list_agents(Some(&created.workspace)).unwrap();
+    assert!(
+        agents_after.iter().all(|a| {
+            a.provider.is_none()
+                && a.model.is_none()
+                && a.effort.is_none()
+                && a.temperature.is_none()
+        }),
+        "apply_to_agents should clear per-agent overrides so agents inherit workspace default"
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn delete_workspace_succeeds_after_directory_removed_from_disk() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("gone-ws");
+    fs::create_dir_all(&ws).unwrap();
+    let (engine, store, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "gone-ws".to_string(),
+            path: ws.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("Temp workspace.".to_string()),
+        })
+        .unwrap();
+
+    fs::remove_dir_all(&ws).unwrap();
+
+    let deleted = runner.delete_workspace(&created.workspace).unwrap();
+    assert!(deleted);
+    assert!(
+        store
+            .hub()
+            .list_agents(Some(&created.workspace))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .hub()
+            .get_workspace_by_path(&created.workspace)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !runner
+            .list_workspaces()
+            .unwrap()
+            .iter()
+            .any(|w| w.workspace == created.workspace)
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn agent_sampling_overrides_and_validation() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("sampling-ws");
+    fs::create_dir_all(&ws).unwrap();
+    let (engine, _, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "sampling-ws".to_string(),
+            path: ws.to_string_lossy().to_string(),
+            provider: Some("openai".to_string()),
+            model: Some("gpt-5".to_string()),
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("Coordinate.".to_string()),
+        })
+        .unwrap();
+
+    runner
+        .update_workspace_models(UpdateWorkspaceModelsRequest {
+            workspace: created.workspace.clone(),
+            default_provider: Some("openai".to_string()),
+            default_model: Some("gpt-5".to_string()),
+            default_effort: Some("extra high".to_string()),
+            default_temperature: Some(0.4),
+            apply_to_agents: false,
+        })
+        .await
+        .unwrap();
+
+    let cat = runner.workspace_catalog(&created.workspace).await.unwrap();
+    assert_eq!(cat.default_effort.as_deref(), Some("xhigh"));
+    assert_eq!(cat.default_temperature, Some(0.4));
+
+    let bad_temp = runner
+        .update_workspace_models(UpdateWorkspaceModelsRequest {
+            workspace: created.workspace.clone(),
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_temperature: Some(2.5),
+            apply_to_agents: false,
+        })
+        .await;
+    assert!(matches!(bad_temp, Err(HubError::BadRequest(_))));
+
+    let bad_effort = runner.create_agent(CreateAgentRequest {
+        name: "bad-sampling-worker".to_string(),
+        workspace: created.workspace.clone(),
+        role: HubAgentRole::Worker,
+        agent_definition: None,
+        instructions: Some("Run".to_string()),
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: meerai_store::HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+        notify_manager: meerai_store::HubNotifyMode::Always,
+        run_deadline_secs: 1800,
+        max_cost_usd: None,
+        max_concurrency: None,
+        effort: Some("turbo".to_string()),
+        temperature: None,
+    });
+    assert!(matches!(bad_effort, Err(HubError::BadRequest(_))));
+
+    let worker = runner
+        .create_agent(CreateAgentRequest {
+            name: "custom-sampling-worker".to_string(),
+            workspace: created.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: Some("Work carefully.".to_string()),
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: meerai_store::HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+            notify_manager: meerai_store::HubNotifyMode::Always,
+            run_deadline_secs: 1800,
+            max_cost_usd: None,
+            max_concurrency: None,
+            effort: Some("low".to_string()),
+            temperature: Some(0.1),
+        })
+        .unwrap();
+    assert_eq!(worker.effort.as_deref(), Some("low"));
+    assert_eq!(worker.temperature, Some(0.1));
+
+    let cleared = runner
+        .update_agent(
+            &worker.id,
+            UpdateAgentRequest {
+                effort: Some(None),
+                temperature: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.effort, None);
+    assert_eq!(cleared.temperature, None);
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn cleanup_workspace_removes_finished_runs_and_idle_sessions_only() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("cleanup-ws");
+    fs::create_dir_all(&ws).unwrap();
+    let (engine, store, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "cleanup-ws".to_string(),
+            path: ws.to_string_lossy().to_string(),
+            provider: Some("openai".to_string()),
+            model: Some("gpt-5".to_string()),
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("Coordinate.".to_string()),
+        })
+        .unwrap();
+
+    let hub = store.hub();
+    let agents = hub.list_agents(Some(&created.workspace)).unwrap();
+    let orch = agents
+        .iter()
+        .find(|a| a.role == HubAgentRole::Orchestrator)
+        .unwrap();
+
+    store
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES ('sid-idle', ?1, ?1, 1, 10), ('sid-active', ?1, ?1, 2, 20)",
+                [created.workspace.as_str()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    hub.attach_session_to_agent("sid-idle", &orch.id, Some("idle"))
+        .unwrap();
+    hub.attach_session_to_agent("sid-active", &orch.id, Some("active"))
+        .unwrap();
+
+    hub.create_run(&NewHubRun {
+        agent_id: orch.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "sid-idle".to_string(),
+        prompt: "finished run".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })
+    .unwrap();
+    hub.create_run(&NewHubRun {
+        agent_id: orch.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "sid-active".to_string(),
+        prompt: "running work".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Running,
+    })
+    .unwrap();
+
+    let idle_resp = runner
+        .cleanup_workspace(CleanupWorkspaceRequest {
+            workspace: created.workspace.clone(),
+            scope: HubCleanupScope::IdleSessions,
+            agent_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(idle_resp.deleted_sessions, 1);
+
+    let threads = hub.list_agent_threads(&orch.id).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].session_id, "sid-active");
+
+    hub.create_run(&NewHubRun {
+        agent_id: orch.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "sid-active".to_string(),
+        prompt: "cancelled run".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Cancelled,
+    })
+    .unwrap();
+
+    let runs_resp = runner
+        .cleanup_workspace(CleanupWorkspaceRequest {
+            workspace: created.workspace.clone(),
+            scope: HubCleanupScope::FinishedRuns,
+            agent_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.deleted_runs, 1);
+    let remaining_runs = hub.list_runs(None, Some(&orch.id), 20).unwrap();
+    assert_eq!(remaining_runs.len(), 1);
+    assert_eq!(remaining_runs[0].state, HubRunState::Running);
 
     engine.shutdown();
 }

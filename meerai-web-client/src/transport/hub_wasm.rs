@@ -3,24 +3,25 @@ use std::rc::Rc;
 
 use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, BrowseDirectoriesResponse,
-    ClearWorkspaceMcpAuthRequest, CompactSessionRequest, CompleteWorkspaceMcpAuthRequest,
-    ContinueRunRequest, CopyProvidersFromAgentResponse, CreateAgentRequest, CreateTriggerRequest,
-    CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
-    HubAgentDto, HubAgentThreadsResponse, HubNotificationDto, HubPermissionRequestDto, HubRunDto,
-    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto,
-    HubWorkspaceDto, HubWorkspaceLinkDto, ImportBlueprintRequest, InboxItemDto,
-    RewindSessionRequest, RunNowRequest, RunStartedResponse, SaveWorkspaceMcpCredentialsRequest,
-    SeedStarterWorkersRequest, SeedStarterWorkersResponse, SetHubSessionModeRequest,
-    SetHubSessionModelRequest, StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse,
-    SubmitPromptRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
-    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TriggerCreatedResponse,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest,
-    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
-    WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLifecycleRequest,
-    WorkspaceLinkRequest, WorkspaceOverviewDto,
+    AmendRunRequest, AnswerQuestionRequest, BrowseDirectoriesResponse, CleanupWorkspaceRequest,
+    CleanupWorkspaceResponse, ClearWorkspaceMcpAuthRequest, CompactSessionRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CopyProvidersFromAgentResponse,
+    CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    DecidePermissionRequest, DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, GenerateInstructionsRequest,
+    GenerateInstructionsResponse, HubAgentDto, HubAgentThreadsResponse, HubCleanupScope,
+    HubNotificationDto, HubPermissionRequestDto, HubRunDto, HubRunState, HubSessionEventsResponse,
+    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
+    ImportBlueprintRequest, InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
+    SaveWorkspaceMcpCredentialsRequest, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
+    SetHubSessionModeRequest, SetHubSessionModelRequest, StartWorkspaceMcpAuthRequest,
+    StartWorkspaceMcpAuthResponse, SubmitPromptRequest, ToggleTriggerRequest,
+    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
+    TriggerCreatedResponse, TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceDirsRequest,
+    UpdateWorkspaceModelsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLifecycleRequest, WorkspaceLinkRequest,
+    WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -1312,6 +1313,7 @@ enum CatalogPostTarget {
     CloseSubagentForm,
     CloseToolForm,
     ClearDirInput,
+    ModelsSaved,
 }
 
 fn post_workspace_catalog(
@@ -1344,6 +1346,10 @@ fn post_workspace_catalog(
                             CatalogPostTarget::ClearDirInput => {
                                 state.hub.settings.dir_path_input.replace_text("");
                             }
+                            CatalogPostTarget::ModelsSaved => {
+                                state.hub.settings.models_form.busy = false;
+                                state.hub.settings.models_form.error = None;
+                            }
                         }
                         state.hub.notice = Some(notice.to_owned());
                     });
@@ -1369,6 +1375,10 @@ fn post_workspace_catalog(
                     CatalogPostTarget::CloseToolForm => {
                         state.hub.settings.tool_form.busy = false;
                         state.hub.settings.tool_form.error = Some(err.clone());
+                    }
+                    CatalogPostTarget::ModelsSaved => {
+                        state.hub.settings.models_form.busy = false;
+                        state.hub.settings.models_form.error = Some(err.clone());
                     }
                     CatalogPostTarget::None | CatalogPostTarget::ClearDirInput => {}
                 });
@@ -1587,6 +1597,90 @@ pub(super) fn update_workspace_dirs(handle: StoreHandle, req: UpdateWorkspaceDir
         "Updated external working directories",
         CatalogPostTarget::ClearDirInput,
     );
+}
+
+pub(super) fn update_workspace_models(handle: StoreHandle, req: UpdateWorkspaceModelsRequest) {
+    handle.update(|state| {
+        state.hub.settings.models_form.busy = true;
+        state.hub.settings.models_form.error = None;
+    });
+    let apply_to_agents = req.apply_to_agents;
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/models",
+        payload,
+        if apply_to_agents {
+            "Saved workspace default and applied to all agents"
+        } else {
+            "Saved workspace default provider and model"
+        },
+        CatalogPostTarget::ModelsSaved,
+    );
+}
+
+pub(super) fn cleanup_workspace(handle: StoreHandle, req: CleanupWorkspaceRequest) {
+    let scope = req.scope;
+    let workspace = req.workspace.clone();
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    spawn_local(async move {
+        match session_request("POST", "/api/hub/workspaces/cleanup", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<CleanupWorkspaceResponse>(&body) {
+                Ok(resp) => {
+                    handle.update(|state| {
+                        let notice = match scope {
+                            HubCleanupScope::IdleSessions => {
+                                let n = resp.deleted_sessions;
+                                let unit = if n == 1 { "session" } else { "sessions" };
+                                format!("Deleted {n} idle {unit}.")
+                            }
+                            HubCleanupScope::FinishedRuns => {
+                                let n = resp.deleted_runs;
+                                let unit = if n == 1 { "run" } else { "runs" };
+                                format!("Cleared {n} finished {unit}.")
+                            }
+                        };
+                        state.hub.notice = Some(notice);
+                        if scope == HubCleanupScope::IdleSessions
+                            && state.hub.selected_workspace.as_deref() == Some(workspace.as_str())
+                        {
+                            let keep_open =
+                                state.hub.session.session_id.as_deref().is_some_and(|sid| {
+                                    state.hub.runs.iter().any(|r| {
+                                        r.session_id == sid
+                                            && matches!(
+                                                r.state,
+                                                HubRunState::Queued
+                                                    | HubRunState::Running
+                                                    | HubRunState::Parked
+                                            )
+                                    })
+                                });
+                            if !keep_open {
+                                state.hub.session.session_id = None;
+                                state.hub.session.events = None;
+                            }
+                            state.hub.session.threads.retain(|t| {
+                                state.hub.runs.iter().any(|r| {
+                                    r.session_id == t.session_id
+                                        && matches!(
+                                            r.state,
+                                            HubRunState::Queued
+                                                | HubRunState::Running
+                                                | HubRunState::Parked
+                                        )
+                                })
+                            });
+                            state.hub.session.version = state.hub.session.version.wrapping_add(1);
+                        }
+                    });
+                    refresh_workspace_scoped(handle);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid cleanup response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
 }
 
 pub(super) fn browse_dirs(handle: StoreHandle, path: Option<String>) {

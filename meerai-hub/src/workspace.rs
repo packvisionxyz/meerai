@@ -1,15 +1,19 @@
 use std::path::Path;
 
+use meerai_session::SessionId;
 use meerai_store::{
     HubAgentPatch, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode, HubToolProfile,
     HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspacePatch, HubWorkspaceState, NewHubAgent,
     NewHubWorkspace,
 };
 
-use crate::discovery::{canonicalize_workspace, default_orchestrator_name};
+use crate::discovery::{
+    canonicalize_workspace, default_orchestrator_name, resolve_stored_workspace_path,
+};
 use crate::dto::{
-    HubCreateWorkspaceRequest, HubDirPermissionDto, HubSseEvent, HubWorkspaceDto,
-    ResetWorkspaceCounts, ResetWorkspaceResponse,
+    CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
+    HubDirPermissionDto, HubSseEvent, HubWorkspaceDto, ResetWorkspaceCounts,
+    ResetWorkspaceResponse,
 };
 use crate::error::HubError;
 use crate::runner::{DEFAULT_DEADLINE_SECS, HubRunner};
@@ -115,20 +119,24 @@ impl HubRunner {
     }
 
     pub fn delete_workspace(&self, workspace: &str) -> Result<bool, HubError> {
-        let canonical = canonicalize_workspace(Path::new(workspace))
+        let canonical = resolve_stored_workspace_path(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let hub = self.store.hub();
+        let mut deleted_agents = false;
         for agent in hub.list_agents(Some(&canonical))? {
-            hub.delete_agent(&agent.id)?;
+            if hub.delete_agent(&agent.id)? {
+                deleted_agents = true;
+            }
         }
+        let mut deleted_record = false;
         if let Some(record) = hub.get_workspace_by_path(&canonical)? {
-            hub.delete_workspace(&record.id)?;
+            deleted_record = hub.delete_workspace(&record.id)?;
         }
         let removed = hub.remove_workspace(&canonical)?;
         self.emit_sse(HubSseEvent::WorkspaceRemoved {
             workspace: canonical,
         });
-        Ok(removed)
+        Ok(removed || deleted_record || deleted_agents)
     }
 
     fn workspace_view(&self, workspace: &str) -> Result<Option<HubWorkspaceDto>, HubError> {
@@ -158,6 +166,8 @@ impl HubRunner {
             path: canonical.clone(),
             orchestrator_provider: req.provider.clone(),
             orchestrator_model: req.model.clone(),
+            default_effort: None,
+            default_temperature: None,
             dirs: req
                 .dirs
                 .into_iter()
@@ -217,5 +227,71 @@ impl HubRunner {
             workspace: canonical,
         });
         Ok(record.into())
+    }
+
+    pub async fn cleanup_workspace(
+        &self,
+        req: CleanupWorkspaceRequest,
+    ) -> Result<CleanupWorkspaceResponse, HubError> {
+        let canonical = resolve_stored_workspace_path(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let target_agent = req
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let Some(agent_id) = target_agent {
+            let Some(agent) = hub.get_agent(agent_id)? else {
+                return Err(HubError::NotFound(format!("agent {agent_id} not found")));
+            };
+            if agent.workspace != canonical {
+                return Err(HubError::BadRequest(format!(
+                    "agent {agent_id} does not belong to workspace {canonical}"
+                )));
+            }
+        }
+        let resp = match req.scope {
+            HubCleanupScope::FinishedRuns => {
+                let deleted_runs = hub.delete_finished_runs_for_workspace(&canonical)?;
+                CleanupWorkspaceResponse {
+                    deleted_sessions: 0,
+                    deleted_runs,
+                }
+            }
+            HubCleanupScope::IdleSessions => {
+                let active_sids = hub.list_active_run_session_ids(&canonical)?;
+                let agents = hub.list_agents(Some(&canonical))?;
+                let mut deleted_sessions = 0usize;
+                for agent in agents {
+                    if let Some(target_id) = target_agent
+                        && agent.id != target_id
+                    {
+                        continue;
+                    }
+                    let threads = hub.list_agent_threads(&agent.id)?;
+                    for thread in threads {
+                        if active_sids.contains(&thread.session_id) {
+                            continue;
+                        }
+                        let sid = SessionId::from(thread.session_id.as_str());
+                        self.supervisor().remove_session_queue(&sid);
+                        let _ = self.registry().close_and_wait_session(&sid).await;
+                        if hub.delete_thread(&thread.session_id)? {
+                            deleted_sessions += 1;
+                        }
+                        let _ = self.opener.delete_session(&sid).await;
+                    }
+                }
+                CleanupWorkspaceResponse {
+                    deleted_sessions,
+                    deleted_runs: 0,
+                }
+            }
+        };
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical,
+        });
+        Ok(resp)
     }
 }
