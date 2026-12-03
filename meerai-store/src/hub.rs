@@ -103,6 +103,68 @@ string_enum!(HubParkedReason {
     Question => "question",
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubCostWindow {
+    #[default]
+    Lifetime,
+    Daily,
+    Monthly,
+}
+
+impl HubCostWindow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lifetime => "lifetime",
+            Self::Daily => "daily",
+            Self::Monthly => "monthly",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lifetime" => Ok(Self::Lifetime),
+            "daily" => Ok(Self::Daily),
+            "monthly" => Ok(Self::Monthly),
+            other => bail!("invalid HubCostWindow: {other}"),
+        }
+    }
+
+    pub fn window_start_ms(self, now_ms: u64) -> Option<u64> {
+        match self {
+            Self::Lifetime => return None,
+            Self::Daily => return Some(now_ms - (now_ms % 86_400_000)),
+            Self::Monthly => {}
+        }
+        let ts_i64 = i64::try_from(now_ms).ok()?;
+        let dt = jiff::Timestamp::from_millisecond(ts_i64)
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .datetime();
+        let start = jiff::civil::DateTime::new(dt.year(), dt.month(), 1, 0, 0, 0, 0)
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .ok()?
+            .timestamp()
+            .as_millisecond();
+        u64::try_from(start).ok()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HubNotificationRecord {
+    pub id: String,
+    pub workspace: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub run_id: String,
+    pub state: HubRunState,
+    pub est_cost_usd: Option<f64>,
+    pub summary: String,
+    pub created_at_ms: u64,
+    pub acknowledged: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubAgent {
     pub id: String,
@@ -125,6 +187,8 @@ pub struct HubAgent {
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
     pub max_concurrency: Option<u32>,
     pub effort: Option<String>,
     pub temperature: Option<f32>,
@@ -152,6 +216,7 @@ pub struct NewHubAgent {
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
+    pub cost_window: HubCostWindow,
     pub max_concurrency: Option<u32>,
     pub effort: Option<String>,
     pub temperature: Option<f32>,
@@ -173,6 +238,7 @@ pub struct HubAgentPatch {
     pub notify_manager: Option<HubNotifyMode>,
     pub run_deadline_secs: Option<u64>,
     pub max_cost_usd: Option<Option<f64>>,
+    pub cost_window: Option<HubCostWindow>,
     pub max_concurrency: Option<Option<u32>>,
     pub state: Option<HubAgentState>,
     pub effort: Option<Option<String>>,
@@ -189,6 +255,8 @@ pub struct HubTrigger {
     pub prompt: String,
     pub enabled: bool,
     pub next_fire_ms: Option<u64>,
+    #[serde(default)]
+    pub timezone: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -202,6 +270,7 @@ pub struct NewHubTrigger {
     pub prompt: String,
     pub enabled: bool,
     pub next_fire_ms: Option<u64>,
+    pub timezone: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +453,22 @@ impl HubRepo {
                  WHERE from_workspace = ?1 OR to_workspace = ?1",
                 [&workspace],
             )?;
+            tx.execute(
+                "DELETE FROM hub_notifications WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_escalated_questions WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_state WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_items WHERE workspace = ?1",
+                [&workspace],
+            )?;
             Ok(removed)
         })
     }
@@ -436,13 +521,13 @@ impl HubRepo {
                     id, name, workspace, agent_definition, instructions, provider, model,
                     approval_mode, tool_profile, allowed_tools_json, permissions_yaml,
                     capabilities_json, workspace_isolation, run_deadline_secs, max_cost_usd,
-                    max_concurrency, role, managed_by, notify_manager, state, effort,
+                    cost_window, max_concurrency, role, managed_by, notify_manager, state, effort,
                     temperature, created_at_ms, updated_at_ms
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
-                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
                  )",
                 params![
                     id,
@@ -460,6 +545,7 @@ impl HubRepo {
                     draft.workspace_isolation.as_str(),
                     run_deadline_secs,
                     draft.max_cost_usd,
+                    draft.cost_window.as_str(),
                     max_concurrency,
                     draft.role.as_str(),
                     draft.managed_by,
@@ -601,6 +687,9 @@ impl HubRepo {
         if let Some(cost) = patch.max_cost_usd {
             current.max_cost_usd = cost;
         }
+        if let Some(window) = patch.cost_window {
+            current.cost_window = window;
+        }
         if let Some(conc) = patch.max_concurrency {
             current.max_concurrency = conc;
         }
@@ -635,9 +724,9 @@ impl HubRepo {
                     name = ?2, agent_definition = ?3, instructions = ?4, provider = ?5,
                     model = ?6, approval_mode = ?7, tool_profile = ?8, allowed_tools_json = ?9,
                     permissions_yaml = ?10, capabilities_json = ?11, workspace_isolation = ?12,
-                    run_deadline_secs = ?13, max_cost_usd = ?14, max_concurrency = ?15,
-                    notify_manager = ?16, state = ?17, effort = ?18, temperature = ?19,
-                    updated_at_ms = ?20
+                    run_deadline_secs = ?13, max_cost_usd = ?14, cost_window = ?15,
+                    max_concurrency = ?16, notify_manager = ?17, state = ?18, effort = ?19,
+                    temperature = ?20, updated_at_ms = ?21
                  WHERE id = ?1",
                 params![
                     id,
@@ -654,6 +743,7 @@ impl HubRepo {
                     current.workspace_isolation.as_str(),
                     run_deadline_secs,
                     current.max_cost_usd,
+                    current.cost_window.as_str(),
                     max_concurrency,
                     current.notify_manager.as_str(),
                     current.state.as_str(),
@@ -688,6 +778,23 @@ impl HubRepo {
             if exists.is_none() {
                 return Ok(false);
             }
+            tx.execute(
+                "DELETE FROM hub_webhook_dedup WHERE trigger_id IN (SELECT id FROM hub_triggers WHERE agent_id = ?1)",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_escalated_questions WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_items WHERE permission_request_id IN (SELECT id FROM hub_permission_requests WHERE worker_id = ?1)",
+                [id],
+            )?;
+            tx.execute("DELETE FROM hub_notifications WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_triggers WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_tasks WHERE orchestrator_id = ?1", [id])?;
@@ -698,8 +805,13 @@ impl HubRepo {
     }
 
     pub fn clear_runs_for_agent(&self, agent_id: &str) -> Result<usize> {
-        self.store
-            .immediate(|tx| Ok(tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [agent_id])?))
+        self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_webhook_dedup WHERE run_id IN (SELECT id FROM hub_runs WHERE agent_id = ?1)",
+                [agent_id],
+            )?;
+            Ok(tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [agent_id])?)
+        })
     }
 
     pub fn clear_tasks_for_agent(&self, agent_id: &str) -> Result<usize> {
@@ -712,8 +824,17 @@ impl HubRepo {
     }
 
     pub fn clear_sessions_for_agent(&self, agent_id: &str) -> Result<usize> {
-        self.store
-            .immediate(|tx| Ok(tx.execute("DELETE FROM sessions WHERE agent_id = ?1", [agent_id])?))
+        self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_escalated_questions WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                [agent_id],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                [agent_id],
+            )?;
+            Ok(tx.execute("DELETE FROM sessions WHERE agent_id = ?1", [agent_id])?)
+        })
     }
 
     pub fn is_session_owned_by_agent(&self, session_id: &str) -> Result<bool> {
@@ -840,7 +961,19 @@ impl HubRepo {
         let sid = normalize_nonempty(session_id, "session id")?;
         self.store.immediate(|tx| {
             tx.execute(
+                "DELETE FROM hub_escalated_questions WHERE session_id = ?1",
+                [&sid],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_telegram_items WHERE session_id = ?1",
+                [&sid],
+            )?;
+            tx.execute(
                 "DELETE FROM hub_permission_requests WHERE session_id = ?1",
+                [&sid],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_webhook_dedup WHERE session_id = ?1",
                 [&sid],
             )?;
             tx.execute("DELETE FROM hub_runs WHERE session_id = ?1", [&sid])?;
@@ -851,6 +984,15 @@ impl HubRepo {
     pub fn delete_finished_runs_for_workspace(&self, workspace: &str) -> Result<usize> {
         let workspace = normalize_workspace(workspace)?;
         self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_webhook_dedup
+                 WHERE run_id IN (
+                     SELECT id FROM hub_runs
+                     WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
+                       AND state IN ('done', 'failed', 'cancelled', 'interrupted')
+                 )",
+                [&workspace],
+            )?;
             Ok(tx.execute(
                 "DELETE FROM hub_runs
                  WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
@@ -1183,8 +1325,8 @@ impl HubRepo {
             tx.execute(
                 "INSERT INTO hub_triggers (
                     id, agent_id, kind, spec, auth_mode, prompt, enabled,
-                    next_fire_ms, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    next_fire_ms, timezone, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     id,
                     draft.agent_id,
@@ -1194,6 +1336,7 @@ impl HubRepo {
                     draft.prompt,
                     i64::from(draft.enabled),
                     next_fire,
+                    draft.timezone,
                     ts,
                     ts,
                 ],
@@ -1292,6 +1435,7 @@ impl HubRepo {
                 "UPDATE hub_runs SET trigger_id = NULL WHERE trigger_id = ?1",
                 [id],
             )?;
+            tx.execute("DELETE FROM hub_webhook_dedup WHERE trigger_id = ?1", [id])?;
             let deleted = tx.execute("DELETE FROM hub_triggers WHERE id = ?1", [id])?;
             Ok(deleted != 0)
         })
@@ -1333,7 +1477,7 @@ impl HubRepo {
                          WHERE t.id = ?1 AND t.kind = 'schedule' AND t.next_fire_ms = ?2"
                     ),
                     params![trigger_id, expected],
-                    |row| Ok((trigger_row(row)?, row.get(10)?)),
+                    |row| Ok((trigger_row(row)?, row.get(11)?)),
                 )
                 .optional()?;
             let Some((mut trigger, agent_state_raw)) = row_opt else {
@@ -1566,18 +1710,191 @@ impl HubRepo {
             Ok(removed > 0)
         })
     }
+
+    pub fn insert_notification(
+        &self,
+        record: &HubNotificationRecord,
+        max_keep: usize,
+    ) -> Result<()> {
+        let workspace = normalize_workspace(&record.workspace)?;
+        let ts = i64::try_from(record.created_at_ms)?;
+        let keep = i64::try_from(max_keep.max(1))?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_notifications (
+                    id, workspace, agent_id, agent_name, run_id, state,
+                    est_cost_usd, summary, created_at_ms, acknowledged
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    record.id,
+                    workspace,
+                    record.agent_id,
+                    record.agent_name,
+                    record.run_id,
+                    record.state.as_str(),
+                    record.est_cost_usd,
+                    record.summary,
+                    ts,
+                    i64::from(record.acknowledged),
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_notifications
+                 WHERE id NOT IN (
+                     SELECT id FROM hub_notifications
+                     ORDER BY created_at_ms DESC, id DESC
+                     LIMIT ?1
+                 )",
+                [keep],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_notifications(&self, limit: usize) -> Result<Vec<HubNotificationRecord>> {
+        let limit = i64::try_from(limit.max(1))?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, workspace, agent_id, agent_name, run_id, state,
+                        est_cost_usd, summary, created_at_ms, acknowledged
+                 FROM hub_notifications
+                 ORDER BY created_at_ms DESC, id DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([limit], |row| {
+                let state_raw: String = row.get(5)?;
+                Ok(HubNotificationRecord {
+                    id: row.get(0)?,
+                    workspace: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    agent_name: row.get(3)?,
+                    run_id: row.get(4)?,
+                    state: HubRunState::parse(&state_raw).map_err(|err| sql_conv_error(5, err))?,
+                    est_cost_usd: row.get(6)?,
+                    summary: row.get(7)?,
+                    created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+                    acknowledged: row.get::<_, i64>(9)? != 0,
+                })
+            })?;
+            let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            items.reverse();
+            Ok(items)
+        })
+    }
+
+    pub fn ack_notification(&self, id: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let updated = tx.execute(
+                "UPDATE hub_notifications SET acknowledged = 1 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(updated > 0)
+        })
+    }
+
+    pub fn mark_question_escalated(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        workspace: &str,
+    ) -> Result<()> {
+        let workspace = normalize_workspace(workspace)?;
+        let ts = i64::try_from(now_millis())?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_escalated_questions (session_id, request_id, workspace, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, request_id) DO NOTHING",
+                params![session_id, request_id, workspace, ts],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn is_question_escalated(&self, session_id: &str, request_id: &str) -> Result<bool> {
+        self.store.read(|conn| {
+            let found: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM hub_escalated_questions WHERE session_id = ?1 AND request_id = ?2",
+                    params![session_id, request_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(found.is_some())
+        })
+    }
+
+    pub fn clear_question_escalation(&self, session_id: &str, request_id: &str) -> Result<()> {
+        self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_escalated_questions WHERE session_id = ?1 AND request_id = ?2",
+                params![session_id, request_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn find_webhook_dedup(
+        &self,
+        trigger_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<(String, String)>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT run_id, session_id FROM hub_webhook_dedup
+                 WHERE trigger_id = ?1 AND idempotency_key = ?2",
+                params![trigger_id, idempotency_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn record_webhook_dedup(
+        &self,
+        trigger_id: &str,
+        idempotency_key: &str,
+        run_id: &str,
+        session_id: &str,
+    ) -> Result<()> {
+        let ts = i64::try_from(now_millis())?;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO hub_webhook_dedup (
+                    trigger_id, idempotency_key, run_id, session_id, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(trigger_id, idempotency_key) DO UPDATE SET
+                    run_id = excluded.run_id,
+                    session_id = excluded.session_id,
+                    created_at_ms = excluded.created_at_ms",
+                params![trigger_id, idempotency_key, run_id, session_id, ts],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn prune_webhook_dedup_before(&self, cutoff_ms: u64) -> Result<usize> {
+        let cutoff = i64::try_from(cutoff_ms)?;
+        self.store.immediate(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM hub_webhook_dedup WHERE created_at_ms < ?1",
+                [cutoff],
+            )?)
+        })
+    }
 }
 
 const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
     instructions, provider, model, approval_mode, tool_profile, allowed_tools_json, \
     permissions_yaml, capabilities_json, workspace_isolation, notify_manager, run_deadline_secs, \
-    max_cost_usd, max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
+    max_cost_usd, cost_window, max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
 
 const TRIGGER_COLUMNS: &str = "id, agent_id, kind, spec, auth_mode, prompt, enabled, \
-    next_fire_ms, created_at_ms, updated_at_ms";
+    next_fire_ms, timezone, created_at_ms, updated_at_ms";
 
 const TRIGGER_PREFIXED_COLUMNS: &str = "t.id, t.agent_id, t.kind, t.spec, t.auth_mode, \
-    t.prompt, t.enabled, t.next_fire_ms, t.created_at_ms, t.updated_at_ms";
+    t.prompt, t.enabled, t.next_fire_ms, t.timezone, t.created_at_ms, t.updated_at_ms";
 
 const TASK_COLUMNS: &str = "id, workspace, orchestrator_id, title, goal, status, \
     assigned_agent_id, active_run_id, summary, created_at_ms, updated_at_ms";
@@ -1609,6 +1926,7 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
     let caps_raw: Option<String> = row.get(14)?;
     let iso_raw: String = row.get(15)?;
     let notify_raw: String = row.get(16)?;
+    let window_raw: String = row.get(19)?;
     let allowed_tools = allowed_raw
         .map(|json| serde_json::from_str::<Vec<String>>(&json))
         .transpose()
@@ -1639,13 +1957,14 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
         notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(16, err))?,
         run_deadline_secs: u64::try_from(row.get::<_, i64>(17)?).unwrap_or(0),
         max_cost_usd: row.get(18)?,
+        cost_window: HubCostWindow::parse(&window_raw).map_err(|err| sql_conv_error(19, err))?,
         max_concurrency: row
-            .get::<_, Option<i64>>(19)?
+            .get::<_, Option<i64>>(20)?
             .and_then(|v| u32::try_from(v).ok()),
-        effort: row.get(20)?,
-        temperature: row.get(21)?,
-        created_at_ms: u64::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(23)?).unwrap_or(0),
+        effort: row.get(21)?,
+        temperature: row.get(22)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(23)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(24)?).unwrap_or(0),
     })
 }
 
@@ -1663,8 +1982,9 @@ fn trigger_row(row: &Row<'_>) -> rusqlite::Result<HubTrigger> {
         next_fire_ms: row
             .get::<_, Option<i64>>(7)?
             .and_then(|v| u64::try_from(v).ok()),
-        created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+        timezone: row.get(8)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
     })
 }
 

@@ -138,6 +138,8 @@ pub fn HubInspector(store: StoreHandle) -> impl IntoView {
                             <div class="hub-card-meta">
                                 <span>{format!("MCP trust: {}", trust_label(d.mcp_trust))}</span>
                                 <span>{format!("Hooks trust: {}", trust_label(d.hooks_trust))}</span>
+                                <span>{format!("Tools trust: {}", trust_label(d.tools_trust))}</span>
+                                <span>{format!("Telegram trust: {}", trust_label(d.telegram_trust))}</span>
                                 <span>{format!("hub.yml trust: {}", trust_label(d.hub_yml_trust))}</span>
                             </div>
                             {(!d.warnings.is_empty()).then(|| view! {

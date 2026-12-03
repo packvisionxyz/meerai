@@ -103,9 +103,10 @@ pub enum HubParkedReason {
     Question,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
+    #[default]
     Absent,
     Trusted,
     NeedsTrust,
@@ -116,6 +117,17 @@ pub enum TrustState {
 pub enum TrustTargetKind {
     Mcp,
     Hooks,
+    Tools,
+    Telegram,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubCostWindow {
+    #[default]
+    Lifetime,
+    Daily,
+    Monthly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -177,6 +189,10 @@ pub struct WorkspaceDiscoveryDto {
     pub skills: Vec<String>,
     pub mcp_trust: TrustState,
     pub hooks_trust: TrustState,
+    #[serde(default)]
+    pub tools_trust: TrustState,
+    #[serde(default)]
+    pub telegram_trust: TrustState,
     pub hub_yml_trust: TrustState,
     pub warnings: Vec<String>,
 }
@@ -358,6 +374,8 @@ pub struct HubAgentDto {
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
     pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
     pub max_concurrency: Option<u32>,
     #[serde(default)]
     pub effort: Option<String>,
@@ -457,6 +475,8 @@ pub struct CreateAgentRequest {
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
+    pub cost_window: Option<HubCostWindow>,
+    #[serde(default)]
     pub max_concurrency: Option<u32>,
     #[serde(default)]
     pub effort: Option<String>,
@@ -524,6 +544,8 @@ pub struct UpdateAgentRequest {
         deserialize_with = "deserialize_double_option"
     )]
     pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_window: Option<HubCostWindow>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -666,6 +688,8 @@ pub struct HubTriggerDto {
     pub agent_id: String,
     pub kind: HubTriggerKind,
     pub spec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     pub auth_mode: HubWebhookAuthMode,
     pub prompt: String,
     pub enabled: bool,
@@ -679,6 +703,8 @@ pub struct CreateTriggerRequest {
     pub agent_id: String,
     pub kind: HubTriggerKind,
     pub spec: String,
+    #[serde(default)]
+    pub timezone: Option<String>,
     pub prompt: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -927,6 +953,10 @@ pub struct HubWorkspaceDto {
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -1105,6 +1135,12 @@ pub struct WorkspaceCatalogDto {
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
+    #[serde(default)]
+    pub telegram: WorkspaceTelegramStatusDto,
     #[serde(default)]
     pub mcp_servers: Vec<WorkspaceMcpItemDto>,
     #[serde(default)]
@@ -1115,6 +1151,96 @@ pub struct WorkspaceCatalogDto {
     pub external_dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTelegramStatusDto {
+    pub configured: bool,
+    pub enabled: bool,
+    pub trust_state: TrustState,
+    pub token_stored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
+    pub notify_approvals: bool,
+    pub notify_permissions: bool,
+    pub notify_questions: bool,
+    pub notify_failures: bool,
+    pub notify_completions: bool,
+    pub allow_chat: bool,
+    pub poll_timeout_secs: u64,
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWorkspaceTelegramRequest {
+    pub workspace: String,
+    pub enabled: bool,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<i64>,
+    #[serde(default)]
+    pub bot_token: Option<String>,
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub notify_approvals: bool,
+    #[serde(default = "default_true")]
+    pub notify_permissions: bool,
+    #[serde(default = "default_true")]
+    pub notify_questions: bool,
+    #[serde(default = "default_true")]
+    pub notify_failures: bool,
+    #[serde(default)]
+    pub notify_completions: bool,
+    #[serde(default = "default_true")]
+    pub allow_chat: bool,
+    #[serde(default = "default_telegram_poll_timeout")]
+    pub poll_timeout_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearWorkspaceTelegramTokenRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceTelegramRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceTelegramResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceBudgetRequest {
+    pub workspace: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default)]
+    pub cost_window: Option<HubCostWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1333,6 +1459,10 @@ fn default_custom_tool_timeout() -> u64 {
     30_000
 }
 
+fn default_telegram_poll_timeout() -> u64 {
+    25
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
@@ -1422,5 +1552,44 @@ mod tests {
         assert!(!encoded.contains("\"agent_definition\""));
         let decoded: UpdateAgentRequest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, cleared);
+    }
+
+    #[test]
+    fn update_workspace_budget_and_telegram_status_round_trip() {
+        let omitted: UpdateWorkspaceBudgetRequest =
+            serde_json::from_str(r#"{"workspace":"/tmp/ws"}"#).unwrap();
+        assert_eq!(omitted.max_cost_usd, None);
+
+        let cleared: UpdateWorkspaceBudgetRequest = serde_json::from_str(
+            r#"{"workspace":"/tmp/ws","max_cost_usd":null,"cost_window":"daily"}"#,
+        )
+        .unwrap();
+        assert_eq!(cleared.max_cost_usd, Some(None));
+        assert_eq!(cleared.cost_window, Some(HubCostWindow::Daily));
+
+        let status = WorkspaceTelegramStatusDto {
+            configured: true,
+            enabled: true,
+            trust_state: TrustState::Trusted,
+            token_stored: true,
+            token_env: None,
+            chat_id: -10012345,
+            allowed_user_ids: vec![42],
+            api_base_url: None,
+            notify_approvals: true,
+            notify_permissions: true,
+            notify_questions: true,
+            notify_failures: true,
+            notify_completions: false,
+            allow_chat: true,
+            poll_timeout_secs: 25,
+            connected: true,
+            bot_username: Some("acme_bot".into()),
+            last_error: None,
+            last_poll_at_ms: Some(12345),
+        };
+        let encoded = serde_json::to_string(&status).unwrap();
+        let decoded: WorkspaceTelegramStatusDto = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, status);
     }
 }

@@ -242,6 +242,7 @@ mod tests {
                 notify_manager: HubNotifyMode::Always,
                 run_deadline_secs: 600,
                 max_cost_usd: None,
+                cost_window: meerai_store::HubCostWindow::Lifetime,
                 max_concurrency: None,
                 effort: None,
                 temperature: None,

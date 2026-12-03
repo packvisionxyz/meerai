@@ -10,8 +10,8 @@ use meerai_session::{
     SessionEvent, SessionId,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRun, HubRunOrigin,
-    HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
+    HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubNotificationRecord, HubNotifyMode,
+    HubParkedReason, HubRun, HubRunOrigin, HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
 };
 use tokio::sync::{Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -46,10 +46,19 @@ pub(crate) enum ParkedInput {
 struct ActiveRunState {
     run_id: String,
     agent_id: String,
+    workspace: String,
     chain_depth: u32,
     write_lock_key: Option<String>,
     max_cost_usd: Option<f64>,
+    cost_window: HubCostWindow,
+    window_start_ms: Option<u64>,
     baseline_cost_usd: f64,
+    agent_live_cost_usd: f64,
+    workspace_max_cost_usd: Option<f64>,
+    workspace_cost_window: HubCostWindow,
+    workspace_window_start_ms: Option<u64>,
+    baseline_workspace_cost_usd: f64,
+    workspace_live_cost_usd: f64,
     live_cost_usd: f64,
     latest_prompt_tokens: Option<u64>,
     last_event_at_ms: u64,
@@ -100,9 +109,6 @@ pub struct HubSupervisor {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stalled_notified: Mutex<HashSet<String>>,
-    escalated_questions: Mutex<HashSet<(String, String)>>,
-    notifications: Mutex<VecDeque<HubNotificationDto>>,
-    next_notif_id: Mutex<u64>,
 }
 
 impl HubSupervisor {
@@ -127,9 +133,6 @@ impl HubSupervisor {
             tasks: Mutex::new(Vec::new()),
             wakeup_locks: Mutex::new(HashMap::new()),
             stalled_notified: Mutex::new(HashSet::new()),
-            escalated_questions: Mutex::new(HashSet::new()),
-            notifications: Mutex::new(VecDeque::new()),
-            next_notif_id: Mutex::new(1),
         });
         let lifecycle_handle = supervisor.spawn_lifecycle_loop(lifecycle_rx);
         let dispatcher_handle = supervisor.spawn_dispatcher_loop();
@@ -388,15 +391,7 @@ impl HubSupervisor {
                 agent.name
             )));
         }
-        if let Some(cap) = agent.max_cost_usd {
-            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
-            if spent >= cap {
-                return Err(HubError::BudgetExceeded(format!(
-                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
-                    agent.name
-                )));
-            }
-        }
+        check_agent_and_workspace_budget(&self.store, agent, now_millis())?;
 
         let hub = self.store.hub();
         let queued = hub.create_run(&NewHubRun {
@@ -613,22 +608,11 @@ impl HubSupervisor {
                     drop_failed.push((item.run_id, format!("agent '{}' is paused", agent.name)));
                     continue;
                 }
-                if let Some(cap) = agent.max_cost_usd {
-                    let spent = self
-                        .store
-                        .usage()
-                        .total_cost_by_agent(&agent.id)
-                        .unwrap_or(0.0);
-                    if spent >= cap {
-                        drop_failed.push((
-                            item.run_id,
-                            format!(
-                                "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
-                                agent.name
-                            ),
-                        ));
-                        continue;
-                    }
+                if let Err(HubError::BudgetExceeded(msg)) =
+                    check_agent_and_workspace_budget(&self.store, &agent, now_millis())
+                {
+                    drop_failed.push((item.run_id, msg));
+                    continue;
                 }
                 let conc_blocked = {
                     let Ok(state) = self.state.lock() else {
@@ -774,10 +758,26 @@ impl HubSupervisor {
                 .await;
         }
 
+        let now = now_millis();
+        let window_start_ms = agent.cost_window.window_start_ms(now);
         let baseline_cost_usd = self
             .store
             .usage()
-            .total_cost_by_agent(&agent.id)
+            .cost_by_agent_since(&agent.id, window_start_ms)
+            .unwrap_or(0.0);
+        let ws_record = self
+            .store
+            .hub()
+            .get_workspace_by_path(&agent.workspace)
+            .ok()
+            .flatten();
+        let workspace_max_cost_usd = ws_record.as_ref().and_then(|w| w.max_cost_usd);
+        let workspace_cost_window = ws_record.map_or(HubCostWindow::Lifetime, |w| w.cost_window);
+        let workspace_window_start_ms = workspace_cost_window.window_start_ms(now);
+        let baseline_workspace_cost_usd = self
+            .store
+            .usage()
+            .cost_by_workspace_since(&agent.workspace, workspace_window_start_ms)
             .unwrap_or(0.0);
         let run_deadline = Duration::from_secs(agent.run_deadline_secs);
         let deadline_task = if !run_deadline.is_zero() {
@@ -799,14 +799,23 @@ impl HubSupervisor {
                 ActiveRunState {
                     run_id: queued.run_id.clone(),
                     agent_id: agent.id.clone(),
+                    workspace: agent.workspace.clone(),
                     chain_depth: queued.chain_depth,
                     write_lock_key: needs_workspace_write_lock(&agent)
                         .then(|| agent.workspace.clone()),
                     max_cost_usd: agent.max_cost_usd,
+                    cost_window: agent.cost_window,
+                    window_start_ms,
                     baseline_cost_usd,
+                    agent_live_cost_usd: 0.0,
+                    workspace_max_cost_usd,
+                    workspace_cost_window,
+                    workspace_window_start_ms,
+                    baseline_workspace_cost_usd,
+                    workspace_live_cost_usd: 0.0,
                     live_cost_usd: 0.0,
                     latest_prompt_tokens: None,
-                    last_event_at_ms: now_millis(),
+                    last_event_at_ms: now,
                     run_deadline,
                     active_elapsed: Duration::ZERO,
                     active_since: Some(Instant::now()),
@@ -1121,41 +1130,132 @@ impl HubSupervisor {
         est_cost_usd: Option<f64>,
         prompt_tokens: Option<u64>,
     ) {
-        let check = {
+        let now = now_millis();
+        let step_cost = est_cost_usd.unwrap_or(0.0);
+        let (run_id, live_cost, agent_check, ws_check) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             let Some(active) = state.active.get_mut(session_id) else {
                 return;
             };
-            active.last_event_at_ms = now_millis();
+            active.last_event_at_ms = now;
             if let Some(tokens) = prompt_tokens {
                 active.latest_prompt_tokens = Some(tokens);
             }
-            if let Some(step_cost) = est_cost_usd {
-                active.live_cost_usd += step_cost;
+            if let Some(step) = est_cost_usd {
+                active.live_cost_usd += step;
+                active.agent_live_cost_usd += step;
+                active.workspace_live_cost_usd += step;
             }
-            let persisted = self
-                .store
-                .usage()
-                .total_cost_by_agent(&active.agent_id)
-                .unwrap_or(0.0);
-            let effective_total = persisted.max(active.baseline_cost_usd + active.live_cost_usd);
-            let breached = active
-                .max_cost_usd
-                .filter(|&cap| effective_total >= cap && active.budget_exceeded.is_none());
-            if let Some(cap) = breached {
-                active.budget_exceeded = Some(format!(
-                    "agent spend cap exceeded (${effective_total:.4} / ${cap:.4})"
-                ));
-            }
+            let agent_check = if active.budget_exceeded.is_none() {
+                active.max_cost_usd.map(|cap| {
+                    (
+                        active.agent_id.clone(),
+                        cap,
+                        active.cost_window,
+                        active.window_start_ms,
+                        active.baseline_cost_usd,
+                        active.agent_live_cost_usd,
+                    )
+                })
+            } else {
+                None
+            };
+            let ws_check = if active.budget_exceeded.is_none() {
+                active.workspace_max_cost_usd.map(|cap| {
+                    (
+                        active.workspace.clone(),
+                        cap,
+                        active.workspace_cost_window,
+                        active.workspace_window_start_ms,
+                        active.baseline_workspace_cost_usd,
+                        active.workspace_live_cost_usd,
+                    )
+                })
+            } else {
+                None
+            };
             (
                 active.run_id.clone(),
                 active.live_cost_usd,
-                breached.is_some(),
+                agent_check,
+                ws_check,
             )
         };
-        let (run_id, live_cost, cancel_now) = check;
+
+        let mut breach_reason: Option<String> = None;
+        let mut agent_rollover: Option<Option<u64>> = None;
+        if let Some((agent_id, cap, window, prev_start, baseline, window_live)) = agent_check {
+            let cur_start = window.window_start_ms(now);
+            let rolled = cur_start != prev_start;
+            let persisted = self
+                .store
+                .usage()
+                .cost_by_agent_since(&agent_id, cur_start)
+                .unwrap_or(0.0);
+            let effective_total = if rolled {
+                agent_rollover = Some(cur_start);
+                persisted.max(step_cost)
+            } else {
+                persisted.max(baseline + window_live)
+            };
+            if effective_total >= cap {
+                breach_reason = Some(format!(
+                    "agent {} spend cap exceeded (${effective_total:.4} / ${cap:.4})",
+                    window.as_str()
+                ));
+            }
+        }
+
+        let mut ws_rollover: Option<Option<u64>> = None;
+        if breach_reason.is_none()
+            && let Some((workspace, cap, window, prev_start, baseline, window_live)) = ws_check
+        {
+            let cur_start = window.window_start_ms(now);
+            let rolled = cur_start != prev_start;
+            let ws_persisted = self
+                .store
+                .usage()
+                .cost_by_workspace_since(&workspace, cur_start)
+                .unwrap_or(0.0);
+            let ws_effective = if rolled {
+                ws_rollover = Some(cur_start);
+                ws_persisted.max(step_cost)
+            } else {
+                ws_persisted.max(baseline + window_live)
+            };
+            if ws_effective >= cap {
+                breach_reason = Some(format!(
+                    "workspace {} spend cap exceeded (${ws_effective:.4} / ${cap:.4})",
+                    window.as_str()
+                ));
+            }
+        }
+
+        let mut cancel_now = false;
+        if (breach_reason.is_some() || agent_rollover.is_some() || ws_rollover.is_some())
+            && let Ok(mut state) = self.state.lock()
+            && let Some(active) = state.active.get_mut(session_id)
+        {
+            if let Some(new_start) = agent_rollover {
+                active.window_start_ms = new_start;
+                active.baseline_cost_usd = 0.0;
+                active.agent_live_cost_usd = step_cost;
+            }
+            if let Some(new_start) = ws_rollover {
+                active.workspace_window_start_ms = new_start;
+                active.baseline_workspace_cost_usd = 0.0;
+                active.workspace_live_cost_usd = step_cost;
+            }
+            if let Some(reason) = breach_reason
+                && active.budget_exceeded.is_none()
+            {
+                active.budget_exceeded = Some(reason);
+                cancel_now = true;
+            }
+        }
+
         let _ = self.store.hub().touch_run_event(&run_id, Some(live_cost));
         if cancel_now {
             let _ = self.registry.cancel_turn(session_id);
@@ -1390,23 +1490,36 @@ impl HubSupervisor {
     }
 
     pub fn escalate_question(&self, session_id: &str, request_id: &str) {
-        if let Ok(mut set) = self.escalated_questions.lock() {
-            set.insert((session_id.to_string(), request_id.to_string()));
+        let workspace = self
+            .store
+            .hub()
+            .session_owner(session_id)
+            .ok()
+            .flatten()
+            .and_then(|aid| self.store.hub().get_agent(&aid).ok().flatten())
+            .map(|agent| agent.workspace)
+            .unwrap_or_default();
+        if !workspace.is_empty() {
+            let _ = self
+                .store
+                .hub()
+                .mark_question_escalated(session_id, request_id, &workspace);
         }
         self.emit_sse(HubSseEvent::InboxUpdated);
     }
 
     pub fn is_question_escalated(&self, session_id: &str, request_id: &str) -> bool {
-        self.escalated_questions
-            .lock()
-            .map(|set| set.contains(&(session_id.to_string(), request_id.to_string())))
+        self.store
+            .hub()
+            .is_question_escalated(session_id, request_id)
             .unwrap_or(false)
     }
 
     pub fn clear_question_escalation(&self, session_id: &str, request_id: &str) {
-        if let Ok(mut set) = self.escalated_questions.lock() {
-            set.remove(&(session_id.to_string(), request_id.to_string()));
-        }
+        let _ = self
+            .store
+            .hub()
+            .clear_question_escalation(session_id, request_id);
     }
 
     pub fn update_active_budget(&self, session_id: &SessionId, max_cost_usd: Option<f64>) {
@@ -1415,6 +1528,58 @@ impl HubSupervisor {
             && let Some(cap) = max_cost_usd
         {
             active.max_cost_usd = Some(cap);
+        }
+    }
+
+    pub fn update_active_agent_budget(
+        &self,
+        agent_id: &str,
+        max_cost_usd: Option<f64>,
+        cost_window: HubCostWindow,
+    ) {
+        let now = now_millis();
+        let window_start = cost_window.window_start_ms(now);
+        let baseline = self
+            .store
+            .usage()
+            .cost_by_agent_since(agent_id, window_start)
+            .unwrap_or(0.0);
+        if let Ok(mut state) = self.state.lock() {
+            for active in state.active.values_mut() {
+                if active.agent_id == agent_id {
+                    active.max_cost_usd = max_cost_usd;
+                    active.cost_window = cost_window;
+                    active.window_start_ms = window_start;
+                    active.baseline_cost_usd = baseline;
+                    active.agent_live_cost_usd = 0.0;
+                }
+            }
+        }
+    }
+
+    pub fn update_active_workspace_budget(
+        &self,
+        workspace: &str,
+        max_cost_usd: Option<f64>,
+        cost_window: HubCostWindow,
+    ) {
+        let now = now_millis();
+        let window_start = cost_window.window_start_ms(now);
+        let baseline = self
+            .store
+            .usage()
+            .cost_by_workspace_since(workspace, window_start)
+            .unwrap_or(0.0);
+        if let Ok(mut state) = self.state.lock() {
+            for active in state.active.values_mut() {
+                if active.workspace == workspace {
+                    active.workspace_max_cost_usd = max_cost_usd;
+                    active.workspace_cost_window = cost_window;
+                    active.workspace_window_start_ms = window_start;
+                    active.baseline_workspace_cost_usd = baseline;
+                    active.workspace_live_cost_usd = 0.0;
+                }
+            }
         }
     }
 
@@ -1475,22 +1640,28 @@ impl HubSupervisor {
     }
 
     pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
-        self.notifications
-            .lock()
-            .map(|items| items.iter().cloned().collect())
+        self.store
+            .hub()
+            .list_notifications(MAX_NOTIFICATIONS)
             .unwrap_or_default()
+            .into_iter()
+            .map(|rec| HubNotificationDto {
+                id: rec.id,
+                workspace: rec.workspace,
+                agent_id: rec.agent_id,
+                agent_name: rec.agent_name,
+                run_id: rec.run_id,
+                state: rec.state,
+                est_cost_usd: rec.est_cost_usd,
+                summary: rec.summary,
+                created_at_ms: rec.created_at_ms,
+                acknowledged: rec.acknowledged,
+            })
+            .collect()
     }
 
     pub fn ack_notification(&self, id: &str) -> bool {
-        let Ok(mut items) = self.notifications.lock() else {
-            return false;
-        };
-        if let Some(item) = items.iter_mut().find(|n| n.id == id) {
-            item.acknowledged = true;
-            true
-        } else {
-            false
-        }
+        self.store.hub().ack_notification(id).unwrap_or(false)
     }
 
     fn record_notification(&self, run: &HubRun) {
@@ -1500,37 +1671,41 @@ impl HubSupervisor {
         let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) else {
             return;
         };
-        let id_num = self
-            .next_notif_id
-            .lock()
-            .map(|mut seq| {
-                let current = *seq;
-                *seq += 1;
-                current
-            })
-            .unwrap_or(0);
+        let id = meerai_store::new_hub_thread_key()
+            .map(|raw| format!("notif-{}", &raw[..12.min(raw.len())]))
+            .unwrap_or_else(|_| format!("notif-{}", now_millis()));
         let summary = match &run.error {
             Some(err) => format!("{} ({}): {err}", agent.name, run.state.as_str()),
             None => format!("{} finished ({})", agent.name, run.state.as_str()),
         };
+        let created_at_ms = now_millis();
         let notification = HubNotificationDto {
-            id: format!("notif-{id_num}"),
-            workspace: agent.workspace,
-            agent_id: agent.id,
-            agent_name: agent.name,
+            id: id.clone(),
+            workspace: agent.workspace.clone(),
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
             run_id: run.id.clone(),
             state: run.state,
             est_cost_usd: run.est_cost_usd,
-            summary,
-            created_at_ms: now_millis(),
+            summary: summary.clone(),
+            created_at_ms,
             acknowledged: false,
         };
-        if let Ok(mut items) = self.notifications.lock() {
-            if items.len() >= MAX_NOTIFICATIONS {
-                items.pop_front();
-            }
-            items.push_back(notification.clone());
-        }
+        let _ = self.store.hub().insert_notification(
+            &HubNotificationRecord {
+                id,
+                workspace: agent.workspace,
+                agent_id: agent.id,
+                agent_name: agent.name,
+                run_id: run.id.clone(),
+                state: run.state,
+                est_cost_usd: run.est_cost_usd,
+                summary,
+                created_at_ms,
+                acknowledged: false,
+            },
+            MAX_NOTIFICATIONS,
+        );
         self.emit_sse(HubSseEvent::NotificationAdded { notification });
     }
 
@@ -1554,15 +1729,8 @@ impl HubSupervisor {
         if agent.state != HubAgentState::Active {
             return;
         }
-        if let Some(cap) = agent.max_cost_usd {
-            let spent = self
-                .store
-                .usage()
-                .total_cost_by_agent(&agent.id)
-                .unwrap_or(0.0);
-            if spent >= cap {
-                return;
-            }
+        if check_agent_and_workspace_budget(&self.store, &agent, now_millis()).is_err() {
+            return;
         }
         let sup = Arc::clone(self);
         tokio::spawn(async move {
@@ -1619,4 +1787,38 @@ fn needs_workspace_write_lock(agent: &HubAgent) -> bool {
     agent.workspace_isolation == HubWorkspaceIsolation::SharedLock
         && ToolProfileSpec::for_profile(agent.tool_profile).allow_workspace_write
         && !agent.approval_mode.eq_ignore_ascii_case("plan")
+}
+
+pub(crate) fn check_agent_and_workspace_budget(
+    store: &Store,
+    agent: &HubAgent,
+    now_ms: u64,
+) -> Result<(), HubError> {
+    if let Some(cap) = agent.max_cost_usd {
+        let spent = store
+            .usage()
+            .cost_by_agent_since(&agent.id, agent.cost_window.window_start_ms(now_ms))?;
+        if spent >= cap {
+            return Err(HubError::BudgetExceeded(format!(
+                "agent '{}' {} spend cap reached (${spent:.4} / ${cap:.4})",
+                agent.name,
+                agent.cost_window.as_str()
+            )));
+        }
+    }
+    if let Some(ws) = store.hub().get_workspace_by_path(&agent.workspace)?
+        && let Some(cap) = ws.max_cost_usd
+    {
+        let spent = store
+            .usage()
+            .cost_by_workspace_since(&agent.workspace, ws.cost_window.window_start_ms(now_ms))?;
+        if spent >= cap {
+            return Err(HubError::BudgetExceeded(format!(
+                "workspace '{}' {} spend cap reached (${spent:.4} / ${cap:.4})",
+                ws.name,
+                ws.cost_window.as_str()
+            )));
+        }
+    }
+    Ok(())
 }

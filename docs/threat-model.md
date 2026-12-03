@@ -476,6 +476,27 @@ processes cannot write or delete the same live session concurrently;
   `auto` mode the model can send arbitrary URLs and queries, so treat this
   as an egress channel.
 
+### 2.16 Hub workspace tools and Telegram bridge
+
+- **SHA-256 workspace tools trust.** Custom scripts under `<workspace>/.meerai/tools/*.yml`
+  are SHA-256 hashed (`hub_trusted_tools`). Pre-existing tool definitions stay `NeedsTrust` until
+  explicitly trusted by the operator (or modified via Hub Workspace Settings). Non-`full`
+  `support` and `content` Hub workers may execute enabled custom tools only when the workspace's
+  tools hash is `Trusted` and the `custom-<id>` tool is granted by exact name or explicit
+  `custom-*` prefix in `capabilities.tools` (`allow` or `ask`, honoring last-rule-wins `deny` and
+  never matching catch-all `*`/`**` wildcards); `code-shell` stays hidden.
+- **Outbound-only Telegram bridge.** Per-workspace bot settings live in
+  `<workspace>/.meerai/telegram.yml` (SHA-256 bound via `hub_trusted_telegram`) and never store
+  the bot token; `telegram/test` also enforces `TrustState::Trusted` before resolving credentials
+  or calling `getMe`, and `api_base_url` allows only `https://` or loopback `http://127.0.0.1` /
+  `http://localhost` / `http://[::1]` without userinfo, query, or fragment. Tokens live AEAD-encrypted
+  in Hub `vault_secrets` (`kind = 'telegram'`, isolated from provider keys) or connect-time
+  `token_env`, and `reqwest` errors are mapped to fixed static strings without token substrings.
+  `HubTelegramBridge` uses outbound HTTPS `getUpdates` long-polling so `meerai web` remains
+  loopback-only (`127.0.0.1`). Every update checks `msg.chat.id == cfg.chat_id` and sender
+  `from.id` (requiring non-empty `allowed_user_ids` for negative group chat IDs), and callbacks
+  only invoke existing `HubRunner` approval/question/permission methods.
+
 ## 3. Planned controls
 
 | Item | Description | Gate |

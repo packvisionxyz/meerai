@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use meerai_core::env::now_millis;
 
-use crate::hub::HubRepo;
+use crate::hub::{HubCostWindow, HubRepo};
 
 string_enum!(HubWorkspaceState {
     Active => "active",
@@ -36,6 +36,10 @@ pub struct HubWorkspace {
     pub orchestrator_model: Option<String>,
     pub default_effort: Option<String>,
     pub default_temperature: Option<f32>,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
     pub dirs: Vec<HubWorkspaceDir>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -49,6 +53,8 @@ pub struct NewHubWorkspace {
     pub orchestrator_model: Option<String>,
     pub default_effort: Option<String>,
     pub default_temperature: Option<f32>,
+    pub max_cost_usd: Option<f64>,
+    pub cost_window: HubCostWindow,
     pub dirs: Vec<HubWorkspaceDir>,
 }
 
@@ -60,6 +66,8 @@ pub struct HubWorkspacePatch {
     pub orchestrator_model: Option<Option<String>>,
     pub default_effort: Option<Option<String>>,
     pub default_temperature: Option<Option<f32>>,
+    pub max_cost_usd: Option<Option<f64>>,
+    pub cost_window: Option<HubCostWindow>,
     pub dirs: Option<Vec<HubWorkspaceDir>>,
 }
 
@@ -78,8 +86,9 @@ impl HubRepo {
                     id, name, path, state,
                     orchestrator_provider, orchestrator_model,
                     default_effort, default_temperature,
+                    max_cost_usd, cost_window,
                     created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     id,
                     name,
@@ -89,6 +98,8 @@ impl HubRepo {
                     draft.orchestrator_model,
                     draft.default_effort,
                     draft.default_temperature,
+                    draft.max_cost_usd,
+                    draft.cost_window.as_str(),
                     ts,
                     ts,
                 ],
@@ -192,6 +203,12 @@ impl HubRepo {
         if let Some(temperature) = patch.default_temperature {
             current.default_temperature = temperature;
         }
+        if let Some(max_cost_usd) = patch.max_cost_usd {
+            current.max_cost_usd = max_cost_usd;
+        }
+        if let Some(cost_window) = patch.cost_window {
+            current.cost_window = cost_window;
+        }
         if let Some(dirs) = &patch.dirs {
             current.dirs = normalize_dirs(dirs)?;
         }
@@ -205,7 +222,8 @@ impl HubRepo {
                 "UPDATE hub_workspaces SET
                     name = ?2, state = ?3, orchestrator_provider = ?4,
                     orchestrator_model = ?5, default_effort = ?6,
-                    default_temperature = ?7, updated_at_ms = ?8
+                    default_temperature = ?7, max_cost_usd = ?8,
+                    cost_window = ?9, updated_at_ms = ?10
                  WHERE id = ?1",
                 params![
                     workspace_id,
@@ -215,6 +233,8 @@ impl HubRepo {
                     current.orchestrator_model,
                     current.default_effort,
                     current.default_temperature,
+                    current.max_cost_usd,
+                    current.cost_window.as_str(),
                     ts,
                 ],
             )?;
@@ -259,10 +279,12 @@ impl HubRepo {
 }
 
 const WORKSPACE_COLUMNS: &str = "id, name, path, state, orchestrator_provider, \
-    orchestrator_model, default_effort, default_temperature, created_at_ms, updated_at_ms";
+    orchestrator_model, default_effort, default_temperature, max_cost_usd, cost_window, \
+    created_at_ms, updated_at_ms";
 
 fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
     let state_raw: String = row.get(3)?;
+    let window_raw: String = row.get(9)?;
     Ok(HubWorkspace {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -273,9 +295,12 @@ fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
         orchestrator_model: row.get(5)?,
         default_effort: row.get(6)?,
         default_temperature: row.get(7)?,
+        max_cost_usd: row.get(8)?,
+        cost_window: HubCostWindow::parse(&window_raw)
+            .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
         dirs: Vec::new(),
-        created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(11)?).unwrap_or(0),
     })
 }
 

@@ -1,17 +1,19 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
     AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
-    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
-    DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
-    DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest,
-    HubError, HubRunner, HubSseEvent, ImportBlueprintRequest, RegisterWorkspaceRequest,
-    RunNowRequest, RunStartedResponse, SaveWorkspaceMcpCredentialsRequest,
-    SeedStarterWorkersRequest, SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest,
-    SubmitPromptRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
+    ClearWorkspaceTelegramTokenRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
+    DeleteWorkspaceToolRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
+    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
+    SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
+    SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest, SubmitPromptRequest,
+    TestWorkspaceTelegramRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+    UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest,
+    UpdateWorkspaceModelsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
+    WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
 use meerai_store::{HubAgentRole, HubPermissionRequestStatus};
@@ -582,6 +584,46 @@ async fn dispatch_hub_post(
                 Err(resp) => return resp,
             };
             return match runner.update_workspace_models(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/budget" => {
+            let body: UpdateWorkspaceBudgetRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.update_workspace_budget(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/telegram/save" => {
+            let body: SaveWorkspaceTelegramRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.save_workspace_telegram(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/telegram/test" => {
+            let body: TestWorkspaceTelegramRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.test_workspace_telegram(body).await {
+                Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/telegram/clear-token" => {
+            let body: ClearWorkspaceTelegramTokenRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.clear_workspace_telegram_token(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };

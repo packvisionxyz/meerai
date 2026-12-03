@@ -14,6 +14,7 @@ mod workers;
 mod workspace_items;
 mod workspace_mcp;
 mod workspace_models;
+mod workspace_telegram;
 
 pub use credential::HubCredentialModal;
 pub use providers::HubProvidersView;

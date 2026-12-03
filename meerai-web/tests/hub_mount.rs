@@ -415,6 +415,7 @@ async fn webhook_ingest_bypasses_serve_auth_and_uses_trigger_vault_secret() {
             agent_id: orch.id,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
+            timezone: None,
             prompt: "Inbound:".into(),
             enabled: true,
             auth_mode: Some(HubWebhookAuthMode::Bearer),
@@ -490,6 +491,7 @@ async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mu
             notify_manager: HubNotifyMode::Never,
             run_deadline_secs: 300,
             max_cost_usd: None,
+            cost_window: None,
             max_concurrency: None,
             effort: None,
             temperature: None,
@@ -1059,7 +1061,9 @@ async fn starter_worker_templates_seed_and_agent_updates_clear_null_fields() {
             "planner",
             "implementer",
             "reviewer",
-            "integrator"
+            "integrator",
+            "support",
+            "content",
         ]
     );
 
@@ -1328,4 +1332,247 @@ async fn hub_fs_dirs_lists_only_subdirectories_and_blocks_worker_sessions() {
     )
     .await;
     assert_eq!(status, 403, "worker session must be blocked: {body}");
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-phase-a");
+    std::fs::create_dir_all(ws.join(".meerai").join("tools")).unwrap();
+    std::fs::write(
+        ws.join(".meerai").join("tools").join("ping.yml"),
+        "id: ping\ndescription: Ping\ncommand: echo\nargs: [ok]\neffect: read\nenabled: true\n",
+    )
+    .unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "phase-a".into(),
+            path: ws.to_string_lossy().into_owned(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    let orch = runner
+        .store()
+        .hub()
+        .active_orchestrator_for_workspace(&created.workspace)
+        .unwrap()
+        .unwrap();
+    let worker = runner
+        .store()
+        .hub()
+        .list_agents(Some(&created.workspace))
+        .unwrap()
+        .into_iter()
+        .find(|a| a.role == HubAgentRole::Worker)
+        .unwrap();
+    runner
+        .store()
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES ('pa-worker-ses', ?1, ?1, 1, 1)",
+                [&created.workspace],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    runner
+        .store()
+        .hub()
+        .attach_session_to_agent("pa-worker-ses", &worker.id, None)
+        .unwrap();
+
+    // Budget save & clear + worker-session 403.
+    let budget_payload = serde_json::json!({
+        "workspace": created.workspace,
+        "max_cost_usd": 12.5,
+        "cost_window": "daily"
+    })
+    .to_string();
+    let (status, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/budget",
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "pa-worker-ses")],
+        Some(&budget_payload),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/budget",
+        Some(TEST_SECRET),
+        &[],
+        Some(&budget_payload),
+    )
+    .await;
+    assert_eq!(status, 200, "budget save: {body}");
+    let cat: meerai_web_protocol::hub::WorkspaceCatalogDto = serde_json::from_str(&body).unwrap();
+    assert_eq!(cat.max_cost_usd, Some(12.5));
+    assert_eq!(
+        cat.cost_window,
+        meerai_web_protocol::hub::HubCostWindow::Daily
+    );
+
+    let clear_budget = serde_json::json!({
+        "workspace": created.workspace,
+        "max_cost_usd": null,
+        "cost_window": "monthly"
+    })
+    .to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/budget",
+        Some(TEST_SECRET),
+        &[],
+        Some(&clear_budget),
+    )
+    .await;
+    assert_eq!(status, 200, "budget clear: {body}");
+    let cat: meerai_web_protocol::hub::WorkspaceCatalogDto = serde_json::from_str(&body).unwrap();
+    assert_eq!(cat.max_cost_usd, None);
+    assert_eq!(
+        cat.cost_window,
+        meerai_web_protocol::hub::HubCostWindow::Monthly
+    );
+
+    // TrustTargetKind::{Tools, Telegram}.
+    let trust_tools = serde_json::json!({
+        "workspace": created.workspace,
+        "kind": "tools"
+    })
+    .to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/trust",
+        Some(TEST_SECRET),
+        &[],
+        Some(&trust_tools),
+    )
+    .await;
+    assert_eq!(status, 200, "trust tools: {body}");
+    let ov: meerai_web_protocol::hub::WorkspaceOverviewDto = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        ov.discovery.tools_trust,
+        meerai_web_protocol::hub::TrustState::Trusted
+    );
+
+    // Telegram save/clear-token + non-echo + worker 403.
+    let tg_secret = "555111:HTTP_SECRET_NEVER_ECHO";
+    let tg_save = serde_json::json!({
+        "workspace": created.workspace,
+        "enabled": false,
+        "chat_id": 12345,
+        "allowed_user_ids": [12345],
+        "bot_token": tg_secret,
+        "poll_timeout_secs": 20
+    })
+    .to_string();
+    let (status, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/telegram/save",
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "pa-worker-ses")],
+        Some(&tg_save),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/telegram/save",
+        Some(TEST_SECRET),
+        &[],
+        Some(&tg_save),
+    )
+    .await;
+    assert_eq!(status, 200, "tg save: {body}");
+    assert!(!body.contains(tg_secret), "bot_token leaked in HTTP body!");
+    let cat: meerai_web_protocol::hub::WorkspaceCatalogDto = serde_json::from_str(&body).unwrap();
+    assert!(cat.telegram.token_stored);
+    assert_eq!(
+        cat.telegram.trust_state,
+        meerai_web_protocol::hub::TrustState::Trusted
+    );
+
+    let tg_clear = serde_json::json!({ "workspace": created.workspace }).to_string();
+    let (status, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/telegram/clear-token",
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "pa-worker-ses")],
+        Some(&tg_clear),
+    )
+    .await;
+    assert_eq!(status, 403);
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/telegram/clear-token",
+        Some(TEST_SECRET),
+        &[],
+        Some(&tg_clear),
+    )
+    .await;
+    assert_eq!(status, 200, "tg clear: {body}");
+    let cat: meerai_web_protocol::hub::WorkspaceCatalogDto = serde_json::from_str(&body).unwrap();
+    assert!(!cat.telegram.token_stored);
+
+    // Webhook idempotency_key deduplication over HTTP without ServeAuth.
+    let trig = runner
+        .create_trigger(meerai_hub::CreateTriggerRequest {
+            agent_id: orch.id,
+            kind: meerai_store::HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            timezone: None,
+            prompt: "Process event".into(),
+            enabled: true,
+            auth_mode: Some(meerai_store::HubWebhookAuthMode::Bearer),
+        })
+        .unwrap();
+    let wh_auth = format!("Bearer {}", trig.webhook_token.unwrap());
+    let wh_body = r#"{"prompt":"Order 77","idempotency_key":"http-idem-77"}"#;
+    let (s1, _, b1) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/hooks/{}", trig.trigger.id),
+        None,
+        &[("Authorization", &wh_auth)],
+        Some(wh_body),
+    )
+    .await;
+    assert_eq!(s1, 202, "first webhook: {b1}");
+    let (s2, _, b2) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/hooks/{}", trig.trigger.id),
+        None,
+        &[("Authorization", &wh_auth)],
+        Some(wh_body),
+    )
+    .await;
+    assert_eq!(s2, 202, "second webhook: {b2}");
+    let r1: serde_json::Value = serde_json::from_str(&b1).unwrap();
+    let r2: serde_json::Value = serde_json::from_str(&b2).unwrap();
+    assert_eq!(r1["run_id"], r2["run_id"]);
+
+    server.shutdown().await.expect("shutdown");
 }

@@ -19,6 +19,7 @@ implementation detail in `docs/`, not here.
 | Security controls and residual risk | [docs/threat-model.md](docs/threat-model.md) |
 | ACP client and trust boundary | [docs/acp.md](docs/acp.md) |
 | Long-running agent hub (hub mode of the web client) | [docs/hub.md](docs/hub.md) |
+| Hub autonomous skeleton & Telegram integration | [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) |
 | Agent mode vs. Hub mode comparison & `.meerai/` rules | [docs/agent-vs-hub.md](docs/agent-vs-hub.md) |
 | Autonomy supervisor (dev-only Hub self-coding harness) | [docs/autonomy.md](docs/autonomy.md) |
 | MCP config, trust, and policy | [README.md](README.md#mcp-servers), [docs/threat-model.md](docs/threat-model.md) §2.10 |
@@ -125,6 +126,9 @@ make verify                                    # fmt --check + clippy + test (al
 - Tool names are `mcp__<server>__<tool>`; the double-underscore prefix must not collide with a
   built-in toolset. `meerai-tui` must not depend on `meerai-mcp`.
 - Share one `Arc` connection per server through `McpRegistry`. Never spawn a server per subagent.
+- Workspace `.meerai/tools/*.yml` and `.meerai/telegram.yml` require SHA-256 trust before use by
+  non-`full` workers or `HubTelegramBridge`. Never write Telegram bot tokens into `telegram.yml`,
+  DTOs, or errors; store them encrypted in `vault_secrets` (`kind = 'telegram'`) or `token_env`.
 
 ### TUI and Web
 

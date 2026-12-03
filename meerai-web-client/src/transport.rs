@@ -9,15 +9,16 @@ mod wasm;
 use crate::store::StoreHandle;
 use meerai_web_protocol::hub::{
     AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
-    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
-    CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, GenerateInstructionsRequest, RewindSessionRequest,
-    SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest, ToggleWorkspaceMcpRequest,
+    ClearWorkspaceTelegramTokenRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
+    CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    DecidePermissionRequest, DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, GenerateInstructionsRequest,
+    RewindSessionRequest, SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest,
+    StartWorkspaceMcpAuthRequest, TestWorkspaceTelegramRequest, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
+    UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest,
+    UpdateWorkspaceModelsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
 };
 use meerai_web_protocol::{
     ApprovalDecisionDto, ApprovalModeDto, BackendKind, EffortDto, GrantScopeDto, RewindScopeDto,
@@ -961,6 +962,34 @@ impl TransportClient {
     pub fn hub_update_workspace_models(&self, req: UpdateWorkspaceModelsRequest) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::update_workspace_models(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_update_workspace_budget(&self, req: UpdateWorkspaceBudgetRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::update_workspace_budget(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_save_workspace_telegram(&self, req: SaveWorkspaceTelegramRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::save_workspace_telegram(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_test_workspace_telegram(&self, req: TestWorkspaceTelegramRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::test_workspace_telegram(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_clear_workspace_telegram_token(&self, req: ClearWorkspaceTelegramTokenRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::clear_workspace_telegram_token(self.inner.handle, req);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = req;
     }

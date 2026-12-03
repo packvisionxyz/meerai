@@ -172,6 +172,52 @@ pub fn clamp_worker_capabilities(
     worker_mode: &str,
 ) -> HubAgentCapabilities {
     let ceiling = OrchestratorCeiling::from_agent(orch, workspace_dirs);
+    clamp_worker_capabilities_with_ceiling(requested, &ceiling, worker_profile, worker_mode)
+}
+
+pub fn clamp_worker_capabilities_for_workspace(
+    requested: &HubAgentCapabilities,
+    workspace: &str,
+    workspace_dirs: &[HubWorkspaceDir],
+    worker_profile: HubToolProfile,
+    worker_mode: &str,
+) -> HubAgentCapabilities {
+    let ws_ro =
+        worker_profile == HubToolProfile::Readonly || worker_mode.eq_ignore_ascii_case("plan");
+    let max_dir = if ws_ro {
+        HubDirAccess::Read
+    } else {
+        HubDirAccess::ReadWrite
+    };
+    let mut dirs = vec![HubDirGrant {
+        path: normalize_dir_path(workspace),
+        permission: max_dir,
+    }];
+    for dir in workspace_dirs {
+        let norm = normalize_dir_path(&dir.path);
+        let access = match dir.permission {
+            HubDirPermission::Read => HubDirAccess::Read,
+            HubDirPermission::Edit => HubDirAccess::ReadWrite,
+        }
+        .min(max_dir);
+        upsert_dir_grant(&mut dirs, norm, access);
+    }
+    let ceiling = OrchestratorCeiling {
+        workspace: normalize_dir_path(workspace),
+        tool_profile: worker_profile,
+        approval_mode: worker_mode.to_string(),
+        dirs,
+        capabilities: None,
+    };
+    clamp_worker_capabilities_with_ceiling(requested, &ceiling, worker_profile, worker_mode)
+}
+
+fn clamp_worker_capabilities_with_ceiling(
+    requested: &HubAgentCapabilities,
+    ceiling: &OrchestratorCeiling,
+    worker_profile: HubToolProfile,
+    worker_mode: &str,
+) -> HubAgentCapabilities {
     let worker_ro =
         worker_profile == HubToolProfile::Readonly || worker_mode.eq_ignore_ascii_case("plan");
     let worker_spec = ToolProfileSpec::for_profile(worker_profile);
@@ -446,11 +492,11 @@ pub fn default_capabilities_for_template(
                     },
                     HubSubagentGrant {
                         agent_type: "plan".to_string(),
-                        permission: HubPermissionLevel::Ask,
+                        permission: HubPermissionLevel::Allow,
                     },
                     HubSubagentGrant {
                         agent_type: "review".to_string(),
-                        permission: HubPermissionLevel::Ask,
+                        permission: HubPermissionLevel::Allow,
                     },
                 ],
                 tools,
@@ -466,6 +512,7 @@ pub fn default_capabilities_for_template(
                 "web-search",
                 "search_as_code-*",
                 "memory-*",
+                "custom-*",
             ] {
                 tools.push(HubToolGrant {
                     tool: tool.to_string(),
@@ -485,6 +532,57 @@ pub fn default_capabilities_for_template(
                     agent_type: "explore".to_string(),
                     permission: HubPermissionLevel::Allow,
                 }],
+                tools,
+            }
+        }
+        "support" => HubAgentCapabilities {
+            mcp_servers: vec![HubMcpGrant {
+                server: "*".to_string(),
+                permission: HubPermissionLevel::Ask,
+            }],
+            working_dirs: vec![HubDirGrant {
+                path: ws,
+                permission: HubDirAccess::Read,
+            }],
+            subagents: vec![HubSubagentGrant {
+                agent_type: "explore".to_string(),
+                permission: HubPermissionLevel::Allow,
+            }],
+            tools: read_tools(),
+        },
+        "content" => {
+            let mut tools = read_tools();
+            for tool in [
+                "code-write_file",
+                "code-edit_file",
+                "web-fetch",
+                "web-search",
+                "memory-*",
+            ] {
+                tools.push(HubToolGrant {
+                    tool: tool.to_string(),
+                    permission: HubPermissionLevel::Ask,
+                });
+            }
+            HubAgentCapabilities {
+                mcp_servers: vec![HubMcpGrant {
+                    server: "*".to_string(),
+                    permission: HubPermissionLevel::Ask,
+                }],
+                working_dirs: vec![HubDirGrant {
+                    path: ws,
+                    permission: HubDirAccess::ReadWrite,
+                }],
+                subagents: vec![
+                    HubSubagentGrant {
+                        agent_type: "explore".to_string(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                    HubSubagentGrant {
+                        agent_type: "research".to_string(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                ],
                 tools,
             }
         }
@@ -765,6 +863,7 @@ mod tests {
             notify_manager: HubNotifyMode::Always,
             run_deadline_secs: 1800,
             max_cost_usd: None,
+            cost_window: meerai_store::HubCostWindow::Lifetime,
             max_concurrency: None,
             effort: None,
             temperature: None,

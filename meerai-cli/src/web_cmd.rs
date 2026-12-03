@@ -29,7 +29,10 @@ pub(crate) async fn run_web(
         launch_workspace: Some(workspace_root),
         cli_provider,
         cli_model,
-        runtime: HubRuntimeConfig::default(),
+        runtime: HubRuntimeConfig {
+            telegram_enabled: true,
+            ..HubRuntimeConfig::default()
+        },
     })
     .await?;
 

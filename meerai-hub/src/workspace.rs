@@ -2,9 +2,9 @@ use std::path::Path;
 
 use meerai_session::SessionId;
 use meerai_store::{
-    HubAgentPatch, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode, HubToolProfile,
-    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspacePatch, HubWorkspaceState, NewHubAgent,
-    NewHubWorkspace,
+    HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission, HubNotifyMode,
+    HubToolProfile, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspacePatch, HubWorkspaceState,
+    NewHubAgent, NewHubWorkspace,
 };
 
 use crate::discovery::{
@@ -134,8 +134,9 @@ impl HubRunner {
         }
         let removed = hub.remove_workspace(&canonical)?;
         self.emit_sse(HubSseEvent::WorkspaceRemoved {
-            workspace: canonical,
+            workspace: canonical.clone(),
         });
+        self.stop_telegram_workspace(&canonical);
         Ok(removed || deleted_record || deleted_agents)
     }
 
@@ -168,6 +169,8 @@ impl HubRunner {
             orchestrator_model: req.model.clone(),
             default_effort: None,
             default_temperature: None,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
             dirs: req
                 .dirs
                 .into_iter()
@@ -206,6 +209,7 @@ impl HubRunner {
                 notify_manager: HubNotifyMode::Always,
                 run_deadline_secs: DEFAULT_DEADLINE_SECS,
                 max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
                 max_concurrency: None,
                 effort: None,
                 temperature: None,

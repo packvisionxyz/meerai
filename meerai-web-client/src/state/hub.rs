@@ -316,6 +316,7 @@ pub struct HubAgentForm {
     pub instructions: TextBuffer,
     pub agent_definition: TextBuffer,
     pub max_cost_usd: TextBuffer,
+    pub cost_window: meerai_web_protocol::hub::HubCostWindow,
     pub run_deadline_secs: TextBuffer,
     pub advanced_open: bool,
     pub mcp_servers: Vec<HubMcpGrant>,
@@ -347,6 +348,7 @@ impl Default for HubAgentForm {
             instructions: TextBuffer::new(""),
             agent_definition: TextBuffer::new(""),
             max_cost_usd: TextBuffer::new(""),
+            cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
             run_deadline_secs: TextBuffer::new("1800"),
             advanced_open: false,
             mcp_servers: Vec::new(),
@@ -440,6 +442,7 @@ pub struct HubTriggerForm {
     pub agent_id: String,
     pub kind: HubTriggerKind,
     pub spec: TextBuffer,
+    pub timezone: TextBuffer,
     pub prompt: TextBuffer,
     pub auth_mode: HubWebhookAuthMode,
     pub enabled: bool,
@@ -452,6 +455,7 @@ impl Default for HubTriggerForm {
             agent_id: String::new(),
             kind: HubTriggerKind::Schedule,
             spec: TextBuffer::new("0 * * * *"),
+            timezone: TextBuffer::new(""),
             prompt: TextBuffer::new(""),
             auth_mode: HubWebhookAuthMode::Bearer,
             enabled: true,
@@ -730,9 +734,67 @@ pub struct HubWorkspaceModelsFormState {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubWorkspaceBudgetFormState {
+    pub workspace: String,
+    pub max_cost_usd: TextBuffer,
+    pub cost_window: meerai_web_protocol::hub::HubCostWindow,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubWorkspaceTelegramFormState {
+    pub workspace: String,
+    pub enabled: bool,
+    pub chat_id: TextBuffer,
+    pub allowed_user_ids: TextBuffer,
+    pub bot_token: TextBuffer,
+    pub token_env: TextBuffer,
+    pub api_base_url: TextBuffer,
+    pub notify_approvals: bool,
+    pub notify_permissions: bool,
+    pub notify_questions: bool,
+    pub notify_failures: bool,
+    pub notify_completions: bool,
+    pub allow_chat: bool,
+    pub poll_timeout_secs: TextBuffer,
+    pub busy: bool,
+    pub testing: bool,
+    pub test_result: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for HubWorkspaceTelegramFormState {
+    fn default() -> Self {
+        Self {
+            workspace: String::new(),
+            enabled: false,
+            chat_id: TextBuffer::new(""),
+            allowed_user_ids: TextBuffer::new(""),
+            bot_token: TextBuffer::new(""),
+            token_env: TextBuffer::new(""),
+            api_base_url: TextBuffer::new(""),
+            notify_approvals: true,
+            notify_permissions: true,
+            notify_questions: true,
+            notify_failures: true,
+            notify_completions: false,
+            allow_chat: true,
+            poll_timeout_secs: TextBuffer::new("25"),
+            busy: false,
+            testing: false,
+            test_result: None,
+            error: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HubWorkspaceSettingsState {
     pub models_form: HubWorkspaceModelsFormState,
+    pub budget_form: HubWorkspaceBudgetFormState,
+    pub telegram_form: HubWorkspaceTelegramFormState,
     pub agent_custom_models: HashSet<String>,
     pub mcp_form: HubMcpFormState,
     pub mcp_auth: Option<HubMcpAuthPanelState>,
@@ -746,6 +808,8 @@ impl Default for HubWorkspaceSettingsState {
     fn default() -> Self {
         Self {
             models_form: HubWorkspaceModelsFormState::default(),
+            budget_form: HubWorkspaceBudgetFormState::default(),
+            telegram_form: HubWorkspaceTelegramFormState::default(),
             agent_custom_models: HashSet::new(),
             mcp_form: HubMcpFormState::default(),
             mcp_auth: None,
@@ -906,6 +970,7 @@ impl Default for HubState {
 pub enum HubSseAction {
     None,
     RefreshWorkspaces,
+    RefreshWorkspace(String),
     RefreshInbox,
     RefreshLinks,
     RefreshSession(String),
@@ -922,6 +987,7 @@ pub fn set_app_mode(state: &mut AppState, mode: AppMode, tx: Option<&mut UiEffec
         }
         maybe_open_hub_session_recovery(state);
     } else if changing {
+        state.hub.settings.telegram_form.bot_token.replace_text("");
         super::misc::set_status_notice(state, "Switched to Agent mode");
     }
     if changing && let Some(tx) = tx {
@@ -969,6 +1035,8 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
     state.hub.workspace_catalog = None;
     state.hub.workspace_catalog_loading = true;
     state.hub.settings.models_form = HubWorkspaceModelsFormState::default();
+    state.hub.settings.budget_form = HubWorkspaceBudgetFormState::default();
+    state.hub.settings.telegram_form = HubWorkspaceTelegramFormState::default();
     state.hub.settings.agent_custom_models.clear();
     state.hub.settings.mcp_auth = None;
     state.hub.session.session_id = None;
@@ -984,6 +1052,9 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
 }
 
 pub fn select_hub_tab(state: &mut AppState, tab: HubTab) {
+    if state.hub.tab == HubTab::Settings && tab != HubTab::Settings {
+        state.hub.settings.telegram_form.bot_token.replace_text("");
+    }
     state.hub.tab = tab;
     state.hub.error = None;
 }
@@ -2087,7 +2158,7 @@ pub fn apply_hub_agent_threads(
 pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAction {
     state.hub.connected = true;
     match event {
-        HubSseEvent::WorkspaceUpdated { .. } => HubSseAction::RefreshWorkspaces,
+        HubSseEvent::WorkspaceUpdated { workspace } => HubSseAction::RefreshWorkspace(workspace),
         HubSseEvent::WorkspaceRemoved { .. } => HubSseAction::RefreshWorkspaces,
         HubSseEvent::AgentUpdated { agent } => {
             let is_orch = agent.role == HubAgentRole::Orchestrator;
@@ -2297,6 +2368,7 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         tool_profile: agent.tool_profile,
         workspace_isolation: agent.workspace_isolation,
         notify_manager: agent.notify_manager,
+        cost_window: agent.cost_window,
         mcp_servers: caps.mcp_servers,
         working_dirs: caps.working_dirs,
         subagents: caps.subagents,
@@ -2436,6 +2508,15 @@ pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDt
         ws.default_model = catalog.default_model.clone();
         ws.default_effort = catalog.default_effort.clone();
         ws.default_temperature = catalog.default_temperature;
+        ws.discovery.telegram_trust = catalog.telegram.trust_state;
+    }
+    if state
+        .hub
+        .selected_workspace
+        .as_deref()
+        .is_some_and(|sel| sel != catalog.workspace.as_str())
+    {
+        return;
     }
     let default_provider = catalog.default_provider.clone();
     let default_model = catalog.default_model.clone().unwrap_or_default();
@@ -2456,6 +2537,53 @@ pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDt
         default_effort,
         default_temperature,
         busy: false,
+        error: None,
+    };
+    state.hub.settings.budget_form = HubWorkspaceBudgetFormState {
+        workspace: catalog.workspace.clone(),
+        max_cost_usd: TextBuffer::new(
+            catalog
+                .max_cost_usd
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_default(),
+        ),
+        cost_window: catalog.cost_window,
+        busy: false,
+        error: None,
+    };
+    let tg = &catalog.telegram;
+    state.hub.settings.telegram_form = HubWorkspaceTelegramFormState {
+        workspace: catalog.workspace.clone(),
+        enabled: tg.enabled,
+        chat_id: TextBuffer::new(if tg.chat_id == 0 && !tg.configured {
+            String::new()
+        } else {
+            tg.chat_id.to_string()
+        }),
+        allowed_user_ids: TextBuffer::new(
+            tg.allowed_user_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        bot_token: TextBuffer::new(""),
+        token_env: TextBuffer::new(tg.token_env.clone().unwrap_or_default()),
+        api_base_url: TextBuffer::new(tg.api_base_url.clone().unwrap_or_default()),
+        notify_approvals: tg.notify_approvals,
+        notify_permissions: tg.notify_permissions,
+        notify_questions: tg.notify_questions,
+        notify_failures: tg.notify_failures,
+        notify_completions: tg.notify_completions,
+        allow_chat: tg.allow_chat,
+        poll_timeout_secs: TextBuffer::new(if tg.poll_timeout_secs == 0 {
+            "25".to_owned()
+        } else {
+            tg.poll_timeout_secs.to_string()
+        }),
+        busy: false,
+        testing: false,
+        test_result: None,
         error: None,
     };
     state.hub.workspace_catalog = Some(catalog);
@@ -2978,6 +3106,7 @@ mod tests {
             notify_manager: HubNotifyMode::Always,
             run_deadline_secs: 1800,
             max_cost_usd: None,
+            cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
             max_concurrency: None,
             effort: None,
             temperature: None,
@@ -3041,6 +3170,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -3191,6 +3322,7 @@ mod tests {
                     agent_id: "a1".to_owned(),
                     kind: HubTriggerKind::Webhook,
                     spec: "/hook".to_owned(),
+                    timezone: None,
                     auth_mode: HubWebhookAuthMode::Bearer,
                     prompt: "go".to_owned(),
                     enabled: true,
@@ -3336,6 +3468,7 @@ mod tests {
             notify_manager: HubNotifyMode::Always,
             run_deadline_secs: 60,
             max_cost_usd: None,
+            cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
             max_concurrency: None,
             effort: None,
             temperature: None,
@@ -4126,6 +4259,9 @@ mod tests {
                 default_model: None,
                 default_effort: None,
                 default_temperature: None,
+                max_cost_usd: None,
+                cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                telegram: Default::default(),
                 mcp_servers: vec![
                     WorkspaceMcpItemDto {
                         name: "github".to_owned(),
@@ -4313,6 +4449,8 @@ mod tests {
                     skills: Vec::new(),
                     mcp_trust: TrustState::Absent,
                     hooks_trust: TrustState::Absent,
+                    tools_trust: TrustState::Absent,
+                    telegram_trust: TrustState::Absent,
                     hub_yml_trust: TrustState::Absent,
                     warnings: Vec::new(),
                 },
@@ -4326,6 +4464,9 @@ mod tests {
                 default_model: Some("claude-custom-x".to_owned()),
                 default_effort: Some("high".to_owned()),
                 default_temperature: Some(0.35),
+                max_cost_usd: None,
+                cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                telegram: Default::default(),
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
                 tools: Vec::new(),
@@ -4608,6 +4749,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -4667,6 +4810,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -4730,6 +4875,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -4863,6 +5010,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -4918,6 +5067,8 @@ mod tests {
                 skills: Vec::new(),
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
+                tools_trust: TrustState::Absent,
+                telegram_trust: TrustState::Absent,
                 hub_yml_trust: TrustState::Absent,
                 warnings: Vec::new(),
             },
@@ -4947,6 +5098,9 @@ mod tests {
                 default_model: Some("gemini-hydrogen".to_owned()),
                 default_effort: Some("high".to_owned()),
                 default_temperature: Some(0.3),
+                max_cost_usd: None,
+                cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                telegram: Default::default(),
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
                 tools: Vec::new(),
@@ -4960,5 +5114,71 @@ mod tests {
         assert_eq!(state.hub.session.effort, Some(EffortDto::High));
         assert_eq!(state.hub.session.temperature, Some(0.3));
         assert!(state.hub.session.version > version_before);
+    }
+
+    #[test]
+    fn workspace_budget_and_telegram_forms_sync_and_clear_on_switch() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        apply_workspace_catalog(
+            &mut state,
+            WorkspaceCatalogDto {
+                workspace: "/ws/main".to_owned(),
+                default_provider: None,
+                default_model: None,
+                default_effort: None,
+                default_temperature: None,
+                max_cost_usd: Some(42.5),
+                cost_window: meerai_web_protocol::hub::HubCostWindow::Daily,
+                telegram: meerai_web_protocol::hub::WorkspaceTelegramStatusDto {
+                    configured: true,
+                    enabled: true,
+                    trust_state: TrustState::Trusted,
+                    token_stored: true,
+                    token_env: Some("TG_TOKEN".to_owned()),
+                    chat_id: -10012345,
+                    allowed_user_ids: vec![111, 222],
+                    api_base_url: None,
+                    notify_approvals: true,
+                    notify_permissions: true,
+                    notify_questions: true,
+                    notify_failures: true,
+                    notify_completions: true,
+                    allow_chat: true,
+                    poll_timeout_secs: 30,
+                    connected: true,
+                    bot_username: Some("my_hub_bot".to_owned()),
+                    last_error: None,
+                    last_poll_at_ms: Some(999),
+                },
+                mcp_servers: Vec::new(),
+                subagents: Vec::new(),
+                tools: Vec::new(),
+                external_dirs: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+        assert_eq!(state.hub.settings.budget_form.max_cost_usd.text, "42.50");
+        assert_eq!(
+            state.hub.settings.budget_form.cost_window,
+            meerai_web_protocol::hub::HubCostWindow::Daily
+        );
+        assert!(state.hub.settings.telegram_form.enabled);
+        assert_eq!(state.hub.settings.telegram_form.chat_id.text, "-10012345");
+        assert_eq!(
+            state.hub.settings.telegram_form.allowed_user_ids.text,
+            "111, 222"
+        );
+        assert_eq!(state.hub.settings.telegram_form.token_env.text, "TG_TOKEN");
+        assert_eq!(
+            state.hub.settings.telegram_form.poll_timeout_secs.text,
+            "30"
+        );
+        assert!(state.hub.settings.telegram_form.notify_completions);
+
+        select_hub_workspace(&mut state, "/ws/other".to_owned());
+        assert!(state.hub.settings.budget_form.max_cost_usd.text.is_empty());
+        assert!(!state.hub.settings.telegram_form.enabled);
+        assert!(state.hub.settings.telegram_form.chat_id.text.is_empty());
     }
 }

@@ -18,6 +18,7 @@ pub enum CredentialKind {
     OAuth,
     Webhook,
     Mcp,
+    Telegram,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +108,7 @@ pub enum Credential {
     OAuth(OAuthCredential),
     Webhook(String),
     Mcp(McpCredential),
+    Telegram(String),
 }
 
 impl Credential {
@@ -116,34 +118,42 @@ impl Credential {
             Self::OAuth(_) => CredentialKind::OAuth,
             Self::Webhook(_) => CredentialKind::Webhook,
             Self::Mcp(_) => CredentialKind::Mcp,
+            Self::Telegram(_) => CredentialKind::Telegram,
         }
     }
 
     pub fn api_key(&self) -> Option<&str> {
         match self {
             Self::ApiKey(key) => Some(key),
-            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) => None,
+            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) => None,
         }
     }
 
     pub fn oauth(&self) -> Option<&OAuthCredential> {
         match self {
             Self::OAuth(credential) => Some(credential),
-            Self::ApiKey(_) | Self::Webhook(_) | Self::Mcp(_) => None,
+            Self::ApiKey(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) => None,
         }
     }
 
     pub fn webhook(&self) -> Option<&str> {
         match self {
             Self::Webhook(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) | Self::Telegram(_) => None,
         }
     }
 
     pub fn mcp(&self) -> Option<&McpCredential> {
         match self {
             Self::Mcp(credential) => Some(credential),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Telegram(_) => None,
+        }
+    }
+
+    pub fn telegram(&self) -> Option<&str> {
+        match self {
+            Self::Telegram(token) => Some(token),
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) => None,
         }
     }
 }
@@ -169,6 +179,9 @@ pub trait SecretStore: Send + Sync {
             }
             Credential::Mcp(_) => {
                 anyhow::bail!("this credential store cannot persist MCP credentials")
+            }
+            Credential::Telegram(_) => {
+                anyhow::bail!("this credential store cannot persist Telegram credentials")
             }
         }
     }
@@ -263,17 +276,27 @@ impl SecretStore for MemorySecretStore {
     }
 
     fn write_credential(&self, provider_id: &str, credential: &Credential) -> Result<()> {
-        match credential {
+        let normalized = match credential {
             Credential::ApiKey(key) if key.trim().is_empty() => {
                 anyhow::bail!("API key cannot be empty");
             }
             Credential::Webhook(token) if token.trim().is_empty() => {
                 anyhow::bail!("webhook token cannot be empty");
             }
-            Credential::Mcp(mcp) => mcp.validate()?,
-            _ => {}
-        }
-        self.set_credential(provider_id, credential.clone())
+            Credential::Telegram(token) => {
+                let trimmed = token.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("Telegram bot token cannot be empty");
+                }
+                Credential::Telegram(trimmed.to_string())
+            }
+            Credential::Mcp(mcp) => {
+                mcp.validate()?;
+                credential.clone()
+            }
+            _ => credential.clone(),
+        };
+        self.set_credential(provider_id, normalized)
     }
 
     fn delete_credential(&self, provider_id: &str) -> Result<()> {
@@ -402,6 +425,27 @@ mod tests {
                         token: "   ".to_string()
                     })
                 )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_store_persists_telegram_tokens_apart_from_providers() {
+        let store = MemorySecretStore::new();
+        store
+            .write_credential("hub:telegram:ws1", &Credential::Telegram("123:abc".into()))
+            .unwrap();
+        assert_eq!(
+            store
+                .read_credential("hub:telegram:ws1")
+                .unwrap()
+                .and_then(|c| c.telegram().map(str::to_string)),
+            Some("123:abc".to_string())
+        );
+        assert!(store.list_providers().unwrap().is_empty());
+        assert!(
+            store
+                .write_credential("hub:telegram:empty", &Credential::Telegram("   ".into()))
                 .is_err()
         );
     }

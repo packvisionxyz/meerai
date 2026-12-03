@@ -154,6 +154,7 @@ fn merge_hub_settings(
         notifications_enabled: hub
             .notifications_enabled
             .unwrap_or(base.notifications_enabled),
+        telegram_enabled: base.telegram_enabled,
     }
 }
 
@@ -410,6 +411,7 @@ mod tests {
                 notify_manager: meerai_store::HubNotifyMode::Always,
                 run_deadline_secs: 1800,
                 max_cost_usd: None,
+                cost_window: None,
                 max_concurrency: None,
                 effort: None,
                 temperature: None,

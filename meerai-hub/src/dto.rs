@@ -4,9 +4,10 @@ use meerai_session::{
     ApprovalDecision, ApprovalKind, ApprovalPreview, GrantScope, QuestionAnswer, QuestionPrompt,
 };
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode,
-    HubRun, HubRunState, HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger,
-    HubTriggerKind, HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation, HubWorkspaceState,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission,
+    HubNotifyMode, HubRun, HubRunState, HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile,
+    HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation,
+    HubWorkspaceState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,8 @@ pub struct HubRuntimeConfig {
     pub scheduler_enabled: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub telegram_enabled: bool,
 }
 
 impl Default for HubRuntimeConfig {
@@ -58,6 +61,7 @@ impl Default for HubRuntimeConfig {
             live_window_entries: default_live_window_entries(),
             scheduler_enabled: true,
             notifications_enabled: true,
+            telegram_enabled: false,
         }
     }
 }
@@ -111,6 +115,10 @@ pub struct HubWorkspaceDto {
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -127,6 +135,8 @@ impl From<HubWorkspace> for HubWorkspaceDto {
             orchestrator_model: value.orchestrator_model,
             default_effort: value.default_effort,
             default_temperature: value.default_temperature,
+            max_cost_usd: value.max_cost_usd,
+            cost_window: value.cost_window,
             dirs: value
                 .dirs
                 .into_iter()
@@ -188,6 +198,8 @@ pub struct RegisterWorkspaceRequest {
 pub enum TrustTargetKind {
     Mcp,
     Hooks,
+    Tools,
+    Telegram,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +239,8 @@ pub struct CreateAgentRequest {
     pub run_deadline_secs: u64,
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: Option<HubCostWindow>,
     #[serde(default)]
     pub max_concurrency: Option<u32>,
     #[serde(default)]
@@ -295,6 +309,8 @@ pub struct UpdateAgentRequest {
         deserialize_with = "deserialize_double_option"
     )]
     pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_window: Option<HubCostWindow>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -474,6 +490,8 @@ pub struct CreateTriggerRequest {
     pub enabled: bool,
     #[serde(default)]
     pub auth_mode: Option<HubWebhookAuthMode>,
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -499,6 +517,8 @@ pub struct WebhookPayload {
     pub prompt: String,
     #[serde(default)]
     pub thread_key: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -759,6 +779,12 @@ pub struct WorkspaceCatalogDto {
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_window: HubCostWindow,
+    #[serde(default)]
+    pub telegram: WorkspaceTelegramStatusDto,
     #[serde(default)]
     pub mcp_servers: Vec<WorkspaceMcpItemDto>,
     #[serde(default)]
@@ -769,6 +795,96 @@ pub struct WorkspaceCatalogDto {
     pub external_dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTelegramStatusDto {
+    pub configured: bool,
+    pub enabled: bool,
+    pub trust_state: crate::discovery::TrustState,
+    pub token_stored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
+    pub notify_approvals: bool,
+    pub notify_permissions: bool,
+    pub notify_questions: bool,
+    pub notify_failures: bool,
+    pub notify_completions: bool,
+    pub allow_chat: bool,
+    pub poll_timeout_secs: u64,
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWorkspaceTelegramRequest {
+    pub workspace: String,
+    pub enabled: bool,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<i64>,
+    #[serde(default)]
+    pub bot_token: Option<String>,
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub notify_approvals: bool,
+    #[serde(default = "default_true")]
+    pub notify_permissions: bool,
+    #[serde(default = "default_true")]
+    pub notify_questions: bool,
+    #[serde(default = "default_true")]
+    pub notify_failures: bool,
+    #[serde(default)]
+    pub notify_completions: bool,
+    #[serde(default = "default_true")]
+    pub allow_chat: bool,
+    #[serde(default = "default_telegram_poll_timeout")]
+    pub poll_timeout_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearWorkspaceTelegramTokenRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceTelegramRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceTelegramResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceBudgetRequest {
+    pub workspace: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub max_cost_usd: Option<Option<f64>>,
+    #[serde(default)]
+    pub cost_window: Option<HubCostWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -965,6 +1081,10 @@ fn default_mcp_timeout() -> u64 {
 
 fn default_custom_tool_timeout() -> u64 {
     30_000
+}
+
+fn default_telegram_poll_timeout() -> u64 {
+    25
 }
 
 fn default_true() -> bool {

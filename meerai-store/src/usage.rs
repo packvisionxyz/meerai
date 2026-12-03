@@ -99,10 +99,33 @@ impl UsageRepo {
     }
 
     pub fn total_cost_by_agent(&self, agent_id: &str) -> Result<f64> {
+        self.cost_by_agent_since(agent_id, None)
+    }
+
+    pub fn cost_by_agent_since(&self, agent_id: &str, since_ms: Option<u64>) -> Result<f64> {
+        let since = since_ms.map(i64::try_from).transpose()?.unwrap_or(0);
         self.store.read(|conn| {
             conn.query_row(
-                "SELECT COALESCE(SUM(est_cost_usd), 0.0) FROM usage_ledger WHERE agent_id = ?1",
-                [agent_id],
+                "SELECT COALESCE(SUM(est_cost_usd), 0.0)
+                 FROM usage_ledger
+                 WHERE agent_id = ?1 AND ts_ms >= ?2",
+                params![agent_id, since],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn cost_by_workspace_since(&self, workspace: &str, since_ms: Option<u64>) -> Result<f64> {
+        let workspace = crate::hub::normalize_workspace(workspace)?;
+        let since = since_ms.map(i64::try_from).transpose()?.unwrap_or(0);
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(u.est_cost_usd), 0.0)
+                 FROM usage_ledger u
+                 JOIN hub_agents a ON a.id = u.agent_id
+                 WHERE a.workspace = ?1 AND u.ts_ms >= ?2",
+                params![workspace, since],
                 |row| row.get(0),
             )
             .map_err(Into::into)

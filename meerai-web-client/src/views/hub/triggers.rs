@@ -1,5 +1,7 @@
 use leptos::prelude::*;
-use meerai_web_protocol::hub::{CreateTriggerRequest, HubTriggerKind, HubWebhookAuthMode};
+use meerai_web_protocol::hub::{
+    CreateTriggerRequest, HubAgentDto, HubTriggerKind, HubWebhookAuthMode,
+};
 
 use crate::state::{HubConfirmAction, open_hub_confirm, open_new_trigger_form};
 use crate::store::{StoreHandle, copy_text};
@@ -100,126 +102,8 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                             }
                         })}
 
-                        {form_open.then(|| {
-                            let f = store.with(|s| s.hub.trigger_form.clone());
-                            view! {
-                                <div class="hub-card hub-form-grid">
-                                    <h4>"New trigger"</h4>
-                                    <div class="hub-fields-2">
-                                        <div>
-                                            <label class="hub-label">"Target agent"</label>
-                                            <select
-                                                class="input"
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| s.hub.trigger_form.agent_id = v);
-                                                }
-                                            >
-                                                {ws_agents.iter().map(|a| {
-                                                    let aid = a.id.clone();
-                                                    let sel = f.agent_id == aid;
-                                                    view! { <option value=aid prop:selected=sel>{a.name.clone()}</option> }
-                                                }).collect_view()}
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label class="hub-label">"Kind"</label>
-                                            <select
-                                                class="input"
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| {
-                                                        s.hub.trigger_form.kind = if v == "webhook" {
-                                                            HubTriggerKind::Webhook
-                                                        } else {
-                                                            HubTriggerKind::Schedule
-                                                        };
-                                                    });
-                                                }
-                                            >
-                                                <option value="schedule" prop:selected=f.kind == HubTriggerKind::Schedule>"schedule"</option>
-                                                <option value="webhook" prop:selected=f.kind == HubTriggerKind::Webhook>"webhook"</option>
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label class="hub-label">"Spec (cron or webhook slug)"</label>
-                                            <input
-                                                type="text"
-                                                class="input"
-                                                prop:value=f.spec.text
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| s.hub.trigger_form.spec.replace_text(v));
-                                                }
-                                            />
-                                        </div>
-                                        {(f.kind == HubTriggerKind::Webhook).then(|| view! {
-                                            <div>
-                                                <label class="hub-label">"Webhook auth mode"</label>
-                                                <select
-                                                    class="input"
-                                                    on:change=move |ev| {
-                                                        let v = event_target_value(&ev);
-                                                        store.update(|s| {
-                                                            s.hub.trigger_form.auth_mode = if v == "hmac_sha256" {
-                                                                HubWebhookAuthMode::HmacSha256
-                                                            } else {
-                                                                HubWebhookAuthMode::Bearer
-                                                            };
-                                                        });
-                                                    }
-                                                >
-                                                    <option value="bearer" prop:selected=f.auth_mode == HubWebhookAuthMode::Bearer>"bearer"</option>
-                                                    <option value="hmac_sha256" prop:selected=f.auth_mode == HubWebhookAuthMode::HmacSha256>"hmac_sha256"</option>
-                                                </select>
-                                            </div>
-                                        })}
-                                    </div>
-                                    <label class="hub-label">"Prompt"</label>
-                                    <textarea
-                                        class="input multiline"
-                                        rows="3"
-                                        prop:value=f.prompt.text
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            store.update(|s| s.hub.trigger_form.prompt.replace_text(v));
-                                        }
-                                    ></textarea>
-                                    <div class="hub-form-actions">
-                                        <button
-                                            type="button"
-                                            class="btn small primary"
-                                            on:click=move |_| {
-                                                let form = store.with(|s| s.hub.trigger_form.clone());
-                                                if form.agent_id.is_empty() || form.prompt.text.trim().is_empty() {
-                                                    store.update(|s| s.hub.error = Some("Agent and prompt are required".to_owned()));
-                                                    return;
-                                                }
-                                                let auth = (form.kind == HubTriggerKind::Webhook).then_some(form.auth_mode);
-                                                if let Some(transport) = crate::transport::current() {
-                                                    transport.hub_create_trigger(CreateTriggerRequest {
-                                                        agent_id: form.agent_id,
-                                                        kind: form.kind,
-                                                        spec: form.spec.text,
-                                                        prompt: form.prompt.text,
-                                                        enabled: form.enabled,
-                                                        auth_mode: auth,
-                                                    });
-                                                }
-                                            }
-                                        >
-                                            "Create trigger"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn small"
-                                            on:click=move |_| store.update(|s| s.hub.trigger_form.open = false)
-                                        >
-                                            "Cancel"
-                                        </button>
-                                    </div>
-                                </div>
-                            }
+                        {form_open.then(|| view! {
+                            <HubNewTriggerForm store=store ws_agents=ws_agents.clone() />
                         })}
 
                         <div class="hub-grid">
@@ -249,6 +133,9 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                                     <span class="hub-badge" class:ok=enabled class:warn=!enabled>
                                                         {if enabled { "enabled" } else { "disabled" }}
                                                     </span>
+                                                    {tr.timezone.clone().map(|tz| view! {
+                                                        <span class="hub-badge info">{tz}</span>
+                                                    })}
                                                 </div>
                                                 <code>{tr.spec}</code>
                                             </div>
@@ -315,6 +202,161 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                     </>
                 }.into_any()
             }}
+        </div>
+    }
+}
+
+#[component]
+fn HubNewTriggerForm(store: StoreHandle, ws_agents: Vec<HubAgentDto>) -> impl IntoView {
+    let agent_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.agent_id.clone()));
+    let kind_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.kind));
+    let spec_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.spec.text.clone()));
+    let tz_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.timezone.text.clone()));
+    let auth_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.auth_mode));
+    let prompt_memo = Memo::new(move |_| store.with(|s| s.hub.trigger_form.prompt.text.clone()));
+
+    view! {
+        <div class="hub-card hub-form-grid">
+            <h4>"New trigger"</h4>
+            <div class="hub-fields-2">
+                <div>
+                    <label class="hub-label">"Target agent"</label>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.trigger_form.agent_id = v);
+                        }
+                    >
+                        {ws_agents.into_iter().map(|a| {
+                            let aid = a.id.clone();
+                            let aid_cmp = aid.clone();
+                            view! {
+                                <option
+                                    value=aid
+                                    prop:selected=move || agent_memo.get() == aid_cmp
+                                >
+                                    {a.name}
+                                </option>
+                            }
+                        }).collect_view()}
+                    </select>
+                </div>
+                <div>
+                    <label class="hub-label">"Kind"</label>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| {
+                                s.hub.trigger_form.kind = if v == "webhook" {
+                                    HubTriggerKind::Webhook
+                                } else {
+                                    HubTriggerKind::Schedule
+                                };
+                            });
+                        }
+                    >
+                        <option value="schedule" prop:selected=move || kind_memo.get() == HubTriggerKind::Schedule>"schedule"</option>
+                        <option value="webhook" prop:selected=move || kind_memo.get() == HubTriggerKind::Webhook>"webhook"</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="hub-label">"Spec (cron or webhook slug)"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        prop:value=move || spec_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.trigger_form.spec.replace_text(v));
+                        }
+                    />
+                </div>
+                {move || (kind_memo.get() == HubTriggerKind::Schedule).then(|| view! {
+                    <div>
+                        <label class="hub-label">"Timezone (IANA, optional)"</label>
+                        <input
+                            type="text"
+                            class="input"
+                            placeholder="UTC (e.g. Asia/Ho_Chi_Minh)"
+                            prop:value=move || tz_memo.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| s.hub.trigger_form.timezone.replace_text(v));
+                            }
+                        />
+                    </div>
+                })}
+                {move || (kind_memo.get() == HubTriggerKind::Webhook).then(|| view! {
+                    <div>
+                        <label class="hub-label">"Webhook auth mode"</label>
+                        <select
+                            class="input"
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| {
+                                    s.hub.trigger_form.auth_mode = if v == "hmac_sha256" {
+                                        HubWebhookAuthMode::HmacSha256
+                                    } else {
+                                        HubWebhookAuthMode::Bearer
+                                    };
+                                });
+                            }
+                        >
+                            <option value="bearer" prop:selected=move || auth_memo.get() == HubWebhookAuthMode::Bearer>"bearer"</option>
+                            <option value="hmac_sha256" prop:selected=move || auth_memo.get() == HubWebhookAuthMode::HmacSha256>"hmac_sha256"</option>
+                        </select>
+                    </div>
+                })}
+            </div>
+            <label class="hub-label">"Prompt"</label>
+            <textarea
+                class="input multiline"
+                rows="3"
+                prop:value=move || prompt_memo.get()
+                on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    store.update(|s| s.hub.trigger_form.prompt.replace_text(v));
+                }
+            ></textarea>
+            <div class="hub-form-actions">
+                <button
+                    type="button"
+                    class="btn small primary"
+                    on:click=move |_| {
+                        let form = store.with(|s| s.hub.trigger_form.clone());
+                        if form.agent_id.is_empty() || form.prompt.text.trim().is_empty() {
+                            store.update(|s| s.hub.error = Some("Agent and prompt are required".to_owned()));
+                            return;
+                        }
+                        let auth = (form.kind == HubTriggerKind::Webhook).then_some(form.auth_mode);
+                        let tz = (form.kind == HubTriggerKind::Schedule)
+                            .then_some(form.timezone.text.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_create_trigger(CreateTriggerRequest {
+                                agent_id: form.agent_id,
+                                kind: form.kind,
+                                spec: form.spec.text,
+                                timezone: tz,
+                                prompt: form.prompt.text,
+                                enabled: form.enabled,
+                                auth_mode: auth,
+                            });
+                        }
+                    }
+                >
+                    "Create trigger"
+                </button>
+                <button
+                    type="button"
+                    class="btn small"
+                    on:click=move |_| store.update(|s| s.hub.trigger_form.open = false)
+                >
+                    "Cancel"
+                </button>
+            </div>
         </div>
     }
 }

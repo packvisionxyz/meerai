@@ -140,7 +140,7 @@ pub fn validate_agent_model_for_primary(
     validate_agent_model(model)
 }
 
-fn matches_tool_pattern(pattern: &str, tool_name: &str) -> bool {
+pub(crate) fn matches_tool_pattern(pattern: &str, tool_name: &str) -> bool {
     if pattern == "*" {
         return true;
     }

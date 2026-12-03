@@ -1,7 +1,7 @@
 use super::*;
 use meerai_web_protocol::hub::{
-    CreateAgentRequest, HubAgentRole, HubDirAccess, HubNotifyMode, HubPermissionLevel,
-    HubToolProfile, HubWorkspaceIsolation, UpdateAgentRequest,
+    CreateAgentRequest, HubAgentRole, HubCostWindow, HubDirAccess, HubNotifyMode,
+    HubPermissionLevel, HubToolProfile, HubWorkspaceIsolation, UpdateAgentRequest,
 };
 
 use crate::state::{
@@ -47,6 +47,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
         Memo::new(move |_| store.with(|s| s.hub.agent_form.run_deadline_secs.text.clone()));
     let max_cost_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.max_cost_usd.text.clone()));
+    let cost_window_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.cost_window));
     let instructions_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.instructions.text.clone()));
     let mcp_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.mcp_servers.clone()));
@@ -754,7 +755,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                 </select>
                             </div>
                         })}
-                        <div class="hub-form-two">
+                        <div class="hub-form-three">
                             <div>
                                 <label class="hub-label" for="hub-agent-deadline">"Run deadline (seconds)"</label>
                                 <input
@@ -770,7 +771,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                 />
                             </div>
                             <div>
-                                <label class="hub-label" for="hub-agent-cost">"Max cost per run (USD)"</label>
+                                <label class="hub-label" for="hub-agent-cost">"Max spend limit (USD)"</label>
                                 <input
                                     id="hub-agent-cost"
                                     type="text"
@@ -782,6 +783,32 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                         store.update(|s| s.hub.agent_form.max_cost_usd.replace_text(v));
                                     }
                                 />
+                            </div>
+                            <div>
+                                <label class="hub-label" for="hub-agent-cost-window">"Spend window"</label>
+                                <select
+                                    id="hub-agent-cost-window"
+                                    class="input"
+                                    on:change=move |ev| {
+                                        let w = match event_target_value(&ev).as_str() {
+                                            "daily" => HubCostWindow::Daily,
+                                            "monthly" => HubCostWindow::Monthly,
+                                            _ => HubCostWindow::Lifetime,
+                                        };
+                                        store.update(|s| s.hub.agent_form.cost_window = w);
+                                    }
+                                >
+                                    {move || {
+                                        let w = cost_window_memo.get();
+                                        view! {
+                                            <>
+                                                <option value="lifetime" prop:selected=w == HubCostWindow::Lifetime>"Lifetime"</option>
+                                                <option value="daily" prop:selected=w == HubCostWindow::Daily>"Daily (UTC day)"</option>
+                                                <option value="monthly" prop:selected=w == HubCostWindow::Monthly>"Monthly (UTC month)"</option>
+                                            </>
+                                        }
+                                    }}
+                                </select>
                             </div>
                         </div>
                     </div>
@@ -944,6 +971,7 @@ fn save_agent(store: StoreHandle) {
                 notify_manager: Some(form.notify_manager),
                 run_deadline_secs: Some(deadline),
                 max_cost_usd: Some(max_cost),
+                cost_window: Some(form.cost_window),
                 effort: Some(effort),
                 temperature: Some(temperature),
                 ..Default::default()
@@ -980,6 +1008,7 @@ fn save_agent(store: StoreHandle) {
             notify_manager: form.notify_manager,
             run_deadline_secs: deadline,
             max_cost_usd: max_cost,
+            cost_window: Some(form.cost_window),
             max_concurrency: None,
             effort,
             temperature,

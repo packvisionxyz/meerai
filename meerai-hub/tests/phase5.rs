@@ -263,6 +263,7 @@ fn create_worker(
             notify_manager,
             run_deadline_secs: 300,
             max_cost_usd,
+            cost_window: None,
             max_concurrency: None,
             effort: None,
             temperature: None,

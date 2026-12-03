@@ -23,11 +23,13 @@ use meerai_mcp::{
     wait_for_oauth_callback,
 };
 use meerai_store::{
-    HubAgentPatch, HubAgentRole, HubAgentState, HubDirPermission, HubWorkspaceDir,
+    HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission, HubWorkspaceDir,
     HubWorkspacePatch,
 };
 
-use crate::discovery::{canonicalize_workspace, trust_workspace_mcp_in_store};
+use crate::discovery::{
+    canonicalize_workspace, trust_workspace_mcp_in_store, trust_workspace_tools_in_store,
+};
 use crate::dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, HubDirPermissionDto, HubSseEvent,
@@ -292,6 +294,11 @@ impl HubRunner {
             .or_else(|| orchestrator.and_then(|o| o.model.clone()));
         let default_effort = hub_ws.as_ref().and_then(|ws| ws.default_effort.clone());
         let default_temperature = hub_ws.as_ref().and_then(|ws| ws.default_temperature);
+        let max_cost_usd = hub_ws.as_ref().and_then(|ws| ws.max_cost_usd);
+        let cost_window = hub_ws
+            .as_ref()
+            .map_or(HubCostWindow::Lifetime, |ws| ws.cost_window);
+        let telegram = self.workspace_telegram_status(&canonical);
 
         Ok(WorkspaceCatalogDto {
             workspace: canonical,
@@ -299,6 +306,9 @@ impl HubRunner {
             default_model,
             default_effort,
             default_temperature,
+            max_cost_usd,
+            cost_window,
+            telegram,
             mcp_servers,
             subagents,
             tools,
@@ -981,6 +991,7 @@ impl HubRunner {
         };
         save_workspace_custom_tool(ws_path, &tool)
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = trust_workspace_tools_in_store(ws_path, &self.store);
         set_disabled_tool(ws_path, &tool.runtime_name(), !req.enabled)?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -998,6 +1009,7 @@ impl HubRunner {
         let name = req.name.trim();
         if let Some(custom_id) = name.strip_prefix("custom-") {
             let _ = set_workspace_custom_tool_enabled(ws_path, custom_id, req.enabled);
+            let _ = trust_workspace_tools_in_store(ws_path, &self.store);
         }
         set_disabled_tool(ws_path, name, !req.enabled)?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
@@ -1021,6 +1033,7 @@ impl HubRunner {
                 "workspace tool '{id}' not found in .meerai/tools"
             )));
         }
+        let _ = trust_workspace_tools_in_store(ws_path, &self.store);
         set_disabled_tool(ws_path, &format!("custom-{id}"), false)?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -1080,6 +1093,8 @@ impl HubRunner {
                 orchestrator_model: None,
                 default_effort: None,
                 default_temperature: None,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
                 dirs: next_dirs,
             })?;
         }
@@ -1138,6 +1153,8 @@ impl HubRunner {
                 orchestrator_model: default_model.clone(),
                 default_effort: default_effort.clone(),
                 default_temperature,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
                 dirs: Vec::new(),
             })?;
         }

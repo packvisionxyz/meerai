@@ -308,7 +308,14 @@ fn orchestrator_card(
             <div class="hub-card-meta">
                 <span>{sampling_summary}</span>
                 <span>{format!("deadline: {}s", agent.run_deadline_secs)}</span>
-                {agent.max_cost_usd.map(|c| view! { <span>{format!("budget: ${c:.2}")}</span> })}
+                {agent.max_cost_usd.map(|c| {
+                    let w = match agent.cost_window {
+                        meerai_web_protocol::hub::HubCostWindow::Lifetime => "lifetime",
+                        meerai_web_protocol::hub::HubCostWindow::Daily => "daily",
+                        meerai_web_protocol::hub::HubCostWindow::Monthly => "monthly",
+                    };
+                    view! { <span>{format!("budget: ${c:.2} ({w})")}</span> }
+                })}
                 {capabilities_summary(agent.capabilities.as_ref()).map(|summary| view! {
                     <span>{format!("ceiling: {summary}")}</span>
                 })}
@@ -400,6 +407,14 @@ fn worker_card(
                 <span>{format!("tools: {}", agent.tool_profile.label())}</span>
                 <span>{isolation_label}</span>
                 <span>{notify_label}</span>
+                {agent.max_cost_usd.map(|c| {
+                    let w = match agent.cost_window {
+                        meerai_web_protocol::hub::HubCostWindow::Lifetime => "lifetime",
+                        meerai_web_protocol::hub::HubCostWindow::Daily => "daily",
+                        meerai_web_protocol::hub::HubCostWindow::Monthly => "monthly",
+                    };
+                    view! { <span>{format!("budget: ${c:.2} ({w})")}</span> }
+                })}
                 {capabilities_summary(agent.capabilities.as_ref()).map(|summary| view! {
                     <span>{summary}</span>
                 })}

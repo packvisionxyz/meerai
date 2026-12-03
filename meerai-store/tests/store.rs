@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 7),
+            ("user_version", 8),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "7");
+        assert_eq!(version, "8");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -83,6 +83,11 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_telegram_items",
+        "hub_telegram_state",
+        "hub_webhook_dedup",
+        "hub_escalated_questions",
+        "hub_notifications",
         "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
@@ -111,7 +116,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -128,6 +133,11 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_telegram_items",
+        "hub_telegram_state",
+        "hub_webhook_dedup",
+        "hub_escalated_questions",
+        "hub_notifications",
         "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
@@ -155,7 +165,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -170,14 +180,25 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
-    conn.execute("DROP TABLE hub_permission_requests", [])?;
-    conn.execute("DROP TABLE hub_workspace_dirs", [])?;
-    conn.execute("DROP TABLE hub_workspaces", [])?;
+    for table in [
+        "hub_telegram_items",
+        "hub_telegram_state",
+        "hub_webhook_dedup",
+        "hub_escalated_questions",
+        "hub_notifications",
+        "hub_permission_requests",
+        "hub_workspace_dirs",
+        "hub_workspaces",
+    ] {
+        conn.execute(&format!("DROP TABLE {table}"), [])?;
+    }
     conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN temperature", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
+    conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
     conn.pragma_update(None, "user_version", 3)?;
     conn.execute(
         "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
@@ -187,7 +208,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -415,6 +436,7 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 1800,
         max_cost_usd: Some(5.0),
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -457,6 +479,7 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         notify_manager: HubNotifyMode::OnException,
         run_deadline_secs: 300,
         max_cost_usd: Some(1.0),
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: Some(2),
         effort: None,
         temperature: None,
@@ -530,6 +553,7 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
         max_cost_usd: Some(2.0),
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -663,6 +687,7 @@ fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Res
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 300,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -676,6 +701,7 @@ fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Res
         prompt: "Check CI".into(),
         enabled: true,
         next_fire_ms: Some(1_000),
+        timezone: None,
     })?;
     store.immediate(|tx| {
         tx.execute(
@@ -759,6 +785,7 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -782,6 +809,7 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         notify_manager: HubNotifyMode::OnException,
         run_deadline_secs: 300,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: Some(2),
         effort: None,
         temperature: None,
@@ -827,6 +855,7 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         prompt: "Reply politely".into(),
         enabled: true,
         next_fire_ms: None,
+        timezone: None,
     })?;
     assert_eq!(webhook.spec, webhook.id);
     assert_eq!(webhook.auth_mode, HubWebhookAuthMode::HmacSha256);
@@ -863,6 +892,7 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -947,6 +977,7 @@ fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 60,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: Some("high".to_string()),
         temperature: Some(0.8),
@@ -990,13 +1021,26 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
-    conn.execute("DROP TABLE hub_permission_requests", [])?;
+    for table in [
+        "hub_telegram_items",
+        "hub_telegram_state",
+        "hub_webhook_dedup",
+        "hub_escalated_questions",
+        "hub_notifications",
+        "hub_permission_requests",
+    ] {
+        conn.execute(&format!("DROP TABLE {table}"), [])?;
+    }
     conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
+    conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN default_effort", [])?;
     conn.execute(
         "ALTER TABLE hub_workspaces DROP COLUMN default_temperature",
         [],
     )?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN max_cost_usd", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN cost_window", [])?;
     conn.execute(
         "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
         [],
@@ -1020,7 +1064,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1045,6 +1089,8 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
         orchestrator_model: Some("claude".to_string()),
         default_effort: Some("high".to_string()),
         default_temperature: Some(0.3),
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         dirs: vec![
             HubWorkspaceDir {
                 path: "/work/acme".to_string(),
@@ -1140,6 +1186,7 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
         notify_manager: HubNotifyMode::OnException,
         run_deadline_secs: 60,
         max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
         max_concurrency: None,
         effort: None,
         temperature: None,
@@ -1203,5 +1250,296 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
     assert_eq!(deleted_finished, 1);
     assert!(hub.get_run(&run_failed.id)?.is_none());
     assert!(hub.get_run(&run_active.id)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("v7.db");
+    drop(Store::open(&path)?);
+    let conn = Connection::open(&path)?;
+    for table in [
+        "hub_telegram_items",
+        "hub_telegram_state",
+        "hub_webhook_dedup",
+        "hub_escalated_questions",
+        "hub_notifications",
+    ] {
+        conn.execute(&format!("DROP TABLE {table}"), [])?;
+    }
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
+    conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN max_cost_usd", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN cost_window", [])?;
+    conn.execute(
+        "INSERT INTO hub_workspaces (id, name, path, state, created_at_ms, updated_at_ms)
+         VALUES ('ws_v7', 'v7biz', '/work/v7', 'active', 1, 1)",
+        [],
+    )?;
+    conn.pragma_update(None, "user_version", 7)?;
+    conn.execute(
+        "UPDATE meta SET value = '7' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+
+    let store = Store::open(&path)?;
+    let ws = store
+        .hub()
+        .get_workspace("ws_v7")?
+        .expect("v7 workspace survives migration");
+    assert_eq!(ws.cost_window, meerai_store::HubCostWindow::Lifetime);
+    assert_eq!(ws.max_cost_usd, None);
+    Ok(())
+}
+
+#[test]
+fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotificationRecord, HubNotifyMode,
+        HubRunState, HubTelegramItemKind, HubTelegramItemStatus, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubTelegramItem, NewHubWorkspace, UsageEntry,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("v8.db"))?;
+    let hub = store.hub();
+
+    let ws = hub.create_workspace(&NewHubWorkspace {
+        name: "biz".to_string(),
+        path: "/tmp/biz-v8".to_string(),
+        orchestrator_provider: None,
+        orchestrator_model: None,
+        default_effort: None,
+        default_temperature: None,
+        max_cost_usd: Some(10.0),
+        cost_window: HubCostWindow::Daily,
+        dirs: Vec::new(),
+    })?;
+    assert_eq!(ws.max_cost_usd, Some(10.0));
+    assert_eq!(ws.cost_window, HubCostWindow::Daily);
+
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "support".to_string(),
+        workspace: "/tmp/biz-v8".to_string(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 300,
+        max_cost_usd: Some(2.0),
+        cost_window: HubCostWindow::Daily,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('s-v8', '/tmp/biz-v8', '/tmp/biz-v8', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("s-v8", &agent.id, None)?;
+
+    // Two usage entries: one yesterday (2026-12-02 UTC) and one today (2026-12-03 UTC).
+    let yesterday_ms = 1_796_169_600_000u64; // 2026-12-02T00:00:00Z
+    let today_ms = 1_796_256_000_000u64; // 2026-12-03T00:00:00Z
+    for (ts, cost) in [(yesterday_ms, 1.5), (today_ms + 1_000, 0.75)] {
+        store.usage().record(&UsageEntry {
+            session_id: "s-v8".to_string(),
+            parent_session_id: None,
+            turn_id: None,
+            agent_id: Some(agent.id.clone()),
+            task_type: None,
+            provider: "openai".to_string(),
+            model: "gpt".to_string(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            cached_tokens: 0,
+            est_cost_usd: Some(cost),
+            ts_ms: ts,
+        })?;
+    }
+    let daily_start = HubCostWindow::Daily.window_start_ms(today_ms + 5_000);
+    assert_eq!(daily_start, Some(today_ms));
+    let agent_daily = store.usage().cost_by_agent_since(&agent.id, daily_start)?;
+    assert!((agent_daily - 0.75).abs() < 1e-9);
+    let ws_daily = store
+        .usage()
+        .cost_by_workspace_since("/tmp/biz-v8", daily_start)?;
+    assert!((ws_daily - 0.75).abs() < 1e-9);
+    let agent_lifetime = store.usage().cost_by_agent_since(&agent.id, None)?;
+    assert!((agent_lifetime - 2.25).abs() < 1e-9);
+
+    hub.insert_notification(
+        &HubNotificationRecord {
+            id: "n1".to_string(),
+            workspace: "/tmp/biz-v8".to_string(),
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            run_id: "r1".to_string(),
+            state: HubRunState::Done,
+            est_cost_usd: Some(0.1),
+            summary: "done".to_string(),
+            created_at_ms: 10,
+            acknowledged: false,
+        },
+        10,
+    )?;
+    assert_eq!(hub.list_notifications(10)?.len(), 1);
+    assert!(hub.ack_notification("n1")?);
+    assert!(hub.list_notifications(10)?[0].acknowledged);
+
+    hub.mark_question_escalated("s-v8", "q1", "/tmp/biz-v8")?;
+    assert!(hub.is_question_escalated("s-v8", "q1")?);
+    hub.clear_question_escalation("s-v8", "q1")?;
+    assert!(!hub.is_question_escalated("s-v8", "q1")?);
+
+    hub.record_webhook_dedup("trig-1", "key-1", "run-1", "s-v8")?;
+    assert_eq!(
+        hub.find_webhook_dedup("trig-1", "key-1")?,
+        Some(("run-1".to_string(), "s-v8".to_string()))
+    );
+
+    hub.set_telegram_last_update_id("/tmp/biz-v8", 42)?;
+    assert_eq!(hub.telegram_last_update_id("/tmp/biz-v8")?, 42);
+    let item = hub.create_telegram_item(&NewHubTelegramItem {
+        short_id: Some("abcd1234".to_string()),
+        workspace: "/tmp/biz-v8".to_string(),
+        kind: HubTelegramItemKind::Approval,
+        session_id: Some("s-v8".to_string()),
+        request_id: Some("req-1".to_string()),
+        permission_request_id: None,
+        chat_id: 999,
+        message_id: None,
+    })?;
+    hub.update_telegram_item_message_id(&item.short_id, 555)?;
+    assert_eq!(
+        hub.find_telegram_item_by_message("/tmp/biz-v8", 999, 555)?
+            .map(|i| i.short_id),
+        Some("abcd1234".to_string())
+    );
+    assert!(hub.resolve_telegram_item("abcd1234", HubTelegramItemStatus::Resolved)?);
+    assert!(
+        hub.resolve_telegram_item("abcd1234", HubTelegramItemStatus::Pending)
+            .is_err()
+    );
+    assert!(
+        hub.find_pending_telegram_item_by_request(
+            "/tmp/biz-v8",
+            HubTelegramItemKind::Approval,
+            "s-v8",
+            "req-1"
+        )?
+        .is_none()
+    );
+
+    // Monthly window UTC boundaries (leap-year Feb 29 and Jan 1 year boundary).
+    let feb29 = jiff::Timestamp::from_second(1_709_212_345)
+        .unwrap()
+        .as_millisecond() as u64; // 2024-02-29T13:12:25Z
+    let feb1 = jiff::Timestamp::from_second(1_706_745_600)
+        .unwrap()
+        .as_millisecond() as u64; // 2024-02-01T00:00:00Z
+    assert_eq!(HubCostWindow::Monthly.window_start_ms(feb29), Some(feb1));
+    let jan1 = jiff::Timestamp::from_second(1_767_225_600)
+        .unwrap()
+        .as_millisecond() as u64; // 2026-01-01T00:00:00Z
+    assert_eq!(
+        HubCostWindow::Monthly.window_start_ms(jan1 + 3_600_000),
+        Some(jan1)
+    );
+
+    // list_notifications(limit) returns newest `limit` rows in chronological order.
+    for (idx, ts) in [(2, 20), (3, 30), (4, 40)] {
+        hub.insert_notification(
+            &HubNotificationRecord {
+                id: format!("n{idx}"),
+                workspace: "/tmp/biz-v8".to_string(),
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                run_id: format!("run-{idx}"),
+                state: HubRunState::Done,
+                est_cost_usd: Some(0.1),
+                summary: format!("done-{idx}"),
+                created_at_ms: ts,
+                acknowledged: false,
+            },
+            10,
+        )?;
+    }
+    let latest_two = hub.list_notifications(2)?;
+    assert_eq!(
+        latest_two.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        vec!["n3", "n4"]
+    );
+
+    // Trailing-slash workspace normalization in cost_by_workspace_since.
+    assert!(
+        (store
+            .usage()
+            .cost_by_workspace_since("/tmp/biz-v8/", daily_start)?
+            - 0.75)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (store
+            .usage()
+            .cost_by_workspace_since("/tmp/biz-v8/", Some(1_000))?
+            - 2.25)
+            .abs()
+            < 1e-6
+    );
+
+    // Run/thread cleanup removes stale dedup rows and allows updating dedup on re-execution.
+    hub.delete_thread("s-v8")?;
+    assert!(hub.find_webhook_dedup("trig-1", "key-1")?.is_none());
+    hub.record_webhook_dedup("trig-1", "key-1", "run-new", "s-v8-new")?;
+    hub.record_webhook_dedup("trig-1", "key-1", "run-updated", "s-v8-updated")?;
+    assert_eq!(
+        hub.find_webhook_dedup("trig-1", "key-1")?,
+        Some(("run-updated".to_string(), "s-v8-updated".to_string()))
+    );
+
+    // delete_agent cleans up notifications and permission-request telegram items (even with NULL session_id).
+    let perm = hub.create_permission_request(&meerai_store::NewHubPermissionRequest {
+        workspace: "/tmp/biz-v8".to_string(),
+        worker_id: agent.id.clone(),
+        worker_name: agent.name.clone(),
+        session_id: None,
+        kind: meerai_store::HubPermissionRequestKind::Tool,
+        target: "custom-ping".to_string(),
+        requested_level: "allow".to_string(),
+        reason: "need ping".to_string(),
+        status: meerai_store::HubPermissionRequestStatus::Escalated,
+    })?;
+    hub.create_telegram_item(&NewHubTelegramItem {
+        short_id: Some("permitem01".to_string()),
+        workspace: "/tmp/biz-v8".to_string(),
+        kind: HubTelegramItemKind::PermissionRequest,
+        session_id: None,
+        request_id: None,
+        permission_request_id: Some(perm.id.clone()),
+        chat_id: 999,
+        message_id: None,
+    })?;
+    assert!(hub.delete_agent(&agent.id)?);
+    assert!(hub.list_notifications(10)?.is_empty());
+    assert!(hub.get_telegram_item("permitem01")?.is_none());
     Ok(())
 }

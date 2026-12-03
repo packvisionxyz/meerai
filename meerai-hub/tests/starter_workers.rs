@@ -242,5 +242,50 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
     assert_eq!(assigned.tool_profile, HubToolProfile::Readonly);
     assert_eq!(assigned.approval_mode, "plan");
 
+    let support_out = toolset
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "tier1-support",
+                "template": "support",
+                "cost_window": "daily"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let meerai_core::ToolOutput::Text(support_json) = support_out else {
+        panic!("expected text output");
+    };
+    let support: HubAgent = serde_json::from_str(&support_json).unwrap();
+    assert_eq!(support.tool_profile, HubToolProfile::Support);
+    assert_eq!(support.approval_mode, "ask");
+    assert_eq!(support.cost_window, meerai_store::HubCostWindow::Daily);
+
+    let content_out = toolset
+        .invoke(
+            "hub-assign",
+            &serde_json::json!({
+                "name": "editorial-writer",
+                "template": "content",
+                "cost_window": "monthly",
+                "prompt": "Draft release notes"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let meerai_core::ToolOutput::Text(content_json) = content_out else {
+        panic!("expected text output");
+    };
+    let content_val: serde_json::Value = serde_json::from_str(&content_json).unwrap();
+    let content_id = content_val["agent_id"].as_str().unwrap();
+    let content_agent = store.hub().get_agent(content_id).unwrap().unwrap();
+    assert_eq!(content_agent.tool_profile, HubToolProfile::Content);
+    assert_eq!(
+        content_agent.cost_window,
+        meerai_store::HubCostWindow::Monthly
+    );
+
     engine.shutdown();
 }

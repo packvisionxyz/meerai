@@ -22,6 +22,14 @@ pub struct CronSchedule {
     dow_wildcard: bool,
 }
 
+pub fn parse_timezone(raw: &str) -> Result<TimeZone, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("timezone cannot be empty".to_string());
+    }
+    TimeZone::get(trimmed).map_err(|_| format!("unknown IANA timezone '{trimmed}'"))
+}
+
 impl ScheduleSpec {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
@@ -38,9 +46,19 @@ impl ScheduleSpec {
     }
 
     pub fn next_after(&self, now_ms: u64) -> Option<u64> {
+        self.next_after_in_tz(now_ms, None)
+    }
+
+    pub fn next_after_in_tz(&self, now_ms: u64, timezone: Option<&str>) -> Option<u64> {
         match self {
             Self::IntervalMs(interval_ms) => now_ms.checked_add(*interval_ms),
-            Self::Cron(cron) => cron.next_after(now_ms),
+            Self::Cron(cron) => {
+                let tz = match timezone.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => parse_timezone(raw).ok()?,
+                    None => TimeZone::UTC,
+                };
+                cron.next_after_in_tz(now_ms, &tz)
+            }
         }
     }
 }
@@ -211,11 +229,15 @@ impl CronSchedule {
     }
 
     pub fn next_after(&self, now_ms: u64) -> Option<u64> {
+        self.next_after_in_tz(now_ms, &TimeZone::UTC)
+    }
+
+    pub fn next_after_in_tz(&self, now_ms: u64, tz: &TimeZone) -> Option<u64> {
         let next_whole_min_ms = (now_ms / 60_000).checked_add(1)?.checked_mul(60_000)?;
         let start_i64 = i64::try_from(next_whole_min_ms).ok()?;
         let start_dt = Timestamp::from_millisecond(start_i64)
             .ok()?
-            .to_zoned(TimeZone::UTC)
+            .to_zoned(tz.clone())
             .datetime();
 
         let mut date = start_dt.date();
@@ -248,12 +270,16 @@ impl CronSchedule {
                             0,
                         )
                         .ok()?;
-                        let ms = dt
-                            .to_zoned(TimeZone::UTC)
+                        let ms = tz
+                            .to_ambiguous_zoned(dt)
+                            .compatible()
                             .ok()?
                             .timestamp()
                             .as_millisecond();
-                        return u64::try_from(ms).ok();
+                        let ms_u64 = u64::try_from(ms).ok()?;
+                        if ms_u64 >= next_whole_min_ms {
+                            return Some(ms_u64);
+                        }
                     }
                 }
             }
@@ -337,5 +363,28 @@ mod tests {
         assert!(ScheduleSpec::parse("60 * * * *").is_err());
         assert!(ScheduleSpec::parse("*/0 * * * *").is_err());
         assert!(ScheduleSpec::parse("0 0 31 2 *").is_err());
+    }
+
+    #[test]
+    fn computes_next_fire_in_iana_timezones_and_dst() {
+        assert!(parse_timezone("Asia/Ho_Chi_Minh").is_ok());
+        assert!(parse_timezone("Mars/Olympus").is_err());
+
+        // 09:00 Asia/Ho_Chi_Minh (UTC+7) == 02:00 UTC
+        let nine_am = ScheduleSpec::parse("0 9 * * *").unwrap();
+        let t = utc_ms(2026, 3, 2, 1, 0);
+        assert_eq!(
+            nine_am.next_after_in_tz(t, Some("Asia/Ho_Chi_Minh")),
+            Some(utc_ms(2026, 3, 2, 2, 0))
+        );
+
+        // US Spring-forward DST 2026-03-08 02:00 America/New_York does not exist; compatible() resolves deterministically.
+        let two_thirty_ny = ScheduleSpec::parse("30 2 * * *").unwrap();
+        let before_dst = utc_ms(2026, 3, 8, 6, 0); // 01:00 EST
+        assert!(
+            two_thirty_ny
+                .next_after_in_tz(before_dst, Some("America/New_York"))
+                .is_some()
+        );
     }
 }

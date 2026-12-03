@@ -345,17 +345,19 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 7.
+### D4 — Database. One `Store`, schema version 8.
 
 The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
 each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
 is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub tables, version 4
 adds per-session and per-hub-agent `effort`/`temperature` columns plus the `hub_workspaces` and
 `hub_workspace_dirs` tables, version 5 drops the unused `hub_workspaces.root_dir` column,
-version 6 adds `hub_agents.capabilities_json` and the `hub_permission_requests` table, and version
-7 adds `default_effort` and `default_temperature` columns to `hub_workspaces`. No
-second database file, because the hub's cost, task, and identity rows
-must join `sessions` and `usage_ledger` for FK and for one read path.
+version 6 adds `hub_agents.capabilities_json` and the `hub_permission_requests` table, version
+7 adds `default_effort` and `default_temperature` columns to `hub_workspaces`, and version 8 adds
+`cost_window` on `hub_agents`, `max_cost_usd` and `cost_window` on `hub_workspaces`, `timezone` on
+`hub_triggers`, plus `hub_notifications`, `hub_escalated_questions`, `hub_webhook_dedup`,
+`hub_telegram_state`, and `hub_telegram_items`. No second database file, because the hub's cost,
+task, and identity rows must join `sessions` and `usage_ledger` for FK and for one read path.
 
 The database always lives in the app data directory, never inside a workspace. A workspace keeps its
 config, agents, skills, and instructions as plain files under `<workspace>/.meerai`, so removing the
@@ -419,7 +421,7 @@ UI **Import blueprint**, bound to SHA-256). Imported agents default to `ask` (or
 
 ## 4. Target behavior
 
-### 4.1 Data model (`v3.sql` plus `v4.sql`–`v7.sql` workspace, capability, and sampling columns)
+### 4.1 Data model (`v3.sql` plus `v4.sql`–`v8.sql` workspace, capability, sampling, budget, timezone, ops, and Telegram tables/columns)
 
 ```sql
 CREATE TABLE hub_agents (
@@ -558,8 +560,9 @@ CREATE TABLE hub_workspace_links (
    for the next tick and surfaces the error.
 4. **Dispatcher and supervisor.** Subscribes to `SessionRegistry`'s **lossless lifecycle channel**
    (and watches `last_event_at_ms` on a stall-watchdog tick). For each queued run:
-   - check agent `state == active`, per-agent persisted spend (`usage_ledger`) against
-     `max_cost_usd`, and per-agent `max_concurrency`;
+   - check agent `state == active`, rolling persisted spend (`usage_ledger`) against both per-agent
+     (`hub_agents.max_cost_usd`, `cost_window`) and workspace (`hub_workspaces.max_cost_usd`,
+     `cost_window`) caps, and per-agent `max_concurrency`;
    - acquire an active-run permit from the hub semaphore (`hub.max_concurrent_runs`) — plus the
      per-workspace write lock when the agent is write-capable with `workspace_isolation = shared_lock`
      (or prepare/open its assigned worktree when `git_worktree`);
@@ -582,8 +585,10 @@ CREATE TABLE hub_workspace_links (
        concurrency, and take the required write lock **before** delivering the response. Resume
        the deadline timer and return the run to `running`. A queued response remains in memory;
        the underlying request remains pending until answered;
-     - on `UsageUpdated`: enforce `hub_agents.max_cost_usd` mid-run (sending `AgentCommand::Cancel`
-       and recording a budget error if exceeded) and track the latest context watermark;
+     - on `UsageUpdated`: enforce both `hub_agents.{max_cost_usd, cost_window}` and
+       `hub_workspaces.{max_cost_usd, cost_window}` rolling caps mid-run (sending
+       `AgentCommand::Cancel` and recording a budget error if exceeded) and track the latest
+       context watermark;
      - on `WorkerExited` (unexpected worker crash/panic before `TurnCompleted`): mark the run
        `failed`, release permits/write lock, heal on next open, and wake the workspace orchestrator;
      - on `TurnCompleted` or terminal error: finalize `hub_runs` (`done`, `failed`, or
@@ -633,12 +638,16 @@ The hub inbox is a **projection of the session log**, not a new table:
   (`meerai-agents/src/multi_turn_agent/compaction.rs:510-512`) calls `coordinator.set_cap(None)` on
   `AcceptForSession`. In hub mode, `RoutingCoordinator`'s shared USD cap is left unset (`None`)
   so one agent's approval can never disable spending limits for other agents.
-- **Persisted per-agent spend cap.** `AgentHarness` carries `agent_id: Option<String>` so
-  `record_usage_row` (`meerai-agents/src/multi_turn_agent/mod.rs:1064`) populates
-  `usage_ledger.agent_id`. `UsageRepo` gains `total_cost_by_agent(&self, agent_id: &str)`. Before
-  starting a run, the dispatcher checks `total_cost_by_agent` against `hub_agents.max_cost_usd` and
-  refuses the run if exhausted. During a run, the dispatcher adds live step deltas to that persisted
-  baseline on each `UsageUpdated` and cancels the turn immediately if the cap is breached.
+- **Persisted per-agent and workspace rolling spend caps.** `AgentHarness` carries
+  `agent_id: Option<String>` so `record_usage_row` populates `usage_ledger.agent_id`. `UsageRepo`
+  provides window-bounded `cost_by_agent_since` and `cost_by_workspace_since` queries. Both
+  `hub_agents` and `hub_workspaces` carry `(max_cost_usd, cost_window)` where `HubCostWindow` is
+  `lifetime | daily | monthly` (UTC calendar day/month boundaries). Before starting a run (and
+  mid-run on `UsageUpdated`), the supervisor checks both the agent cap and the workspace cap and
+  refuses or cancels the turn if either is exhausted.
+- **Timezone-aware schedules and webhook idempotency.** `hub_triggers.timezone` accepts an IANA
+  timezone name (validated via `jiff`) for cron arithmetic, and webhook requests accept an optional
+  `idempotency_key` deduplicated per trigger in `hub_webhook_dedup`.
 - **Deletion cascade.** `usage_ledger.session_id` cascades on session delete (`v1.sql:117`). To
   prevent deleting a thread from erasing an agent's spend history, deleting a session while its
   owning `hub_agents` row exists is refused. Deleting an agent deletes its triggers, runs,
@@ -707,13 +716,13 @@ operator approval updates both the orchestrator ceiling and the worker capabilit
 
 | Tool | Effect | Authority / Clamping |
 | --- | --- | --- |
-| `hub-agent_create` | Create a persistent subordinate (`name`, `workspace`, optional `template` in `explorer \| planner \| implementer \| reviewer \| integrator`, `definition`, `instructions`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`) | `workspace` must equal or sit inside the orchestrator's canonical workspace (cross-workspace refused `403`); `approval_mode`, `tool_profile`, `capabilities`, `allowed_tools`, and `permissions_yaml` cannot loosen past orchestrator ceilings; `max_cost_usd` <= orchestrator remaining budget; workspace roster count < `hub.max_workers` |
-| `hub-agent_update` | Update subordinate `instructions`, `definition`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`, or `state` (`active \| paused`); explicit `null` clears optional fields and refreshes idle live sessions | Same workspace and ceiling clamping rules; cannot promote to `orchestrator` |
+| `hub-agent_create` | Create a persistent subordinate (`name`, `workspace`, optional `template` in `explorer \| planner \| implementer \| reviewer \| integrator \| support \| content`, `definition`, `instructions`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `cost_window`, `run_deadline_secs`) | `workspace` must equal or sit inside the orchestrator's canonical workspace (cross-workspace refused `403`); `approval_mode`, `tool_profile`, `capabilities`, `allowed_tools`, and `permissions_yaml` cannot loosen past orchestrator ceilings; `max_cost_usd` <= orchestrator remaining budget and `cost_window` >= orchestrator strictness when capped; workspace roster count < `hub.max_workers` |
+| `hub-agent_update` | Update subordinate `instructions`, `definition`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `cost_window`, `run_deadline_secs`, or `state` (`active \| paused`); explicit `null` clears optional fields and refreshes idle live sessions | Same workspace and ceiling clamping rules; cannot promote to `orchestrator` |
 | `hub-agent_remove` | Delete a worker (with confirmation if active) | Only `role = worker` in the orchestrator's workspace; cancels active runs first |
-| `hub-trigger_set` | Create or update a `schedule` trigger (`cron` or `every`, `prompt`, `enabled`) on a worker | `schedule` only, same workspace; **never** creates or reads `webhook` triggers or tokens |
+| `hub-trigger_set` | Create or update a `schedule` trigger (`cron` or `every`, optional IANA `timezone`, `prompt`, `enabled`) on a worker | `schedule` only, same workspace; **never** creates or reads `webhook` triggers or tokens |
 | `hub-trigger_remove` | Delete a worker's `schedule` trigger | `schedule` only, same workspace |
 | `hub-task_upsert` / `hub-task_list` | Create, update (`open \| in_progress \| blocked \| done \| cancelled`), assign, and list durable workspace orders in `hub_tasks` | Scoped to the orchestrator's workspace |
-| `hub-assign` | Enqueue a task run (`prompt`, optional `task_id`) on an existing worker by `agent_id`/`name`, or create-and-run a new worker (optionally from `template`); returns `(agent_id, run_id)` immediately without awaiting | Target must be in the orchestrator's workspace; clamps any newly created worker fields to orchestrator ceilings; checks budget and concurrency |
+| `hub-assign` | Enqueue a task run (`prompt`, optional `task_id`) on an existing worker by `agent_id`/`name`, or create-and-run a new worker (optionally from `template`, `max_cost_usd`, `cost_window`); returns `(agent_id, run_id)` immediately without awaiting | Target must be in the orchestrator's workspace; clamps any newly created worker fields to orchestrator ceilings; checks budget and concurrency |
 | `hub-observe` | Read workspace roster status, `hub_tasks`, active/recent `hub_runs` (`state`, `parked_reason`, `steps_used`, `active_tool`, `last_event_at_ms`, `stalled`, `cost`, `duration`), and pending inbox summary | Read-only, scoped to the orchestrator's workspace |
 | `hub-follow` | Pull the bounded tail of a worker's thread (capped at `hub.report_max_chars`, default 4 000 chars) plus thread/run id | Read-only, same workspace; never pushes full transcript into orchestrator context |
 | `hub-amend` | Modify a live or queued worker run: `steer` (`AgentCommand::Steer`), `approval_mode` (`AgentCommand::SetPermissionMode`), `max_session_tokens` / `max_cost_usd` (`AgentCommand::SetBudget`) | Same workspace; mode cannot loosen past orchestrator's mode; budget cannot exceed orchestrator remaining budget |
@@ -787,11 +796,11 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
 | Workspaces rail | Compact list of registered workspaces with a running/failed dot and worker count. `+ Workspace` opens a three-step **New workspace** wizard, so one action registers the directory, writes its directory permissions, and creates its orchestrator; registering an already-registered workspace does not recreate its orchestrator. Creating a workspace writes a starter `.meerai/instructions.md` when the workspace has none, and never overwrites an existing one; the config directory is always `<workspace>/.meerai` and is derived, not a wizard field. The rail collapses from the top-bar left toggle or `Alt+S` | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/create`, `POST /api/hub/workspaces/trust`, `POST /api/hub/workspaces/import-blueprint` |
 | Worker and orchestrator model changes | A live thread takes the agent's stored `provider` + `model` as truth. `POST /api/hub/agents/{id}/update` pushes a changed selection into every live thread immediately, and each queued run re-applies it before submitting, so a thread opened under an earlier provider does not keep running it. `POST /api/hub/sessions/{id}/model` changes one thread: it updates the live session, the agent row, and the `sessions` row, and `GET /api/hub/sessions/{id}/events` returns the live `provider`/`model` so the composer chip reflects the change. The Hub model picker reads `hub.providers`, never the Agent catalog | `POST /api/hub/agents/{id}/update`, `POST /api/hub/sessions/{id}/model` |
 | Chat | Direct operator chat with the selected workspace's orchestrator using browser-style session tabs in the top bar (`HubTabStrip` with per-session status dot, `+` new-session tab, and `×` close/delete confirmation), Markdown rendering, load-earlier history, and per-row `Rewind`. The composer and transcript reuse the Agent components (`views/composer_controls.rs`, `views/transcript.rs` `TranscriptScroll`): a model chip (selectable before or after opening a thread), a sampling chip that cycles effort, an approval-mode chip, a live run status that doubles as `Stop`, Enter to send, Shift+Enter for a newline, a `/`-command hint row, and the same log container and jump-to-latest affordance. In-thread approvals and questions reuse `render_inbox_item` from the Ops tab. Maintenance actions are slash commands: `/compact [focus]`, `/cancel`, `/mode plan\|ask\|auto`, `/model`, `/rewind [both\|code\|conversation]`, `/new [first message]`, `/delete`, and `/help`. Recovery/resume prompts for finished (`done`) or broken (`failed`, `cancelled`, `interrupted`) orchestrator sessions open `HubSessionRecoveryModal` so the operator can resume/continue, inspect, compact, or start a new session (and broken runs also surface in the header `Recovery needed` pill, the `Alerts` popover, and `Ops` rather than inline inside chat history). `/delete` opens `HubConfirmModal`, then removes the thread row, its runs/permissions, and its on-disk transcript | `GET /api/hub/agents/{id}/threads`, `GET /api/hub/sessions/{id}/events`, `POST /api/hub/sessions/{id}/{prompt\|compact\|rewind\|cancel\|model\|mode}`, `DELETE /api/hub/sessions/{id}`, `POST /api/hub/agents/{id}/run` (`new_thread: true` for `/new`) |
-| Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ New worker` opens `HubAgentModal` with a **Role** choice, per-agent `effort` and `temperature` overrides (defaulting to inherit workspace defaults), and a visible `Workspace:` line. The orchestrator card exposes `Open chat`, `Run`, and an overflow `⋯` menu (`Configure`, `Pause`/`Resume`, and `Delete` via `HubConfirmModal`); a worker card exposes `Run`, `Open chat`, and the same `⋯` overflow menu. Provider, model, effort, and temperature inherit from workspace defaults unless overridden | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
+| Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ New worker` opens `HubAgentModal` with a **Role** choice, per-agent `effort`, `temperature`, `max_cost_usd`, and rolling `cost_window` (`lifetime \| daily \| monthly`) overrides (defaulting to inherit workspace defaults), and a visible `Workspace:` line. The orchestrator card exposes `Open chat`, `Run`, and an overflow `⋯` menu (`Configure`, `Pause`/`Resume`, and `Delete` via `HubConfirmModal`); a worker card exposes `Run`, `Open chat`, and the same `⋯` overflow menu. Provider, model, effort, and temperature inherit from workspace defaults unless overridden | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
 | Work | One tab for delivery: the durable task board (`open \| in_progress \| blocked \| done \| cancelled`) with assignee picker, followed by run history with `Clean up sessions` / `Clear finished runs` cleanup triggers (`HubConfirmModal`), state/parked badges, cost, errors, `Inspect session`, `Stop`, inline card `Amend`/`Continue` forms, and per-run `Delete session` confirmation | `GET/POST /api/hub/tasks`, `GET /api/hub/runs`, `POST /api/hub/runs/{id}/{stop\|amend\|continue}`, `POST /api/hub/workspaces/cleanup`, `DELETE /api/hub/sessions/{id}` |
-| Triggers | Cron schedules and webhooks (`bearer \| hmac_sha256`), one-time secret reveal/copy banner, `Enable`/`Disable`, `Rotate`/`Revoke` token, and `HubConfirmModal` delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|delete\|rotate-token\|revoke-token}` |
-| Ops | Session recovery card (when the latest orchestrator run ended interrupted/failed/cancelled), pending approvals, escalated worker permission requests, and questions across workspaces plus run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/permission-requests`, `POST /api/hub/permission-requests/{id}/decide`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
-| Workspace / Settings | Configuration only, never creation. The `Workspace` tab holds the selected workspace's `Provider & models` card (workspace default provider, model, `default_effort`, and `default_temperature` plus per-agent overrides or `Apply to all agents`), path, discovery, `.mcp.json` / hook trust, blueprint import, MCP/subagent/tool/external-dir settings, lifecycle (`Start`, `Stop`), session/run cleanup (`Clean up idle sessions`, `Clear finished runs`), and Danger Zone (`Reset workspace`, `Delete workspace`) backed by `HubConfirmModal`. The topbar `Settings` modal carries `Connect providers` (connect API keys, base URLs, and ChatGPT OAuth in the isolated Hub vault, without model selection) and `Appearance` (shared browser color scheme) | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,cleanup,delete,models,dirs}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
+| Triggers | Cron schedules (with optional IANA `timezone`) and webhooks (`bearer \| hmac_sha256`, optional `idempotency_key`), one-time secret reveal/copy banner, `Enable`/`Disable`, `Rotate`/`Revoke` token, and `HubConfirmModal` delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|delete\|rotate-token\|revoke-token}` |
+| Ops | Session recovery card (when the latest orchestrator run ended interrupted/failed/cancelled), pending approvals, escalated worker permission requests, and questions across workspaces plus durable run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/permission-requests`, `POST /api/hub/permission-requests/{id}/decide`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
+| Workspace / Settings | Configuration only, never creation. The `Workspace` tab holds the selected workspace's `Provider & models` card (workspace default provider, model, `default_effort`, and `default_temperature` plus per-agent overrides or `Apply to all agents`), `Workspace Spend Budget` card (`max_cost_usd` + `cost_window`), `Telegram Bot Bridge` card (config in `.meerai/telegram.yml`, vault token, `Trust Telegram config`, test, clear), path, discovery, `.mcp.json` / hook / custom tools / Telegram trust, blueprint import, MCP/subagent/tool/external-dir settings, lifecycle (`Start`, `Stop`), session/run cleanup (`Clean up idle sessions`, `Clear finished runs`), and Danger Zone (`Reset workspace`, `Delete workspace`) backed by `HubConfirmModal`. The topbar `Settings` modal carries `Connect providers` (connect API keys, base URLs, and ChatGPT OAuth in the isolated Hub vault, without model selection) and `Appearance` (shared browser color scheme) | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,cleanup,delete,models,budget,dirs}`, `POST /api/hub/workspaces/telegram/{save,test,clear-token}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
 
 ### 4.8 Hub as an unconditional mode of `meerai web`
 
@@ -831,6 +840,8 @@ my-business/
     settings.yml                    # Tighten-only policy rules (ask/deny) and step/token caps
     hooks.json                      # Lifecycle hooks (runs only after explicit trust)
     hub.yml                         # (Optional) Declarative team blueprint (explicit sync only)
+    tools/*.yml                     # Custom sandboxed workspace tools (SHA-256 trusted)
+    telegram.yml                    # (Optional) Per-workspace Telegram polling config (token in vault)
     agents/
       secretary.md                  # Level-1 orchestrator role prompt (mode: primary)
       fb-support.md                 # Level-2 support prompt + tighten-only permissions (mode: subagent)
@@ -854,7 +865,9 @@ my-business/
 | `$XDG_CONFIG_HOME/meerai/.mcp.json` + workspace `.mcp.json` | User-global `.mcp.json` defines MCP servers; workspace `.mcp.json` narrows enabled servers, `read_only`, and `tools.allow`; worker `tool_profile` + `allowed_tools_json` filters per role | Single MCP surface (`meerai-mcp/src/config.rs:10`); workspace `.mcp.json` is tighten-only and SHA-256 trusted; `"hub"` reserved in `RESERVED_SERVER_NAMES` (`:17-28`); `${VAR}` expands at connect time only |
 | `.meerai/settings.yml` | Loaded per workspace to apply project `ask`/`deny` rules and clamp step/token caps | Never grants `allow`, never sets `approval_mode`, never touches `providers` or `sessions` |
 | `.meerai/hooks.json` | Loaded per workspace when opening that workspace's sessions | Stays untrusted in unattended hub runs until explicitly trusted (`meerai hooks trust` or Hub UI) |
-| `.meerai/hub.yml` (optional) | Declarative blueprint defining orchestrator, Level-2 workers (`agent_definition`, `tool_profile`, `allowed_tools`, tighten-only `permissions`, `notify_manager`, `workspace_isolation`), schedule triggers, and webhook placeholders (`id`, `auth_mode`) | **Never auto-applied on startup.** Applied only on explicit operator Hub UI **Import blueprint** (SHA-256 bound); imported agents default to `ask` (or `plan` for `readonly`), never `auto`; no MCP servers; no secrets |
+| `.meerai/hub.yml` (optional) | Declarative blueprint defining orchestrator, Level-2 workers (`agent_definition`, `tool_profile`, `allowed_tools`, tighten-only `permissions`, clamped `capabilities`, `notify_manager`, `workspace_isolation`), schedule triggers (optional `timezone`), and webhook placeholders (`id`, `auth_mode`) | **Never auto-applied on startup.** Applied only on explicit operator Hub UI **Import blueprint** (SHA-256 bound); imported agents default to `ask` (or `plan` for `readonly`), never `auto`; `capabilities` clamped to orchestrator ceilings; no MCP servers; no secrets |
+| `.meerai/tools/*.yml` | Sandboxed custom workspace scripts (`custom-<id>`). Available to `full` workers when enabled, and to `support`/`content` workers only when SHA-256 trusted (`hub_trusted_tools`) AND explicitly listed in `capabilities.tools` (`allow`/`ask`) | Pre-existing tool definitions stay `needs_trust` until trusted; editing any `.yml` drops trust; `support`/`content` never receive `code-shell` |
+| `.meerai/telegram.yml` | Outbound-only HTTPS `getUpdates` bot bridge per workspace (`chat_id`, `allowed_user_ids`, notification toggles, optional `token_env`) | Token lives encrypted in `vault_secrets` (`kind = 'telegram'`) or `token_env`; SHA-256 trusted (`hub_trusted_telegram`); sender ID checked on every update; routes callbacks only through existing `HubRunner` inbox/permission APIs |
 
 ## 5. Requirements
 
@@ -1182,6 +1195,7 @@ Each phase is independently shippable and verifiable. Verify order is `fmt → c
 | 4 | Webhook ingress with AEAD vault token (`kind = 'webhook'`), constant-time `bearer`/`hmac_sha256` check, keyed `thread_key` multi-conversation routing, and untrusted-input screening | **Done** — Event-driven and multi-customer channel work |
 | 5 | Role column, `hub_tasks` durable order board, injected workspace `RuntimeContext` brief, orchestrator manager toolset (`hub-agent_*`, `hub-trigger_set/remove`, `hub-task_*`, `hub-assign`, `hub-observe`, `hub-follow`, `hub-amend`, `hub-continue`, `hub-rewind`, `hub-answer_question`, `hub-escalate_question`, `hub-stop`, `hub-message_orchestrator`), `hub_workspace_links`, explicit-trust `.meerai/hub.yml` sync (`hub sync`), `notify_manager` modes (`always \| on_exception \| never`), coalesced `chain` wake-ups, stall watchdog, `hub_restarted` wake-up, manager-first question routing, dynamic `plan_mode` refresh + `AgentCommand::SetBudget`, automatic idle/turn-count compaction + manual compact, proactive reporting, notifications | **Done** — Each business/product workspace is run by one flat 2-level manager that tracks orders, recovers failures, and compacts long histories |
 | 6 | Full worker isolation: roster/trigger refusal for worker sessions (`403`), `hub-*` gated by role, reserve `"hub"` in `meerai-mcp` `RESERVED_SERVER_NAMES`, stripped/profile-scoped worker builder (`tool_profile`, `allowed_tools_json`, tighten-only `permissions_yaml`, omitting `subagent-run`/`acp-run`/`workspace-cd`), optional `git_worktree` isolation, partial unique index for one active orchestrator per workspace, deny-by-default `hub_workspace_links`, cross-workspace `403` isolation, per-workspace untrusted-project enforcement | **Done** — Least-privilege workers for both code and external business roles with zero scope escape |
+| A | Autonomous kernel & Telegram integration ([hub-autonomy-skeleton.md](hub-autonomy-skeleton.md)): schema v8 durable `hub_notifications` / `hub_escalated_questions` / `hub_webhook_dedup`, rolling `daily \| monthly \| lifetime` spend caps on agents & workspaces, IANA timezone cron triggers, blueprint `capabilities` clamping, SHA-256 trusted `.meerai/tools/*.yml` gating for `support`/`content`, and per-workspace outbound Telegram Bot API polling bridge (`/api/hub/workspaces/budget`, `/api/hub/workspaces/telegram/*`) | **Done** — Unattended Hub runs survive restarts, enforce rolling budgets, and page/receive operator approvals & replies on Telegram |
 
 Phase 3 before 5 is deliberate: a manager that cannot be woken on a schedule cannot run 24/7, and
 a schedule that fires into an unobservable process is worse than no schedule at all.

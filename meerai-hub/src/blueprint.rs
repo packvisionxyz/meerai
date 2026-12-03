@@ -3,15 +3,17 @@ use std::fs;
 use std::path::Path;
 
 use meerai_store::{
-    HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubTriggerKind,
-    HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger, Store,
+    HubAgentCapabilities, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+    HubToolProfile, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent,
+    NewHubTrigger, Store,
 };
 use serde::Deserialize;
 
 use crate::discovery::{canonicalize_workspace, file_sha256};
 use crate::dto::BlueprintImportResponse;
 use crate::error::HubError;
-use crate::schedule::ScheduleSpec;
+use crate::permissions::{clamp_worker_capabilities, clamp_worker_capabilities_for_workspace};
+use crate::schedule::{ScheduleSpec, parse_timezone};
 
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
 const DEFAULT_BLUEPRINT_DEADLINE_SECS: u64 = 1_800;
@@ -45,6 +47,8 @@ struct BlueprintOrchestrator {
     approval_mode: Option<String>,
     #[serde(default)]
     max_cost_usd: Option<f64>,
+    #[serde(default)]
+    cost_window: HubCostWindow,
     #[serde(default = "default_deadline")]
     run_deadline_secs: u64,
 }
@@ -69,6 +73,8 @@ struct BlueprintWorker {
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     permissions_yaml: Option<String>,
+    #[serde(default)]
+    capabilities: Option<HubAgentCapabilities>,
     #[serde(default = "default_isolation")]
     workspace_isolation: HubWorkspaceIsolation,
     #[serde(default = "default_notify")]
@@ -77,6 +83,8 @@ struct BlueprintWorker {
     run_deadline_secs: u64,
     #[serde(default)]
     max_cost_usd: Option<f64>,
+    #[serde(default)]
+    cost_window: HubCostWindow,
     #[serde(default)]
     max_concurrency: Option<u32>,
 }
@@ -89,6 +97,8 @@ struct BlueprintSchedule {
     prompt: String,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,8 +131,35 @@ pub fn import_workspace_blueprint(
     let blueprint: HubBlueprint = serde_yaml::from_str(&raw)
         .map_err(|err| HubError::BadRequest(format!("invalid .meerai/hub.yml: {err}")))?;
 
+    if let Some(orch) = &blueprint.orchestrator
+        && let Some(cap) = orch.max_cost_usd
+        && (!cap.is_finite() || cap < 0.0)
+    {
+        return Err(HubError::BadRequest(
+            "orchestrator max_cost_usd must be a non-negative finite number".to_string(),
+        ));
+    }
+    for worker in &blueprint.workers {
+        if let Some(cap) = worker.max_cost_usd
+            && (!cap.is_finite() || cap < 0.0)
+        {
+            return Err(HubError::BadRequest(format!(
+                "worker '{}' max_cost_usd must be a non-negative finite number",
+                worker.name
+            )));
+        }
+    }
+
     for sched in &blueprint.schedules {
         ScheduleSpec::parse(&sched.spec).map_err(HubError::BadRequest)?;
+        if let Some(tz) = sched
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parse_timezone(tz).map_err(HubError::BadRequest)?;
+        }
         if sched.prompt.trim().is_empty() {
             return Err(HubError::BadRequest(
                 "blueprint schedule prompt cannot be empty".to_string(),
@@ -150,6 +187,7 @@ pub fn import_workspace_blueprint(
                     approval_mode: Some(mode),
                     run_deadline_secs: Some(orch_spec.run_deadline_secs),
                     max_cost_usd: Some(orch_spec.max_cost_usd),
+                    cost_window: Some(orch_spec.cost_window),
                     ..Default::default()
                 },
             )?;
@@ -173,6 +211,7 @@ pub fn import_workspace_blueprint(
                 notify_manager: HubNotifyMode::Never,
                 run_deadline_secs: orch_spec.run_deadline_secs,
                 max_cost_usd: orch_spec.max_cost_usd,
+                cost_window: orch_spec.cost_window,
                 max_concurrency: None,
                 effort: None,
                 temperature: None,
@@ -181,11 +220,28 @@ pub fn import_workspace_blueprint(
         }
     }
 
+    let active_orch = hub.active_orchestrator_for_workspace(&canonical)?;
+    let ws_dirs = hub
+        .get_workspace_by_path(&canonical)?
+        .map(|ws| ws.dirs)
+        .unwrap_or_default();
     let existing_agents = hub.list_agents(Some(&canonical))?;
     let mut workers_created = 0usize;
     let mut workers_updated = 0usize;
     for worker in blueprint.workers {
         let mode = clamp_imported_mode(worker.approval_mode.as_deref(), worker.tool_profile);
+        let clamped_caps = worker.capabilities.map(|caps| match active_orch.as_ref() {
+            Some(orch) => {
+                clamp_worker_capabilities(&caps, orch, &ws_dirs, worker.tool_profile, &mode)
+            }
+            None => clamp_worker_capabilities_for_workspace(
+                &caps,
+                &canonical,
+                &ws_dirs,
+                worker.tool_profile,
+                &mode,
+            ),
+        });
         if let Some(existing) = existing_agents
             .iter()
             .find(|a| a.name == worker.name && a.workspace == canonical)
@@ -207,10 +263,12 @@ pub fn import_workspace_blueprint(
                     tool_profile: Some(worker.tool_profile),
                     allowed_tools: Some(worker.allowed_tools),
                     permissions_yaml: Some(worker.permissions_yaml),
+                    capabilities: Some(clamped_caps),
                     workspace_isolation: Some(worker.workspace_isolation),
                     notify_manager: Some(worker.notify_manager),
                     run_deadline_secs: Some(worker.run_deadline_secs),
                     max_cost_usd: Some(worker.max_cost_usd),
+                    cost_window: Some(worker.cost_window),
                     max_concurrency: Some(worker.max_concurrency),
                     ..Default::default()
                 },
@@ -231,11 +289,12 @@ pub fn import_workspace_blueprint(
                 tool_profile: worker.tool_profile,
                 allowed_tools: worker.allowed_tools,
                 permissions_yaml: worker.permissions_yaml,
-                capabilities: None,
+                capabilities: clamped_caps,
                 workspace_isolation: worker.workspace_isolation,
                 notify_manager: worker.notify_manager,
                 run_deadline_secs: worker.run_deadline_secs,
                 max_cost_usd: worker.max_cost_usd,
+                cost_window: worker.cost_window,
                 max_concurrency: worker.max_concurrency,
                 effort: None,
                 temperature: None,
@@ -262,8 +321,14 @@ pub fn import_workspace_blueprint(
                 && t.prompt == sched.prompt.trim()
         });
         if !exists {
+            let tz = sched
+                .timezone
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             let parsed = ScheduleSpec::parse(&sched.spec).map_err(HubError::BadRequest)?;
-            let next_fire_ms = parsed.next_after(now);
+            let next_fire_ms = parsed.next_after_in_tz(now, tz.as_deref());
             hub.create_trigger(&NewHubTrigger {
                 agent_id: agent.id.clone(),
                 kind: HubTriggerKind::Schedule,
@@ -272,6 +337,7 @@ pub fn import_workspace_blueprint(
                 prompt: sched.prompt.trim().to_string(),
                 enabled: sched.enabled,
                 next_fire_ms,
+                timezone: tz,
             })?;
             schedules_created += 1;
         }
@@ -300,6 +366,7 @@ pub fn import_workspace_blueprint(
                 prompt: wh.prompt.trim().to_string(),
                 enabled: wh.enabled,
                 next_fire_ms: None,
+                timezone: None,
             })?;
             webhooks_created += 1;
         }

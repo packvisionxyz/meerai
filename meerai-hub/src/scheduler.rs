@@ -93,7 +93,8 @@ impl HubScheduler {
             let Ok(spec) = ScheduleSpec::parse(&trigger.spec) else {
                 continue;
             };
-            let Some(new_next_ms) = spec.next_after(now_ms) else {
+            let Some(new_next_ms) = spec.next_after_in_tz(now_ms, trigger.timezone.as_deref())
+            else {
                 continue;
             };
             let Some(agent) = hub.get_agent(&trigger.agent_id)? else {

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use meerai_agents::{TurnId, screen::screen_untrusted_text};
 use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
@@ -13,36 +13,48 @@ use meerai_session::{
     replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubPermissionRequest,
-    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
-    HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent,
-    NewHubPermissionRequest, NewHubTask, NewHubTrigger, Store,
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubRun,
+    HubRunOrigin, HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind,
+    HubTelegramItemStatus, HubToolProfile, HubTrigger, HubTriggerKind, HubWebhookAuthMode,
+    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
+    NewHubPermissionRequest, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
 
 use crate::blueprint::import_workspace_blueprint;
 use crate::discovery::{
-    canonicalize_workspace, default_orchestrator_name, inspect_workspace,
+    TrustState, canonicalize_workspace, default_orchestrator_name, inspect_workspace,
     resolve_stored_workspace_path, trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
+    trust_workspace_tools_in_store,
 };
 use crate::dto::{
-    AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse,
+    ClearWorkspaceTelegramTokenRequest, ContinueRunRequest, CreateAgentRequest,
+    CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
     InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
-    RegisterWorkspaceRequest, SessionEventsResponse, TriggerCreatedResponse, TrustTargetKind,
-    UpdateAgentRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
-    WorkspaceLinkRequest, WorkspaceOverviewDto,
+    RegisterWorkspaceRequest, SaveWorkspaceTelegramRequest, SessionEventsResponse,
+    TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, TriggerCreatedResponse,
+    TrustTargetKind, UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpsertTaskRequest,
+    WebhookPayload, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
+    WorkspaceLinkRequest, WorkspaceOverviewDto, WorkspaceTelegramStatusDto,
 };
 use crate::error::HubError;
 use crate::permissions::{
     apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
-    clamp_worker_capabilities, default_capabilities_for_template,
+    clamp_worker_capabilities, clamp_worker_capabilities_for_workspace,
+    default_capabilities_for_template,
 };
-use crate::schedule::ScheduleSpec;
+use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::HubScheduler;
-use crate::supervisor::{HubSupervisor, ParkedInput};
+use crate::supervisor::{HubSupervisor, ParkedInput, check_agent_and_workspace_budget};
+use crate::telegram::{HubTelegramBridge, TelegramApi};
+use crate::telegram_config::{
+    WorkspaceTelegramConfig, has_stored_telegram_token, load_workspace_telegram_config,
+    resolve_telegram_bot_token, save_workspace_telegram_config, telegram_vault_key,
+    trust_workspace_telegram_in_store, workspace_telegram_trust_state,
+};
 use crate::templates::{default_worker_name, default_worker_templates};
 use crate::threads::open_or_create_thread;
 use crate::webhook::{
@@ -56,8 +68,10 @@ const SSE_CAPACITY: usize = 512;
 const DEFAULT_RUN_MAX_TURN_SECS: u64 = 0;
 const MAX_AUTH_FAILURE_LOG: usize = 128;
 const MAX_THREAD_KEY_CHARS: usize = 256;
+const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
 
 type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
+type WebhookDedupLockMap = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
 
 pub struct HubRunner {
     pub(crate) store: Store,
@@ -70,7 +84,9 @@ pub struct HubRunner {
     pub(crate) sse_tx: broadcast::Sender<HubSseEvent>,
     supervisor: Arc<HubSupervisor>,
     scheduler: Arc<HubScheduler>,
+    telegram: OnceLock<Arc<HubTelegramBridge>>,
     thread_locks: Mutex<ThreadLockMap>,
+    webhook_dedup_locks: Mutex<WebhookDedupLockMap>,
     webhook_auth_failures: Mutex<VecDeque<String>>,
     pub(crate) pending_mcp_oauth: Arc<
         tokio::sync::Mutex<HashMap<(String, String), crate::workspace_catalog::PendingOAuthState>>,
@@ -115,6 +131,29 @@ impl HubRunner {
         data_dir: Option<PathBuf>,
         runtime: HubRuntimeConfig,
     ) -> Result<Arc<Self>, HubError> {
+        Self::with_secrets_data_dir_and_telegram_api(
+            store,
+            registry,
+            opener,
+            secrets,
+            config_dir,
+            data_dir,
+            runtime,
+            HubTelegramBridge::default_http_api(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_secrets_data_dir_and_telegram_api(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        secrets: Arc<dyn SecretStore>,
+        config_dir: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        runtime: HubRuntimeConfig,
+        telegram_api: Arc<dyn TelegramApi>,
+    ) -> Result<Arc<Self>, HubError> {
         let (sse_tx, _) = broadcast::channel(SSE_CAPACITY);
         let supervisor = HubSupervisor::start(
             store.clone(),
@@ -147,6 +186,7 @@ impl HubRunner {
                 }
             }
         }
+        let telegram_enabled = runtime.telegram_enabled;
         let runner = Arc::new(Self {
             store,
             registry,
@@ -158,10 +198,15 @@ impl HubRunner {
             sse_tx,
             supervisor,
             scheduler,
+            telegram: OnceLock::new(),
             thread_locks: Mutex::new(HashMap::new()),
+            webhook_dedup_locks: Mutex::new(HashMap::new()),
             webhook_auth_failures: Mutex::new(VecDeque::new()),
             pending_mcp_oauth: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         });
+        let bridge =
+            HubTelegramBridge::start(Arc::downgrade(&runner), telegram_api, telegram_enabled);
+        let _ = runner.telegram.set(bridge);
         runner.spawn_registry_forwarder();
         Ok(runner)
     }
@@ -225,8 +270,27 @@ impl HubRunner {
     }
 
     pub fn shutdown(&self) {
+        if let Some(tg) = self.telegram.get() {
+            tg.shutdown();
+        }
         self.scheduler.shutdown();
         self.supervisor.shutdown();
+    }
+
+    pub fn telegram_bridge(&self) -> Option<&Arc<HubTelegramBridge>> {
+        self.telegram.get()
+    }
+
+    pub(crate) fn reload_telegram_workspace(&self, canonical_workspace: &str) {
+        if let Some(tg) = self.telegram.get() {
+            tg.reload_workspace_from_self(canonical_workspace);
+        }
+    }
+
+    pub(crate) fn stop_telegram_workspace(&self, canonical_workspace: &str) {
+        if let Some(tg) = self.telegram.get() {
+            tg.stop_workspace(canonical_workspace);
+        }
     }
 
     pub async fn tick_schedules_at(&self, now_ms: u64) -> Result<Vec<HubRun>, HubError> {
@@ -406,6 +470,7 @@ impl HubRunner {
                     notify_manager: HubNotifyMode::Always,
                     run_deadline_secs: DEFAULT_DEADLINE_SECS,
                     max_cost_usd: None,
+                    cost_window: HubCostWindow::Lifetime,
                     max_concurrency: None,
                     effort: None,
                     temperature: None,
@@ -432,8 +497,9 @@ impl HubRunner {
             .remove_workspace(&canonical)
             .map_err(|err| HubError::Conflict(err.to_string()))?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
-            workspace: canonical,
+            workspace: canonical.clone(),
         });
+        self.stop_telegram_workspace(&canonical);
         Ok(removed)
     }
 
@@ -470,6 +536,15 @@ impl HubRunner {
                 trust_workspace_hooks_in_store(path, &self.store)
                     .map_err(|err| HubError::BadRequest(err.to_string()))?;
             }
+            TrustTargetKind::Tools => {
+                trust_workspace_tools_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Telegram => {
+                trust_workspace_telegram_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+                self.reload_telegram_workspace(&canonical);
+            }
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -480,7 +555,241 @@ impl HubRunner {
             .ok_or_else(|| HubError::NotFound(format!("workspace {canonical} not found")))
     }
 
+    pub async fn update_workspace_budget(
+        &self,
+        req: UpdateWorkspaceBudgetRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if let Some(Some(cap)) = req.max_cost_usd
+            && (!cap.is_finite() || cap < 0.0)
+        {
+            return Err(HubError::BadRequest(
+                "max_cost_usd must be a non-negative finite number".to_string(),
+            ));
+        }
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+        let updated = if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+            hub.update_workspace(
+                &existing.id,
+                &HubWorkspacePatch {
+                    max_cost_usd: req.max_cost_usd,
+                    cost_window: req.cost_window,
+                    ..Default::default()
+                },
+            )?
+            .unwrap_or(existing)
+        } else {
+            let name = Path::new(&canonical)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            hub.create_workspace(&NewHubWorkspace {
+                name,
+                path: canonical.clone(),
+                orchestrator_provider: None,
+                orchestrator_model: None,
+                default_effort: None,
+                default_temperature: None,
+                max_cost_usd: req.max_cost_usd.flatten(),
+                cost_window: req.cost_window.unwrap_or(HubCostWindow::Lifetime),
+                dirs: Vec::new(),
+            })?
+        };
+        self.supervisor.update_active_workspace_budget(
+            &canonical,
+            updated.max_cost_usd,
+            updated.cost_window,
+        );
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub fn workspace_telegram_status(
+        &self,
+        canonical_workspace: &str,
+    ) -> WorkspaceTelegramStatusDto {
+        let ws_path = Path::new(canonical_workspace);
+        let trust_state = workspace_telegram_trust_state(ws_path, Some(&self.store));
+        let token_stored = has_stored_telegram_token(canonical_workspace, self.secrets.as_ref());
+        let runtime = self
+            .telegram
+            .get()
+            .map(|tg| tg.runtime_status(canonical_workspace))
+            .unwrap_or_default();
+        match load_workspace_telegram_config(ws_path) {
+            Ok(Some(cfg)) => WorkspaceTelegramStatusDto {
+                configured: true,
+                enabled: cfg.enabled,
+                trust_state,
+                token_stored,
+                token_env: cfg.token_env,
+                chat_id: cfg.chat_id,
+                allowed_user_ids: cfg.allowed_user_ids,
+                api_base_url: cfg.api_base_url,
+                notify_approvals: cfg.notify_approvals,
+                notify_permissions: cfg.notify_permissions,
+                notify_questions: cfg.notify_questions,
+                notify_failures: cfg.notify_failures,
+                notify_completions: cfg.notify_completions,
+                allow_chat: cfg.allow_chat,
+                poll_timeout_secs: cfg.poll_timeout_secs,
+                connected: runtime.connected,
+                bot_username: runtime.bot_username,
+                last_error: runtime.last_error,
+                last_poll_at_ms: runtime.last_poll_at_ms,
+            },
+            Ok(None) => WorkspaceTelegramStatusDto {
+                configured: false,
+                enabled: false,
+                trust_state,
+                token_stored,
+                notify_approvals: true,
+                notify_permissions: true,
+                notify_questions: true,
+                notify_failures: true,
+                allow_chat: true,
+                poll_timeout_secs: 25,
+                connected: runtime.connected,
+                bot_username: runtime.bot_username,
+                last_error: runtime.last_error,
+                last_poll_at_ms: runtime.last_poll_at_ms,
+                ..Default::default()
+            },
+            Err(err) => WorkspaceTelegramStatusDto {
+                configured: true,
+                enabled: false,
+                trust_state,
+                token_stored,
+                last_error: Some(err),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub async fn save_workspace_telegram(
+        &self,
+        req: SaveWorkspaceTelegramRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let cfg = WorkspaceTelegramConfig {
+            enabled: req.enabled,
+            chat_id: req.chat_id,
+            allowed_user_ids: req.allowed_user_ids,
+            token_env: req.token_env,
+            api_base_url: req.api_base_url,
+            notify_approvals: req.notify_approvals,
+            notify_permissions: req.notify_permissions,
+            notify_questions: req.notify_questions,
+            notify_failures: req.notify_failures,
+            notify_completions: req.notify_completions,
+            allow_chat: req.allow_chat,
+            poll_timeout_secs: req.poll_timeout_secs,
+        };
+        save_workspace_telegram_config(ws_path, &cfg).map_err(HubError::BadRequest)?;
+        if let Some(token) = req
+            .bot_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.secrets
+                .write_credential(
+                    &telegram_vault_key(&canonical),
+                    &Credential::Telegram(token.to_string()),
+                )
+                .map_err(HubError::Internal)?;
+        }
+        let _ = trust_workspace_telegram_in_store(ws_path, &self.store);
+        self.reload_telegram_workspace(&canonical);
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn clear_workspace_telegram_token(
+        &self,
+        req: ClearWorkspaceTelegramTokenRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        self.secrets
+            .delete_credential(&telegram_vault_key(&canonical))
+            .map_err(HubError::Internal)?;
+        self.reload_telegram_workspace(&canonical);
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn test_workspace_telegram(
+        &self,
+        req: TestWorkspaceTelegramRequest,
+    ) -> Result<TestWorkspaceTelegramResponse, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let trust = workspace_telegram_trust_state(ws_path, Some(&self.store));
+        if trust == TrustState::NeedsTrust {
+            return Ok(TestWorkspaceTelegramResponse {
+                ok: false,
+                bot_username: None,
+                error: Some(
+                    "Telegram configuration must be trusted before testing connection".to_string(),
+                ),
+            });
+        }
+        let Some(cfg) = load_workspace_telegram_config(ws_path).map_err(HubError::BadRequest)?
+        else {
+            return Ok(TestWorkspaceTelegramResponse {
+                ok: false,
+                bot_username: None,
+                error: Some("Telegram is not configured for this workspace".to_string()),
+            });
+        };
+        let Some(token) = resolve_telegram_bot_token(&canonical, &cfg, self.secrets.as_ref())
+        else {
+            return Ok(TestWorkspaceTelegramResponse {
+                ok: false,
+                bot_username: None,
+                error: Some(
+                    "Telegram bot token is missing (set bot token or token_env)".to_string(),
+                ),
+            });
+        };
+        let Some(bridge) = self.telegram.get() else {
+            return Ok(TestWorkspaceTelegramResponse {
+                ok: false,
+                bot_username: None,
+                error: Some("Telegram bridge is unavailable".to_string()),
+            });
+        };
+        match bridge.api().get_me(cfg.effective_base_url(), &token).await {
+            Ok(info) => Ok(TestWorkspaceTelegramResponse {
+                ok: true,
+                bot_username: info.username,
+                error: None,
+            }),
+            Err(err) => Ok(TestWorkspaceTelegramResponse {
+                ok: false,
+                bot_username: None,
+                error: Some(err),
+            }),
+        }
+    }
+
     pub fn create_agent(&self, req: CreateAgentRequest) -> Result<HubAgent, HubError> {
+        validate_optional_budget(req.max_cost_usd)?;
         let canonical = canonicalize_workspace(Path::new(&req.workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let hub = self.store.hub();
@@ -530,6 +839,15 @@ impl HubRunner {
                 tool_profile,
                 &approval_mode,
             )),
+            (Some(caps), None) if req.role == HubAgentRole::Worker => {
+                Some(clamp_worker_capabilities_for_workspace(
+                    &caps,
+                    &canonical,
+                    &workspace_dirs,
+                    tool_profile,
+                    &approval_mode,
+                ))
+            }
             (other, _) => other,
         };
 
@@ -552,6 +870,7 @@ impl HubRunner {
             notify_manager: req.notify_manager,
             run_deadline_secs: req.run_deadline_secs,
             max_cost_usd: req.max_cost_usd,
+            cost_window: req.cost_window.unwrap_or(HubCostWindow::Lifetime),
             max_concurrency: req.max_concurrency,
             effort: normalize_effort(req.effort.as_deref())?,
             temperature: normalize_temperature(req.temperature)?,
@@ -563,6 +882,9 @@ impl HubRunner {
     }
 
     pub fn update_agent(&self, id: &str, req: UpdateAgentRequest) -> Result<HubAgent, HubError> {
+        if let Some(cap) = req.max_cost_usd {
+            validate_optional_budget(cap)?;
+        }
         let hub = self.store.hub();
         let Some(existing) = hub.get_agent(id)? else {
             return Err(HubError::NotFound(format!("agent {id} not found")));
@@ -615,7 +937,13 @@ impl HubRunner {
                         effective_profile,
                         &effective_mode,
                     ),
-                    None => caps,
+                    None => clamp_worker_capabilities_for_workspace(
+                        &caps,
+                        &existing.workspace,
+                        &workspace_dirs,
+                        effective_profile,
+                        &effective_mode,
+                    ),
                 })
             });
             (clamped_mode, clamped_profile, caps)
@@ -655,6 +983,7 @@ impl HubRunner {
                     notify_manager: req.notify_manager,
                     run_deadline_secs: req.run_deadline_secs,
                     max_cost_usd: req.max_cost_usd,
+                    cost_window: req.cost_window,
                     max_concurrency: req.max_concurrency,
                     state: req.state,
                     effort,
@@ -676,6 +1005,15 @@ impl HubRunner {
             || existing.permissions_yaml != updated.permissions_yaml
             || existing.capabilities != updated.capabilities
             || existing.workspace_isolation != updated.workspace_isolation;
+        if existing.max_cost_usd != updated.max_cost_usd
+            || existing.cost_window != updated.cost_window
+        {
+            self.supervisor.update_active_agent_budget(
+                &updated.id,
+                updated.max_cost_usd,
+                updated.cost_window,
+            );
+        }
         self.sync_live_agent(&updated, needs_session_refresh);
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: updated.clone(),
@@ -692,6 +1030,17 @@ impl HubRunner {
             .map(|ws| ws.dirs)
             .unwrap_or_default()
     }
+}
+
+fn validate_optional_budget(max_cost_usd: Option<f64>) -> Result<(), HubError> {
+    if let Some(cap) = max_cost_usd
+        && (!cap.is_finite() || cap < 0.0)
+    {
+        return Err(HubError::BadRequest(
+            "max_cost_usd must be a non-negative finite number".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn clamp_approval_mode_str(requested: &str, ceiling: &str) -> String {
@@ -956,6 +1305,10 @@ impl HubRunner {
                 .ok_or_else(|| {
                     HubError::NotFound(format!("permission request {request_id} not found"))
                 })?;
+            let _ = hub.resolve_pending_telegram_items_by_permission(
+                request_id,
+                HubTelegramItemStatus::Resolved,
+            );
             self.emit_sse(HubSseEvent::InboxUpdated);
             Ok(updated)
         } else {
@@ -1037,6 +1390,10 @@ impl HubRunner {
                 .ok_or_else(|| {
                     HubError::NotFound(format!("permission request {request_id} not found"))
                 })?;
+            let _ = hub.resolve_pending_telegram_items_by_permission(
+                request_id,
+                HubTelegramItemStatus::Resolved,
+            );
 
             if req_body.resume_worker {
                 let prompt = format!(
@@ -1094,7 +1451,10 @@ impl HubRunner {
 
         let workspace_dirs = self.workspace_dirs_for(&canonical);
         let mut created = Vec::new();
-        for template in default_worker_templates() {
+        for template in default_worker_templates()
+            .iter()
+            .filter(|t| t.seed_on_create)
+        {
             let expected_name = default_worker_name(Path::new(&canonical), template.id);
             let already_exists = existing.iter().any(|agent| {
                 agent.role == HubAgentRole::Worker
@@ -1135,6 +1495,7 @@ impl HubRunner {
                 notify_manager: template.notify_manager,
                 run_deadline_secs: DEFAULT_DEADLINE_SECS,
                 max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
                 max_concurrency: None,
                 effort: None,
                 temperature: None,
@@ -1287,12 +1648,27 @@ impl HubRunner {
                 "schedule trigger prompt cannot be empty".to_string(),
             ));
         }
+        let timezone = req
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(tz) = timezone.as_deref() {
+            parse_timezone(tz).map_err(HubError::BadRequest)?;
+        }
         let next_fire_ms = match req.kind {
             HubTriggerKind::Schedule => {
                 let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
-                Some(parsed.next_after(now_millis()).ok_or_else(|| {
-                    HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
-                })?)
+                Some(
+                    parsed
+                        .next_after_in_tz(now_millis(), timezone.as_deref())
+                        .ok_or_else(|| {
+                            HubError::BadRequest(
+                                "schedule trigger has no upcoming fire time".to_string(),
+                            )
+                        })?,
+                )
             }
             HubTriggerKind::Webhook => None,
         };
@@ -1309,6 +1685,7 @@ impl HubRunner {
             prompt,
             enabled: req.enabled,
             next_fire_ms,
+            timezone,
         })?;
 
         let (webhook_token, webhook_url) = if trigger.kind == HubTriggerKind::Webhook {
@@ -1409,9 +1786,15 @@ impl HubRunner {
             let needs_advance = existing.next_fire_ms.is_none_or(|ts| ts <= now);
             if needs_advance {
                 let parsed = ScheduleSpec::parse(&existing.spec).map_err(HubError::BadRequest)?;
-                Some(parsed.next_after(now).ok_or_else(|| {
-                    HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
-                })?)
+                Some(
+                    parsed
+                        .next_after_in_tz(now, existing.timezone.as_deref())
+                        .ok_or_else(|| {
+                            HubError::BadRequest(
+                                "schedule trigger has no upcoming fire time".to_string(),
+                            )
+                        })?,
+                )
             } else {
                 None
             }
@@ -1503,38 +1886,87 @@ impl HubRunner {
             None => None,
         };
 
-        let agent = hub
-            .get_agent(&trigger.agent_id)?
-            .ok_or_else(|| HubError::NotFound(format!("agent {} not found", trigger.agent_id)))?;
-        if agent.state != HubAgentState::Active {
-            return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
-            )));
-        }
-        if let Some(cap) = agent.max_cost_usd {
-            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
-            if spent >= cap {
-                return Err(HubError::BudgetExceeded(format!(
-                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
+        let idempotency_key = match payload.idempotency_key {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    if trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return Err(HubError::BadRequest("invalid idempotency_key".to_string()));
+                    }
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        let dedup_guard = if let Some(key) = idempotency_key.as_deref() {
+            let lock = {
+                let mut map = self.webhook_dedup_locks.lock().map_err(|_| {
+                    HubError::Internal(anyhow::anyhow!("webhook dedup lock map poisoned"))
+                })?;
+                map.entry((trigger.id.clone(), key.to_string()))
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                    .clone()
+            };
+            Some((trigger.id.clone(), key.to_string(), lock))
+        } else {
+            None
+        };
+        let _dedup_held = match &dedup_guard {
+            Some((_, _, lock)) => Some(lock.lock().await),
+            None => None,
+        };
+
+        let result = async {
+            if let Some(key) = idempotency_key.as_deref()
+                && let Some((existing_run_id, existing_session_id)) =
+                    hub.find_webhook_dedup(&trigger.id, key)?
+                && let Some(existing_run) = hub.get_run(&existing_run_id)?
+            {
+                return Ok((existing_run, existing_session_id));
+            }
+
+            let agent = hub.get_agent(&trigger.agent_id)?.ok_or_else(|| {
+                HubError::NotFound(format!("agent {} not found", trigger.agent_id))
+            })?;
+            if agent.state != HubAgentState::Active {
+                return Err(HubError::Conflict(format!(
+                    "agent '{}' is paused",
                     agent.name
                 )));
             }
-        }
+            check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
 
-        let session_id = self
-            .ensure_session_for_agent(&agent, thread_key.as_deref())
-            .await?;
-        let final_prompt =
-            compose_webhook_prompt(&trigger.prompt, prompt, &trigger.id, thread_key.as_deref());
-        let run = self.supervisor.enqueue_run_with_trigger(
-            &agent,
-            session_id.clone(),
-            final_prompt,
-            HubRunOrigin::Webhook,
-            Some(trigger.id),
-        )?;
-        Ok((run, session_id.to_string()))
+            let session_id = self
+                .ensure_session_for_agent(&agent, thread_key.as_deref())
+                .await?;
+            let final_prompt =
+                compose_webhook_prompt(&trigger.prompt, prompt, &trigger.id, thread_key.as_deref());
+            let run = self.supervisor.enqueue_run_with_trigger(
+                &agent,
+                session_id.clone(),
+                final_prompt,
+                HubRunOrigin::Webhook,
+                Some(trigger.id.clone()),
+            )?;
+            if let Some(key) = idempotency_key.as_deref() {
+                let _ = hub.record_webhook_dedup(&trigger.id, key, &run.id, session_id.as_str());
+            }
+            Ok((run, session_id.to_string()))
+        }
+        .await;
+
+        drop(_dedup_held);
+        if let Some((tid, key, lock)) = dedup_guard
+            && let Ok(mut map) = self.webhook_dedup_locks.lock()
+            && Arc::strong_count(&lock) <= 2
+        {
+            map.remove(&(tid, key));
+        }
+        result
     }
 
     async fn ensure_session_for_agent(
@@ -1589,15 +2021,7 @@ impl HubRunner {
                 agent.name
             )));
         }
-        if let Some(cap) = agent.max_cost_usd {
-            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
-            if spent >= cap {
-                return Err(HubError::BudgetExceeded(format!(
-                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
-                    agent.name
-                )));
-            }
-        }
+        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
         let session_id = self.ensure_session_for_agent(&agent, thread_key).await?;
         let hub_store = self.store.hub();
         if hub_store.thread_title(session_id.as_str())?.is_none() {
@@ -1635,15 +2059,7 @@ impl HubRunner {
                 agent.name
             )));
         }
-        if let Some(cap) = agent.max_cost_usd {
-            let spent = self.store.usage().total_cost_by_agent(&agent.id)?;
-            if spent >= cap {
-                return Err(HubError::BudgetExceeded(format!(
-                    "agent '{}' spend cap reached (${spent:.4} / ${cap:.4})",
-                    agent.name
-                )));
-            }
-        }
+        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
         if !self.registry.has_session(&sid) {
             let opened = self
                 .opener
@@ -1849,6 +2265,12 @@ impl HubRunner {
         if is_live_pending {
             self.supervisor
                 .queue_parked_input(&sid, ParkedInput::Approval(req_id, req.decision, scope))?;
+            let _ = hub.resolve_pending_telegram_items_by_request(
+                HubTelegramItemKind::Approval,
+                session_id,
+                request_id,
+                HubTelegramItemStatus::Resolved,
+            );
             return Ok(InboxActionResponse {
                 resolved: false,
                 rerun: None,
@@ -1899,6 +2321,12 @@ impl HubRunner {
             None
         };
 
+        let _ = hub.resolve_pending_telegram_items_by_request(
+            HubTelegramItemKind::Approval,
+            session_id,
+            request_id,
+            HubTelegramItemStatus::Resolved,
+        );
         self.emit_sse(HubSseEvent::InboxUpdated);
         Ok(InboxActionResponse {
             resolved: true,
@@ -1931,6 +2359,12 @@ impl HubRunner {
         if is_live_pending {
             self.supervisor
                 .queue_parked_input(&sid, ParkedInput::Question(req_id, req.answers))?;
+            let _ = hub.resolve_pending_telegram_items_by_request(
+                HubTelegramItemKind::Question,
+                session_id,
+                request_id,
+                HubTelegramItemStatus::Resolved,
+            );
             return Ok(InboxActionResponse {
                 resolved: false,
                 rerun: None,
@@ -1978,6 +2412,12 @@ impl HubRunner {
             None
         };
 
+        let _ = hub.resolve_pending_telegram_items_by_request(
+            HubTelegramItemKind::Question,
+            session_id,
+            request_id,
+            HubTelegramItemStatus::Resolved,
+        );
         self.emit_sse(HubSseEvent::InboxUpdated);
         Ok(InboxActionResponse {
             resolved: true,

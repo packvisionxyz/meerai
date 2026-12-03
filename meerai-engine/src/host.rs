@@ -410,29 +410,34 @@ impl SessionHost {
         agent_id: Option<String>,
         max_turn_secs_override: Option<u64>,
     ) -> Result<MultiTurnAgent> {
-        let hub_agent = match agent_id.as_deref() {
-            Some(id) => Some(
-                self.store()?
+        let shared_store = if agent_id.is_some() {
+            Some(self.store()?)
+        } else {
+            self.store().ok()
+        };
+        let hub_agent = match (agent_id.as_deref(), shared_store.as_ref()) {
+            (Some(id), Some(store)) => Some(
+                store
                     .hub()
                     .get_agent(id)?
                     .ok_or_else(|| anyhow::anyhow!("hub agent {id} not found"))?,
             ),
-            None => None,
+            _ => None,
         };
         let is_hub_agent = hub_agent.is_some();
         let is_hub_worker = hub_agent
             .as_ref()
             .is_some_and(|agent| agent.role == HubAgentRole::Worker);
         let hub_workspace = hub_agent.as_ref().and_then(|agent| {
-            self.store()
-                .ok()
+            shared_store
+                .as_ref()
                 .and_then(|store| store.hub().get_workspace_by_path(&agent.workspace).ok())
                 .flatten()
         });
         let hub_orchestrator = if is_hub_worker {
             hub_agent.as_ref().and_then(|agent| {
-                self.store()
-                    .ok()
+                shared_store
+                    .as_ref()
                     .and_then(|store| {
                         store
                             .hub()
@@ -809,7 +814,7 @@ impl SessionHost {
         let memory_store = if effective_read_only {
             None
         } else {
-            self.store().ok()
+            shared_store.clone()
         };
         if let Some(store) = &memory_store {
             initial_tools.push(Box::new(
@@ -837,26 +842,44 @@ impl SessionHost {
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
             ));
         }
-        if is_hub_agent
-            && !effective_read_only
-            && mode != ApprovalMode::Plan
-            && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
-        {
-            let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
-            let allowed_custom: Vec<_> = custom_tools
-                .into_iter()
-                .filter(|tool| tool.enabled)
-                .collect();
-            if !allowed_custom.is_empty() {
-                initial_tools.push(Box::new(CustomWorkspaceToolset::new(
-                    workspace_root.clone(),
-                    custom_writable_roots,
-                    self.execution_world.clone(),
-                    self.sensitive_env_vars.clone(),
-                    require_for_shell,
-                    strict_env,
-                    allowed_custom,
-                )));
+        if is_hub_agent && !effective_read_only && mode != ApprovalMode::Plan {
+            let allow_full = tool_profile.is_none_or(|p| p == HubToolProfile::Full);
+            #[cfg(feature = "hub")]
+            let allow_scoped = {
+                let trust_root = std::fs::canonicalize(&policy_project_root)
+                    .unwrap_or_else(|_| policy_project_root.clone());
+                matches!(
+                    tool_profile,
+                    Some(HubToolProfile::Content | HubToolProfile::Support)
+                ) && shared_store
+                    .as_ref()
+                    .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
+            };
+            #[cfg(not(feature = "hub"))]
+            let allow_scoped = false;
+            if allow_full || allow_scoped {
+                let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
+                let allowed_custom: Vec<_> = custom_tools
+                    .into_iter()
+                    .filter(|tool| {
+                        tool.enabled
+                            && (allow_full
+                                || effective_caps.as_ref().is_some_and(|caps| {
+                                    custom_tool_granted_by_caps(caps, &tool.runtime_name())
+                                }))
+                    })
+                    .collect();
+                if !allowed_custom.is_empty() {
+                    initial_tools.push(Box::new(CustomWorkspaceToolset::new(
+                        workspace_root.clone(),
+                        custom_writable_roots,
+                        self.execution_world.clone(),
+                        self.sensitive_env_vars.clone(),
+                        require_for_shell,
+                        strict_env,
+                        allowed_custom,
+                    )));
+                }
             }
         }
         let mcp_registry = self.mcp_registry(&policy_project_root).await;
@@ -1310,7 +1333,12 @@ fn resolve_subagent_access(
             wildcard = true;
             continue;
         }
-        if effective_read_only && !matches!(grant.agent_type.as_str(), "explore" | "plan") {
+        if effective_read_only
+            && !matches!(
+                grant.agent_type.as_str(),
+                "explore" | "plan" | "research" | "review"
+            )
+        {
             continue;
         }
         if !allowed.contains(&grant.agent_type) {
@@ -1319,9 +1347,30 @@ fn resolve_subagent_access(
     }
     if wildcard {
         if effective_read_only {
-            return Some(Some(vec!["explore".into(), "plan".into()]));
+            return Some(Some(vec![
+                "explore".into(),
+                "plan".into(),
+                "research".into(),
+                "review".into(),
+            ]));
         }
         return Some(None);
     }
     (!allowed.is_empty()).then_some(Some(allowed))
+}
+
+fn custom_tool_granted_by_caps(caps: &HubAgentCapabilities, runtime_name: &str) -> bool {
+    for grant in caps.tools.iter().rev() {
+        let pattern = grant.tool.trim();
+        if !crate::toolsets::matches_tool_pattern(pattern, runtime_name) {
+            continue;
+        }
+        if grant.permission == HubPermissionLevel::Deny {
+            return false;
+        }
+        if pattern.starts_with("custom-") {
+            return true;
+        }
+    }
+    false
 }

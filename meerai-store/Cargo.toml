@@ -12,6 +12,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+jiff = { workspace = true }
 meerai-core = { path = "../meerai-core" }
 rusqlite = { workspace = true }
 getrandom = { workspace = true }

@@ -13,6 +13,7 @@ use super::workspace_items::{
 };
 use super::workspace_mcp::HubWorkspaceMcpCard;
 use super::workspace_models::HubWorkspaceModelsCard;
+use super::workspace_telegram::HubWorkspaceTelegramCard;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
@@ -75,6 +76,8 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 let bp_path = path.clone();
                 let mcp_path = path.clone();
                 let hooks_path = path.clone();
+                let tools_path = path.clone();
+                let tg_path = path.clone();
                 let cleanup_sessions_path = path.clone();
                 let cleanup_runs_path = path.clone();
                 let reset_path = path.clone();
@@ -82,6 +85,8 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
                 let mcp_trusted = matches!(ws.discovery.mcp_trust, TrustState::Trusted);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
+                let needs_tools = matches!(ws.discovery.tools_trust, TrustState::NeedsTrust);
+                let needs_telegram = matches!(ws.discovery.telegram_trust, TrustState::NeedsTrust);
                 let needs_bp = matches!(ws.discovery.hub_yml_trust, TrustState::NeedsTrust);
                 let selected_path = selected.unwrap_or_default();
                 let config_dir = crate::state::workspace_config_dir(&path);
@@ -167,6 +172,12 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     <span class={trust_badge_class(d.hooks_trust)}>
                                         {format!("Hooks: {}", trust_label(d.hooks_trust))}
                                     </span>
+                                    <span class={trust_badge_class(d.tools_trust)}>
+                                        {format!("Tools: {}", trust_label(d.tools_trust))}
+                                    </span>
+                                    <span class={trust_badge_class(d.telegram_trust)}>
+                                        {format!("Telegram: {}", trust_label(d.telegram_trust))}
+                                    </span>
                                     <span class={trust_badge_class(d.hub_yml_trust)}>
                                         {format!("hub.yml: {}", trust_label(d.hub_yml_trust))}
                                     </span>
@@ -204,6 +215,38 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                             "Trust hooks"
                                         </button>
                                     })}
+                                    {needs_tools.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: tools_path.clone(),
+                                                        kind: TrustTargetKind::Tools,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust tools"
+                                        </button>
+                                    })}
+                                    {needs_telegram.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: tg_path.clone(),
+                                                        kind: TrustTargetKind::Telegram,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust Telegram"
+                                        </button>
+                                    })}
                                     <button
                                         type="button"
                                         class="btn small"
@@ -219,9 +262,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 </div>
                             </div>
 
-                            {(needs_mcp || needs_hooks || needs_bp).then(|| view! {
+                            {(needs_mcp || needs_hooks || needs_tools || needs_telegram || needs_bp).then(|| view! {
                                 <p class="hub-field-hint">
-                                    "Pre-existing project MCP configs, hooks, and blueprints require explicit trust and bind to the file's SHA-256 bytes."
+                                    "Pre-existing project MCP configs, hooks, custom tools, Telegram configs, and blueprints require explicit trust and bind to SHA-256 bytes."
                                 </p>
                             })}
 
@@ -321,7 +364,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                         </div>
 
                         <HubWorkspaceModelsCard store=store />
+                        <HubWorkspaceBudgetCard store=store />
                         <HubWorkspaceMcpCard store=store />
+                        <HubWorkspaceTelegramCard store=store />
                         <HubWorkspaceSubagentsCard store=store />
                         <HubWorkspaceToolsCard store=store />
                         <HubWorkspaceExternalDirsCard store=store />
@@ -332,6 +377,137 @@ fn workspace_body(store: StoreHandle) -> AnyView {
         </div>
     }
     .into_any()
+}
+
+#[component]
+fn HubWorkspaceBudgetCard(store: StoreHandle) -> impl IntoView {
+    let ws_memo =
+        Memo::new(move |_| store.with(|s| s.hub.selected_workspace.clone().unwrap_or_default()));
+    let max_cost_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.budget_form.max_cost_usd.text.clone()));
+    let window_memo = Memo::new(move |_| store.with(|s| s.hub.settings.budget_form.cost_window));
+    let busy_memo = Memo::new(move |_| store.with(|s| s.hub.settings.budget_form.busy));
+    let error_memo = Memo::new(move |_| store.with(|s| s.hub.settings.budget_form.error.clone()));
+
+    view! {
+        {move || {
+            let workspace = ws_memo.get();
+            if workspace.is_empty() {
+                return view! { <span></span> }.into_any();
+            }
+            let ws_save = workspace;
+            view! {
+                <div class="hub-card hub-settings-card">
+                    <div class="hub-settings-card-head">
+                        <div class="hub-settings-card-title-group">
+                            <h4>"Workspace Spend Budget"</h4>
+                            <p class="hub-settings-card-desc">
+                                "Rolling ceiling summed across all runs in this workspace (in addition to per-agent caps)."
+                            </p>
+                        </div>
+                    </div>
+                    {move || error_memo.get().map(|err| view! {
+                        <div class="banner error" role="alert">{err}</div>
+                    })}
+                    <div class="hub-form-two">
+                        <div>
+                            <label class="hub-label" for="hub-ws-budget-usd">"Max workspace spend (USD)"</label>
+                            <input
+                                id="hub-ws-budget-usd"
+                                type="text"
+                                class="input"
+                                placeholder="Unlimited (leave blank) or e.g. 25.00"
+                                prop:value=move || max_cost_memo.get()
+                                on:input=move |ev| {
+                                    let v = event_target_value(&ev);
+                                    store.update(|s| {
+                                        s.hub.settings.budget_form.max_cost_usd.replace_text(v);
+                                        s.hub.settings.budget_form.error = None;
+                                    });
+                                }
+                            />
+                        </div>
+                        <div>
+                            <label class="hub-label" for="hub-ws-budget-window">"Budget window"</label>
+                            <select
+                                id="hub-ws-budget-window"
+                                class="input"
+                                on:change=move |ev| {
+                                    let w = match event_target_value(&ev).as_str() {
+                                        "daily" => meerai_web_protocol::hub::HubCostWindow::Daily,
+                                        "monthly" => meerai_web_protocol::hub::HubCostWindow::Monthly,
+                                        _ => meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                                    };
+                                    store.update(|s| {
+                                        s.hub.settings.budget_form.cost_window = w;
+                                        s.hub.settings.budget_form.error = None;
+                                    });
+                                }
+                            >
+                                <option
+                                    value="lifetime"
+                                    prop:selected=move || window_memo.get() == meerai_web_protocol::hub::HubCostWindow::Lifetime
+                                >
+                                    "Lifetime"
+                                </option>
+                                <option
+                                    value="daily"
+                                    prop:selected=move || window_memo.get() == meerai_web_protocol::hub::HubCostWindow::Daily
+                                >
+                                    "Daily (UTC day)"
+                                </option>
+                                <option
+                                    value="monthly"
+                                    prop:selected=move || window_memo.get() == meerai_web_protocol::hub::HubCostWindow::Monthly
+                                >
+                                    "Monthly (UTC month)"
+                                </option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="hub-settings-card-actions">
+                        <button
+                            type="button"
+                            class="btn small primary"
+                            prop:disabled=move || busy_memo.get()
+                            on:click=move |_| {
+                                let snapshot = store.with(|s| s.hub.settings.budget_form.clone());
+                                let raw = snapshot.max_cost_usd.text.trim();
+                                let max_cost = if raw.is_empty() {
+                                    None
+                                } else {
+                                    match raw.parse::<f64>() {
+                                        Ok(v) if v.is_finite() && v >= 0.0 => Some(v),
+                                        _ => {
+                                            store.update(|s| {
+                                                s.hub.settings.budget_form.error = Some(
+                                                    "Max spend must be a non-negative number."
+                                                        .to_owned(),
+                                                );
+                                            });
+                                            return;
+                                        }
+                                    }
+                                };
+                                if let Some(transport) = crate::transport::current() {
+                                    transport.hub_update_workspace_budget(
+                                        meerai_web_protocol::hub::UpdateWorkspaceBudgetRequest {
+                                            workspace: ws_save.clone(),
+                                            max_cost_usd: Some(max_cost),
+                                            cost_window: Some(snapshot.cost_window),
+                                        },
+                                    );
+                                }
+                            }
+                        >
+                            {move || if busy_memo.get() { "Saving..." } else { "Save workspace budget" }}
+                        </button>
+                    </div>
+                </div>
+            }
+            .into_any()
+        }}
+    }
 }
 
 fn worker_label(count: usize) -> String {

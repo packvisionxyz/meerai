@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
+const HUB_TRUSTED_TOOLS_KEY: &str = "hub_trusted_tools";
 
 const WORKSPACE_INSTRUCTIONS: &str = "# Workspace instructions\n\n\
 Standing rules for every agent in this workspace. Edit this file to change them.\n";
@@ -29,9 +30,10 @@ pub fn scaffold_workspace_config(workspace: &Path) -> Result<bool> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
+    #[default]
     Absent,
     Trusted,
     NeedsTrust,
@@ -48,7 +50,15 @@ pub struct WorkspaceDiscovery {
     pub mcp_trust: TrustState,
     pub hooks_trust: TrustState,
     pub hub_yml_trust: TrustState,
+    #[serde(default = "default_absent")]
+    pub tools_trust: TrustState,
+    #[serde(default = "default_absent")]
+    pub telegram_trust: TrustState,
     pub warnings: Vec<String>,
+}
+
+fn default_absent() -> TrustState {
+    TrustState::Absent
 }
 
 pub fn canonicalize_workspace(path: &Path) -> Result<String> {
@@ -152,6 +162,9 @@ pub fn inspect_workspace(
         }
     };
 
+    let tools_trust = workspace_tools_trust_state(workspace, store);
+    let telegram_trust = crate::telegram_config::workspace_telegram_trust_state(workspace, store);
+
     WorkspaceDiscovery {
         workspace: if workspace_str.is_empty() {
             "/".to_string()
@@ -166,8 +179,115 @@ pub fn inspect_workspace(
         mcp_trust,
         hooks_trust,
         hub_yml_trust,
+        tools_trust,
+        telegram_trust,
         warnings,
     }
+}
+
+pub fn workspace_tools_sha256(workspace: &Path) -> Option<String> {
+    let dir = meerai_common::workspace_tools::workspace_tools_dir(workspace);
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext, "yml" | "yaml"))
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut hasher = Sha256::new();
+    for path in files {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            hasher.update(name.as_bytes());
+            hasher.update([0u8]);
+        }
+        let bytes = fs::read(&path).ok()?;
+        hasher.update(bytes.len().to_le_bytes());
+        hasher.update(&bytes);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+pub(crate) fn canonical_trust_key(workspace: &Path) -> String {
+    let resolved = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let text = resolved.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn workspace_tools_trust_state(
+    workspace: &Path,
+    store: Option<&meerai_store::Store>,
+) -> TrustState {
+    let Some(current_hash) = workspace_tools_sha256(workspace) else {
+        return TrustState::Absent;
+    };
+    let ws_key = canonical_trust_key(workspace);
+    let trusted = store
+        .and_then(|s| {
+            s.config()
+                .get::<std::collections::BTreeMap<String, String>>(HUB_TRUSTED_TOOLS_KEY)
+                .ok()
+                .flatten()
+        })
+        .and_then(|map| map.get(&ws_key).cloned());
+    if trusted.as_deref() == Some(current_hash.as_str()) {
+        TrustState::Trusted
+    } else {
+        TrustState::NeedsTrust
+    }
+}
+
+pub fn workspace_tools_is_trusted(workspace: &Path, store: &meerai_store::Store) -> bool {
+    matches!(
+        workspace_tools_trust_state(workspace, Some(store)),
+        TrustState::Trusted
+    )
+}
+
+pub fn trust_workspace_tools_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let ws_key = canonical_trust_key(workspace);
+    let mut map: std::collections::BTreeMap<String, String> = store
+        .config()
+        .get(HUB_TRUSTED_TOOLS_KEY)?
+        .unwrap_or_default();
+    let changed = match workspace_tools_sha256(workspace) {
+        Some(hash) => {
+            let diff = map.get(&ws_key).map(String::as_str) != Some(hash.as_str());
+            if diff {
+                map.insert(ws_key, hash);
+            }
+            diff
+        }
+        None => map.remove(&ws_key).is_some(),
+    };
+    if changed {
+        store.config().set(HUB_TRUSTED_TOOLS_KEY, &map)?;
+    }
+    Ok(changed)
 }
 
 pub fn trust_workspace_mcp_in_store(workspace: &Path, store: &meerai_store::Store) -> Result<bool> {

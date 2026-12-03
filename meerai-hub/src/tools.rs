@@ -2,12 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use meerai_agents::RewindScope;
+use meerai_core::env::now_millis;
 use meerai_core::{
     EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
 };
 use meerai_session::QuestionAnswer;
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubNotifyMode,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
     HubPermissionRequestStatus, HubTaskStatus, HubToolProfile, HubTriggerKind,
     HubWorkspaceIsolation,
 };
@@ -165,7 +166,7 @@ impl HubManagerToolset {
             .runner
             .store()
             .usage()
-            .total_cost_by_agent(&orch.id)
+            .cost_by_agent_since(&orch.id, orch.cost_window.window_start_ms(now_millis()))
             .map_err(|e| tool_err(e.to_string()))?;
         let requested_profile = req
             .tool_profile
@@ -184,6 +185,7 @@ impl HubManagerToolset {
             approval_mode
         };
         let max_cost_usd = clamp_budget(req.max_cost_usd, orch.max_cost_usd, spent);
+        let cost_window = clamp_cost_window(req.cost_window, orch.max_cost_usd, orch.cost_window);
         let instructions = match template {
             Some(tpl) => Some(compose_template_instructions(
                 tpl,
@@ -229,6 +231,7 @@ impl HubManagerToolset {
                 notify_manager,
                 run_deadline_secs: req.run_deadline_secs.unwrap_or(1_800),
                 max_cost_usd,
+                cost_window: Some(cost_window),
                 max_concurrency: req.max_concurrency,
                 effort: None,
                 temperature: None,
@@ -272,6 +275,8 @@ impl HubManagerToolset {
             #[serde(default, deserialize_with = "deserialize_double_option")]
             max_cost_usd: Option<Option<f64>>,
             #[serde(default)]
+            cost_window: Option<HubCostWindow>,
+            #[serde(default)]
             run_deadline_secs: Option<u64>,
             #[serde(default)]
             state: Option<HubAgentState>,
@@ -283,7 +288,7 @@ impl HubManagerToolset {
             .runner
             .store()
             .usage()
-            .total_cost_by_agent(&orch.id)
+            .cost_by_agent_since(&orch.id, orch.cost_window.window_start_ms(now_millis()))
             .map_err(|e| tool_err(e.to_string()))?;
         let clamped_profile = req
             .tool_profile
@@ -297,9 +302,23 @@ impl HubManagerToolset {
                 clamped
             }
         });
-        let clamped_cost = req
-            .max_cost_usd
-            .map(|opt| clamp_budget(opt, orch.max_cost_usd, spent));
+        let clamped_cost = if req.max_cost_usd.is_some() {
+            req.max_cost_usd
+                .map(|opt| clamp_budget(opt, orch.max_cost_usd, spent))
+        } else if req.cost_window.is_some() && orch.max_cost_usd.is_some() {
+            Some(clamp_budget(target.max_cost_usd, orch.max_cost_usd, spent))
+        } else {
+            None
+        };
+        let clamped_window = if req.cost_window.is_some() || req.max_cost_usd.is_some() {
+            Some(clamp_cost_window(
+                req.cost_window.or(Some(target.cost_window)),
+                orch.max_cost_usd,
+                orch.cost_window,
+            ))
+        } else {
+            None
+        };
 
         let effective_mode = clamped_mode
             .as_deref()
@@ -336,6 +355,7 @@ impl HubManagerToolset {
                     notify_manager: req.notify_manager,
                     run_deadline_secs: req.run_deadline_secs,
                     max_cost_usd: clamped_cost,
+                    cost_window: clamped_window,
                     max_concurrency: None,
                     state: req.state,
                     ..Default::default()
@@ -372,6 +392,8 @@ impl HubManagerToolset {
             prompt: String,
             #[serde(default = "default_true")]
             enabled: bool,
+            #[serde(default)]
+            timezone: Option<String>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -413,6 +435,7 @@ impl HubManagerToolset {
                 prompt: req.prompt,
                 enabled: req.enabled,
                 auth_mode: None,
+                timezone: req.timezone,
             })
             .map_err(hub_err)?;
         json_out(&created.trigger)
@@ -515,6 +538,8 @@ impl HubManagerToolset {
             #[serde(default)]
             max_cost_usd: Option<f64>,
             #[serde(default)]
+            cost_window: Option<HubCostWindow>,
+            #[serde(default)]
             notify_manager: Option<HubNotifyMode>,
         }
         let orch = self.load_orchestrator()?;
@@ -556,6 +581,7 @@ impl HubManagerToolset {
                         workspace_isolation: None,
                         notify_manager: req.notify_manager,
                         max_cost_usd: req.max_cost_usd,
+                        cost_window: req.cost_window,
                         run_deadline_secs: None,
                         max_concurrency: None,
                     },
@@ -875,16 +901,20 @@ impl Toolset for HubManagerToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
+        let template_ids: Vec<&str> = default_worker_templates().iter().map(|t| t.id).collect();
+        let template_list = template_ids.join(", ");
         vec![
             def(
                 TOOL_AGENT_CREATE,
-                "Create a persistent worker in this workspace, optionally seeded from a starter template (explorer, planner, implementer, reviewer, integrator) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions.",
-                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":["explorer","planner","implementer","reviewer","integrator"]},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
+                &format!(
+                    "Create a persistent worker in this workspace, optionally seeded from a starter template ({template_list}) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions."
+                ),
+                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":template_ids},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
             ),
             def(
                 TOOL_AGENT_UPDATE,
                 "Update a subordinate worker configuration, instructions, capabilities (mcp_servers, working_dirs, subagents, tools; clamped to orchestrator permissions), or state.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":["object","null"]},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]}},"required":["agent_id"]}),
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":["object","null"]},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["agent_id"]}),
             ),
             def(
                 TOOL_AGENT_REMOVE,
@@ -894,7 +924,7 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_TRIGGER_SET,
                 "Create or toggle a schedule trigger on a worker (no webhooks).",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":["agent_id","spec","prompt"]}),
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":"string"},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":["agent_id","spec","prompt"]}),
             ),
             def(
                 TOOL_TRIGGER_REMOVE,
@@ -914,7 +944,7 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_ASSIGN,
                 "Enqueue a prompt run on an existing worker or spawn a new worker (optionally from a starter template with scoped capabilities) immediately.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":["explorer","planner","implementer","reviewer","integrator"]},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"}},"required":["prompt"]}),
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["prompt"]}),
             ),
             def(
                 TOOL_OBSERVE,
@@ -1055,12 +1085,36 @@ pub fn clamp_tool_profile(requested: HubToolProfile, ceiling: HubToolProfile) ->
 }
 
 pub fn clamp_budget(requested: Option<f64>, orch_cap: Option<f64>, orch_spent: f64) -> Option<f64> {
+    let sanitized = requested
+        .filter(|req| req.is_finite())
+        .map(|req| req.max(0.0));
     match orch_cap {
         Some(cap) => {
             let remaining = (cap - orch_spent).max(0.0);
-            Some(requested.map_or(remaining, |req| req.max(0.0).min(remaining)))
+            Some(sanitized.map_or(remaining, |req| req.min(remaining)))
         }
-        None => requested.map(|req| req.max(0.0)),
+        None => sanitized,
+    }
+}
+
+pub fn clamp_cost_window(
+    requested: Option<HubCostWindow>,
+    orch_cap: Option<f64>,
+    orch_window: HubCostWindow,
+) -> HubCostWindow {
+    let rank = |window: HubCostWindow| match window {
+        HubCostWindow::Daily => 0u8,
+        HubCostWindow::Monthly => 1,
+        HubCostWindow::Lifetime => 2,
+    };
+    if orch_cap.is_none() {
+        return requested.unwrap_or(HubCostWindow::Lifetime);
+    }
+    let wanted = requested.unwrap_or(orch_window);
+    if rank(wanted) < rank(orch_window) {
+        orch_window
+    } else {
+        wanted
     }
 }
 
@@ -1095,6 +1149,8 @@ struct WorkerCreateArgs {
     notify_manager: Option<HubNotifyMode>,
     #[serde(default)]
     max_cost_usd: Option<f64>,
+    #[serde(default)]
+    cost_window: Option<HubCostWindow>,
     #[serde(default)]
     run_deadline_secs: Option<u64>,
     #[serde(default)]

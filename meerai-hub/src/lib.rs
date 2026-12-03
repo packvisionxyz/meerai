@@ -10,6 +10,8 @@ pub mod runner;
 pub mod schedule;
 pub mod scheduler;
 pub mod supervisor;
+pub mod telegram;
+pub mod telegram_config;
 pub mod templates;
 pub mod threads;
 pub mod tools;
@@ -26,7 +28,8 @@ pub use context::{
 pub use discovery::{
     TrustState, WorkspaceDiscovery, canonicalize_workspace, inspect_workspace,
     scaffold_workspace_config, trust_workspace_hooks, trust_workspace_hooks_in_store,
-    trust_workspace_mcp, trust_workspace_mcp_in_store,
+    trust_workspace_mcp, trust_workspace_mcp_in_store, trust_workspace_tools_in_store,
+    workspace_tools_is_trusted,
 };
 pub use dto::{
     AgentActionResponse, AgentThreadsResponse, AmendRunRequest, AnswerQuestionRequest,
@@ -41,9 +44,11 @@ pub use dto::{
     WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 pub use dto::{
-    CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
-    HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto, ResetWorkspaceCounts,
-    ResetWorkspaceResponse,
+    CleanupWorkspaceRequest, CleanupWorkspaceResponse, ClearWorkspaceTelegramTokenRequest,
+    HubCleanupScope, HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto,
+    HubWorkspaceDto, ResetWorkspaceCounts, ResetWorkspaceResponse, SaveWorkspaceTelegramRequest,
+    TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, UpdateWorkspaceBudgetRequest,
+    WorkspaceTelegramStatusDto,
 };
 pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
@@ -64,8 +69,18 @@ pub use permissions::{
 };
 pub use profile::{ToolProfileSpec, allowed_code_tools};
 pub use runner::HubRunner;
-pub use schedule::ScheduleSpec;
+pub use schedule::{ScheduleSpec, parse_timezone};
 pub use scheduler::HubScheduler;
+pub use telegram::{
+    HubTelegramBridge, TelegramApi, TelegramBotInfo, TelegramCallbackQuery, TelegramChat,
+    TelegramInlineButton, TelegramMessage, TelegramReplyRef, TelegramSendMessage, TelegramUpdate,
+    TelegramUser,
+};
+pub use telegram_config::{
+    WorkspaceTelegramConfig, load_workspace_telegram_config, save_workspace_telegram_config,
+    telegram_vault_key, trust_workspace_telegram_in_store, validate_telegram_config,
+    workspace_telegram_trust_state,
+};
 pub use templates::{
     DEFAULT_WORKER_TEMPLATES, WorkerTemplate, compose_template_instructions, default_worker_name,
     default_worker_templates, find_worker_template,

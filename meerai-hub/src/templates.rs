@@ -13,6 +13,7 @@ pub struct WorkerTemplate {
     pub approval_mode: &'static str,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
+    pub seed_on_create: bool,
     pub instructions: &'static str,
 }
 
@@ -31,7 +32,7 @@ impl WorkerTemplate {
     }
 }
 
-pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 5] = [
+pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
     WorkerTemplate {
         id: "explorer",
         title: "Explorer",
@@ -40,6 +41,7 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 5] = [
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Explorer worker for this workspace.
 - Inspect files, directories, documents, configs, logs, and artifacts strictly read-only. Never modify files or run mutating commands.
@@ -54,11 +56,12 @@ You are a domain-agnostic Explorer worker for this workspace.
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Planner worker for this workspace.
 - Inspect workspace state strictly read-only without modifying files or running side-effecting commands.
 - Turn goals and exploration findings into a clear, sequenced execution plan: scope, non-goals, ordered deliverables with target paths or artifacts, dependencies, risks, acceptance criteria, and verification steps.
-- Recommend which worker roles (explorer, implementer, reviewer, integrator) should handle each stage when parallel or staged execution helps.",
+- Recommend which worker roles (explorer, implementer, reviewer, integrator, support, content) should handle each stage when parallel or staged execution helps.",
     },
     WorkerTemplate {
         id: "implementer",
@@ -68,10 +71,12 @@ You are a domain-agnostic Planner worker for this workspace.
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Implementer worker for this workspace.
 - Execute the assigned task cleanly and within scope across code, documentation, data, configuration, or operational artifacts.
 - Follow the workspace instructions and conventions, keep changes minimal and coherent, and run relevant verification checks before finishing.
+- If you lack a required MCP server, directory access, or tool grant, call hub-request_permission; if blocked on a policy or product decision, call question-ask.
 - Report modified artifacts, exact verification commands and outcomes, and any blockers or open questions.",
     },
     WorkerTemplate {
@@ -82,6 +87,7 @@ You are a domain-agnostic Implementer worker for this workspace.
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Reviewer worker for this workspace.
 - Independently inspect deliverables, diffs, plans, or documents against the task goal, acceptance criteria, and workspace rules without editing files or running mutating commands.
@@ -96,12 +102,44 @@ You are a domain-agnostic Reviewer worker for this workspace.
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Integrator worker for this workspace.
-- Build, configure, test, and document reusable tools, helper scripts, API or webhook connectors, skills, and MCP server setups (.mcp.json) that other workers rely on.
-- Never hardcode credentials or secrets in files or scripts; use connect-time environment expansion (${VAR} or ${VAR|default}) in .mcp.json and document required env vars or vault entries.
-- When creating or editing .mcp.json or .meerai/hooks.json, remind the orchestrator and operator that explicit trust in Hub Workspace settings is required before unattended runs load them.
+- Build, configure, test, and document reusable custom tools (.meerai/tools/*.yml), helper scripts, API or webhook connectors, skills (.meerai/skills/*/SKILL.md), blueprints (.meerai/hub.yml), and workspace MCP setups (.meerai/mcp.json) that other workers rely on.
+- Never hardcode credentials, API keys, or Telegram bot tokens in files or scripts; use connect-time environment expansion (${VAR} or ${VAR|default}) or Hub SQLite vault bindings and document required env vars or vault entries.
+- When creating or editing .meerai/mcp.json, .meerai/hooks.json, .meerai/tools/*.yml, or .meerai/telegram.yml, remind the orchestrator and operator that explicit trust in Hub Workspace Settings is required before unattended runs load them.
+- If you lack a required MCP server, directory access, or tool grant, call hub-request_permission; if blocked on an integration choice, call question-ask.
 - Return a concise usage contract (tool or command names, inputs, outputs, prerequisites, and end-to-end verification results) so other workers can adopt the integration right away.",
+    },
+    WorkerTemplate {
+        id: "support",
+        title: "Support",
+        summary: "Read-only workspace with approved MCPs and custom tools (no shell or file edits)",
+        tool_profile: HubToolProfile::Support,
+        approval_mode: "ask",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        seed_on_create: false,
+        instructions: "\
+You are a domain-agnostic Support worker for this workspace.
+- Handle customer, operational, and triage requests using read-only workspace inspection plus explicitly granted MCP servers and trusted custom workspace tools (.meerai/tools/*.yml).
+- Never attempt raw shell execution or file writes outside approved custom tools.
+- If a task requires an ungranted MCP server or custom tool, call hub-request_permission; if a customer policy exception or account action needs human confirmation, call question-ask with clear options and context.",
+    },
+    WorkerTemplate {
+        id: "content",
+        title: "Content",
+        summary: "Workspace file editing, web research, MCPs, and trusted custom tools (no raw shell)",
+        tool_profile: HubToolProfile::Content,
+        approval_mode: "ask",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        seed_on_create: false,
+        instructions: "\
+You are a domain-agnostic Content worker for this workspace.
+- Research, draft, edit, and publish documents, copy, and workspace artifacts using workspace file tools, web tools, granted MCP servers, and trusted custom workspace tools (.meerai/tools/*.yml).
+- Keep edits aligned with workspace instructions and cite verified sources.
+- If you need an ungranted MCP server, directory, or custom tool, call hub-request_permission; if an editorial or publishing decision needs confirmation, call question-ask.",
     },
 ];
 
@@ -150,7 +188,24 @@ mod tests {
                 "planner",
                 "implementer",
                 "reviewer",
-                "integrator"
+                "integrator",
+                "support",
+                "content",
+            ]
+        );
+        let seeded: Vec<&str> = default_worker_templates()
+            .iter()
+            .filter(|t| t.seed_on_create)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            seeded,
+            vec![
+                "explorer",
+                "planner",
+                "implementer",
+                "reviewer",
+                "integrator",
             ]
         );
         for template in default_worker_templates() {
@@ -159,8 +214,19 @@ mod tests {
             if template.tool_profile == HubToolProfile::Readonly {
                 assert_eq!(template.approval_mode, "plan");
             }
+            let caps =
+                crate::permissions::default_capabilities_for_template(template.id, "/tmp/tpl-ws");
+            assert!(
+                !caps.tools.is_empty(),
+                "template {} missing default tool capabilities",
+                template.id
+            );
         }
-        assert!(find_worker_template("INTEGRATOR").is_some());
+        let integrator = find_worker_template("INTEGRATOR").unwrap();
+        assert!(integrator.instructions.contains(".meerai/mcp.json"));
+        assert!(integrator.instructions.contains(".meerai/tools/*.yml"));
+        assert!(find_worker_template("support").is_some());
+        assert!(find_worker_template("content").is_some());
         assert!(find_worker_template("unknown").is_none());
     }
 

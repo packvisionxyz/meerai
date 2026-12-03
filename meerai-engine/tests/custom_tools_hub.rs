@@ -1,0 +1,437 @@
+#![cfg(feature = "hub")]
+
+use std::sync::{Arc, RwLock};
+
+use meerai_agents::HookEngine;
+use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::providers::{ProviderCatalog, RuntimeProviderState};
+use meerai_common::settings::{AppSettings, open_store_for_config_dir};
+use meerai_engine::ProviderStreamer;
+use meerai_engine::host::SessionHost;
+use meerai_hub::trust_workspace_tools_in_store;
+use meerai_policy::ApprovalMode;
+use meerai_session::{Session, SessionConfig, SessionId};
+use meerai_store::{
+    HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+    HubPermissionLevel, HubToolGrant, HubToolProfile, HubWorkspaceIsolation, NewHubAgent,
+};
+use tempfile::TempDir;
+
+#[tokio::test]
+async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shell() {
+    let dir = TempDir::new().unwrap();
+    let config_root = dir.path().join("config");
+    let sessions_root = dir.path().join("sessions");
+    let workspace_root = dir.path().join("workspace");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(workspace_root.join(".meerai").join("tools")).unwrap();
+    let canon_ws = workspace_root.canonicalize().unwrap();
+
+    std::fs::write(
+        canon_ws.join(".meerai").join("tools").join("ping.yml"),
+        "id: ping\ndescription: Ping check\ncommand: echo\nargs:\n  - pong\neffect: read\nenabled: true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        canon_ws.join(".meerai").join("tools").join("blocked.yml"),
+        "id: blocked\ndescription: Ungranted tool\ncommand: echo\nargs:\n  - nope\neffect: read\nenabled: true\n",
+    )
+    .unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "support-custom-tool".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: Some("Answer support tickets.".to_string()),
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: HubToolProfile::Support,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: Vec::new(),
+                subagents: Vec::new(),
+                tools: vec![HubToolGrant {
+                    tool: "custom-ping".to_string(),
+                    permission: HubPermissionLevel::Allow,
+                }],
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws.clone());
+    session_config.root = sessions_root;
+
+    let host = SessionHost {
+        script_runtime: None,
+        workspace_root: canon_ws.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        streamer,
+        approval_mode: ApprovalMode::Ask,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Base system".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        shared_routing: None,
+        hub_toolset_factory: None,
+    };
+
+    // Untrusted `.meerai/tools` keeps custom tools hidden from `support`.
+    let s1 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_untrusted = host
+        .build_agent_with_options(
+            s1,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(worker.id.clone()),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let untrusted_names = built_untrusted.registered_tool_names();
+    assert!(!untrusted_names.contains(&"custom-ping".to_string()));
+    assert!(!untrusted_names.contains(&"custom-blocked".to_string()));
+    assert!(!untrusted_names.contains(&"code-shell".to_string()));
+
+    // Trusting `.meerai/tools` exposes ONLY explicitly granted `custom-ping`; shell and ungranted tools stay hidden.
+    trust_workspace_tools_in_store(&canon_ws, &store).unwrap();
+    let s2 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_trusted = host
+        .build_agent_with_options(
+            s2,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let trusted_names = built_trusted.registered_tool_names();
+    assert!(trusted_names.contains(&"custom-ping".to_string()));
+    assert!(!trusted_names.contains(&"custom-blocked".to_string()));
+    assert!(!trusted_names.contains(&"code-shell".to_string()));
+
+    // Plan mode never exposes custom tools even when trusted and granted.
+    let s3 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_plan = host
+        .build_agent_with_options(
+            s3,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(
+                store
+                    .hub()
+                    .create_agent(&NewHubAgent {
+                        name: "support-plan".to_string(),
+                        workspace: canon_ws.to_string_lossy().to_string(),
+                        role: HubAgentRole::Worker,
+                        state: HubAgentState::Active,
+                        managed_by: None,
+                        agent_definition: None,
+                        instructions: None,
+                        provider: None,
+                        model: None,
+                        approval_mode: "plan".to_string(),
+                        tool_profile: HubToolProfile::Support,
+                        allowed_tools: None,
+                        permissions_yaml: None,
+                        capabilities: Some(HubAgentCapabilities {
+                            mcp_servers: Vec::new(),
+                            working_dirs: Vec::new(),
+                            subagents: Vec::new(),
+                            tools: vec![HubToolGrant {
+                                tool: "custom-ping".to_string(),
+                                permission: HubPermissionLevel::Allow,
+                            }],
+                        }),
+                        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                        notify_manager: HubNotifyMode::OnException,
+                        run_deadline_secs: 300,
+                        max_cost_usd: None,
+                        cost_window: HubCostWindow::Lifetime,
+                        max_concurrency: None,
+                        effort: None,
+                        temperature: None,
+                    })
+                    .unwrap()
+                    .id,
+            ),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !built_plan
+            .registered_tool_names()
+            .contains(&"custom-ping".to_string())
+    );
+
+    // Wildcard grants (*, **, ?*) never admit custom tools, and trailing Deny overrides Allow.
+    for bad_grants in [
+        vec![HubToolGrant {
+            tool: "*".to_string(),
+            permission: HubPermissionLevel::Allow,
+        }],
+        vec![HubToolGrant {
+            tool: "**".to_string(),
+            permission: HubPermissionLevel::Allow,
+        }],
+        vec![HubToolGrant {
+            tool: "?*".to_string(),
+            permission: HubPermissionLevel::Allow,
+        }],
+        vec![
+            HubToolGrant {
+                tool: "custom-ping".to_string(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "custom-*".to_string(),
+                permission: HubPermissionLevel::Deny,
+            },
+        ],
+        vec![
+            HubToolGrant {
+                tool: "custom-ping".to_string(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "*".to_string(),
+                permission: HubPermissionLevel::Deny,
+            },
+        ],
+    ] {
+        let agent = store
+            .hub()
+            .create_agent(&NewHubAgent {
+                name: format!("content-check-{}", uuid_like()),
+                workspace: canon_ws.to_string_lossy().to_string(),
+                role: HubAgentRole::Worker,
+                state: HubAgentState::Active,
+                managed_by: None,
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "ask".to_string(),
+                tool_profile: HubToolProfile::Content,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: Some(HubAgentCapabilities {
+                    mcp_servers: Vec::new(),
+                    working_dirs: Vec::new(),
+                    subagents: Vec::new(),
+                    tools: bad_grants,
+                }),
+                workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                notify_manager: HubNotifyMode::OnException,
+                run_deadline_secs: 300,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+        let ses = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+            .await
+            .unwrap();
+        let built = host
+            .build_agent_with_options(
+                ses,
+                "openai",
+                "gpt-4o",
+                "Base".to_string(),
+                false,
+                ApprovalMode::Ask,
+                Some(agent.id),
+                Some(0),
+            )
+            .await
+            .unwrap();
+        let names = built.registered_tool_names();
+        assert!(!names.contains(&"custom-ping".to_string()));
+        assert!(!names.contains(&"code-shell".to_string()));
+    }
+
+    // Content profile with Ask grant loads custom-ping without shell, even when agent.workspace is uncanonicalized.
+    let trailing_ws = format!("{}/", workspace_root.display());
+    let content_ok = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "content-ask-ok".to_string(),
+            workspace: trailing_ws,
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: Vec::new(),
+                subagents: Vec::new(),
+                tools: vec![HubToolGrant {
+                    tool: "custom-ping".to_string(),
+                    permission: HubPermissionLevel::Ask,
+                }],
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let s4 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_content = host
+        .build_agent_with_options(
+            s4,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(content_ok.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let content_names = built_content.registered_tool_names();
+    assert!(content_names.contains(&"custom-ping".to_string()));
+    assert!(!content_names.contains(&"code-shell".to_string()));
+
+    // Readonly worker with research & review subagent grants preserves subagent-run.
+    let ro_worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "ro-reviewer".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "plan".to_string(),
+            tool_profile: HubToolProfile::Readonly,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: Vec::new(),
+                subagents: vec![meerai_store::HubSubagentGrant {
+                    agent_type: "review".to_string(),
+                    permission: HubPermissionLevel::Allow,
+                }],
+                tools: Vec::new(),
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let s5 = Session::open_or_create(&session_config, SessionId::new(), canon_ws)
+        .await
+        .unwrap();
+    let built_ro = host
+        .build_agent_with_options(
+            s5,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Plan,
+            Some(ro_worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        built_ro
+            .registered_tool_names()
+            .contains(&"subagent-run".to_string())
+    );
+}
+
+fn uuid_like() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
