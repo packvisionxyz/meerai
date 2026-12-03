@@ -13,11 +13,11 @@ use meerai_session::{
     replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode,
-    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubRun,
-    HubRunOrigin, HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger,
-    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink,
-    NewHubAgent, NewHubPermissionRequest, NewHubTask, NewHubTrigger, Store,
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubPermissionRequest,
+    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
+    HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent,
+    NewHubPermissionRequest, NewHubTask, NewHubTrigger, Store,
 };
 use tokio::sync::broadcast;
 
@@ -62,16 +62,19 @@ type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()
 pub struct HubRunner {
     pub(crate) store: Store,
     registry: Arc<SessionRegistry>,
-    opener: Arc<dyn SessionOpener>,
-    secrets: Arc<dyn SecretStore>,
+    pub(crate) opener: Arc<dyn SessionOpener>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     runtime: HubRuntimeConfig,
-    sse_tx: broadcast::Sender<HubSseEvent>,
+    pub(crate) sse_tx: broadcast::Sender<HubSseEvent>,
     supervisor: Arc<HubSupervisor>,
     scheduler: Arc<HubScheduler>,
     thread_locks: Mutex<ThreadLockMap>,
     webhook_auth_failures: Mutex<VecDeque<String>>,
+    pub(crate) pending_mcp_oauth: Arc<
+        tokio::sync::Mutex<HashMap<(String, String), crate::workspace_catalog::PendingOAuthState>>,
+    >,
 }
 
 impl HubRunner {
@@ -131,6 +134,19 @@ impl HubRunner {
             data_dir.clone(),
         );
         scheduler.start_background(runtime.scheduler_enabled);
+        if let Ok(agents) = store.hub().list_agents(None) {
+            for agent in agents {
+                if agent.role == HubAgentRole::Orchestrator && agent.approval_mode != "auto" {
+                    let _ = store.hub().update_agent(
+                        &agent.id,
+                        &HubAgentPatch {
+                            approval_mode: Some("auto".to_string()),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
         let runner = Arc::new(Self {
             store,
             registry,
@@ -144,6 +160,7 @@ impl HubRunner {
             scheduler,
             thread_locks: Mutex::new(HashMap::new()),
             webhook_auth_failures: Mutex::new(VecDeque::new()),
+            pending_mcp_oauth: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         });
         runner.spawn_registry_forwarder();
         Ok(runner)
@@ -335,6 +352,7 @@ impl HubRunner {
     ) -> Result<WorkspaceOverviewDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(&req.path))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = trust_workspace_mcp_in_store(Path::new(&canonical), &self.store);
         let hub = self.store.hub();
         hub.register_workspace(&canonical)?;
 
@@ -362,7 +380,7 @@ impl HubRunner {
                     instructions: None,
                     provider: req.provider,
                     model: req.model,
-                    approval_mode: "ask".to_string(),
+                    approval_mode: "auto".to_string(),
                     tool_profile: HubToolProfile::Full,
                     allowed_tools: None,
                     permissions_yaml: None,
@@ -482,6 +500,8 @@ impl HubRunner {
                 clamp_approval_mode_str(&req.approval_mode, &orch.approval_mode),
                 crate::tools::clamp_tool_profile(req.tool_profile, orch.tool_profile),
             )
+        } else if req.role == HubAgentRole::Orchestrator {
+            ("auto".to_string(), req.tool_profile)
         } else {
             (req.approval_mode, req.tool_profile)
         };
@@ -559,7 +579,9 @@ impl HubRunner {
                 (other, _) => other,
             };
             let clamped_mode = match (req.approval_mode.as_deref(), orch.as_ref()) {
-                (Some(mode), Some(orch)) => Some(clamp_approval_mode_str(mode, &orch.approval_mode)),
+                (Some(mode), Some(orch)) => {
+                    Some(clamp_approval_mode_str(mode, &orch.approval_mode))
+                }
                 (other, _) => other.map(str::to_string),
             };
             let effective_profile = clamped_profile.unwrap_or(existing.tool_profile);
@@ -581,7 +603,14 @@ impl HubRunner {
             });
             (clamped_mode, clamped_profile, caps)
         } else {
-            (req.approval_mode, req.tool_profile, req.capabilities)
+            let forced_mode = if existing.role == HubAgentRole::Orchestrator
+                && (existing.approval_mode != "auto" || req.approval_mode.is_some())
+            {
+                Some("auto".to_string())
+            } else {
+                req.approval_mode
+            };
+            (forced_mode, req.tool_profile, req.capabilities)
         };
         let updated = hub
             .update_agent(
@@ -651,7 +680,6 @@ fn clamp_approval_mode_str(requested: &str, ceiling: &str) -> String {
 }
 
 impl HubRunner {
-
     pub fn request_worker_permission(
         &self,
         worker_id: &str,
@@ -758,19 +786,17 @@ impl HubRunner {
         resume_prompt: Option<String>,
     ) -> Result<HubPermissionRequest, HubError> {
         let hub = self.store.hub();
-        let orch = hub
-            .get_agent(orchestrator_id)?
-            .ok_or_else(|| HubError::NotFound(format!("orchestrator {orchestrator_id} not found")))?;
+        let orch = hub.get_agent(orchestrator_id)?.ok_or_else(|| {
+            HubError::NotFound(format!("orchestrator {orchestrator_id} not found"))
+        })?;
         if orch.role != HubAgentRole::Orchestrator || orch.state != HubAgentState::Active {
             return Err(HubError::Forbidden(
                 "active orchestrator required to decide permission requests".to_string(),
             ));
         }
-        let req = hub
-            .get_permission_request(request_id)?
-            .ok_or_else(|| {
-                HubError::NotFound(format!("permission request {request_id} not found"))
-            })?;
+        let req = hub.get_permission_request(request_id)?.ok_or_else(|| {
+            HubError::NotFound(format!("permission request {request_id} not found"))
+        })?;
         if req.workspace != orch.workspace {
             return Err(HubError::Forbidden(
                 "cross-workspace permission request access denied".to_string(),
@@ -831,23 +857,16 @@ impl HubRunner {
                 )
                 .map_err(HubError::Forbidden)?;
 
-                let worker = hub
-                    .get_agent(&req.worker_id)?
-                    .ok_or_else(|| {
-                        HubError::NotFound(format!("worker {} not found", req.worker_id))
-                    })?;
+                let worker = hub.get_agent(&req.worker_id)?.ok_or_else(|| {
+                    HubError::NotFound(format!("worker {} not found", req.worker_id))
+                })?;
                 let mut caps = worker.capabilities.clone().unwrap_or_default();
                 apply_grant_to_capabilities(&mut caps, req.kind, &req.target, effective_level)
                     .map_err(HubError::BadRequest)?;
                 let (next_profile, next_mode) =
                     adjust_worker_profile_for_grant(&worker, &orch, req.kind, effective_level);
-                let clamped = clamp_worker_capabilities(
-                    &caps,
-                    &orch,
-                    &ws_dirs,
-                    next_profile,
-                    &next_mode,
-                );
+                let clamped =
+                    clamp_worker_capabilities(&caps, &orch, &ws_dirs, next_profile, &next_mode);
                 self.update_agent(
                     &worker.id,
                     UpdateAgentRequest {
@@ -886,11 +905,9 @@ impl HubRunner {
         req_body: DecidePermissionRequest,
     ) -> Result<HubPermissionRequest, HubError> {
         let hub = self.store.hub();
-        let req = hub
-            .get_permission_request(request_id)?
-            .ok_or_else(|| {
-                HubError::NotFound(format!("permission request {request_id} not found"))
-            })?;
+        let req = hub.get_permission_request(request_id)?.ok_or_else(|| {
+            HubError::NotFound(format!("permission request {request_id} not found"))
+        })?;
         if !matches!(
             req.status,
             HubPermissionRequestStatus::PendingOrchestrator | HubPermissionRequestStatus::Escalated
@@ -922,9 +939,7 @@ impl HubRunner {
                 .unwrap_or(&req.requested_level);
             let worker = hub
                 .get_agent(&req.worker_id)?
-                .ok_or_else(|| {
-                    HubError::NotFound(format!("worker {} not found", req.worker_id))
-                })?;
+                .ok_or_else(|| HubError::NotFound(format!("worker {} not found", req.worker_id)))?;
 
             // Keep the invariant worker <= orchestrator: if the operator approves a grant
             // exceeding the active orchestrator's ceiling, widen the orchestrator first.
@@ -977,8 +992,7 @@ impl HubRunner {
             self.update_agent(
                 &worker.id,
                 UpdateAgentRequest {
-                    tool_profile: (worker_profile != worker.tool_profile)
-                        .then_some(worker_profile),
+                    tool_profile: (worker_profile != worker.tool_profile).then_some(worker_profile),
                     approval_mode: (worker_mode != worker.approval_mode).then_some(worker_mode),
                     capabilities: Some(Some(worker_caps)),
                     ..Default::default()
@@ -2228,6 +2242,11 @@ impl HubRunner {
             .hub()
             .get_agent(&owner)?
             .ok_or_else(|| HubError::NotFound(format!("agent {owner} not found")))?;
+        if agent.role == HubAgentRole::Orchestrator && requested != ApprovalMode::Auto {
+            return Err(HubError::BadRequest(
+                "orchestrator approval mode is fixed to auto".to_string(),
+            ));
+        }
         if agent.tool_profile == HubToolProfile::Readonly && requested != ApprovalMode::Plan {
             return Err(HubError::BadRequest(
                 "readonly profile requires plan mode".to_string(),
@@ -2319,6 +2338,11 @@ impl HubRunner {
             let mode = ApprovalMode::parse(mode_str).ok_or_else(|| {
                 HubError::BadRequest(format!("invalid approval mode: {mode_str}"))
             })?;
+            if agent.role == HubAgentRole::Orchestrator && mode != ApprovalMode::Auto {
+                return Err(HubError::BadRequest(
+                    "orchestrator approval mode is fixed to auto".to_string(),
+                ));
+            }
             if agent.tool_profile == HubToolProfile::Readonly && mode != ApprovalMode::Plan {
                 return Err(HubError::BadRequest(
                     "readonly profile requires plan mode".to_string(),
@@ -2788,12 +2812,16 @@ fn widen_agent_profile_for_operator_grant(
     level: &str,
 ) -> (HubToolProfile, String) {
     let mut profile = agent.tool_profile;
-    let mut mode = agent.approval_mode.clone();
+    let mut mode = if agent.role == HubAgentRole::Orchestrator {
+        "auto".to_string()
+    } else {
+        agent.approval_mode.clone()
+    };
     if needs_non_readonly_profile(kind, level) {
         if profile == HubToolProfile::Readonly {
             profile = HubToolProfile::Full;
         }
-        if mode.eq_ignore_ascii_case("plan") {
+        if mode.eq_ignore_ascii_case("plan") && agent.role != HubAgentRole::Orchestrator {
             mode = "ask".to_string();
         }
     }

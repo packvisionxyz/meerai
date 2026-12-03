@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{McpError, McpResult};
 
 pub const MCP_CONFIG_FILE: &str = ".mcp.json";
+pub const WORKSPACE_MCP_CONFIG_FILE: &str = ".meerai/mcp.json";
 pub const MAX_SERVER_NAME_CHARS: usize = 24;
 pub const MAX_TOOL_NAME_CHARS: usize = 33;
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
@@ -67,6 +68,31 @@ impl ToolFilter {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum McpAuthConfig {
+    #[default]
+    None,
+    Bearer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header_name: Option<String>,
+    },
+    Env {
+        #[serde(default)]
+        keys: Vec<String>,
+    },
+    OAuth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scopes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorization_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_url: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub name: String,
@@ -75,6 +101,7 @@ pub struct McpServerConfig {
     pub read_only: bool,
     pub timeout_ms: u64,
     pub tools: Option<ToolFilter>,
+    pub auth: McpAuthConfig,
 }
 
 impl McpServerConfig {
@@ -235,6 +262,7 @@ fn build_server(name: &str, raw: RawServer) -> Result<McpServerConfig, String> {
                 ToolFilter::Only(tools.allow)
             }
         }),
+        auth: raw.auth.unwrap_or_default(),
     })
 }
 
@@ -364,6 +392,8 @@ struct RawServer {
     timeout_ms: Option<u64>,
     #[serde(default)]
     tools: Option<RawTools>,
+    #[serde(default)]
+    auth: Option<McpAuthConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]

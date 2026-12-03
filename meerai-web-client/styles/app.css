@@ -5865,3 +5865,192 @@ h6.md-h {
   gap: 6px;
   align-items: center;
 }
+
+.hub-orch-card {
+  border-color: var(--m-accent);
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-badge.role-orch {
+  background: var(--m-accent);
+  color: var(--m-on-accent);
+}
+
+.hub-badge.role-worker {
+  background: var(--m-surface-3, var(--m-border));
+  color: var(--m-fg);
+}
+
+.hub-badge.fixed {
+  border: 1px solid var(--m-accent);
+  color: var(--m-accent);
+  background: transparent;
+}
+
+.hub-badge.ok {
+  background: var(--m-success);
+  color: var(--m-on-success, #fff);
+}
+
+.hub-badge-inline-fixed {
+  opacity: 0.9;
+  cursor: default;
+  border: 1px solid var(--m-accent);
+}
+
+.hub-agent-role-banner {
+  padding: 8px 10px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--m-muted);
+}
+
+.hub-custom-model-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.hub-fixed-rule-box {
+  padding: 10px 12px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hub-form-section h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--m-muted);
+}
+
+.hub-form-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hub-form-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hub-collapsible {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-picker-backdrop {
+  z-index: 1200;
+}
+
+.hub-picker-modal {
+  max-width: 680px;
+  width: 92vw;
+}
+
+.hub-picker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-picker-list,
+.hub-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hub-picker-row,
+.hub-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--m-surface);
+}
+
+.hub-picker-info,
+.hub-catalog-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hub-picker-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hub-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.hub-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-mcp-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-warning);
+  border-radius: 8px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.hub-env-key {
+  align-self: center;
+  font-size: 12.5px;
+}

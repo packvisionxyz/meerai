@@ -1261,6 +1261,7 @@ mod lenient_tests {
             model: None,
             mode,
             steps: None,
+            enabled: true,
             permissions: Vec::new(),
             prompt: String::new(),
             path: PathBuf::from(format!(".meerai/agents/{id}.md")),

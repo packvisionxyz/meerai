@@ -53,9 +53,9 @@ pub fn HubDirectoryView(store: StoreHandle) -> impl IntoView {
                                 <article class="hub-card">
                                     <h4>{format!("Discovery: {}", d.workspace)}</h4>
                                     <div class="hub-card-meta">
-                                        <span>{format!("AGENTS.md: {}", d.has_agents_md)}</span>
-                                        <span>{format!("instructions.md: {}", d.has_instructions_md)}</span>
-                                        <span>{format!("settings.yml: {}", d.has_settings_yml)}</span>
+                                        <span>{format!("AGENTS.md: {}", yes_no(d.has_agents_md))}</span>
+                                        <span>{format!("instructions.md: {}", yes_no(d.has_instructions_md))}</span>
+                                        <span>{format!("settings.yml: {}", yes_no(d.has_settings_yml))}</span>
                                         <span>{format!("agents: {}", d.agent_definitions.len())}</span>
                                         <span>{format!("skills: {}", d.skills.len())}</span>
                                     </div>
@@ -178,6 +178,10 @@ pub fn HubDirectoryView(store: StoreHandle) -> impl IntoView {
             }}
         </div>
     }
+}
+
+fn yes_no(flag: bool) -> &'static str {
+    if flag { "yes" } else { "no" }
 }
 
 fn trust_label(state: TrustState) -> &'static str {

@@ -10,7 +10,8 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use tokio::process::Command;
 
-use crate::config::{McpServerConfig, McpTransport};
+use crate::auth::{HttpAuthProbe, ResolvedMcpAuth, check_http_auth_requirement};
+use crate::config::{McpAuthConfig, McpServerConfig, McpTransport};
 use crate::error::{McpError, McpResult};
 use crate::stderr::StderrTail;
 use crate::tool::{McpTool, screen_description};
@@ -105,8 +106,17 @@ pub async fn connect_with(
     resolver: EnvResolver,
     base_dir: Option<&std::path::Path>,
 ) -> McpResult<McpConnection> {
+    connect_with_auth(server, resolver, None, base_dir).await
+}
+
+pub async fn connect_with_auth(
+    server: &McpServerConfig,
+    resolver: EnvResolver,
+    auth: Option<&ResolvedMcpAuth>,
+    base_dir: Option<&std::path::Path>,
+) -> McpResult<McpConnection> {
     let limit = std::time::Duration::from_millis(server.timeout_ms);
-    match tokio::time::timeout(limit, start(server, resolver, base_dir)).await {
+    match tokio::time::timeout(limit, start(server, resolver, auth, base_dir)).await {
         Ok(result) => result,
         Err(_) => Err(McpError::Transport(format!(
             "connect {} timed out after {}ms",
@@ -118,12 +128,37 @@ pub async fn connect_with(
 async fn start(
     server: &McpServerConfig,
     resolver: EnvResolver,
+    auth: Option<&ResolvedMcpAuth>,
     base_dir: Option<&std::path::Path>,
 ) -> McpResult<McpConnection> {
     let mut stderr = StderrTail::default();
     let service = match &server.transport {
         McpTransport::Stdio { .. } => {
-            let plan = spawn_plan(server, &resolver, base_dir)?;
+            if let McpAuthConfig::Env { keys } = &server.auth {
+                let missing: Vec<&str> = keys
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|key| {
+                        let in_auth = auth
+                            .and_then(|a| a.extra_env.get(*key))
+                            .is_some_and(|v| !v.is_empty());
+                        let in_env = resolver(key).is_some_and(|v| !v.is_empty());
+                        !in_auth && !in_env
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(McpError::AuthRequired(format!(
+                        "missing credentials for {}",
+                        missing.join(", ")
+                    )));
+                }
+            }
+            let mut plan = spawn_plan(server, &resolver, base_dir)?;
+            if let Some(auth) = auth {
+                for (k, v) in &auth.extra_env {
+                    plan.env.insert(k.clone(), v.clone());
+                }
+            }
             let (child, tail) = spawn_command(&plan)?;
             stderr = tail;
             ().serve_with_lifecycle(child, lifecycle_mode())
@@ -137,12 +172,45 @@ async fn start(
                 })?
         }
         McpTransport::Http { url, headers } => {
-            let transport = http_transport(url, headers, &resolver)?;
-            ().serve_with_lifecycle(transport, lifecycle_mode())
-                .await
-                .map_err(|error| {
-                    McpError::Transport(format!("connect {} over http: {error}", server.name))
-                })?
+            if matches!(
+                server.auth,
+                McpAuthConfig::Bearer { .. } | McpAuthConfig::OAuth { .. }
+            ) && auth.and_then(|a| a.bearer_header.as_ref()).is_none()
+            {
+                return Err(McpError::AuthRequired(format!(
+                    "MCP server '{}' requires authentication",
+                    server.name
+                )));
+            }
+            let mut effective_headers = headers.clone();
+            if let Some((header_name, header_value)) = auth.and_then(|a| a.bearer_header.as_ref()) {
+                effective_headers.insert(header_name.clone(), header_value.clone());
+            }
+            let transport = http_transport(url, &effective_headers, &resolver)?;
+            match ().serve_with_lifecycle(transport, lifecycle_mode()).await {
+                Ok(svc) => svc,
+                Err(error) => {
+                    let msg = error.to_string();
+                    if msg.contains("401")
+                        || msg.contains("403")
+                        || msg.to_ascii_lowercase().contains("unauthorized")
+                    {
+                        return Err(McpError::AuthRequired(format!(
+                            "connect {} over http: {msg}",
+                            server.name
+                        )));
+                    }
+                    if let HttpAuthProbe::NeedsAuth { detail, .. } =
+                        check_http_auth_requirement(url, headers, auth).await
+                    {
+                        return Err(McpError::AuthRequired(detail));
+                    }
+                    return Err(McpError::Transport(format!(
+                        "connect {} over http: {msg}",
+                        server.name
+                    )));
+                }
+            }
         }
         McpTransport::Unsupported { kind } => {
             return Err(McpError::Transport(format!(

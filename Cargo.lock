@@ -2801,6 +2801,8 @@ name = "meerai-mcp"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
  "http",
  "meerai-common",
  "meerai-core",
@@ -2812,6 +2814,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]

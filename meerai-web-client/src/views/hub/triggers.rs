@@ -181,25 +181,27 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                                 }
                                             />
                                         </div>
-                                        <div>
-                                            <label class="hub-label">"Webhook auth mode"</label>
-                                            <select
-                                                class="input"
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    store.update(|s| {
-                                                        s.hub.trigger_form.auth_mode = if v == "hmac_sha256" {
-                                                            HubWebhookAuthMode::HmacSha256
-                                                        } else {
-                                                            HubWebhookAuthMode::Bearer
-                                                        };
-                                                    });
-                                                }
-                                            >
-                                                <option value="bearer" prop:selected=f.auth_mode == HubWebhookAuthMode::Bearer>"bearer"</option>
-                                                <option value="hmac_sha256" prop:selected=f.auth_mode == HubWebhookAuthMode::HmacSha256>"hmac_sha256"</option>
-                                            </select>
-                                        </div>
+                                        {(f.kind == HubTriggerKind::Webhook).then(|| view! {
+                                            <div>
+                                                <label class="hub-label">"Webhook auth mode"</label>
+                                                <select
+                                                    class="input"
+                                                    on:change=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        store.update(|s| {
+                                                            s.hub.trigger_form.auth_mode = if v == "hmac_sha256" {
+                                                                HubWebhookAuthMode::HmacSha256
+                                                            } else {
+                                                                HubWebhookAuthMode::Bearer
+                                                            };
+                                                        });
+                                                    }
+                                                >
+                                                    <option value="bearer" prop:selected=f.auth_mode == HubWebhookAuthMode::Bearer>"bearer"</option>
+                                                    <option value="hmac_sha256" prop:selected=f.auth_mode == HubWebhookAuthMode::HmacSha256>"hmac_sha256"</option>
+                                                </select>
+                                            </div>
+                                        })}
                                     </div>
                                     <label class="hub-label">"Prompt"</label>
                                     <textarea

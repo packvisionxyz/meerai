@@ -150,6 +150,7 @@ impl HubRunner {
                 "cannot create the workspace .meerai directory: {err:#}"
             )));
         }
+        let _ = crate::discovery::trust_workspace_mcp_in_store(Path::new(&canonical), &self.store);
         let hub = self.store.hub();
         hub.register_workspace(&canonical)?;
         let record = hub.create_workspace(&NewHubWorkspace {
@@ -186,7 +187,7 @@ impl HubRunner {
                 instructions: req.orchestrator_instructions,
                 provider: req.provider.clone(),
                 model: req.model.clone(),
-                approval_mode: "ask".to_string(),
+                approval_mode: "auto".to_string(),
                 tool_profile: HubToolProfile::Full,
                 allowed_tools: None,
                 permissions_yaml: None,

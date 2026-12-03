@@ -137,7 +137,8 @@ pub fn import_workspace_blueprint(
         .active_orchestrator_for_workspace(&canonical)?
         .map(|a| a.id);
     if let Some(orch_spec) = blueprint.orchestrator {
-        let mode = clamp_imported_mode(orch_spec.approval_mode.as_deref(), HubToolProfile::Full);
+        let _ = orch_spec.approval_mode;
+        let mode = "auto".to_string();
         if let Some(existing_id) = orchestrator_id.clone() {
             hub.update_agent(
                 &existing_id,

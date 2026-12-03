@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::client::{McpConnection, connect_with};
+use crate::auth::{McpAuthResolver, ResolvedMcpAuth};
+use crate::client::{McpConnection, connect_with_auth};
 use crate::config::McpServerConfig;
-use crate::error::McpResult;
+use crate::error::{McpError, McpResult};
 use crate::setup::{ServerReport, ServerStatus};
 use crate::toolset::McpToolset;
 
@@ -12,18 +13,29 @@ use crate::toolset::McpToolset;
 struct RegistryState {
     connections: BTreeMap<String, Arc<McpConnection>>,
     failures: BTreeMap<String, String>,
+    needs_auth: BTreeMap<String, String>,
     completed_attempts: BTreeMap<String, u64>,
 }
 
 type ConnectGuard = Arc<tokio::sync::Mutex<()>>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpRegistry {
     servers: Arc<Vec<McpServerConfig>>,
     workspace: PathBuf,
     state: Arc<Mutex<RegistryState>>,
     retired: tokio::sync::watch::Sender<bool>,
     attempts: Arc<Mutex<BTreeMap<String, ConnectGuard>>>,
+    auth_resolver: Option<McpAuthResolver>,
+}
+
+impl std::fmt::Debug for McpRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpRegistry")
+            .field("servers", &self.servers)
+            .field("workspace", &self.workspace)
+            .finish()
+    }
 }
 
 impl McpRegistry {
@@ -36,7 +48,13 @@ impl McpRegistry {
             state: Arc::new(Mutex::new(RegistryState::default())),
             retired: tokio::sync::watch::channel(false).0,
             attempts: Arc::new(Mutex::new(BTreeMap::new())),
+            auth_resolver: None,
         }
+    }
+
+    pub fn with_auth_resolver(mut self, resolver: McpAuthResolver) -> Self {
+        self.auth_resolver = Some(resolver);
+        self
     }
 
     pub fn empty(workspace: impl Into<PathBuf>) -> Self {
@@ -94,6 +112,10 @@ impl McpRegistry {
         self.lock().failures.get(name).cloned()
     }
 
+    pub fn needs_auth_detail(&self, name: &str) -> Option<String> {
+        self.lock().needs_auth.get(name).cloned()
+    }
+
     pub async fn ensure(&self, name: &str) -> McpResult<Arc<McpConnection>> {
         if let Some(connection) = self.cached(name) {
             return Ok(connection);
@@ -116,6 +138,9 @@ impl McpRegistry {
         // A caller that waited behind an attempt reuses that attempt's result
         // instead of starting a second process.
         if self.completed_attempts(name) > seen {
+            if let Some(detail) = self.needs_auth_detail(name) {
+                return Err(McpError::AuthRequired(detail));
+            }
             return match self.failure(name) {
                 Some(error) => Err(crate::error::McpError::Transport(error)),
                 None => Err(retired_error()),
@@ -137,17 +162,38 @@ impl McpRegistry {
         name: &str,
         server: &McpServerConfig,
     ) -> McpResult<Arc<McpConnection>> {
+        let resolved_auth: Option<ResolvedMcpAuth> = self
+            .auth_resolver
+            .as_ref()
+            .and_then(|resolver| resolver(name));
         let mut retired = self.retired.subscribe();
         let result = tokio::select! {
             biased;
             _ = retired.wait_for(|retired| *retired) => return Err(retired_error()),
-            result = connect_with(server, crate::client::default_resolver(), Some(&self.workspace)) => result,
+            result = connect_with_auth(
+                server,
+                crate::client::default_resolver(),
+                resolved_auth.as_ref(),
+                Some(&self.workspace),
+            ) => result,
         };
         let connection = match result {
             Ok(connection) => Arc::new(connection),
+            Err(McpError::AuthRequired(detail)) => {
+                let message = sanitize_diagnostic(&detail);
+                let mut state = self.lock();
+                state.failures.remove(name);
+                state.needs_auth.insert(name.to_string(), message.clone());
+                *state
+                    .completed_attempts
+                    .entry(name.to_string())
+                    .or_insert(0) += 1;
+                return Err(McpError::AuthRequired(message));
+            }
             Err(error) => {
                 let message = sanitize_diagnostic(&error.to_string());
                 let mut state = self.lock();
+                state.needs_auth.remove(name);
                 state.failures.insert(name.to_string(), message.clone());
                 *state
                     .completed_attempts
@@ -162,6 +208,7 @@ impl McpRegistry {
             return Err(retired_error());
         }
         state.failures.remove(name);
+        state.needs_auth.remove(name);
         *state
             .completed_attempts
             .entry(name.to_string())
@@ -194,6 +241,11 @@ impl McpRegistry {
             }
             match self.ensure(&server.name).await {
                 Ok(connection) => connected.push((server.name.clone(), connection)),
+                Err(McpError::AuthRequired(detail)) => {
+                    let mut state = self.lock();
+                    state.failures.remove(&server.name);
+                    state.needs_auth.insert(server.name.clone(), detail);
+                }
                 Err(error) => {
                     self.lock()
                         .failures
@@ -230,6 +282,8 @@ impl McpRegistry {
                 };
                 if let Some(connection) = state.connections.get(&server.name) {
                     crate::setup::apply_connection(&mut report, connection);
+                } else if let Some(detail) = state.needs_auth.get(&server.name) {
+                    crate::setup::mark_needs_auth(&mut report, detail);
                 } else if let Some(error) = state.failures.get(&server.name) {
                     crate::setup::mark_failed(&mut report, error);
                 }

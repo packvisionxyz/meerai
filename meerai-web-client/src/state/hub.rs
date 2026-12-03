@@ -2,12 +2,15 @@ use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
     HubAgentCapabilities, HubAgentDto, HubAgentRole, HubAgentState, HubDirAccess, HubDirGrant,
-    HubMcpGrant, HubNotificationDto, HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto,
-    HubPermissionRequestStatus, HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent,
-    HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
-    HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation,
-    HubWorkspaceLinkDto, InboxItemDto, TriggerCreatedResponse, WebhookTokenResponse,
-    WorkerTemplateDto, WorkspaceOverviewDto,
+    HubDirPermissionDto, HubMcpGrant, HubNotificationDto, HubNotifyMode, HubPermissionLevel,
+    HubPermissionRequestDto, HubPermissionRequestStatus, HubRewindScope, HubRunDto,
+    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubSubagentGrant, HubTaskDto,
+    HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile, HubTriggerDto,
+    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
+    HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
+    WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceMcpAuthKind,
+    WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto,
+    WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -161,6 +164,8 @@ pub struct HubWorkspaceForm {
     pub dirs: Vec<HubWorkspaceDirDraft>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub orchestrator_provider: Option<String>,
+    pub orchestrator_model: Option<String>,
     pub orchestrator_prompt: TextBuffer,
     pub orchestrator_instructions: TextBuffer,
     pub generating: bool,
@@ -177,6 +182,8 @@ impl Default for HubWorkspaceForm {
             dirs: Vec::new(),
             provider: None,
             model: None,
+            orchestrator_provider: None,
+            orchestrator_model: None,
             orchestrator_prompt: TextBuffer::new(""),
             orchestrator_instructions: TextBuffer::new(""),
             generating: false,
@@ -217,6 +224,53 @@ impl HubWorkspaceForm {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubCapabilityPickerKind {
+    Mcp,
+    Subagent,
+    Tool,
+    ExternalDir,
+}
+
+impl HubCapabilityPickerKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Mcp => "Pick MCP servers from workspace",
+            Self::Subagent => "Pick subagents from workspace",
+            Self::Tool => "Pick tools from workspace",
+            Self::ExternalDir => "Pick external working directories",
+        }
+    }
+
+    pub fn empty_hint(self) -> &'static str {
+        match self {
+            Self::Mcp => {
+                "No MCP servers found in the current workspace (.meerai/mcp.json or .mcp.json)."
+            }
+            Self::Subagent => "No subagents found in the current workspace.",
+            Self::Tool => "No tools found in the current workspace.",
+            Self::ExternalDir => {
+                "No external working directories are registered for this workspace yet."
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HubCapabilityPicker {
+    pub kind: HubCapabilityPickerKind,
+    pub query: TextBuffer,
+}
+
+impl HubCapabilityPicker {
+    pub fn new(kind: HubCapabilityPickerKind) -> Self {
+        Self {
+            kind,
+            query: TextBuffer::new(""),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HubAgentForm {
     pub open: bool,
@@ -226,6 +280,7 @@ pub struct HubAgentForm {
     pub role: HubAgentRole,
     pub provider: Option<String>,
     pub model: TextBuffer,
+    pub custom_model_mode: bool,
     pub approval_mode: String,
     pub tool_profile: HubToolProfile,
     pub workspace_isolation: HubWorkspaceIsolation,
@@ -234,10 +289,12 @@ pub struct HubAgentForm {
     pub agent_definition: TextBuffer,
     pub max_cost_usd: TextBuffer,
     pub run_deadline_secs: TextBuffer,
+    pub advanced_open: bool,
     pub mcp_servers: Vec<HubMcpGrant>,
     pub working_dirs: Vec<HubDirGrant>,
     pub subagents: Vec<HubSubagentGrant>,
     pub tools: Vec<HubToolGrant>,
+    pub picker: Option<HubCapabilityPicker>,
     pub error: Option<String>,
 }
 
@@ -251,6 +308,7 @@ impl Default for HubAgentForm {
             role: HubAgentRole::Worker,
             provider: None,
             model: TextBuffer::new(""),
+            custom_model_mode: false,
             approval_mode: "ask".to_owned(),
             tool_profile: HubToolProfile::Full,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
@@ -259,10 +317,12 @@ impl Default for HubAgentForm {
             agent_definition: TextBuffer::new(""),
             max_cost_usd: TextBuffer::new(""),
             run_deadline_secs: TextBuffer::new("1800"),
+            advanced_open: false,
             mcp_servers: Vec::new(),
             working_dirs: Vec::new(),
             subagents: Vec::new(),
             tools: Vec::new(),
+            picker: None,
             error: None,
         }
     }
@@ -488,6 +548,134 @@ impl Default for HubSessionView {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubMcpFormState {
+    pub open: bool,
+    pub editing_existing: bool,
+    pub name: TextBuffer,
+    pub transport: WorkspaceMcpTransportKind,
+    pub command: TextBuffer,
+    pub args: TextBuffer,
+    pub url: TextBuffer,
+    pub auth_kind: WorkspaceMcpAuthKind,
+    pub env_keys: TextBuffer,
+    pub read_only: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for HubMcpFormState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            editing_existing: false,
+            name: TextBuffer::new(""),
+            transport: WorkspaceMcpTransportKind::Stdio,
+            command: TextBuffer::new(""),
+            args: TextBuffer::new(""),
+            url: TextBuffer::new(""),
+            auth_kind: WorkspaceMcpAuthKind::None,
+            env_keys: TextBuffer::new(""),
+            read_only: false,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubMcpAuthPanelState {
+    pub server_name: String,
+    pub auth_kind: WorkspaceMcpAuthKind,
+    pub pending_oauth: Option<StartWorkspaceMcpAuthResponse>,
+    pub oauth_callback_input: TextBuffer,
+    pub bearer_token: TextBuffer,
+    pub env_values: Vec<(String, TextBuffer)>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubSubagentFormState {
+    pub open: bool,
+    pub editing_existing: bool,
+    pub id: TextBuffer,
+    pub description: TextBuffer,
+    pub instructions: TextBuffer,
+    pub model: TextBuffer,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for HubSubagentFormState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            editing_existing: false,
+            id: TextBuffer::new(""),
+            description: TextBuffer::new(""),
+            instructions: TextBuffer::new(""),
+            model: TextBuffer::new(""),
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubToolFormState {
+    pub open: bool,
+    pub editing_existing: bool,
+    pub id: TextBuffer,
+    pub description: TextBuffer,
+    pub command: TextBuffer,
+    pub args: TextBuffer,
+    pub effect: WorkspaceToolEffect,
+    pub timeout_secs: TextBuffer,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for HubToolFormState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            editing_existing: false,
+            id: TextBuffer::new(""),
+            description: TextBuffer::new(""),
+            command: TextBuffer::new(""),
+            args: TextBuffer::new(""),
+            effect: WorkspaceToolEffect::Read,
+            timeout_secs: TextBuffer::new("60"),
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HubWorkspaceSettingsState {
+    pub mcp_form: HubMcpFormState,
+    pub mcp_auth: Option<HubMcpAuthPanelState>,
+    pub subagent_form: HubSubagentFormState,
+    pub tool_form: HubToolFormState,
+    pub dir_path_input: TextBuffer,
+    pub dir_permission: HubDirPermissionDto,
+}
+
+impl Default for HubWorkspaceSettingsState {
+    fn default() -> Self {
+        Self {
+            mcp_form: HubMcpFormState::default(),
+            mcp_auth: None,
+            subagent_form: HubSubagentFormState::default(),
+            tool_form: HubToolFormState::default(),
+            dir_path_input: TextBuffer::new(""),
+            dir_permission: HubDirPermissionDto::Read,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HubState {
     pub connected: bool,
@@ -499,6 +687,8 @@ pub struct HubState {
     pub status: Option<HubStatusDto>,
     pub workspaces: Vec<WorkspaceOverviewDto>,
     pub selected_workspace: Option<String>,
+    pub workspace_catalog: Option<WorkspaceCatalogDto>,
+    pub workspace_catalog_loading: bool,
     pub agents: Vec<HubAgentDto>,
     pub worker_templates: Vec<WorkerTemplateDto>,
     pub tasks: Vec<HubTaskDto>,
@@ -520,6 +710,7 @@ pub struct HubState {
     pub session: HubSessionView,
     pub workspace_form: HubWorkspaceForm,
     pub agent_form: HubAgentForm,
+    pub settings: HubWorkspaceSettingsState,
     pub task_form: HubTaskForm,
     pub trigger_form: HubTriggerForm,
     pub run_prompt_form: Option<HubRunPromptForm>,
@@ -540,6 +731,8 @@ impl Default for HubState {
             status: None,
             workspaces: Vec::new(),
             selected_workspace: None,
+            workspace_catalog: None,
+            workspace_catalog_loading: false,
             agents: Vec::new(),
             worker_templates: Vec::new(),
             tasks: Vec::new(),
@@ -561,6 +754,7 @@ impl Default for HubState {
             session: HubSessionView::default(),
             workspace_form: HubWorkspaceForm::default(),
             agent_form: HubAgentForm::default(),
+            settings: HubWorkspaceSettingsState::default(),
             task_form: HubTaskForm::default(),
             trigger_form: HubTriggerForm::default(),
             run_prompt_form: None,
@@ -634,6 +828,9 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
         return;
     }
     state.hub.selected_workspace = Some(workspace.clone());
+    state.hub.workspace_catalog = None;
+    state.hub.workspace_catalog_loading = true;
+    state.hub.settings.mcp_auth = None;
     state.hub.session.session_id = None;
     state.hub.session.threads.clear();
     state.hub.session.events = None;
@@ -722,7 +919,10 @@ pub fn dispatch_hub_command(state: &mut AppState, raw: &str) -> HubCommandOutcom
             }
         },
         "/mode" => {
-            if arg.is_empty() {
+            if current_session_is_orchestrator(state) {
+                state.hub.session.approval_mode = ApprovalModeDto::Auto;
+                state.hub.notice = Some("Orchestrator approval mode is fixed to Auto.".to_owned());
+            } else if arg.is_empty() {
                 state.hub.notice = Some(format!(
                     "Approval mode is '{}'. Use /mode plan|ask|auto.",
                     hub_approval_mode_label(state.hub.session.approval_mode)
@@ -846,6 +1046,24 @@ pub fn open_hub_session(state: &mut AppState, session_id: String) {
     sync_hub_session_controls(state);
 }
 
+pub fn current_session_is_orchestrator(state: &AppState) -> bool {
+    if let Some(sid) = state.hub.session.session_id.as_deref()
+        && let Some(thread) = state
+            .hub
+            .session
+            .threads
+            .iter()
+            .find(|t| t.session_id == sid)
+        && let Some(agent) = state.hub.agents.iter().find(|a| a.id == thread.agent_id)
+    {
+        return agent.role == HubAgentRole::Orchestrator;
+    }
+    if state.hub.session.session_id.is_none() {
+        return selected_orchestrator_id(&state.hub).is_some();
+    }
+    false
+}
+
 fn sync_hub_session_controls(state: &mut AppState) {
     let sid = state.hub.session.session_id.clone();
     if let Some(sid) = sid
@@ -858,13 +1076,18 @@ fn sync_hub_session_controls(state: &mut AppState) {
     {
         state.hub.session.provider = thread.provider.clone().unwrap_or_default();
         state.hub.session.model = thread.model.clone().unwrap_or_default();
-        if let Some(mode) = thread
+        if current_session_is_orchestrator(state) {
+            state.hub.session.approval_mode = ApprovalModeDto::Auto;
+        } else if let Some(mode) = thread
             .approval_mode
             .as_deref()
             .and_then(parse_hub_approval_mode)
         {
             state.hub.session.approval_mode = mode;
         }
+    }
+    if current_session_is_orchestrator(state) {
+        state.hub.session.approval_mode = ApprovalModeDto::Auto;
     }
     sync_hub_session_defaults(state);
 }
@@ -897,6 +1120,11 @@ fn parse_hub_approval_mode(raw: &str) -> Option<ApprovalModeDto> {
 }
 
 pub fn cycle_hub_approval_mode(state: &mut AppState) {
+    if current_session_is_orchestrator(state) {
+        state.hub.session.approval_mode = ApprovalModeDto::Auto;
+        state.hub.notice = Some("Orchestrator approval mode is fixed to Auto.".to_owned());
+        return;
+    }
     let Some(sid) = state.hub.session.session_id.clone() else {
         return;
     };
@@ -1294,45 +1522,97 @@ pub fn open_new_workspace_form(state: &mut AppState) {
     state.modal = Some(ActiveModal::HubWorkspaceCreate);
 }
 
-pub fn open_new_agent_form(state: &mut AppState) {
-    let mut form = HubAgentForm::default();
-    if let Some(providers) = &state.hub.providers {
-        let default_pid = providers
-            .default_provider
-            .as_ref()
-            .filter(|id| providers.providers.iter().any(|p| &p.id == *id))
-            .or_else(|| {
-                providers
-                    .providers
-                    .iter()
-                    .find(|p| p.configured)
-                    .map(|p| &p.id)
-            })
-            .cloned();
-        if let Some(pid) = default_pid {
-            let model = providers
+fn provider_has_model(
+    providers: &Option<ProvidersResponse>,
+    provider_id: Option<&str>,
+    model_id: &str,
+) -> bool {
+    let Some(providers) = providers.as_ref() else {
+        return true;
+    };
+    let Some(pid) = provider_id else {
+        return false;
+    };
+    providers
+        .models
+        .iter()
+        .any(|m| m.provider == pid && m.id == model_id)
+}
+
+fn default_provider_and_model(providers: &Option<ProvidersResponse>) -> Option<(String, String)> {
+    let providers = providers.as_ref()?;
+    let default_pid = providers
+        .default_provider
+        .as_ref()
+        .filter(|id| providers.providers.iter().any(|p| &p.id == *id))
+        .or_else(|| {
+            providers
                 .providers
                 .iter()
-                .find(|p| p.id == pid)
-                .and_then(|p| p.default_model.clone())
-                .unwrap_or_default();
-            form.provider = Some(pid);
-            form.model.replace_text(model);
-        }
+                .find(|p| p.configured)
+                .map(|p| &p.id)
+        })
+        .cloned()?;
+    let model = providers
+        .providers
+        .iter()
+        .find(|p| p.id == default_pid)
+        .and_then(|p| p.default_model.clone())
+        .unwrap_or_default();
+    Some((default_pid, model))
+}
+
+pub fn open_new_agent_form(state: &mut AppState) {
+    open_new_worker_form(state);
+}
+
+pub fn open_new_orchestrator_form(state: &mut AppState) {
+    let mut form = HubAgentForm {
+        open: true,
+        role: HubAgentRole::Orchestrator,
+        approval_mode: "auto".to_owned(),
+        ..HubAgentForm::default()
+    };
+    if let Some((pid, model)) = default_provider_and_model(&state.hub.providers) {
+        form.provider = Some(pid);
+        form.model.replace_text(model);
     }
-    form.open = true;
+    state.hub.agent_form = form;
+    state.modal = Some(ActiveModal::HubAgentForm);
+}
+
+pub fn open_new_worker_form(state: &mut AppState) {
+    let mut form = HubAgentForm {
+        open: true,
+        role: HubAgentRole::Worker,
+        approval_mode: "ask".to_owned(),
+        ..HubAgentForm::default()
+    };
+    if let Some((pid, model)) = default_provider_and_model(&state.hub.providers) {
+        form.provider = Some(pid);
+        form.model.replace_text(model);
+    }
     state.hub.agent_form = form;
     state.modal = Some(ActiveModal::HubAgentForm);
 }
 
 pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
     let caps = agent.capabilities.clone().unwrap_or_default();
+    let model_str = agent.model.clone().unwrap_or_default();
+    let custom_model_mode = !model_str.trim().is_empty()
+        && !provider_has_model(&state.hub.providers, agent.provider.as_deref(), &model_str);
+    let approval_mode = if agent.role == HubAgentRole::Orchestrator {
+        "auto".to_owned()
+    } else {
+        agent.approval_mode.clone()
+    };
     let mut form = HubAgentForm {
         open: true,
         editing_agent_id: Some(agent.id.clone()),
         role: agent.role,
         provider: agent.provider.clone(),
-        approval_mode: agent.approval_mode.clone(),
+        custom_model_mode,
+        approval_mode,
         tool_profile: agent.tool_profile,
         workspace_isolation: agent.workspace_isolation,
         notify_manager: agent.notify_manager,
@@ -1343,8 +1623,7 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         ..HubAgentForm::default()
     };
     form.name.replace_text(agent.name.clone());
-    form.model
-        .replace_text(agent.model.clone().unwrap_or_default());
+    form.model.replace_text(model_str);
     form.instructions
         .replace_text(agent.instructions.clone().unwrap_or_default());
     form.agent_definition
@@ -1363,9 +1642,159 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
 
 pub fn close_hub_agent_form(state: &mut AppState) {
     state.hub.agent_form.open = false;
+    state.hub.agent_form.picker = None;
     state.hub.agent_form.error = None;
     if matches!(state.modal, Some(ActiveModal::HubAgentForm)) {
         state.modal = None;
+    }
+}
+
+pub fn open_capability_picker(state: &mut AppState, kind: HubCapabilityPickerKind) {
+    state.hub.agent_form.picker = Some(HubCapabilityPicker::new(kind));
+}
+
+pub fn close_capability_picker(state: &mut AppState) {
+    state.hub.agent_form.picker = None;
+}
+
+pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDto) {
+    if let Some(auth_panel) = state.hub.settings.mcp_auth.as_ref() {
+        let should_clear = catalog
+            .mcp_servers
+            .iter()
+            .find(|item| item.name == auth_panel.server_name)
+            .is_none_or(|item| item.auth_status == WorkspaceMcpAuthStatus::Authenticated);
+        if should_clear {
+            state.hub.settings.mcp_auth = None;
+        }
+    }
+    state.hub.workspace_catalog = Some(catalog);
+    state.hub.workspace_catalog_loading = false;
+}
+
+pub fn start_mcp_auth_panel(state: &mut AppState, item: &WorkspaceMcpItemDto) {
+    let keys = if !item.auth_env_keys.is_empty() {
+        &item.auth_env_keys
+    } else {
+        &item.env_keys
+    };
+    let env_values = keys
+        .iter()
+        .map(|k| (k.clone(), TextBuffer::new("")))
+        .collect();
+    state.hub.settings.mcp_auth = Some(HubMcpAuthPanelState {
+        server_name: item.name.clone(),
+        auth_kind: item.auth_kind,
+        pending_oauth: None,
+        oauth_callback_input: TextBuffer::new(""),
+        bearer_token: TextBuffer::new(""),
+        env_values,
+        busy: false,
+        error: None,
+    });
+}
+
+pub fn apply_mcp_oauth_started(state: &mut AppState, started: StartWorkspaceMcpAuthResponse) {
+    if let Some(panel) = state.hub.settings.mcp_auth.as_mut()
+        && panel.server_name == started.name
+    {
+        panel.pending_oauth = Some(started);
+        panel.busy = false;
+        panel.error = None;
+    } else {
+        state.hub.settings.mcp_auth = Some(HubMcpAuthPanelState {
+            server_name: started.name.clone(),
+            auth_kind: WorkspaceMcpAuthKind::Oauth,
+            pending_oauth: Some(started),
+            oauth_callback_input: TextBuffer::new(""),
+            bearer_token: TextBuffer::new(""),
+            env_values: Vec::new(),
+            busy: false,
+            error: None,
+        });
+    }
+}
+
+pub fn filter_catalog_mcps<'a>(
+    catalog: &'a WorkspaceCatalogDto,
+    query: &str,
+) -> Vec<&'a WorkspaceMcpItemDto> {
+    let q = query.trim().to_ascii_lowercase();
+    catalog
+        .mcp_servers
+        .iter()
+        .filter(|m| {
+            q.is_empty()
+                || m.name.to_ascii_lowercase().contains(&q)
+                || m.source.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+pub fn filter_catalog_subagents<'a>(
+    catalog: &'a WorkspaceCatalogDto,
+    query: &str,
+) -> Vec<&'a WorkspaceSubagentItemDto> {
+    let q = query.trim().to_ascii_lowercase();
+    catalog
+        .subagents
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.id.to_ascii_lowercase().contains(&q)
+                || s.description
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q)
+        })
+        .collect()
+}
+
+pub fn filter_catalog_tools<'a>(
+    catalog: &'a WorkspaceCatalogDto,
+    query: &str,
+) -> Vec<&'a WorkspaceToolItemDto> {
+    let q = query.trim().to_ascii_lowercase();
+    catalog
+        .tools
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.id.to_ascii_lowercase().contains(&q)
+                || t.name.to_ascii_lowercase().contains(&q)
+                || t.description.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+pub fn filter_catalog_external_dirs<'a>(
+    catalog: &'a WorkspaceCatalogDto,
+    query: &str,
+) -> Vec<&'a HubWorkspaceDirDto> {
+    let q = query.trim().to_ascii_lowercase();
+    catalog
+        .external_dirs
+        .iter()
+        .filter(|d| q.is_empty() || d.path.to_ascii_lowercase().contains(&q))
+        .collect()
+}
+
+pub fn parse_command_args(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c.is_whitespace() || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn mcp_auth_status_label(status: WorkspaceMcpAuthStatus) -> &'static str {
+    match status {
+        WorkspaceMcpAuthStatus::Ready => "Ready",
+        WorkspaceMcpAuthStatus::Authenticated => "Authenticated",
+        WorkspaceMcpAuthStatus::NeedsAuth => "Needs sign-in",
+        WorkspaceMcpAuthStatus::Failed => "Check failed",
+        WorkspaceMcpAuthStatus::Disabled => "Disabled",
     }
 }
 
@@ -1466,7 +1895,7 @@ fn default_form_capabilities_for_template(
                     permission: HubPermissionLevel::Ask,
                 },
                 HubToolGrant {
-                    tool: "code-bash".into(),
+                    tool: "code-shell".into(),
                     permission: HubPermissionLevel::Ask,
                 },
                 HubToolGrant {
@@ -1508,7 +1937,7 @@ fn default_form_capabilities_for_template(
                     permission: HubPermissionLevel::Ask,
                 },
                 HubToolGrant {
-                    tool: "code-bash".into(),
+                    tool: "code-shell".into(),
                     permission: HubPermissionLevel::Ask,
                 },
                 HubToolGrant {
@@ -2186,22 +2615,42 @@ mod tests {
     }
 
     #[test]
-    fn hub_approval_mode_cycle_stops_at_the_orchestrator_ceiling() {
+    fn orchestrator_session_approval_mode_stays_locked_to_auto() {
         let mut state = AppState::default();
         state.hub.agents = vec![sample_agent(
             "ag-1",
             "Orchestrator",
             HubAgentRole::Orchestrator,
         )];
-        state.hub.agents[0].approval_mode = "ask".to_owned();
+        state.hub.agents[0].approval_mode = "auto".to_owned();
         state.hub.selected_workspace = Some("/tmp/ws".to_owned());
         apply_hub_agent_threads(&mut state, vec![sample_thread("sess-1", Some("ask"))]);
+
+        assert_eq!(
+            state.hub.session.approval_mode,
+            ApprovalModeDto::Auto,
+            "orchestrator threads always sync to Auto"
+        );
 
         cycle_hub_approval_mode(&mut state);
         assert_eq!(
             state.hub.session.approval_mode,
-            ApprovalModeDto::Ask,
-            "an auto request must clamp to the ask ceiling"
+            ApprovalModeDto::Auto,
+            "cycling approval mode must keep orchestrator fixed on Auto"
+        );
+        assert!(
+            state
+                .hub
+                .notice
+                .as_deref()
+                .is_some_and(|msg| msg.contains("fixed to Auto"))
+        );
+
+        let _ = dispatch_hub_command(&mut state, "/mode plan");
+        assert_eq!(
+            state.hub.session.approval_mode,
+            ApprovalModeDto::Auto,
+            "/mode plan cannot unlock orchestrator away from Auto"
         );
     }
 
@@ -2794,5 +3243,173 @@ mod tests {
             ],
         );
         assert_eq!(hub_badge_count(&state), 1);
+    }
+
+    #[test]
+    fn orchestrator_and_worker_forms_keep_distinct_roles_and_custom_model_detection() {
+        let mut state = AppState::default();
+        state.hub.providers = Some(ProvidersResponse {
+            default_provider: Some("anthropic".to_owned()),
+            providers: vec![ProviderItemDto {
+                id: "anthropic".to_owned(),
+                display_name: "Anthropic".to_owned(),
+                adapter: "anthropic".to_owned(),
+                auth_kind: meerai_web_protocol::AuthKindDto::ApiKey,
+                configured: true,
+                status_badge: "configured".to_owned(),
+                env_vars: Vec::new(),
+                default_model: Some("claude-sonnet-4".to_owned()),
+                base_url: None,
+                is_custom: false,
+            }],
+            models: vec![meerai_web_protocol::ModelItemDto {
+                id: "claude-sonnet-4".to_owned(),
+                provider: "anthropic".to_owned(),
+                display_name: "Claude Sonnet 4".to_owned(),
+                context_window_tokens: None,
+                max_output_tokens: None,
+                supports_reasoning: true,
+                supports_vision: true,
+                supports_tools: true,
+                is_custom: false,
+            }],
+            recent_models: Default::default(),
+        });
+
+        open_new_orchestrator_form(&mut state);
+        assert_eq!(state.hub.agent_form.role, HubAgentRole::Orchestrator);
+        assert_eq!(state.hub.agent_form.approval_mode, "auto");
+        assert!(!state.hub.agent_form.custom_model_mode);
+
+        open_new_worker_form(&mut state);
+        assert_eq!(state.hub.agent_form.role, HubAgentRole::Worker);
+        assert_eq!(state.hub.agent_form.approval_mode, "ask");
+
+        let mut custom_worker = sample_agent("ag-custom", "custom-w", HubAgentRole::Worker);
+        custom_worker.provider = Some("anthropic".to_owned());
+        custom_worker.model = Some("claude-custom-experimental".to_owned());
+        open_edit_agent_form(&mut state, &custom_worker);
+        assert!(
+            state.hub.agent_form.custom_model_mode,
+            "unknown model ID must toggle custom_model_mode"
+        );
+
+        let mut old_orch = sample_agent("ag-orch", "orch", HubAgentRole::Orchestrator);
+        old_orch.approval_mode = "ask".to_owned();
+        open_edit_agent_form(&mut state, &old_orch);
+        assert_eq!(
+            state.hub.agent_form.approval_mode, "auto",
+            "editing an orchestrator must normalize its approval mode to auto"
+        );
+    }
+
+    #[test]
+    fn capability_picker_filters_only_current_workspace_catalog() {
+        let mut state = AppState::default();
+        apply_workspace_catalog(
+            &mut state,
+            WorkspaceCatalogDto {
+                workspace: "/ws/main".to_owned(),
+                mcp_servers: vec![
+                    WorkspaceMcpItemDto {
+                        name: "github".to_owned(),
+                        transport: WorkspaceMcpTransportKind::Http,
+                        enabled: true,
+                        read_only: false,
+                        timeout_ms: 120_000,
+                        source: ".meerai/mcp.json".to_owned(),
+                        command: None,
+                        args: Vec::new(),
+                        env_keys: Vec::new(),
+                        url: Some("https://mcp.example/github".to_owned()),
+                        header_keys: Vec::new(),
+                        auth_kind: WorkspaceMcpAuthKind::Oauth,
+                        auth_header: None,
+                        auth_env_keys: Vec::new(),
+                        oauth_client_id: None,
+                        oauth_scopes: Vec::new(),
+                        oauth_authorization_url: None,
+                        oauth_token_url: None,
+                        auth_status: WorkspaceMcpAuthStatus::NeedsAuth,
+                        auth_detail: Some("Sign in required".to_owned()),
+                        tools: Vec::new(),
+                    },
+                    WorkspaceMcpItemDto {
+                        name: "local-fs".to_owned(),
+                        transport: WorkspaceMcpTransportKind::Stdio,
+                        enabled: true,
+                        read_only: true,
+                        timeout_ms: 120_000,
+                        source: ".mcp.json".to_owned(),
+                        command: Some("npx".to_owned()),
+                        args: Vec::new(),
+                        env_keys: Vec::new(),
+                        url: None,
+                        header_keys: Vec::new(),
+                        auth_kind: WorkspaceMcpAuthKind::None,
+                        auth_header: None,
+                        auth_env_keys: Vec::new(),
+                        oauth_client_id: None,
+                        oauth_scopes: Vec::new(),
+                        oauth_authorization_url: None,
+                        oauth_token_url: None,
+                        auth_status: WorkspaceMcpAuthStatus::Ready,
+                        auth_detail: None,
+                        tools: Vec::new(),
+                    },
+                ],
+                subagents: vec![WorkspaceSubagentItemDto {
+                    id: "explore".to_owned(),
+                    source: "built-in".to_owned(),
+                    description: Some("Fast codebase explorer".to_owned()),
+                    model: None,
+                    prompt: None,
+                    read_only: true,
+                    enabled: true,
+                    builtin: true,
+                    editable: false,
+                }],
+                tools: vec![WorkspaceToolItemDto {
+                    name: "custom-lint".to_owned(),
+                    id: "lint".to_owned(),
+                    category: meerai_web_protocol::hub::WorkspaceToolCategory::Custom,
+                    effect: WorkspaceToolEffect::Read,
+                    description: "Run project linter".to_owned(),
+                    enabled: true,
+                    command: Some("npm".to_owned()),
+                    args: vec!["run".into(), "lint".into()],
+                    timeout_ms: Some(30_000),
+                }],
+                external_dirs: vec![HubWorkspaceDirDto {
+                    path: "/tmp/scratch-scripts".to_owned(),
+                    permission: HubDirPermissionDto::Edit,
+                }],
+                warnings: Vec::new(),
+            },
+        );
+
+        let catalog = state.hub.workspace_catalog.as_ref().expect("catalog");
+        assert_eq!(filter_catalog_mcps(catalog, "git").len(), 1);
+        assert_eq!(filter_catalog_subagents(catalog, "exp").len(), 1);
+        assert_eq!(filter_catalog_tools(catalog, "lint").len(), 1);
+        assert_eq!(filter_catalog_external_dirs(catalog, "scratch").len(), 1);
+
+        let mcp_item = catalog.mcp_servers[0].clone();
+        start_mcp_auth_panel(&mut state, &mcp_item);
+        assert_eq!(
+            state
+                .hub
+                .settings
+                .mcp_auth
+                .as_ref()
+                .map(|a| a.server_name.as_str()),
+            Some("github")
+        );
+
+        // Switching workspaces clears stale catalog & auth panels.
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        select_hub_workspace(&mut state, "/ws/other".to_owned());
+        assert!(state.hub.workspace_catalog.is_none());
+        assert!(state.hub.settings.mcp_auth.is_none());
     }
 }

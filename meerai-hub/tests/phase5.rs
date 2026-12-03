@@ -1365,7 +1365,7 @@ schedules:
     let social = agents_a.iter().find(|a| a.name == "social-mgr").unwrap();
     assert_eq!(social.approval_mode, "ask");
     let refreshed_orch_a = store.hub().get_agent(&orch_a.id).unwrap().unwrap();
-    assert_eq!(refreshed_orch_a.approval_mode, "ask");
+    assert_eq!(refreshed_orch_a.approval_mode, "auto");
 
     // Cross-workspace orchestrator messaging is denied until linked.
     let toolset = HubManagerToolset::new(Arc::clone(engine.runner()), orch_a.id.clone());

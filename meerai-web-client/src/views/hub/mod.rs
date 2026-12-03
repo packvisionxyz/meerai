@@ -11,6 +11,8 @@ mod shell;
 mod tasks;
 mod triggers;
 mod workers;
+mod workspace_items;
+mod workspace_mcp;
 
 pub use credential::HubCredentialModal;
 pub use providers::HubProvidersView;

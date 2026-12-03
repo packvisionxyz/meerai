@@ -15,13 +15,31 @@ pub(super) fn HubWorkspaceCreateModal(store: StoreHandle) -> impl IntoView {
             let providers = store.with(|s| s.hub.providers.clone());
             let prov_list = providers.as_ref().map(|p| p.providers.clone()).unwrap_or_default();
             let sel_prov = form.provider.clone().unwrap_or_default();
-            let sel_model = form.model.clone().unwrap_or_default();
+            let sel_model = form
+        .orchestrator_model
+        .clone()
+        .or_else(|| form.model.clone())
+        .unwrap_or_default();
+            let orch_prov = form
+                .orchestrator_provider
+                .clone()
+                .unwrap_or_else(|| sel_prov.clone());
             let model_list = providers
                 .as_ref()
                 .map(|p| {
                     p.models
                         .iter()
                         .filter(|m| sel_prov.is_empty() || m.provider == sel_prov)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let orch_models = providers
+                .as_ref()
+                .map(|p| {
+                    p.models
+                        .iter()
+                        .filter(|m| orch_prov.is_empty() || m.provider == orch_prov)
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -46,7 +64,7 @@ pub(super) fn HubWorkspaceCreateModal(store: StoreHandle) -> impl IntoView {
             let panel = match step {
                 HubWizardStep::Identity => identity_panel(store, &form, &prov_list, &model_list, &sel_prov, &sel_model),
                 HubWizardStep::Directories => directories_panel(store, &form),
-                HubWizardStep::Orchestrator => orchestrator_panel(store, &form, &prov_list, &model_list, &sel_prov),
+                HubWizardStep::Orchestrator => orchestrator_panel(store, &form, &prov_list, &orch_models),
             };
 
             view! {
@@ -255,7 +273,7 @@ fn directories_panel(store: StoreHandle, form: &crate::state::HubWorkspaceForm) 
 
     view! {
         <div class="hint">
-            "Add extra directories this workspace may read or edit. The workspace directory is always included."
+            "Add external working directories outside the workspace root where workers perform work, store task data, and keep reusable or removable temp scripts. Never scanned for MCP servers, subagents, or tools."
         </div>
         <div class="wizard-dir-list">{rows}</div>
         <button
@@ -273,14 +291,16 @@ fn orchestrator_panel(
     form: &crate::state::HubWorkspaceForm,
     prov_list: &[meerai_web_protocol::providers::ProviderItemDto],
     model_list: &[meerai_web_protocol::providers::ModelItemDto],
-    sel_prov: &str,
 ) -> AnyView {
     let prompt = form.orchestrator_prompt.text.clone();
     let instructions = form.orchestrator_instructions.text.clone();
     let generating = form.generating;
     let generation_error = form.generation_error.clone();
-    let sel_model = form.model.clone().unwrap_or_default();
-    let sel_prov = sel_prov.to_owned();
+    let sel_model = form
+        .orchestrator_model
+        .clone()
+        .or_else(|| form.model.clone())
+        .unwrap_or_default();
     let prov_list = prov_list.to_vec();
     let model_list = model_list.to_vec();
 
@@ -330,17 +350,17 @@ fn orchestrator_panel(
                 on:change=move |ev| {
                     let v = event_target_value(&ev);
                     store.update(|s| {
-                        s.hub.workspace_form.provider = (!v.is_empty()).then_some(v);
-                        s.hub.workspace_form.model = None;
+                        s.hub.workspace_form.orchestrator_provider = (!v.is_empty()).then_some(v);
+                        s.hub.workspace_form.orchestrator_model = None;
                     });
                 }
             >
-                <option value="" prop:selected=sel_prov.is_empty()>
-                    "Workspace default"
+                <option value="" prop:selected=form.orchestrator_provider.is_none()>
+                    "Use workspace default"
                 </option>
                 {prov_list.into_iter().map(|p| {
                     let pid = p.id.clone();
-                    let selected = sel_prov == pid;
+                    let selected = form.orchestrator_provider.as_deref() == Some(pid.as_str());
                     view! {
                         <option value=pid prop:selected=selected>
                             {format!("{} ({})", p.display_name, p.status_badge)}
@@ -356,12 +376,12 @@ fn orchestrator_panel(
                 on:change=move |ev| {
                     let v = event_target_value(&ev);
                     store.update(|s| {
-                        s.hub.workspace_form.model = (!v.is_empty()).then_some(v);
+                        s.hub.workspace_form.orchestrator_model = (!v.is_empty()).then_some(v);
                     });
                 }
             >
-                <option value="" prop:selected=sel_model.is_empty()>
-                    "Workspace default"
+                <option value="" prop:selected=form.orchestrator_model.is_none()>
+                    "Use workspace default"
                 </option>
                 {model_list.into_iter().map(|m| {
                     let mid = m.id.clone();
@@ -390,8 +410,8 @@ fn generate(store: StoreHandle) {
     if let Some(transport) = crate::transport::current() {
         transport.hub_generate_instructions(GenerateInstructionsRequest {
             prompt,
-            provider: form.provider.clone(),
-            model: form.model.clone(),
+            provider: form.orchestrator_provider.or(form.provider),
+            model: form.orchestrator_model.or(form.model),
             workspace: Some(form.path.text.trim().to_owned()).filter(|value| !value.is_empty()),
         });
     }
@@ -433,12 +453,14 @@ fn advance_or_create(store: StoreHandle) {
         );
     }
     let instructions = form.orchestrator_instructions.text.trim().to_owned();
+    let provider = form.orchestrator_provider.or(form.provider);
+    let model = form.orchestrator_model.or(form.model);
     if let Some(transport) = crate::transport::current() {
         transport.hub_create_workspace(CreateWorkspaceRequest {
             name,
             path,
-            provider: form.provider.clone(),
-            model: form.model.clone(),
+            provider,
+            model,
             dirs,
             orchestrator_instructions: (!instructions.is_empty()).then_some(instructions),
         });

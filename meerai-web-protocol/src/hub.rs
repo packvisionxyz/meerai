@@ -947,6 +947,296 @@ pub struct GenerateInstructionsResponse {
     pub instructions: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMcpTransportKind {
+    Stdio,
+    Http,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMcpAuthKind {
+    #[default]
+    None,
+    Bearer,
+    Env,
+    Oauth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMcpAuthStatus {
+    Ready,
+    Authenticated,
+    NeedsAuth,
+    Disabled,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMcpItemDto {
+    pub name: String,
+    pub transport: WorkspaceMcpTransportKind,
+    pub enabled: bool,
+    pub read_only: bool,
+    pub timeout_ms: u64,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub header_keys: Vec<String>,
+    pub auth_kind: WorkspaceMcpAuthKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_header: Option<String>,
+    #[serde(default)]
+    pub auth_env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub oauth_scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_authorization_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_token_url: Option<String>,
+    pub auth_status: WorkspaceMcpAuthStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_detail: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSubagentItemDto {
+    pub id: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    pub read_only: bool,
+    pub enabled: bool,
+    pub builtin: bool,
+    pub editable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceToolCategory {
+    Builtin,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceToolEffect {
+    Read,
+    Write,
+    #[default]
+    Execute,
+    External,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceToolItemDto {
+    pub name: String,
+    pub id: String,
+    pub category: WorkspaceToolCategory,
+    pub effect: WorkspaceToolEffect,
+    pub description: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCatalogDto {
+    pub workspace: String,
+    #[serde(default)]
+    pub mcp_servers: Vec<WorkspaceMcpItemDto>,
+    #[serde(default)]
+    pub subagents: Vec<WorkspaceSubagentItemDto>,
+    #[serde(default)]
+    pub tools: Vec<WorkspaceToolItemDto>,
+    #[serde(default)]
+    pub external_dirs: Vec<HubWorkspaceDirDto>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertWorkspaceMcpRequest {
+    pub workspace: String,
+    pub name: String,
+    pub transport: WorkspaceMcpTransportKind,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default = "default_mcp_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub auth_kind: WorkspaceMcpAuthKind,
+    #[serde(default)]
+    pub auth_header: Option<String>,
+    #[serde(default)]
+    pub auth_env_keys: Vec<String>,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub oauth_scopes: Vec<String>,
+    #[serde(default)]
+    pub oauth_authorization_url: Option<String>,
+    #[serde(default)]
+    pub oauth_token_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleWorkspaceMcpRequest {
+    pub workspace: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceMcpRequest {
+    pub workspace: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartWorkspaceMcpAuthRequest {
+    pub workspace: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartWorkspaceMcpAuthResponse {
+    pub workspace: String,
+    pub name: String,
+    pub authorize_url: String,
+    pub state: String,
+    pub callback_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteWorkspaceMcpAuthRequest {
+    pub workspace: String,
+    pub name: String,
+    pub callback_input: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWorkspaceMcpCredentialsRequest {
+    pub workspace: String,
+    pub name: String,
+    #[serde(default)]
+    pub bearer_token: Option<String>,
+    #[serde(default)]
+    pub env_values: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearWorkspaceMcpAuthRequest {
+    pub workspace: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertWorkspaceSubagentRequest {
+    pub workspace: String,
+    pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub prompt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleWorkspaceSubagentRequest {
+    pub workspace: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceSubagentRequest {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertWorkspaceToolRequest {
+    pub workspace: String,
+    pub id: String,
+    pub description: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub effect: WorkspaceToolEffect,
+    #[serde(default = "default_custom_tool_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleWorkspaceToolRequest {
+    pub workspace: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceToolRequest {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceDirsRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub dirs: Vec<HubWorkspaceDirDto>,
+}
+
+fn default_mcp_timeout() -> u64 {
+    120_000
+}
+
+fn default_custom_tool_timeout() -> u64 {
+    30_000
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {

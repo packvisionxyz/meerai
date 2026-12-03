@@ -1,11 +1,17 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
-    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
-    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse, SeedStarterWorkersRequest,
-    SeedStarterWorkersResponse, SubmitPromptRequest, ToggleTriggerRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpsertTaskRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
+    DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest,
+    HubError, HubRunner, HubSseEvent, ImportBlueprintRequest, RegisterWorkspaceRequest,
+    RunNowRequest, RunStartedResponse, SaveWorkspaceMcpCredentialsRequest,
+    SeedStarterWorkersRequest, SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest,
+    SubmitPromptRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
+    WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
 use meerai_store::{HubAgentRole, HubPermissionRequestStatus};
@@ -111,6 +117,21 @@ async fn dispatch_hub_get(
         "/api/hub/workspaces" => {
             return match runner.list_workspaces() {
                 Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/catalog" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.workspace_catalog(ws).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -386,6 +407,146 @@ async fn dispatch_hub_post(
                         created,
                     },
                 ),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/upsert" => {
+            let body: UpsertWorkspaceMcpRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.upsert_workspace_mcp(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/toggle" => {
+            let body: ToggleWorkspaceMcpRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.toggle_workspace_mcp(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/delete" => {
+            let body: DeleteWorkspaceMcpRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace_mcp(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/auth/start" => {
+            let body: StartWorkspaceMcpAuthRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.start_workspace_mcp_oauth(body).await {
+                Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/auth/complete" => {
+            let body: CompleteWorkspaceMcpAuthRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.complete_workspace_mcp_oauth(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/auth/credentials" => {
+            let body: SaveWorkspaceMcpCredentialsRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.save_workspace_mcp_credentials(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/auth/clear" => {
+            let body: ClearWorkspaceMcpAuthRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.clear_workspace_mcp_credentials(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/subagents/upsert" => {
+            let body: UpsertWorkspaceSubagentRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.upsert_workspace_subagent(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/subagents/toggle" => {
+            let body: ToggleWorkspaceSubagentRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.toggle_workspace_subagent(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/subagents/delete" => {
+            let body: DeleteWorkspaceSubagentRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace_subagent(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/tools/upsert" => {
+            let body: UpsertWorkspaceToolRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.upsert_workspace_tool(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/tools/toggle" => {
+            let body: ToggleWorkspaceToolRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.toggle_workspace_tool(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/tools/delete" => {
+            let body: DeleteWorkspaceToolRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace_tool(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/dirs" => {
+            let body: UpdateWorkspaceDirsRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.update_workspace_dirs(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -731,7 +892,10 @@ async fn dispatch_hub_post(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-        return match runner.decide_permission_request_as_operator(req_id, body).await {
+        return match runner
+            .decide_permission_request_as_operator(req_id, body)
+            .await
+        {
             Ok(updated) => json_response(StatusCode::OK, &updated),
             Err(err) => hub_err_response(err),
         };
@@ -815,10 +979,7 @@ fn check_worker_session_guard(
         .filter(|s| !s.is_empty())?;
 
     let is_mutation = path == "/api/hub/workspaces"
-        || path == "/api/hub/workspaces/remove"
-        || path == "/api/hub/workspaces/trust"
-        || path == "/api/hub/workspaces/import-blueprint"
-        || path == "/api/hub/workspaces/seed-workers"
+        || path.starts_with("/api/hub/workspaces/")
         || path == "/api/hub/agents"
         || path.starts_with("/api/hub/agents/")
         || path == "/api/hub/triggers"

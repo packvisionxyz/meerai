@@ -153,6 +153,7 @@ fn test_agent(id: &str, model: Option<&str>, steps: Option<usize>) -> AgentDefin
         model: model.map(str::to_string),
         steps,
         mode: AgentMode::All,
+        enabled: true,
         permissions: Vec::new(),
         prompt: format!("Prompt for {id}."),
         path: std::path::PathBuf::from(format!(".agents/agents/{id}.md")),

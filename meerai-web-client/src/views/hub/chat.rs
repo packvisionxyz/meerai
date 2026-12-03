@@ -2,9 +2,10 @@ use leptos::prelude::*;
 use meerai_web_protocol::SessionStatus;
 
 use crate::state::{
-    HubCommandOutcome, HubConfirmAction, cycle_hub_approval_mode, cycle_hub_effort,
-    cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label, hub_effort_label,
-    hub_temperature_label, open_hub_model_input, open_hub_session, selected_orchestrator_id,
+    HubCommandOutcome, HubConfirmAction, current_session_is_orchestrator, cycle_hub_approval_mode,
+    cycle_hub_effort, cycle_hub_temperature, dispatch_hub_command, hub_approval_mode_label,
+    hub_effort_label, hub_temperature_label, open_hub_model_input, open_hub_session,
+    selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 use crate::views::composer_controls as controls;
@@ -72,6 +73,7 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                 let has_thread = session_id.is_some();
                 let has_target = has_thread || orch_id.is_some();
                 let confirm = store.with(|s| s.hub.confirm.clone());
+                let is_orch = store.with(current_session_is_orchestrator);
                 let (mode, model_text, model_tooltip) = store.with(|s| {
                     let mode = s.hub.session.approval_mode;
                     let provider = s.hub.session.provider.clone();
@@ -275,9 +277,20 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                                             {controls::tool(temperature_badge, "Temperature — click to cycle",
                                                 "composer-tool temperature", !has_thread,
                                                 move |_| store.update(cycle_hub_temperature))}
-                                            {controls::tool(hub_approval_mode_label(mode), "Approval mode — click to cycle",
-                                                format!("composer-tool mode {}", hub_approval_mode_label(mode)), !has_thread,
-                                                move |_| store.update(cycle_hub_approval_mode))}
+                                            {if is_orch {
+                                                view! {
+                                                    <span
+                                                        class="composer-tool mode auto hub-badge-inline-fixed"
+                                                        title="Orchestrator approval mode is fixed to Auto"
+                                                    >
+                                                        "auto (fixed)"
+                                                    </span>
+                                                }.into_any()
+                                            } else {
+                                                controls::tool(hub_approval_mode_label(mode), "Approval mode — click to cycle",
+                                                    format!("composer-tool mode {}", hub_approval_mode_label(mode)), !has_thread,
+                                                    move |_| store.update(cycle_hub_approval_mode)).into_any()
+                                            }}
                                         </div>
                                         <div class="composer-toolbar-right">
                                             {running.then(|| controls::stop(status_label, "Stop the running turn",

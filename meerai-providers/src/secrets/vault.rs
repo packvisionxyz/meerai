@@ -6,7 +6,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
-use meerai_client::secrets::{Credential, CredentialKind, OAuthCredential, SecretStore};
+use meerai_client::secrets::{
+    Credential, CredentialKind, McpCredential, OAuthCredential, SecretStore,
+};
 use meerai_store::Store;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -422,6 +424,7 @@ enum Entry<'a> {
     Api(std::borrow::Cow<'a, str>),
     OAuth(std::borrow::Cow<'a, OAuthCredential>),
     Webhook(std::borrow::Cow<'a, str>),
+    Mcp(std::borrow::Cow<'a, McpCredential>),
 }
 
 fn db_kind(kind: CredentialKind) -> &'static str {
@@ -429,6 +432,7 @@ fn db_kind(kind: CredentialKind) -> &'static str {
         CredentialKind::ApiKey => "api",
         CredentialKind::OAuth => "oauth",
         CredentialKind::Webhook => "webhook",
+        CredentialKind::Mcp => "mcp",
     }
 }
 
@@ -447,6 +451,7 @@ fn decode_row(key: &Dek, provider: &str, row: &Row<'_>, offset: usize) -> Result
         Entry::Api(key) => Credential::ApiKey(key.into_owned()),
         Entry::OAuth(oauth) => Credential::OAuth(oauth.into_owned()),
         Entry::Webhook(token) => Credential::Webhook(token.into_owned()),
+        Entry::Mcp(mcp) => Credential::Mcp(mcp.into_owned()),
     };
     ensure!(
         db_kind(credential.kind()) == kind,
@@ -481,6 +486,10 @@ fn write_entry(
             ensure!(!token.trim().is_empty(), "webhook token cannot be empty");
             Entry::Webhook(token.trim().into())
         }
+        Credential::Mcp(mcp) => {
+            mcp.validate()?;
+            Entry::Mcp(std::borrow::Cow::Borrowed(mcp))
+        }
     };
     let clear = Zeroizing::new(
         serde_json::to_vec(&entry).map_err(|_| anyhow!("could not encode credential"))?,
@@ -501,7 +510,7 @@ impl SecretStore for VaultSecretStore {
             .read_credential(provider)?
             .and_then(|credential| match credential {
                 Credential::ApiKey(key) => Some(key),
-                Credential::OAuth(_) | Credential::Webhook(_) => None,
+                Credential::OAuth(_) | Credential::Webhook(_) | Credential::Mcp(_) => None,
             }))
     }
 
@@ -539,6 +548,9 @@ impl SecretStore for VaultSecretStore {
             !matches!(credential, Credential::Webhook(token) if token.trim().is_empty()),
             "webhook token cannot be empty"
         );
+        if let Credential::Mcp(mcp) = credential {
+            mcp.validate()?;
+        }
         self.database()?.immediate(|tx| {
             let key = self
                 .key(tx, true)?
@@ -859,5 +871,75 @@ mod tests {
             Some("sk-hub")
         );
         assert_eq!(hub_vault.get_key("openai").unwrap(), None);
+    }
+
+    #[test]
+    fn mcp_credentials_round_trip_encrypted_and_hide_from_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("vault.db")).unwrap();
+        let vault = VaultSecretStore::with_passphrase(
+            store.clone(),
+            Zeroizing::new("mcp vault passphrase".to_string()),
+        );
+        vault.set_key("openai", "sk-test").unwrap();
+
+        let bearer = McpCredential::Bearer {
+            token: "bearer-123".to_string(),
+        };
+        let mut env_map = std::collections::BTreeMap::new();
+        env_map.insert("GITHUB_TOKEN".to_string(), "ghp_secret".to_string());
+        let env_cred = McpCredential::Env { values: env_map };
+        let oauth_cred = McpCredential::OAuth {
+            access_token: "oauth-acc".to_string(),
+            refresh_token: Some("oauth-ref".to_string()),
+            expires_at_ms: Some(1_900_000_000_000),
+            client_id: Some("cid".to_string()),
+            token_endpoint: Some("https://auth.example.com/token".to_string()),
+            scopes: vec!["read".to_string()],
+        };
+
+        vault
+            .write_credential("hub:mcp:ws1:linear", &Credential::Mcp(bearer.clone()))
+            .unwrap();
+        vault
+            .write_credential("hub:mcp:ws1:github", &Credential::Mcp(env_cred.clone()))
+            .unwrap();
+        vault
+            .write_credential("hub:mcp:ws1:notion", &Credential::Mcp(oauth_cred.clone()))
+            .unwrap();
+
+        let kind: String = store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT kind FROM vault_secrets WHERE provider_id = 'hub:mcp:ws1:linear'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(kind, "mcp");
+        assert_eq!(vault.list_providers().unwrap(), vec!["openai".to_string()]);
+        assert_eq!(
+            vault
+                .read_credential("hub:mcp:ws1:linear")
+                .unwrap()
+                .and_then(|c| c.mcp().cloned()),
+            Some(bearer)
+        );
+        assert_eq!(
+            vault
+                .read_credential("hub:mcp:ws1:github")
+                .unwrap()
+                .and_then(|c| c.mcp().cloned()),
+            Some(env_cred)
+        );
+        assert_eq!(
+            vault
+                .read_credential("hub:mcp:ws1:notion")
+                .unwrap()
+                .and_then(|c| c.mcp().cloned()),
+            Some(oauth_cred)
+        );
     }
 }

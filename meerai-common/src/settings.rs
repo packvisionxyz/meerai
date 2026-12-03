@@ -458,6 +458,10 @@ pub struct AppSettings {
     pub routing: Option<RoutingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub: Option<HubSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_subagents: Vec<String>,
 }
 
 impl AppSettings {

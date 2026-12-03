@@ -11,6 +11,9 @@ pub enum McpError {
     #[error("mcp protocol error: {0}")]
     Protocol(String),
 
+    #[error("mcp authentication required: {0}")]
+    AuthRequired(String),
+
     #[error("mcp server '{server}' has no tool '{tool}'")]
     UnknownTool { server: String, tool: String },
 }

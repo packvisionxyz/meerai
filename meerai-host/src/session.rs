@@ -85,6 +85,7 @@ pub enum HostMcpStatus {
     Unsupported,
     Untrusted,
     Undeclared,
+    NeedsAuth,
     Configured,
     Connected,
     Failed,
@@ -97,6 +98,7 @@ impl HostMcpStatus {
             Self::Unsupported => "unsupported",
             Self::Untrusted => "needs trust",
             Self::Undeclared => "undeclared",
+            Self::NeedsAuth => "needs auth",
             Self::Configured => "configured",
             Self::Connected => "connected",
             Self::Failed => "failed",
@@ -545,6 +547,8 @@ pub trait SessionOpener: Send + Sync {
     async fn mcp_reload(&self, _project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {
         Ok(Vec::new())
     }
+
+    async fn invalidate_mcp(&self, _project_root: &Path) {}
 
     async fn read_session_blob(&self, _id: &SessionId, _blob_key: &str) -> Result<String> {
         anyhow::bail!("session blob inspection is not supported by this client")

@@ -1,0 +1,1122 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::join_all;
+use meerai_agents::builtin_agents;
+use meerai_client::secrets::{Credential, McpCredential};
+use meerai_common::definitions::{
+    DefinitionSource, WorkspaceAgentDefinitionDraft, delete_workspace_agent_definition,
+    load_workspace_only_definitions, save_workspace_agent_definition, set_workspace_agent_enabled,
+};
+use meerai_common::settings::{AppSettings, load_project_settings, save_project_settings};
+use meerai_common::workspace_tools::{
+    CustomToolEffect, CustomWorkspaceTool, delete_workspace_custom_tool,
+    load_workspace_custom_tools, save_workspace_custom_tool, set_workspace_custom_tool_enabled,
+};
+use meerai_mcp::{
+    McpAuthConfig, McpError, McpServerConfig, McpTransport, ResolvedMcpAuth,
+    check_http_auth_requirement, connect_with_auth, default_resolver, delete_workspace_server,
+    exchange_oauth_code, load_workspace_only_config, mcp_vault_key, parse_oauth_callback_input,
+    refresh_oauth_token, set_workspace_server_enabled, start_oauth_flow, upsert_workspace_server,
+    wait_for_oauth_callback,
+};
+use meerai_store::{HubDirPermission, HubWorkspaceDir, HubWorkspacePatch};
+
+use crate::discovery::{canonicalize_workspace, trust_workspace_mcp_in_store};
+use crate::dto::{
+    ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, HubDirPermissionDto, HubSseEvent,
+    HubWorkspaceDirDto, SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
+    StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceCatalogDto,
+    WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
+    WorkspaceSubagentItemDto, WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
+};
+use crate::error::HubError;
+use crate::runner::HubRunner;
+
+const CATALOG_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingOAuthState {
+    pub(crate) state: String,
+    pub(crate) redirect_uri: String,
+    pub(crate) code_verifier: String,
+    pub(crate) client_id: String,
+    pub(crate) token_endpoint: String,
+    pub(crate) scopes: Vec<String>,
+}
+
+const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
+    (
+        "code-read_file",
+        WorkspaceToolEffect::Read,
+        "Read files in the workspace and allowed external directories.",
+    ),
+    (
+        "code-list_dir",
+        WorkspaceToolEffect::Read,
+        "List directory entries in the workspace and allowed external directories.",
+    ),
+    (
+        "code-grep",
+        WorkspaceToolEffect::Read,
+        "Search file contents with regular expressions.",
+    ),
+    (
+        "code-glob",
+        WorkspaceToolEffect::Read,
+        "Find files matching glob patterns.",
+    ),
+    (
+        "code-write_file",
+        WorkspaceToolEffect::Write,
+        "Create or overwrite files.",
+    ),
+    (
+        "code-edit_file",
+        WorkspaceToolEffect::Write,
+        "Apply targeted edits to existing files.",
+    ),
+    (
+        "code-shell",
+        WorkspaceToolEffect::Execute,
+        "Run sandboxed shell commands in the workspace.",
+    ),
+    (
+        "retrieval-repo_map",
+        WorkspaceToolEffect::Read,
+        "Build a compact repository symbol map.",
+    ),
+    (
+        "lsp-go_to_definition",
+        WorkspaceToolEffect::Read,
+        "Jump to symbol definitions via language servers.",
+    ),
+    (
+        "lsp-find_references",
+        WorkspaceToolEffect::Read,
+        "Find symbol references via language servers.",
+    ),
+    (
+        "lsp-get_diagnostics",
+        WorkspaceToolEffect::Read,
+        "Inspect compiler and linter diagnostics.",
+    ),
+    (
+        "search_as_code-run",
+        WorkspaceToolEffect::Execute,
+        "Run search-as-code query scripts.",
+    ),
+    (
+        "web-fetch",
+        WorkspaceToolEffect::External,
+        "Fetch content from external HTTP/HTTPS URLs.",
+    ),
+    (
+        "web-search",
+        WorkspaceToolEffect::External,
+        "Search the web for documentation and references.",
+    ),
+    (
+        "memory-search",
+        WorkspaceToolEffect::Read,
+        "Search persisted workspace memories.",
+    ),
+    (
+        "memory-save",
+        WorkspaceToolEffect::Write,
+        "Save durable facts and conventions to workspace memory.",
+    ),
+    (
+        "memory-delete",
+        WorkspaceToolEffect::Write,
+        "Remove outdated workspace memories.",
+    ),
+    (
+        "skill-load",
+        WorkspaceToolEffect::Read,
+        "Load a skill definition and its supporting files.",
+    ),
+];
+
+impl HubRunner {
+    pub async fn workspace_catalog(
+        &self,
+        workspace: &str,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+
+        let project_settings = load_project_settings(ws_path)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+
+        let (mcp_config, _, mut warnings, sources) = load_workspace_only_config(ws_path);
+        let probe_futures = mcp_config.servers.iter().map(|server| {
+            let source = sources
+                .get(&server.name)
+                .copied()
+                .unwrap_or(".meerai/mcp.json")
+                .to_string();
+            let canon = canonical.clone();
+            async move { self.probe_workspace_mcp(&canon, server, source).await }
+        });
+        let mcp_servers = join_all(probe_futures).await;
+
+        let def_catalog = load_workspace_only_definitions(ws_path);
+        warnings.extend(def_catalog.warnings);
+        let mut subagents = Vec::new();
+        for builtin in builtin_agents() {
+            let disabled = project_settings
+                .disabled_subagents
+                .iter()
+                .any(|d| d == builtin.id);
+            subagents.push(WorkspaceSubagentItemDto {
+                id: builtin.id.to_string(),
+                source: "built-in".to_string(),
+                description: Some(builtin.description.to_string()),
+                model: None,
+                prompt: None,
+                read_only: builtin.read_only,
+                enabled: !disabled,
+                builtin: true,
+                editable: false,
+            });
+        }
+        for custom in def_catalog.agents {
+            let disabled = project_settings
+                .disabled_subagents
+                .iter()
+                .any(|d| d == &custom.id);
+            let editable = custom.source == DefinitionSource::Meerai;
+            subagents.push(WorkspaceSubagentItemDto {
+                id: custom.id,
+                source: custom.source.label(),
+                description: custom.description,
+                model: custom.model,
+                prompt: editable.then_some(custom.prompt),
+                read_only: false,
+                enabled: custom.enabled && !disabled,
+                builtin: false,
+                editable,
+            });
+        }
+
+        let mut tools = Vec::new();
+        for (name, effect, desc) in BUILTIN_TOOL_CATALOG {
+            let disabled = project_settings.disabled_tools.iter().any(|d| d == *name);
+            tools.push(WorkspaceToolItemDto {
+                name: (*name).to_string(),
+                id: (*name).to_string(),
+                category: WorkspaceToolCategory::Builtin,
+                effect: *effect,
+                description: (*desc).to_string(),
+                enabled: !disabled,
+                command: None,
+                args: Vec::new(),
+                timeout_ms: None,
+            });
+        }
+        let (custom_tools, tool_warnings) = load_workspace_custom_tools(ws_path);
+        warnings.extend(tool_warnings);
+        for custom in custom_tools {
+            let runtime_name = custom.runtime_name();
+            let disabled = project_settings
+                .disabled_tools
+                .iter()
+                .any(|d| d == &runtime_name);
+            tools.push(WorkspaceToolItemDto {
+                name: runtime_name,
+                id: custom.id,
+                category: WorkspaceToolCategory::Custom,
+                effect: match custom.effect {
+                    CustomToolEffect::Read => WorkspaceToolEffect::Read,
+                    CustomToolEffect::Write => WorkspaceToolEffect::Write,
+                    CustomToolEffect::Execute => WorkspaceToolEffect::Execute,
+                    CustomToolEffect::External => WorkspaceToolEffect::External,
+                },
+                description: custom.description,
+                enabled: custom.enabled && !disabled,
+                command: Some(custom.command),
+                args: custom.args,
+                timeout_ms: Some(custom.timeout_ms),
+            });
+        }
+
+        let external_dirs: Vec<HubWorkspaceDirDto> = self
+            .workspace_dirs_for(&canonical)
+            .into_iter()
+            .filter(|dir| {
+                let norm = crate::permissions::normalize_dir_path(&dir.path);
+                !norm.is_empty() && norm != canonical
+            })
+            .map(|dir| HubWorkspaceDirDto {
+                path: dir.path,
+                permission: match dir.permission {
+                    HubDirPermission::Read => HubDirPermissionDto::Read,
+                    HubDirPermission::Edit => HubDirPermissionDto::Edit,
+                },
+            })
+            .collect();
+
+        Ok(WorkspaceCatalogDto {
+            workspace: canonical,
+            mcp_servers,
+            subagents,
+            tools,
+            external_dirs,
+            warnings,
+        })
+    }
+
+    async fn probe_workspace_mcp(
+        &self,
+        canonical_ws: &str,
+        server: &McpServerConfig,
+        source: String,
+    ) -> WorkspaceMcpItemDto {
+        let (transport, command, args, env_keys, url, header_keys) = match &server.transport {
+            McpTransport::Stdio {
+                command, args, env, ..
+            } => (
+                WorkspaceMcpTransportKind::Stdio,
+                Some(command.clone()),
+                args.clone(),
+                env.keys().cloned().collect(),
+                None,
+                Vec::new(),
+            ),
+            McpTransport::Http { url, headers } => (
+                WorkspaceMcpTransportKind::Http,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Some(url.clone()),
+                headers.keys().cloned().collect(),
+            ),
+            McpTransport::Unsupported { .. } => (
+                WorkspaceMcpTransportKind::Unsupported,
+                None,
+                Vec::new(),
+                Vec::new(),
+                None,
+                Vec::new(),
+            ),
+        };
+
+        let (
+            auth_kind,
+            auth_header,
+            auth_env_keys,
+            oauth_client_id,
+            oauth_scopes,
+            oauth_authorization_url,
+            oauth_token_url,
+        ) = match &server.auth {
+            McpAuthConfig::None => (
+                WorkspaceMcpAuthKind::None,
+                None,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+                None,
+            ),
+            McpAuthConfig::Bearer { header_name } => (
+                WorkspaceMcpAuthKind::Bearer,
+                header_name.clone(),
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+                None,
+            ),
+            McpAuthConfig::Env { keys } => (
+                WorkspaceMcpAuthKind::Env,
+                None,
+                keys.clone(),
+                None,
+                Vec::new(),
+                None,
+                None,
+            ),
+            McpAuthConfig::OAuth {
+                client_id,
+                scopes,
+                authorization_url,
+                token_url,
+            } => (
+                WorkspaceMcpAuthKind::Oauth,
+                None,
+                Vec::new(),
+                client_id.clone(),
+                scopes.clone(),
+                authorization_url.clone(),
+                token_url.clone(),
+            ),
+        };
+
+        let mut item = WorkspaceMcpItemDto {
+            name: server.name.clone(),
+            transport,
+            enabled: server.enabled,
+            read_only: server.read_only,
+            timeout_ms: server.timeout_ms,
+            source,
+            command,
+            args,
+            env_keys,
+            url,
+            header_keys,
+            auth_kind,
+            auth_header,
+            auth_env_keys,
+            oauth_client_id,
+            oauth_scopes,
+            oauth_authorization_url,
+            oauth_token_url,
+            auth_status: if server.enabled {
+                WorkspaceMcpAuthStatus::Ready
+            } else {
+                WorkspaceMcpAuthStatus::Disabled
+            },
+            auth_detail: None,
+            tools: Vec::new(),
+        };
+
+        if !server.enabled {
+            return item;
+        }
+        if matches!(server.transport, McpTransport::Unsupported { .. }) {
+            item.auth_status = WorkspaceMcpAuthStatus::Failed;
+            item.auth_detail = Some(format!("unsupported transport '{}'", server.kind()));
+            return item;
+        }
+
+        let vault_key = mcp_vault_key(canonical_ws, &server.name);
+        let mut stored_cred = self
+            .secrets
+            .read_credential(&vault_key)
+            .ok()
+            .flatten()
+            .and_then(|c| c.mcp().cloned());
+
+        if let Some(McpCredential::OAuth {
+            expires_at_ms: Some(exp),
+            refresh_token: Some(refresh),
+            client_id: Some(cid),
+            token_endpoint: Some(token_ep),
+            scopes,
+            ..
+        }) = stored_cred.clone()
+        {
+            let now = meerai_core::env::now_millis();
+            if exp <= now.saturating_add(60_000)
+                && let Ok(refreshed) = refresh_oauth_token(&token_ep, &cid, &refresh, &scopes).await
+            {
+                let next_cred = McpCredential::OAuth {
+                    access_token: refreshed.access_token,
+                    refresh_token: refreshed.refresh_token.or(Some(refresh)),
+                    expires_at_ms: refreshed.expires_at_ms,
+                    client_id: Some(cid),
+                    token_endpoint: Some(token_ep),
+                    scopes: refreshed.scopes,
+                };
+                let _ = self
+                    .secrets
+                    .write_credential(&vault_key, &Credential::Mcp(next_cred.clone()));
+                stored_cred = Some(next_cred);
+            }
+        }
+
+        let resolved_auth = stored_cred
+            .as_ref()
+            .map(|cred| build_resolved_auth(server, cred));
+
+        let mut probe_server = server.clone();
+        probe_server.timeout_ms = probe_server
+            .timeout_ms
+            .min(CATALOG_PROBE_TIMEOUT.as_millis() as u64);
+
+        match connect_with_auth(
+            &probe_server,
+            default_resolver(),
+            resolved_auth.as_ref(),
+            Some(Path::new(canonical_ws)),
+        )
+        .await
+        {
+            Ok(conn) => {
+                item.tools = conn.tools().iter().map(|t| t.runtime_name()).collect();
+                item.auth_status = if stored_cred.is_some() {
+                    WorkspaceMcpAuthStatus::Authenticated
+                } else {
+                    WorkspaceMcpAuthStatus::Ready
+                };
+                let _ = conn.shutdown().await;
+            }
+            Err(McpError::AuthRequired(detail)) => {
+                item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                item.auth_detail = Some(detail);
+            }
+            Err(error) => {
+                if let McpTransport::Http { url, headers } = &server.transport
+                    && let meerai_mcp::HttpAuthProbe::NeedsAuth { detail, .. } =
+                        check_http_auth_requirement(url, headers, resolved_auth.as_ref()).await
+                {
+                    item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                    item.auth_detail = Some(detail);
+                    return item;
+                }
+                item.auth_status = WorkspaceMcpAuthStatus::Failed;
+                item.auth_detail = Some(error.to_string());
+            }
+        }
+        item
+    }
+
+    pub async fn upsert_workspace_mcp(
+        &self,
+        req: UpsertWorkspaceMcpRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let transport = match req.transport {
+            WorkspaceMcpTransportKind::Stdio => {
+                let cmd = req.command.unwrap_or_default().trim().to_string();
+                if cmd.is_empty() {
+                    return Err(HubError::BadRequest(
+                        "stdio MCP server requires a command".to_string(),
+                    ));
+                }
+                McpTransport::Stdio {
+                    command: cmd,
+                    args: req
+                        .args
+                        .into_iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect(),
+                    env: req.env,
+                    cwd: req
+                        .cwd
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty()),
+                }
+            }
+            WorkspaceMcpTransportKind::Http => {
+                let url = req.url.unwrap_or_default().trim().to_string();
+                if url.is_empty() {
+                    return Err(HubError::BadRequest(
+                        "http MCP server requires a URL".to_string(),
+                    ));
+                }
+                McpTransport::Http {
+                    url,
+                    headers: req.headers,
+                }
+            }
+            WorkspaceMcpTransportKind::Unsupported => {
+                return Err(HubError::BadRequest(
+                    "unsupported MCP transport".to_string(),
+                ));
+            }
+        };
+
+        let auth = match req.auth_kind {
+            WorkspaceMcpAuthKind::None => McpAuthConfig::None,
+            WorkspaceMcpAuthKind::Bearer => McpAuthConfig::Bearer {
+                header_name: req
+                    .auth_header
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty()),
+            },
+            WorkspaceMcpAuthKind::Env => McpAuthConfig::Env {
+                keys: req
+                    .auth_env_keys
+                    .into_iter()
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect(),
+            },
+            WorkspaceMcpAuthKind::Oauth => McpAuthConfig::OAuth {
+                client_id: req
+                    .oauth_client_id
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty()),
+                scopes: req
+                    .oauth_scopes
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                authorization_url: req
+                    .oauth_authorization_url
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty()),
+                token_url: req
+                    .oauth_token_url
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty()),
+            },
+        };
+
+        let server = McpServerConfig {
+            name: req.name.trim().to_string(),
+            transport,
+            enabled: req.enabled,
+            read_only: req.read_only,
+            timeout_ms: req.timeout_ms.clamp(1_000, 600_000),
+            tools: None,
+            auth,
+        };
+        let ws_path = Path::new(&canonical);
+        upsert_workspace_server(ws_path, &server)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        self.opener.invalidate_mcp(ws_path).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn toggle_workspace_mcp(
+        &self,
+        req: ToggleWorkspaceMcpRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        set_workspace_server_enabled(ws_path, req.name.trim(), req.enabled)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        self.opener.invalidate_mcp(ws_path).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn delete_workspace_mcp(
+        &self,
+        req: DeleteWorkspaceMcpRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let name = req.name.trim();
+        let removed = delete_workspace_server(ws_path, name)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if !removed {
+            return Err(HubError::NotFound(format!(
+                "workspace MCP server '{name}' not found in .meerai/mcp.json"
+            )));
+        }
+        let _ = self
+            .secrets
+            .delete_credential(&mcp_vault_key(&canonical, name));
+        let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        self.opener.invalidate_mcp(ws_path).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn start_workspace_mcp_oauth(
+        &self,
+        req: StartWorkspaceMcpAuthRequest,
+    ) -> Result<StartWorkspaceMcpAuthResponse, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let name = req.name.trim().to_string();
+        let ws_path = Path::new(&canonical);
+        let (config, _, _, _) = load_workspace_only_config(ws_path);
+        let server = config
+            .server(&name)
+            .ok_or_else(|| HubError::NotFound(format!("MCP server '{name}' not found")))?;
+        let McpTransport::Http { url, headers } = &server.transport else {
+            return Err(HubError::BadRequest(
+                "OAuth sign-in is only supported for HTTP MCP servers".to_string(),
+            ));
+        };
+        let resource_metadata_url = match check_http_auth_requirement(url, headers, None).await {
+            meerai_mcp::HttpAuthProbe::NeedsAuth {
+                resource_metadata_url,
+                ..
+            } => resource_metadata_url,
+            _ => None,
+        };
+        let pending = start_oauth_flow(url, &server.auth, resource_metadata_url.as_deref())
+            .await
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+
+        let response = StartWorkspaceMcpAuthResponse {
+            workspace: canonical.clone(),
+            name: name.clone(),
+            authorize_url: pending.authorize_url.clone(),
+            state: pending.state.clone(),
+            callback_url: pending.redirect_uri.clone(),
+        };
+
+        let pending_state = PendingOAuthState {
+            state: pending.state.clone(),
+            redirect_uri: pending.redirect_uri.clone(),
+            code_verifier: pending.code_verifier.clone(),
+            client_id: pending.client_id.clone(),
+            token_endpoint: pending.token_endpoint.clone(),
+            scopes: pending.scopes.clone(),
+        };
+        self.pending_mcp_oauth
+            .lock()
+            .await
+            .insert((canonical.clone(), name.clone()), pending_state.clone());
+
+        let secrets = Arc::clone(&self.secrets);
+        let opener = Arc::clone(&self.opener);
+        let sse_tx = self.sse_tx.clone();
+        let pending_map = Arc::clone(&self.pending_mcp_oauth);
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(300),
+                wait_for_oauth_callback(&pending.listener, &pending_state.state),
+            )
+            .await;
+            if let Ok(Ok(query)) = result
+                && let Ok(tokens) = exchange_oauth_code(
+                    &pending_state.token_endpoint,
+                    &pending_state.client_id,
+                    &query.code,
+                    &pending_state.code_verifier,
+                    &pending_state.redirect_uri,
+                    &pending_state.scopes,
+                )
+                .await
+            {
+                let cred = McpCredential::OAuth {
+                    access_token: tokens.access_token,
+                    refresh_token: tokens.refresh_token,
+                    expires_at_ms: tokens.expires_at_ms,
+                    client_id: Some(pending_state.client_id),
+                    token_endpoint: Some(pending_state.token_endpoint),
+                    scopes: tokens.scopes,
+                };
+                let vault_key = mcp_vault_key(&canonical, &name);
+                if secrets
+                    .write_credential(&vault_key, &Credential::Mcp(cred))
+                    .is_ok()
+                {
+                    pending_map.lock().await.remove(&(canonical.clone(), name));
+                    opener.invalidate_mcp(Path::new(&canonical)).await;
+                    let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
+                        workspace: canonical,
+                    });
+                }
+            }
+        });
+
+        Ok(response)
+    }
+
+    pub async fn complete_workspace_mcp_oauth(
+        &self,
+        req: CompleteWorkspaceMcpAuthRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let name = req.name.trim().to_string();
+        let pending = self
+            .pending_mcp_oauth
+            .lock()
+            .await
+            .remove(&(canonical.clone(), name.clone()))
+            .ok_or_else(|| {
+                HubError::Conflict(
+                    "no active OAuth flow for this MCP server; start authentication first"
+                        .to_string(),
+                )
+            })?;
+        let parsed = parse_oauth_callback_input(&req.callback_input)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if let Some(actual_state) = parsed.state.as_deref()
+            && actual_state != pending.state
+        {
+            return Err(HubError::BadRequest(
+                "OAuth callback state does not match".to_string(),
+            ));
+        }
+        let tokens = exchange_oauth_code(
+            &pending.token_endpoint,
+            &pending.client_id,
+            &parsed.code,
+            &pending.code_verifier,
+            &pending.redirect_uri,
+            &pending.scopes,
+        )
+        .await
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
+
+        let cred = McpCredential::OAuth {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at_ms: tokens.expires_at_ms,
+            client_id: Some(pending.client_id),
+            token_endpoint: Some(pending.token_endpoint),
+            scopes: tokens.scopes,
+        };
+        let vault_key = mcp_vault_key(&canonical, &name);
+        self.secrets
+            .write_credential(&vault_key, &Credential::Mcp(cred))
+            .map_err(HubError::Internal)?;
+        self.opener.invalidate_mcp(Path::new(&canonical)).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn save_workspace_mcp_credentials(
+        &self,
+        req: SaveWorkspaceMcpCredentialsRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let name = req.name.trim();
+        let ws_path = Path::new(&canonical);
+        let (config, _, _, _) = load_workspace_only_config(ws_path);
+        let Some(server) = config.server(name) else {
+            return Err(HubError::NotFound(format!("MCP server '{name}' not found")));
+        };
+        let cred = if let Some(token) = req
+            .bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            McpCredential::Bearer {
+                token: token.to_string(),
+            }
+        } else if !req.env_values.is_empty() {
+            McpCredential::Env {
+                values: req.env_values,
+            }
+        } else {
+            return Err(HubError::BadRequest(
+                "provide a bearer token or environment variable values".to_string(),
+            ));
+        };
+        cred.validate()
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+
+        if matches!(server.auth, McpAuthConfig::None) {
+            let mut updated = server.clone();
+            updated.auth = match &cred {
+                McpCredential::Bearer { .. } => McpAuthConfig::Bearer { header_name: None },
+                McpCredential::Env { values } => McpAuthConfig::Env {
+                    keys: values.keys().cloned().collect(),
+                },
+                McpCredential::OAuth { .. } => McpAuthConfig::None,
+            };
+            upsert_workspace_server(ws_path, &updated)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        }
+
+        let vault_key = mcp_vault_key(&canonical, name);
+        self.secrets
+            .write_credential(&vault_key, &Credential::Mcp(cred))
+            .map_err(HubError::Internal)?;
+        self.opener.invalidate_mcp(ws_path).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn clear_workspace_mcp_credentials(
+        &self,
+        req: ClearWorkspaceMcpAuthRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let vault_key = mcp_vault_key(&canonical, req.name.trim());
+        self.secrets
+            .delete_credential(&vault_key)
+            .map_err(HubError::Internal)?;
+        self.opener.invalidate_mcp(Path::new(&canonical)).await;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn upsert_workspace_subagent(
+        &self,
+        req: UpsertWorkspaceSubagentRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        save_workspace_agent_definition(
+            ws_path,
+            &WorkspaceAgentDefinitionDraft {
+                id: req.id.clone(),
+                description: req.description,
+                model: req.model,
+                enabled: req.enabled,
+                prompt: req.prompt,
+            },
+        )
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        set_disabled_subagent(ws_path, req.id.trim(), !req.enabled)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn toggle_workspace_subagent(
+        &self,
+        req: ToggleWorkspaceSubagentRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let id = req.id.trim();
+        let _ = set_workspace_agent_enabled(ws_path, id, req.enabled);
+        set_disabled_subagent(ws_path, id, !req.enabled)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn delete_workspace_subagent(
+        &self,
+        req: DeleteWorkspaceSubagentRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let id = req.id.trim();
+        let removed = delete_workspace_agent_definition(ws_path, id)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if !removed {
+            return Err(HubError::NotFound(format!(
+                "workspace subagent '{id}' not found in .meerai/agents"
+            )));
+        }
+        set_disabled_subagent(ws_path, id, false)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn upsert_workspace_tool(
+        &self,
+        req: UpsertWorkspaceToolRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let tool = CustomWorkspaceTool {
+            id: req.id.trim().to_string(),
+            description: req.description,
+            command: req.command,
+            args: req
+                .args
+                .into_iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect(),
+            enabled: req.enabled,
+            effect: match req.effect {
+                WorkspaceToolEffect::Read => CustomToolEffect::Read,
+                WorkspaceToolEffect::Write => CustomToolEffect::Write,
+                WorkspaceToolEffect::Execute => CustomToolEffect::Execute,
+                WorkspaceToolEffect::External => CustomToolEffect::External,
+            },
+            timeout_ms: req.timeout_ms,
+            parameters: None,
+        };
+        save_workspace_custom_tool(ws_path, &tool)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        set_disabled_tool(ws_path, &tool.runtime_name(), !req.enabled)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn toggle_workspace_tool(
+        &self,
+        req: ToggleWorkspaceToolRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let name = req.name.trim();
+        if let Some(custom_id) = name.strip_prefix("custom-") {
+            let _ = set_workspace_custom_tool_enabled(ws_path, custom_id, req.enabled);
+        }
+        set_disabled_tool(ws_path, name, !req.enabled)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn delete_workspace_tool(
+        &self,
+        req: DeleteWorkspaceToolRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let id = req.id.trim();
+        let removed = delete_workspace_custom_tool(ws_path, id)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if !removed {
+            return Err(HubError::NotFound(format!(
+                "workspace tool '{id}' not found in .meerai/tools"
+            )));
+        }
+        set_disabled_tool(ws_path, &format!("custom-{id}"), false)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn update_workspace_dirs(
+        &self,
+        req: UpdateWorkspaceDirsRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let mut next_dirs = vec![HubWorkspaceDir {
+            path: canonical.clone(),
+            permission: HubDirPermission::Edit,
+        }];
+        for dir in req.dirs {
+            let trimmed = dir.path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = canonicalize_workspace(Path::new(trimmed))
+                .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            if norm == canonical || next_dirs.iter().any(|d| d.path == norm) {
+                continue;
+            }
+            next_dirs.push(HubWorkspaceDir {
+                path: norm,
+                permission: match dir.permission {
+                    HubDirPermissionDto::Read => HubDirPermission::Read,
+                    HubDirPermissionDto::Edit => HubDirPermission::Edit,
+                },
+            });
+        }
+        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+            hub.update_workspace(
+                &existing.id,
+                &HubWorkspacePatch {
+                    dirs: Some(next_dirs),
+                    ..Default::default()
+                },
+            )?;
+        } else {
+            let name = Path::new(&canonical)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            hub.create_workspace(&meerai_store::NewHubWorkspace {
+                name,
+                path: canonical.clone(),
+                orchestrator_provider: None,
+                orchestrator_model: None,
+                dirs: next_dirs,
+            })?;
+        }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+}
+
+fn build_resolved_auth(server: &McpServerConfig, cred: &McpCredential) -> ResolvedMcpAuth {
+    match cred {
+        McpCredential::Bearer { token } => {
+            let header_name = match &server.auth {
+                McpAuthConfig::Bearer {
+                    header_name: Some(name),
+                } if !name.trim().is_empty() => name.trim().to_string(),
+                _ => "Authorization".to_string(),
+            };
+            let header_value = if header_name.eq_ignore_ascii_case("authorization")
+                && !token.to_ascii_lowercase().starts_with("bearer ")
+            {
+                format!("Bearer {token}")
+            } else {
+                token.clone()
+            };
+            ResolvedMcpAuth {
+                bearer_header: Some((header_name, header_value)),
+                extra_env: BTreeMap::new(),
+            }
+        }
+        McpCredential::OAuth { access_token, .. } => ResolvedMcpAuth {
+            bearer_header: Some((
+                "Authorization".to_string(),
+                format!("Bearer {access_token}"),
+            )),
+            extra_env: BTreeMap::new(),
+        },
+        McpCredential::Env { values } => ResolvedMcpAuth {
+            bearer_header: None,
+            extra_env: values.clone(),
+        },
+    }
+}
+
+fn set_disabled_tool(workspace: &Path, name: &str, disabled: bool) -> Result<(), HubError> {
+    let mut settings: AppSettings = load_project_settings(workspace)
+        .map_err(|err| HubError::BadRequest(err.to_string()))?
+        .unwrap_or_default();
+    if disabled {
+        if !settings.disabled_tools.iter().any(|t| t == name) {
+            settings.disabled_tools.push(name.to_string());
+            settings.disabled_tools.sort();
+        }
+    } else {
+        settings.disabled_tools.retain(|t| t != name);
+    }
+    save_project_settings(workspace, &settings).map_err(|err| HubError::BadRequest(err.to_string()))
+}
+
+fn set_disabled_subagent(workspace: &Path, id: &str, disabled: bool) -> Result<(), HubError> {
+    let mut settings: AppSettings = load_project_settings(workspace)
+        .map_err(|err| HubError::BadRequest(err.to_string()))?
+        .unwrap_or_default();
+    if disabled {
+        if !settings.disabled_subagents.iter().any(|s| s == id) {
+            settings.disabled_subagents.push(id.to_string());
+            settings.disabled_subagents.sort();
+        }
+    } else {
+        settings.disabled_subagents.retain(|s| s != id);
+    }
+    save_project_settings(workspace, &settings).map_err(|err| HubError::BadRequest(err.to_string()))
+}

@@ -16,6 +16,7 @@ pub mod tools;
 pub mod webhook;
 pub mod worker_tools;
 pub mod workspace;
+pub mod workspace_catalog;
 pub mod worktree;
 
 pub use blueprint::import_workspace_blueprint;
@@ -38,6 +39,16 @@ pub use dto::{
     SessionEventsResponse, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
     TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
     WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
+};
+pub use dto::{
+    ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, SaveWorkspaceMcpCredentialsRequest,
+    StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
+    WorkspaceMcpTransportKind, WorkspaceSubagentItemDto, WorkspaceToolCategory,
+    WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 pub use dto::{
     HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto,

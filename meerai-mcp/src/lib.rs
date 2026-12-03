@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod budget;
 pub mod client;
 pub mod config;
@@ -8,25 +9,38 @@ pub mod setup;
 pub mod stderr;
 pub mod tool;
 pub mod toolset;
+pub mod workspace_config;
 
+pub use auth::{
+    HttpAuthProbe, McpAuthResolver, OAuthCallbackQuery, OAuthMetadata, OAuthTokenResult,
+    PendingMcpOAuth, ResolvedMcpAuth, check_http_auth_requirement, discover_oauth_metadata,
+    exchange_oauth_code, extract_resource_metadata_url, parse_oauth_callback_input, pkce_challenge,
+    refresh_oauth_token, register_dynamic_client, start_oauth_flow, wait_for_oauth_callback,
+};
 pub use budget::{
     AdmissionMode, DEFAULT_FULL_BUDGET_TOKENS, DEFAULT_MAX_LOADED_TOKENS, DEFAULT_MAX_LOADED_TOOLS,
     index_entry, select_mode, total_tokens,
 };
 pub use client::{
-    EnvResolver, McpConnection, SpawnPlan, call_tool, connect, connect_with, default_resolver,
-    render_result, spawn_plan,
+    EnvResolver, McpConnection, SpawnPlan, call_tool, connect, connect_with, connect_with_auth,
+    default_resolver, render_result, spawn_plan,
 };
 pub use config::{
-    MCP_CONFIG_FILE, McpConfig, McpServerConfig, McpTransport, ToolFilter, content_hash,
-    parse_config, parse_tool_name, read_config_file, tool_name, validate_server_name,
+    MCP_CONFIG_FILE, McpAuthConfig, McpConfig, McpServerConfig, McpTransport, ToolFilter,
+    WORKSPACE_MCP_CONFIG_FILE, content_hash, parse_config, parse_tool_name, read_config_file,
+    tool_name, validate_server_name,
 };
 pub use error::{McpError, McpResult};
 pub use merge::{MergeOutcome, merge_configs};
 pub use registry::McpRegistry;
 pub use setup::{
-    McpSetupReport, ServerReport, ServerStatus, apply_connection, build_setup, load_project_config,
-    load_user_config, mark_failed, read_only_servers, ready_servers,
+    McpSetupReport, ServerReport, ServerStatus, apply_connection, build_hub_workspace_setup,
+    build_setup, load_project_config, load_user_config, mark_failed, mark_needs_auth,
+    read_only_servers, ready_servers,
 };
 pub use tool::{McpTool, WITHHELD, screen_description};
 pub use toolset::{AdmissionPolicy, LOAD_TOOL_SCHEMA, McpToolset, ToolCaller};
+pub use workspace_config::{
+    delete_workspace_server, load_workspace_only_config, mcp_vault_key,
+    set_workspace_server_enabled, upsert_workspace_server, workspace_mcp_path,
+};

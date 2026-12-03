@@ -1,9 +1,12 @@
+pub mod custom_tools;
 pub mod host;
 #[cfg(feature = "hub")]
 pub mod hub;
 pub mod runtime;
 pub mod streamer;
 pub mod toolsets;
+
+pub use custom_tools::CustomWorkspaceToolset;
 
 pub use host::{
     FALLBACK_PROVIDER, HubToolsetFactory, SessionHost, non_empty_env, open_browser, pick_model,

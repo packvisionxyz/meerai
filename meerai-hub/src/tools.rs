@@ -201,9 +201,9 @@ impl HubManagerToolset {
             .unwrap_or(HubNotifyMode::Always);
 
         let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
-        let requested_caps = req.capabilities.or_else(|| {
-            template.map(|tpl| default_capabilities_for_template(tpl.id, &workspace))
-        });
+        let requested_caps = req
+            .capabilities
+            .or_else(|| template.map(|tpl| default_capabilities_for_template(tpl.id, &workspace)));
         let capabilities = requested_caps.map(|caps| {
             clamp_worker_capabilities(&caps, orch, &workspace_dirs, tool_profile, &approval_mode)
         });

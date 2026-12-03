@@ -482,6 +482,7 @@ fn test_agent_definition(id: &str) -> AgentDefinition {
         model: None,
         steps: None,
         mode: meerai_common::definitions::AgentMode::All,
+        enabled: true,
         permissions: Vec::new(),
         prompt: String::new(),
         path: PathBuf::from(format!(".agents/agents/{id}.md")),

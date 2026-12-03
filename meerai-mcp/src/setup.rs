@@ -10,6 +10,7 @@ pub enum ServerStatus {
     Unsupported,
     Untrusted,
     Undeclared,
+    NeedsAuth,
     Configured,
     Connected,
     Failed,
@@ -22,6 +23,7 @@ impl ServerStatus {
             Self::Unsupported => "unsupported",
             Self::Untrusted => "needs trust",
             Self::Undeclared => "undeclared",
+            Self::NeedsAuth => "needs auth",
             Self::Configured => "configured",
             Self::Connected => "connected",
             Self::Failed => "failed",
@@ -158,6 +160,25 @@ pub fn build_setup(
     }
 }
 
+pub fn build_hub_workspace_setup(workspace_root: &Path) -> McpSetupReport {
+    let (config, hash, warnings, _sources) =
+        crate::workspace_config::load_workspace_only_config(workspace_root);
+    let project_config_present = hash.is_some();
+    let mut servers: Vec<ServerReport> = config
+        .servers
+        .iter()
+        .map(|server| report_for(server, None))
+        .collect();
+    servers.sort_by(|left, right| left.name.cmp(&right.name));
+    McpSetupReport {
+        configs: config.servers,
+        servers,
+        warnings,
+        project_untrusted: false,
+        project_config_present,
+    }
+}
+
 fn report_for(server: &McpServerConfig, rejected: Option<ServerStatus>) -> ServerReport {
     let (status, detail) = if let Some(status) = rejected {
         let detail = match status {
@@ -211,6 +232,12 @@ pub fn mark_failed(report: &mut ServerReport, error: &str) {
     report.status = ServerStatus::Failed;
     report.tools.clear();
     report.detail = Some(crate::registry::sanitize_diagnostic(error));
+}
+
+pub fn mark_needs_auth(report: &mut ServerReport, detail: &str) {
+    report.status = ServerStatus::NeedsAuth;
+    report.tools.clear();
+    report.detail = Some(crate::registry::sanitize_diagnostic(detail));
 }
 
 pub fn ready_servers(config: &McpConfig) -> Vec<&McpServerConfig> {

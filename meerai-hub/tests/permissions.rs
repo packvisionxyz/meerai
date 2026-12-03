@@ -237,7 +237,7 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
         .await
         .unwrap();
     let worker: HubAgent = serde_json::from_str(&ok_text(create_out)).unwrap();
-    assert_eq!(worker.approval_mode, "ask");
+    assert_eq!(worker.approval_mode, "auto");
     let w_caps = worker.capabilities.expect("clamped capabilities");
     assert_eq!(
         w_caps

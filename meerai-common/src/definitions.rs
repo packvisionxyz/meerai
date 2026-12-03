@@ -95,6 +95,7 @@ pub struct AgentDefinition {
     pub model: Option<String>,
     pub mode: AgentMode,
     pub steps: Option<usize>,
+    pub enabled: bool,
     pub permissions: Vec<PermissionRule>,
     pub prompt: String,
     pub path: PathBuf,
@@ -149,6 +150,7 @@ struct Frontmatter {
     model: Option<String>,
     steps: Option<usize>,
     mode: Option<String>,
+    enabled: Option<bool>,
     tools: Option<serde_yaml::Value>,
     permissions: Option<serde_yaml::Value>,
     #[serde(rename = "allowed-tools")]
@@ -164,6 +166,10 @@ struct ParsedFile {
 
 pub fn load_definitions(project_root: &Path) -> DefinitionCatalog {
     load_definitions_with_sources(project_root, None, &[])
+}
+
+pub fn load_workspace_only_definitions(workspace: &Path) -> DefinitionCatalog {
+    load_definitions_with_sources(workspace, None, &[])
 }
 
 pub fn load_definitions_with_sources(
@@ -366,6 +372,7 @@ fn parse_agent_file(
         model: parsed.meta.model,
         mode,
         steps: parsed.meta.steps,
+        enabled: parsed.meta.enabled.unwrap_or(true),
         permissions,
         token_estimate: token_estimate(&parsed.body),
         warnings: local,
@@ -373,6 +380,111 @@ fn parse_agent_file(
         prompt: parsed.body,
         path: path.to_path_buf(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceAgentDefinitionDraft {
+    pub id: String,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub enabled: bool,
+    pub prompt: String,
+}
+
+#[derive(serde::Serialize)]
+struct AgentFrontmatterOut<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    mode: &'static str,
+    #[serde(skip_serializing_if = "is_true")]
+    enabled: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+pub fn save_workspace_agent_definition(
+    workspace: &Path,
+    draft: &WorkspaceAgentDefinitionDraft,
+) -> anyhow::Result<PathBuf> {
+    let id = draft.id.trim();
+    anyhow::ensure!(
+        !id.is_empty()
+            && id.chars().count() <= 32
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'),
+        "subagent id '{id}' must use 1-32 lowercase letters, digits, '_' or '-'"
+    );
+    let prompt = draft.prompt.trim();
+    anyhow::ensure!(!prompt.is_empty(), "subagent prompt must not be empty");
+    let dir = workspace.join(MEERAI_AGENTS_DIR);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{id}.md"));
+    let frontmatter = AgentFrontmatterOut {
+        name: id,
+        description: draft
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        model: draft
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        mode: "subagent",
+        enabled: draft.enabled,
+    };
+    let yaml = serde_yaml::to_string(&frontmatter)?;
+    let content = format!("---\n{yaml}---\n\n{prompt}\n");
+    fs::write(&path, content)?;
+    Ok(path)
+}
+
+pub fn set_workspace_agent_enabled(
+    workspace: &Path,
+    id: &str,
+    enabled: bool,
+) -> anyhow::Result<bool> {
+    let catalog = load_workspace_only_definitions(workspace);
+    let Some(agent) = catalog
+        .agents
+        .into_iter()
+        .find(|a| a.id == id && a.source == DefinitionSource::Meerai)
+    else {
+        return Ok(false);
+    };
+    save_workspace_agent_definition(
+        workspace,
+        &WorkspaceAgentDefinitionDraft {
+            id: agent.id,
+            description: agent.description,
+            model: agent.model,
+            enabled,
+            prompt: agent.prompt,
+        },
+    )?;
+    Ok(true)
+}
+
+pub fn delete_workspace_agent_definition(workspace: &Path, id: &str) -> anyhow::Result<bool> {
+    let clean = id.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') {
+        return Ok(false);
+    }
+    let path = workspace
+        .join(MEERAI_AGENTS_DIR)
+        .join(format!("{clean}.md"));
+    if !path.is_file() {
+        return Ok(false);
+    }
+    fs::remove_file(&path)?;
+    Ok(true)
 }
 
 fn parse_agent_mode(

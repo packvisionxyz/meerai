@@ -14,16 +14,22 @@ use meerai_agents::{
 use meerai_client::providers::{
     ProviderCatalog, RuntimeProviderState, canonical_provider_id, resolve_credential,
 };
-use meerai_client::secrets::{Credential, SecretStore};
-use meerai_common::definitions::{AgentDefinition, SkillDefinition};
+use meerai_client::secrets::{Credential, McpCredential, SecretStore};
+use meerai_common::definitions::{
+    AgentDefinition, SkillDefinition, load_workspace_only_definitions,
+};
 use meerai_common::hooks::load_hooks_for_run;
-use meerai_common::profile::RuntimePaths;
+use meerai_common::profile::{RuntimePaths, RuntimeProfile};
 use meerai_common::settings::{
     AppSettings, ContextSettings, find_project_root, load_project_settings, load_user_settings,
     merge_project_settings, save_user_settings,
 };
+use meerai_common::workspace_tools::{CustomToolEffect, load_workspace_custom_tools};
 use meerai_core::{PermissionAction, Toolset};
-use meerai_mcp::McpRegistry;
+use meerai_mcp::{
+    McpAuthConfig, McpAuthResolver, McpRegistry, McpServerConfig, ResolvedMcpAuth,
+    build_hub_workspace_setup, mcp_vault_key,
+};
 use meerai_policy::{
     ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionRule,
     ToolPermissionRule, parse_approval_mode,
@@ -37,10 +43,11 @@ use meerai_store::{
 use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tools::{CodeTools, ExecutionWorld, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 
+use crate::custom_tools::CustomWorkspaceToolset;
 use crate::toolsets::{
-    AllowlistToolset, CapabilityToolsToolset, EngineAcpSpawner, build_policy,
+    AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
     build_workspace_toolsets, build_workspace_toolsets_for_profile, last_loop_state,
-    load_definitions_for_paths, parse_allowed_tools, tighten_only_rules,
+    parse_allowed_tools, tighten_only_rules,
 };
 
 #[cfg(feature = "host")]
@@ -368,14 +375,19 @@ impl SessionHost {
         let mode = if effective_read_only {
             ApprovalMode::Plan
         } else if let Some(agent) = &hub_agent {
-            let parsed = parse_approval_mode(&agent.approval_mode).ok_or_else(|| {
-                anyhow::anyhow!("invalid approval mode for hub agent {}", agent.id)
-            })?;
-            if let Some(orch) = &hub_orchestrator {
-                let ceiling = parse_approval_mode(&orch.approval_mode).unwrap_or(ApprovalMode::Ask);
-                clamp_approval_mode_rank(parsed, ceiling)
+            if agent.role == HubAgentRole::Orchestrator {
+                ApprovalMode::Auto
             } else {
-                parsed
+                let parsed = parse_approval_mode(&agent.approval_mode).ok_or_else(|| {
+                    anyhow::anyhow!("invalid approval mode for hub agent {}", agent.id)
+                })?;
+                if let Some(orch) = &hub_orchestrator {
+                    let ceiling =
+                        parse_approval_mode(&orch.approval_mode).unwrap_or(ApprovalMode::Auto);
+                    clamp_approval_mode_rank(parsed, ceiling)
+                } else {
+                    parsed
+                }
             }
         } else {
             approval_mode
@@ -463,7 +475,7 @@ impl SessionHost {
         }
 
         let ws_catalog =
-            is_hub_agent.then(|| load_definitions_for_paths(&self.paths, &policy_project_root));
+            is_hub_agent.then(|| load_workspace_only_definitions(&policy_project_root));
         let mut system = system;
         let mut agent_rules = Vec::new();
         let mut capability_allows = Vec::new();
@@ -578,12 +590,18 @@ impl SessionHost {
         } else {
             Arc::clone(&self.hooks)
         };
-        let effective_skills = if let Some(catalog) = ws_catalog {
-            Arc::new(catalog.skills)
+        let (effective_skills, custom_agents) = if let Some(catalog) = ws_catalog {
+            let agents = catalog
+                .agents
+                .into_iter()
+                .filter(|agent| {
+                    agent.enabled && !settings.disabled_subagents.iter().any(|d| d == &agent.id)
+                })
+                .collect();
+            (Arc::new(catalog.skills), agents)
         } else {
-            Arc::clone(&self.skill_catalog)
+            (Arc::clone(&self.skill_catalog), self.custom_agents.clone())
         };
-        let custom_agents = self.custom_agents.clone();
 
         let (readable_roots, writable_roots) = if let Some(grants) = cap_dirs {
             let mut readable = Vec::new();
@@ -633,6 +651,35 @@ impl SessionHost {
             }
             (readable, writable)
         };
+
+        let external_dir_notes: Vec<String> = if is_hub_worker {
+            let session_dir = session.dir().map(Path::to_path_buf);
+            readable_roots
+                .iter()
+                .filter(|root| {
+                    *root != &workspace_root && session_dir.as_ref().is_none_or(|sd| *root != sd)
+                })
+                .map(|root| {
+                    let access = if writable_roots.contains(root) {
+                        "read/write"
+                    } else {
+                        "read-only"
+                    };
+                    format!("- {} ({access})", root.display())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !external_dir_notes.is_empty() {
+            if !system.is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(
+                "External working directories (outside the workspace root; use for work, storing data, and saving, reusing, or cleaning up temporary scripts):\n",
+            );
+            system.push_str(&external_dir_notes.join("\n"));
+        }
 
         let require_for_shell = settings
             .sandbox
@@ -708,6 +755,35 @@ impl SessionHost {
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
             ));
         }
+        if is_hub_agent {
+            let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
+            let allowed_custom: Vec<_> = custom_tools
+                .into_iter()
+                .filter(|tool| {
+                    tool.enabled
+                        && (!effective_read_only || tool.effect == CustomToolEffect::Read)
+                        && match tool_profile {
+                            Some(HubToolProfile::Readonly) => tool.effect == CustomToolEffect::Read,
+                            Some(HubToolProfile::Support) => {
+                                matches!(
+                                    tool.effect,
+                                    CustomToolEffect::Read | CustomToolEffect::External
+                                )
+                            }
+                            Some(HubToolProfile::Content) => {
+                                tool.effect != CustomToolEffect::Execute
+                            }
+                            Some(HubToolProfile::Full) | None => true,
+                        }
+                })
+                .collect();
+            if !allowed_custom.is_empty() {
+                initial_tools.push(Box::new(CustomWorkspaceToolset::new(
+                    workspace_root.clone(),
+                    allowed_custom,
+                )));
+            }
+        }
         let mcp_registry = self.mcp_registry(&policy_project_root).await;
         let plan_mode = mode == ApprovalMode::Plan;
         let filter_mcp_by_caps = effective_caps
@@ -765,6 +841,18 @@ impl SessionHost {
                     })
                     .collect();
             }
+        }
+        if !settings.disabled_tools.is_empty() {
+            let disabled = settings.disabled_tools.clone();
+            initial_tools = initial_tools
+                .into_iter()
+                .map(|inner| {
+                    Box::new(DisabledToolsToolset {
+                        inner,
+                        disabled: disabled.clone(),
+                    }) as Box<dyn Toolset>
+                })
+                .collect();
         }
         let mcp_for_subagents = mcp_registry.clone();
         let subagent_mcp_allowlist = filter_mcp_by_caps.then_some(allowed_mcp_servers);
@@ -863,7 +951,25 @@ impl SessionHost {
                 .unwrap_or(false),
         );
         let subagent_access =
-            resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref());
+            resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref())
+                .and_then(|allowed_types| {
+                    if settings.disabled_subagents.is_empty() {
+                        return Some(allowed_types);
+                    }
+                    let filtered: Vec<String> = match allowed_types {
+                        Some(list) => list
+                            .into_iter()
+                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                            .collect(),
+                        None => meerai_agents::builtin_agents()
+                            .iter()
+                            .map(|a| a.id.to_string())
+                            .chain(custom_agents.iter().map(|a| a.id.clone()))
+                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                            .collect(),
+                    };
+                    (!filtered.is_empty()).then_some(Some(filtered))
+                });
         if let Some(allowed_types) = subagent_access {
             let mut subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
                 .with_hooks(effective_hooks)
@@ -932,18 +1038,94 @@ impl SessionHost {
         if let Some(registry) = guard.get(project_root) {
             return registry.clone();
         }
-        let user = self.user_settings_snapshot();
-        let trusted = user
-            .mcp
-            .as_ref()
-            .and_then(|mcp| mcp.trusted_hash(project_root));
-        let report =
-            meerai_mcp::build_setup(self.paths.config_dir.as_deref(), project_root, trusted);
-        // Keep every merged server so reports can still explain a disabled or
-        // unsupported entry. Only connectable ones are ever started.
-        let registry = McpRegistry::new(report.configs, project_root);
+        let registry = if self.paths.profile == RuntimeProfile::Hub {
+            let report = build_hub_workspace_setup(project_root);
+            let resolver = self.hub_mcp_auth_resolver(project_root, &report.configs);
+            McpRegistry::new(report.configs, project_root).with_auth_resolver(resolver)
+        } else {
+            let user = self.user_settings_snapshot();
+            let trusted = user
+                .mcp
+                .as_ref()
+                .and_then(|mcp| mcp.trusted_hash(project_root));
+            let report =
+                meerai_mcp::build_setup(self.paths.config_dir.as_deref(), project_root, trusted);
+            // Keep every merged server so reports can still explain a disabled or
+            // unsupported entry. Only connectable ones are ever started.
+            McpRegistry::new(report.configs, project_root)
+        };
         guard.insert(project_root.to_path_buf(), registry.clone());
         registry
+    }
+
+    pub async fn invalidate_mcp_registry(&self, project_root: &Path) {
+        let mut guard = self.mcp.lock().await;
+        if let Some(registry) = guard.remove(project_root) {
+            registry.retire();
+        }
+        let canonical = std::fs::canonicalize(project_root).ok();
+        if let Some(canon) = canonical
+            && let Some(registry) = guard.remove(&canon)
+        {
+            registry.retire();
+        }
+    }
+
+    fn hub_mcp_auth_resolver(
+        &self,
+        project_root: &Path,
+        configs: &[McpServerConfig],
+    ) -> McpAuthResolver {
+        let canonical = std::fs::canonicalize(project_root)
+            .unwrap_or_else(|_| project_root.to_path_buf())
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string();
+        let workspace_key = if canonical.is_empty() {
+            "/".to_string()
+        } else {
+            canonical
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let configs = configs.to_vec();
+        Arc::new(move |server_name: &str| -> Option<ResolvedMcpAuth> {
+            let key = mcp_vault_key(&workspace_key, server_name);
+            let cred = secrets.read_credential(&key).ok().flatten()?;
+            let mcp_cred = cred.mcp()?;
+            let server_cfg = configs.iter().find(|s| s.name == server_name);
+            match mcp_cred {
+                McpCredential::Bearer { token } => {
+                    let header_name = match server_cfg.map(|s| &s.auth) {
+                        Some(McpAuthConfig::Bearer {
+                            header_name: Some(name),
+                        }) if !name.trim().is_empty() => name.trim().to_string(),
+                        _ => "Authorization".to_string(),
+                    };
+                    let header_value = if header_name.eq_ignore_ascii_case("authorization")
+                        && !token.to_ascii_lowercase().starts_with("bearer ")
+                    {
+                        format!("Bearer {token}")
+                    } else {
+                        token.clone()
+                    };
+                    Some(ResolvedMcpAuth {
+                        bearer_header: Some((header_name, header_value)),
+                        extra_env: BTreeMap::new(),
+                    })
+                }
+                McpCredential::OAuth { access_token, .. } => Some(ResolvedMcpAuth {
+                    bearer_header: Some((
+                        "Authorization".to_string(),
+                        format!("Bearer {access_token}"),
+                    )),
+                    extra_env: BTreeMap::new(),
+                }),
+                McpCredential::Env { values } => Some(ResolvedMcpAuth {
+                    bearer_header: None,
+                    extra_env: values.clone(),
+                }),
+            }
+        })
     }
 
     pub fn load_merged_settings(&self) -> (AppSettings, AppSettings, Vec<String>) {

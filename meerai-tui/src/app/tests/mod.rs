@@ -104,6 +104,7 @@ fn sample_agent(
         model: model.map(str::to_string),
         steps: None,
         mode: meerai_common::definitions::AgentMode::All,
+        enabled: true,
         permissions: Vec::new(),
         prompt: prompt.to_string(),
         path: PathBuf::from(format!(".agents/agents/{id}.md")),

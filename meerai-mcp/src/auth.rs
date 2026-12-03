@@ -1,0 +1,671 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use crate::config::McpAuthConfig;
+use crate::error::{McpError, McpResult};
+
+const CALLBACK_HOST: &str = "127.0.0.1";
+const CALLBACK_PATH: &str = "/oauth/callback";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const CALLBACK_OK_BODY: &str =
+    "<html><body>meerai MCP sign-in is complete. You can close this window.</body></html>";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedMcpAuth {
+    pub bearer_header: Option<(String, String)>,
+    pub extra_env: BTreeMap<String, String>,
+}
+
+pub type McpAuthResolver = Arc<dyn Fn(&str) -> Option<ResolvedMcpAuth> + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpAuthProbe {
+    Ready,
+    NeedsAuth {
+        resource_metadata_url: Option<String>,
+        detail: String,
+    },
+    Unreachable(String),
+}
+
+pub async fn check_http_auth_requirement(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    auth: Option<&ResolvedMcpAuth>,
+) -> HttpAuthProbe {
+    let client = match reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() {
+        Ok(client) => client,
+        Err(error) => return HttpAuthProbe::Unreachable(error.to_string()),
+    };
+
+    let mut req = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"meerai","version":"0.4.1"}}}"#);
+
+    for (k, v) in headers {
+        if let (Ok(name), Ok(val)) = (
+            http::HeaderName::from_bytes(k.as_bytes()),
+            http::HeaderValue::from_str(v),
+        ) {
+            req = req.header(name, val);
+        }
+    }
+    if let Some((k, v)) = auth.and_then(|a| a.bearer_header.as_ref())
+        && let (Ok(name), Ok(val)) = (
+            http::HeaderName::from_bytes(k.as_bytes()),
+            http::HeaderValue::from_str(v),
+        )
+    {
+        req = req.header(name, val);
+    }
+
+    let resp = match req.send().await {
+        Ok(resp) => resp,
+        Err(error) => return HttpAuthProbe::Unreachable(error.to_string()),
+    };
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        let www_auth = resp
+            .headers()
+            .get(http::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let resource_metadata_url = extract_resource_metadata_url(www_auth);
+        let detail = if www_auth.is_empty() {
+            format!("HTTP {status} from MCP endpoint")
+        } else {
+            format!("HTTP {status}: {www_auth}")
+        };
+        return HttpAuthProbe::NeedsAuth {
+            resource_metadata_url,
+            detail,
+        };
+    }
+
+    HttpAuthProbe::Ready
+}
+
+pub fn extract_resource_metadata_url(header_value: &str) -> Option<String> {
+    let needle = "resource_metadata=";
+    let idx = header_value.find(needle)?;
+    let rest = &header_value[idx + needle.len()..];
+    let trimmed = rest.trim_start();
+    if let Some(quoted) = trimmed.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        let candidate = quoted[..end].trim();
+        return (!candidate.is_empty()).then(|| candidate.to_string());
+    }
+    let end = trimmed
+        .find(|ch: char| ch == ',' || ch.is_whitespace())
+        .unwrap_or(trimmed.len());
+    let candidate = trimmed[..end].trim();
+    (!candidate.is_empty()).then(|| candidate.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthMetadata {
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub registration_endpoint: Option<String>,
+    pub scopes_supported: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProtectedResourceMetadata {
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+    #[serde(default)]
+    scopes_supported: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthServerMetadata {
+    authorization_endpoint: Option<String>,
+    token_endpoint: Option<String>,
+    registration_endpoint: Option<String>,
+    #[serde(default)]
+    scopes_supported: Vec<String>,
+}
+
+pub async fn discover_oauth_metadata(
+    server_url: &str,
+    resource_metadata_url: Option<&str>,
+    overrides: &McpAuthConfig,
+) -> McpResult<OAuthMetadata> {
+    if let McpAuthConfig::OAuth {
+        authorization_url: Some(auth),
+        token_url: Some(token),
+        scopes,
+        ..
+    } = overrides
+        && !auth.trim().is_empty()
+        && !token.trim().is_empty()
+    {
+        return Ok(OAuthMetadata {
+            authorization_endpoint: auth.trim().to_string(),
+            token_endpoint: token.trim().to_string(),
+            registration_endpoint: None,
+            scopes_supported: scopes.clone(),
+        });
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| McpError::Transport(format!("build OAuth HTTP client: {error}")))?;
+
+    let parsed = url::Url::parse(server_url).map_err(|error| {
+        McpError::Config(format!("invalid MCP server URL '{server_url}': {error}"))
+    })?;
+    let origin = format!(
+        "{}://{}{}",
+        parsed.scheme(),
+        parsed.host_str().unwrap_or_default(),
+        parsed.port().map(|p| format!(":{p}")).unwrap_or_default()
+    );
+
+    let mut auth_servers = Vec::new();
+    let mut resource_scopes = Vec::new();
+    let prm_candidates = match resource_metadata_url {
+        Some(explicit) => vec![explicit.to_string()],
+        None => vec![format!("{origin}/.well-known/oauth-protected-resource")],
+    };
+    for candidate in prm_candidates {
+        if let Ok(resp) = client.get(&candidate).send().await
+            && resp.status().is_success()
+            && let Ok(meta) = resp.json::<ProtectedResourceMetadata>().await
+        {
+            auth_servers.extend(meta.authorization_servers);
+            resource_scopes.extend(meta.scopes_supported);
+            break;
+        }
+    }
+
+    if auth_servers.is_empty() {
+        auth_servers.push(origin);
+    }
+
+    for base in auth_servers {
+        let trimmed = base.trim_end_matches('/');
+        for suffix in [
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+        ] {
+            let url = format!("{trimmed}{suffix}");
+            if let Ok(resp) = client.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(meta) = resp.json::<AuthServerMetadata>().await
+                && let (Some(auth), Some(token)) =
+                    (meta.authorization_endpoint, meta.token_endpoint)
+            {
+                let mut scopes = meta.scopes_supported;
+                if scopes.is_empty() {
+                    scopes = resource_scopes.clone();
+                }
+                return Ok(OAuthMetadata {
+                    authorization_endpoint: auth,
+                    token_endpoint: token,
+                    registration_endpoint: meta.registration_endpoint,
+                    scopes_supported: scopes,
+                });
+            }
+        }
+    }
+
+    if let McpAuthConfig::OAuth {
+        authorization_url,
+        token_url,
+        scopes,
+        ..
+    } = overrides
+        && let (Some(auth), Some(token)) = (authorization_url, token_url)
+    {
+        return Ok(OAuthMetadata {
+            authorization_endpoint: auth.clone(),
+            token_endpoint: token.clone(),
+            registration_endpoint: None,
+            scopes_supported: scopes.clone(),
+        });
+    }
+
+    Err(McpError::Protocol(format!(
+        "could not discover OAuth 2.1 authorization metadata for '{server_url}'; supply authorization_url and token_url in server auth settings"
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+struct DynamicClientRegistrationResponse {
+    client_id: String,
+}
+
+pub async fn register_dynamic_client(
+    registration_endpoint: &str,
+    redirect_uri: &str,
+) -> McpResult<String> {
+    let client = reqwest::Client::builder()
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| {
+            McpError::Transport(format!("build OAuth registration client: {error}"))
+        })?;
+
+    let body = serde_json::json!({
+        "client_name": "meerai-hub",
+        "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    });
+
+    let resp = client
+        .post(registration_endpoint)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| {
+            McpError::Transport(format!("OAuth client registration failed: {error}"))
+        })?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let detail = resp.text().await.unwrap_or_default();
+        return Err(McpError::Protocol(format!(
+            "OAuth dynamic registration returned HTTP {status}: {detail}"
+        )));
+    }
+
+    let reg = resp
+        .json::<DynamicClientRegistrationResponse>()
+        .await
+        .map_err(|error| {
+            McpError::Protocol(format!("invalid OAuth registration response: {error}"))
+        })?;
+    if reg.client_id.trim().is_empty() {
+        return Err(McpError::Protocol(
+            "OAuth registration returned empty client_id".to_string(),
+        ));
+    }
+    Ok(reg.client_id)
+}
+
+pub struct PendingMcpOAuth {
+    pub authorize_url: String,
+    pub state: String,
+    pub redirect_uri: String,
+    pub code_verifier: String,
+    pub client_id: String,
+    pub token_endpoint: String,
+    pub scopes: Vec<String>,
+    pub listener: TcpListener,
+}
+
+pub async fn start_oauth_flow(
+    server_url: &str,
+    auth_cfg: &McpAuthConfig,
+    resource_metadata_url: Option<&str>,
+) -> McpResult<PendingMcpOAuth> {
+    let metadata = discover_oauth_metadata(server_url, resource_metadata_url, auth_cfg).await?;
+    let listener = TcpListener::bind((CALLBACK_HOST, 0))
+        .await
+        .map_err(|error| McpError::Transport(format!("bind OAuth callback listener: {error}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| McpError::Transport(format!("read OAuth callback port: {error}")))?
+        .port();
+    let redirect_uri = format!("http://{CALLBACK_HOST}:{port}{CALLBACK_PATH}");
+
+    let configured_client_id = match auth_cfg {
+        McpAuthConfig::OAuth {
+            client_id: Some(cid),
+            ..
+        } if !cid.trim().is_empty() => Some(cid.trim().to_string()),
+        _ => None,
+    };
+
+    let client_id = match configured_client_id {
+        Some(cid) => cid,
+        None => match metadata.registration_endpoint.as_deref() {
+            Some(reg_url) => register_dynamic_client(reg_url, &redirect_uri).await?,
+            None => {
+                return Err(McpError::Config(
+                    "MCP server does not support dynamic client registration; configure OAuth client_id"
+                        .to_string(),
+                ));
+            }
+        },
+    };
+
+    let scopes = match auth_cfg {
+        McpAuthConfig::OAuth { scopes, .. } if !scopes.is_empty() => scopes.clone(),
+        _ => metadata.scopes_supported,
+    };
+
+    let state = random_url_token()?;
+    let code_verifier = random_url_token()?;
+    let code_challenge = pkce_challenge(&code_verifier);
+
+    let mut auth_url = url::Url::parse(&metadata.authorization_endpoint).map_err(|error| {
+        McpError::Protocol(format!(
+            "invalid authorization_endpoint '{}': {error}",
+            metadata.authorization_endpoint
+        ))
+    })?;
+    {
+        let mut query = auth_url.query_pairs_mut();
+        query.append_pair("response_type", "code");
+        query.append_pair("client_id", &client_id);
+        query.append_pair("redirect_uri", &redirect_uri);
+        query.append_pair("state", &state);
+        query.append_pair("code_challenge", &code_challenge);
+        query.append_pair("code_challenge_method", "S256");
+        query.append_pair("resource", server_url);
+        if !scopes.is_empty() {
+            query.append_pair("scope", &scopes.join(" "));
+        }
+    }
+
+    Ok(PendingMcpOAuth {
+        authorize_url: auth_url.to_string(),
+        state,
+        redirect_uri,
+        code_verifier,
+        client_id,
+        token_endpoint: metadata.token_endpoint,
+        scopes,
+        listener,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthTokenResult {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at_ms: Option<u64>,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenEndpointResponse {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+pub async fn exchange_oauth_code(
+    token_endpoint: &str,
+    client_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    default_scopes: &[String],
+) -> McpResult<OAuthTokenResult> {
+    let client = reqwest::Client::builder()
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| McpError::Transport(format!("build OAuth token client: {error}")))?;
+
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("client_id", client_id),
+            ("code_verifier", code_verifier),
+        ])
+        .finish();
+
+    let resp = client
+        .post(token_endpoint)
+        .header(
+            http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| McpError::Transport(format!("OAuth token exchange failed: {error}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let detail = resp.text().await.unwrap_or_default();
+        return Err(McpError::AuthRequired(format!(
+            "OAuth token exchange returned HTTP {status}: {detail}"
+        )));
+    }
+
+    parse_token_response(resp, default_scopes).await
+}
+
+pub async fn refresh_oauth_token(
+    token_endpoint: &str,
+    client_id: &str,
+    refresh_token: &str,
+    default_scopes: &[String],
+) -> McpResult<OAuthTokenResult> {
+    let client = reqwest::Client::builder()
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| McpError::Transport(format!("build OAuth refresh client: {error}")))?;
+
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", client_id),
+        ])
+        .finish();
+
+    let resp = client
+        .post(token_endpoint)
+        .header(
+            http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| McpError::Transport(format!("OAuth token refresh failed: {error}")))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let detail = resp.text().await.unwrap_or_default();
+        return Err(McpError::AuthRequired(format!(
+            "OAuth token refresh returned HTTP {status}: {detail}"
+        )));
+    }
+
+    parse_token_response(resp, default_scopes).await
+}
+
+async fn parse_token_response(
+    resp: reqwest::Response,
+    default_scopes: &[String],
+) -> McpResult<OAuthTokenResult> {
+    let payload = resp
+        .json::<TokenEndpointResponse>()
+        .await
+        .map_err(|error| McpError::Protocol(format!("invalid OAuth token response: {error}")))?;
+
+    if payload.access_token.trim().is_empty() {
+        return Err(McpError::Protocol(
+            "OAuth token response returned empty access_token".to_string(),
+        ));
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let expires_at_ms = payload
+        .expires_in
+        .map(|secs| now_ms.saturating_add(secs.saturating_mul(1_000)));
+    let scopes = payload
+        .scope
+        .map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_scopes.to_vec());
+
+    Ok(OAuthTokenResult {
+        access_token: payload.access_token,
+        refresh_token: payload.refresh_token,
+        expires_at_ms,
+        scopes,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthCallbackQuery {
+    pub code: String,
+    pub state: Option<String>,
+}
+
+pub async fn wait_for_oauth_callback(
+    listener: &TcpListener,
+    expected_state: &str,
+) -> McpResult<OAuthCallbackQuery> {
+    loop {
+        let (socket, _) = listener
+            .accept()
+            .await
+            .map_err(|error| McpError::Transport(format!("OAuth callback accept: {error}")))?;
+        if let Some(result) = handle_callback_connection(socket, expected_state).await {
+            return result;
+        }
+    }
+}
+
+async fn handle_callback_connection<S>(
+    mut socket: S,
+    expected_state: &str,
+) -> Option<McpResult<OAuthCallbackQuery>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buffer = [0u8; 8192];
+    let read = match tokio::time::timeout(CALLBACK_READ_TIMEOUT, socket.read(&mut buffer)).await {
+        Ok(Ok(read)) => read,
+        Ok(Err(_)) | Err(_) => return None,
+    };
+    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    let target = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if path != CALLBACK_PATH {
+        let body = "<html><body>Waiting for MCP OAuth callback.</body></html>";
+        let reply = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(reply.as_bytes()).await;
+        let _ = socket.shutdown().await;
+        return None;
+    }
+
+    let parsed = parse_oauth_callback_input(query);
+    let outcome = match parsed {
+        Ok(cb) => {
+            if let Some(actual) = cb.state.as_deref()
+                && actual != expected_state
+            {
+                Err(McpError::Protocol(
+                    "OAuth callback state does not match".to_string(),
+                ))
+            } else {
+                Ok(cb)
+            }
+        }
+        Err(err) => Err(err),
+    };
+
+    let reply = match &outcome {
+        Ok(_) => format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CALLBACK_OK_BODY}",
+            CALLBACK_OK_BODY.len()
+        ),
+        Err(err) => {
+            let msg = err.to_string().replace('<', "&lt;").replace('>', "&gt;");
+            let body = format!("<html><body>MCP sign-in failed: {msg}</body></html>");
+            format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
+    };
+    let _ = socket.write_all(reply.as_bytes()).await;
+    let _ = socket.shutdown().await;
+    Some(outcome)
+}
+
+pub fn parse_oauth_callback_input(raw: &str) -> McpResult<OAuthCallbackQuery> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::Protocol(
+            "no OAuth callback or authorization code provided".to_string(),
+        ));
+    }
+
+    let query = if let Some((_, q)) = trimmed.split_once('?') {
+        q
+    } else if let Some(q) = trimmed.strip_prefix('?') {
+        q
+    } else if trimmed.contains('=') {
+        trimmed
+    } else {
+        return Ok(OAuthCallbackQuery {
+            code: trimmed.to_string(),
+            state: None,
+        });
+    };
+
+    let params: BTreeMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    if let Some(err) = params.get("error") {
+        let desc = params
+            .get("error_description")
+            .map(String::as_str)
+            .unwrap_or("access denied");
+        return Err(McpError::AuthRequired(format!("{err}: {desc}")));
+    }
+    let code = params
+        .get("code")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::Protocol("OAuth callback has no code".to_string()))?;
+    Ok(OAuthCallbackQuery {
+        code,
+        state: params.get("state").cloned(),
+    })
+}
+
+fn random_url_token() -> McpResult<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| McpError::Transport(format!("failed to generate randomness: {error}")))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn pkce_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}

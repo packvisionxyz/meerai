@@ -44,8 +44,12 @@ pub fn resolve_auth_data(
             }
             Ok(Some(AuthData::from_single(oauth.access)))
         }
-        None | Some(Credential::Webhook(_)) if !provider.auth.requires_credential() => Ok(None),
-        None | Some(Credential::Webhook(_)) => Err(format!(
+        None | Some(Credential::Webhook(_)) | Some(Credential::Mcp(_))
+            if !provider.auth.requires_credential() =>
+        {
+            Ok(None)
+        }
+        None | Some(Credential::Webhook(_)) | Some(Credential::Mcp(_)) => Err(format!(
             "No credential configured for provider '{}'. Use /connect to sign in or save a key.",
             provider.id
         )),

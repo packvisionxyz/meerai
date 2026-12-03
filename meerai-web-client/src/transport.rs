@@ -8,10 +8,15 @@ mod wasm;
 #[cfg(target_arch = "wasm32")]
 use crate::store::StoreHandle;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, GenerateInstructionsRequest, RewindSessionRequest,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WorkspaceLinkRequest,
+    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
+    DeleteWorkspaceToolRequest, GenerateInstructionsRequest, RewindSessionRequest,
+    SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
 };
 use meerai_web_protocol::{
     ApprovalDecisionDto, ApprovalModeDto, BackendKind, EffortDto, GrantScopeDto, RewindScopeDto,
@@ -840,5 +845,110 @@ impl TransportClient {
     pub fn hub_reset_vault(&self) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::reset_vault(self.inner.handle);
+    }
+
+    pub fn hub_fetch_workspace_catalog(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_workspace_catalog(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_upsert_workspace_mcp(&self, req: UpsertWorkspaceMcpRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::upsert_workspace_mcp(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_toggle_workspace_mcp(&self, req: ToggleWorkspaceMcpRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::toggle_workspace_mcp(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_delete_workspace_mcp(&self, req: DeleteWorkspaceMcpRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_workspace_mcp(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_start_workspace_mcp_oauth(&self, req: StartWorkspaceMcpAuthRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::start_workspace_mcp_oauth(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_complete_workspace_mcp_oauth(&self, req: CompleteWorkspaceMcpAuthRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::complete_workspace_mcp_oauth(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_save_workspace_mcp_credentials(&self, req: SaveWorkspaceMcpCredentialsRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::save_workspace_mcp_credentials(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_clear_workspace_mcp_credentials(&self, req: ClearWorkspaceMcpAuthRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::clear_workspace_mcp_credentials(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_upsert_workspace_subagent(&self, req: UpsertWorkspaceSubagentRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::upsert_workspace_subagent(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_toggle_workspace_subagent(&self, req: ToggleWorkspaceSubagentRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::toggle_workspace_subagent(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_delete_workspace_subagent(&self, req: DeleteWorkspaceSubagentRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_workspace_subagent(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_upsert_workspace_tool(&self, req: UpsertWorkspaceToolRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::upsert_workspace_tool(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_toggle_workspace_tool(&self, req: ToggleWorkspaceToolRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::toggle_workspace_tool(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_delete_workspace_tool(&self, req: DeleteWorkspaceToolRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_workspace_tool(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_update_workspace_dirs(&self, req: UpdateWorkspaceDirsRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::update_workspace_dirs(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
     }
 }

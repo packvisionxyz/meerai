@@ -1,10 +1,10 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::hub::{HubAgentRole, HubAgentState};
+use meerai_web_protocol::hub::{HubAgentRole, HubAgentState, HubNotifyMode, HubWorkspaceIsolation};
 
 use crate::state::{
     HubConfirmAction, HubRunPromptForm, HubTab, hub_agent_state_label, missing_starter_templates,
-    open_edit_agent_form, open_new_agent_form, select_hub_tab,
+    open_edit_agent_form, open_new_orchestrator_form, open_new_worker_form, select_hub_tab,
 };
 use crate::store::StoreHandle;
 use crate::text::TextBuffer;
@@ -37,7 +37,7 @@ pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
                 <div>
                     <h3>"Team"</h3>
                     <p class="hub-muted">
-                        "One orchestrator manages this workspace. Each worker takes its own instructions, provider, and model."
+                        "The Orchestrator manages this workspace in Auto approval mode and delegates specialized tasks to Workers."
                     </p>
                 </div>
                 {move || {
@@ -48,10 +48,10 @@ pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
                             type="button"
                             class="btn primary small"
                             on:click=move |_| {
-                                open_new_agent_modal(store);
+                                open_new_worker_modal(store);
                             }
                         >
-                            "+ Agent"
+                            "+ New worker"
                         </button>
                     })
                 }}
@@ -170,10 +170,13 @@ pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
 
                         <TeamRosterRow workspace=workspace.clone() orchestrator=active_orchestrator.clone() />
 
-                        {orchestrator.map(|agent| orchestrator_card(store, agent))}
+                        {match orchestrator {
+                            Some(agent) => orchestrator_card(store, agent),
+                            None => missing_orchestrator_card(store),
+                        }}
 
                         <div class="hub-subsection-head">
-                            <h4>{worker_heading(workers.len())}</h4>
+                            <h4>{format!("Workers · {}", worker_heading(workers.len()))}</h4>
                             {(missing_count > 0).then(|| {
                                 let label = if workers.is_empty() {
                                     format!("Seed starter workers ({missing_count})")
@@ -201,7 +204,7 @@ pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
                             {if workers.is_empty() {
                                 view! {
                                     <div class="hub-empty">
-                                        "No workers yet. Seed the starter team (explorer, planner, implementer, reviewer, integrator) or use + Agent."
+                                        "No workers yet. Seed starter workers or click + New worker."
                                     </div>
                                 }.into_any()
                             } else {
@@ -215,32 +218,46 @@ pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
     }
 }
 
-fn open_new_agent_modal(store: StoreHandle) {
-    let (needs_providers, needs_templates) =
-        store.with(|s| (s.hub.providers.is_none(), s.hub.worker_templates.is_empty()));
-    store.update(open_new_agent_form);
+fn prefetch_modal_data(store: StoreHandle) {
+    let (needs_providers, needs_templates, ws_for_catalog) = store.with(|s| {
+        let ws = s
+            .hub
+            .workspace_catalog
+            .is_none()
+            .then(|| s.hub.selected_workspace.clone())
+            .flatten();
+        (
+            s.hub.providers.is_none(),
+            s.hub.worker_templates.is_empty(),
+            ws,
+        )
+    });
     if let Some(transport) = crate::transport::current() {
         if needs_providers {
             transport.hub_fetch_providers();
         }
         if needs_templates {
             transport.hub_fetch_worker_templates();
+        }
+        if let Some(ws) = ws_for_catalog {
+            transport.hub_fetch_workspace_catalog(ws);
         }
     }
 }
 
+fn open_new_worker_modal(store: StoreHandle) {
+    prefetch_modal_data(store);
+    store.update(open_new_worker_form);
+}
+
+fn open_new_orchestrator_modal(store: StoreHandle) {
+    prefetch_modal_data(store);
+    store.update(open_new_orchestrator_form);
+}
+
 fn open_edit_agent_modal(store: StoreHandle, agent: &meerai_web_protocol::hub::HubAgentDto) {
-    let (needs_providers, needs_templates) =
-        store.with(|s| (s.hub.providers.is_none(), s.hub.worker_templates.is_empty()));
+    prefetch_modal_data(store);
     store.update(|s| open_edit_agent_form(s, agent));
-    if let Some(transport) = crate::transport::current() {
-        if needs_providers {
-            transport.hub_fetch_providers();
-        }
-        if needs_templates {
-            transport.hub_fetch_worker_templates();
-        }
-    }
 }
 
 #[component]
@@ -257,13 +274,40 @@ fn TeamRosterRow(workspace: String, orchestrator: Option<String>) -> impl IntoVi
             <div class="hub-card-meta">
                 <span>
                     {match &orchestrator {
-                        Some(name) => format!("orchestrator: {name}"),
-                        None => "orchestrator: none active — add one with + Agent".to_owned(),
+                        Some(name) => format!("Active manager: {name}"),
+                        None => "Active manager: none — create or resume the orchestrator below".to_owned(),
                     }}
                 </span>
             </div>
         </div>
     }
+}
+
+fn missing_orchestrator_card(store: StoreHandle) -> AnyView {
+    view! {
+        <div class="hub-subsection-head">
+            <h4>"Orchestrator (Workspace Manager)"</h4>
+        </div>
+        <article class="hub-card hub-orch-card">
+            <div class="hub-card-head">
+                <div>
+                    <strong>"No orchestrator configured"</strong>
+                    <span class="hub-badge warn">"Missing"</span>
+                </div>
+                <button
+                    type="button"
+                    class="btn small primary"
+                    on:click=move |_| open_new_orchestrator_modal(store)
+                >
+                    "+ Create orchestrator"
+                </button>
+            </div>
+            <p class="hub-card-desc hub-muted">
+                "The Orchestrator plans tasks, delegates work to Workers, and handles Workspace chat. Its approval mode is always Auto."
+            </p>
+        </article>
+    }
+    .into_any()
 }
 
 fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAgentDto) -> AnyView {
@@ -285,13 +329,16 @@ fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAge
     let name_del = agent.name.clone();
     view! {
         <div class="hub-subsection-head">
-            <h4>"Orchestrator"</h4>
+            <h4>"Orchestrator (Workspace Manager)"</h4>
         </div>
-        <article class="hub-card">
+        <article class="hub-card hub-orch-card">
             <div class="hub-card-head">
                 <div>
                     <strong>{agent.name}</strong>
-                    <span class="hub-badge">"orchestrator"</span>
+                    <span class="hub-badge role-orch">"Manager"</span>
+                    <span class="hub-badge fixed" title="Orchestrator always runs in Auto approval mode">
+                        "Approval: Auto (fixed)"
+                    </span>
                     <span class="hub-badge" class:warn=is_paused>
                         {hub_agent_state_label(agent.state)}
                     </span>
@@ -299,11 +346,10 @@ fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAge
                 <span class="hub-badge info">{format!("{provider} / {model}")}</span>
             </div>
             <div class="hub-card-meta">
-                <span>{format!("mode: {}", agent.approval_mode)}</span>
-                <span>{format!("profile: {}", agent.tool_profile.label())}</span>
                 <span>{format!("deadline: {}s", agent.run_deadline_secs)}</span>
+                {agent.max_cost_usd.map(|c| view! { <span>{format!("budget: ${c:.2}")}</span> })}
                 {capabilities_summary(agent.capabilities.as_ref()).map(|summary| view! {
-                    <span>{summary}</span>
+                    <span>{format!("ceiling: {summary}")}</span>
                 })}
             </div>
             {agent.instructions.as_ref().filter(|s| !s.trim().is_empty()).map(|ins| {
@@ -344,7 +390,7 @@ fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAge
                     class="btn small"
                     on:click=move |_| open_edit_agent_modal(store, &agent_edit)
                 >
-                    "Edit"
+                    "Configure"
                 </button>
                 <button
                     type="button"
@@ -389,12 +435,21 @@ fn worker_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAgentDto)
         (None, Some(m)) => format!("default / {m}"),
         (None, None) => "inherit Hub default".to_owned(),
     };
+    let notify_label = match agent.notify_manager {
+        HubNotifyMode::Always => "notify: always",
+        HubNotifyMode::OnException => "notify: on blocked/error",
+        HubNotifyMode::Never => "notify: never",
+    };
+    let isolation_label = match agent.workspace_isolation {
+        HubWorkspaceIsolation::SharedLock => "shared lock",
+        HubWorkspaceIsolation::GitWorktree => "git worktree",
+    };
     view! {
-        <article class="hub-card">
+        <article class="hub-card hub-worker-card">
             <div class="hub-card-head">
                 <div>
                     <strong>{agent.name}</strong>
-                    <span class="hub-badge">"worker"</span>
+                    <span class="hub-badge role-worker">"Worker"</span>
                     <span class="hub-badge" class:warn=is_paused>
                         {hub_agent_state_label(agent.state)}
                     </span>
@@ -402,9 +457,10 @@ fn worker_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAgentDto)
                 <span class="hub-badge info">{model_badge}</span>
             </div>
             <div class="hub-card-meta">
-                <span>{format!("mode: {}", agent.approval_mode)}</span>
-                <span>{format!("profile: {}", agent.tool_profile.label())}</span>
-                <span>{format!("deadline: {}s", agent.run_deadline_secs)}</span>
+                <span>{format!("approval: {}", agent.approval_mode)}</span>
+                <span>{format!("tools: {}", agent.tool_profile.label())}</span>
+                <span>{isolation_label}</span>
+                <span>{notify_label}</span>
                 {capabilities_summary(agent.capabilities.as_ref()).map(|summary| view! {
                     <span>{summary}</span>
                 })}
@@ -434,7 +490,7 @@ fn worker_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAgentDto)
                     class="btn small"
                     on:click=move |_| open_edit_agent_modal(store, &agent_edit)
                 >
-                    "Edit"
+                    "Configure"
                 </button>
                 <button
                     type="button"

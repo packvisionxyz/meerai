@@ -3,17 +3,23 @@ use std::rc::Rc;
 
 use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, CompactSessionRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
-    DecidePermissionRequest, DeleteWorkspaceLinkRequest, GenerateInstructionsRequest,
-    GenerateInstructionsResponse, HubAgentDto, HubAgentThreadsResponse, HubNotificationDto,
-    HubPermissionRequestDto, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
-    HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto, ImportBlueprintRequest,
-    InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
+    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest, CompactSessionRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
+    DeleteWorkspaceToolRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
+    HubAgentDto, HubAgentThreadsResponse, HubNotificationDto, HubPermissionRequestDto, HubRunDto,
+    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto,
+    HubWorkspaceDto, HubWorkspaceLinkDto, ImportBlueprintRequest, InboxItemDto,
+    RewindSessionRequest, RunNowRequest, RunStartedResponse, SaveWorkspaceMcpCredentialsRequest,
     SeedStarterWorkersRequest, SeedStarterWorkersResponse, SetHubSessionModeRequest,
-    SetHubSessionModelRequest, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookTokenResponse,
-    WorkerTemplateDto, WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    SetHubSessionModelRequest, StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse,
+    SubmitPromptRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TriggerCreatedResponse,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceDirsRequest, UpsertTaskRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLifecycleRequest,
+    WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -30,7 +36,8 @@ use crate::state::{
     apply_hub_permission_requests, apply_hub_providers, apply_hub_runs, apply_hub_session_events,
     apply_hub_sse_event, apply_hub_status, apply_hub_tasks, apply_hub_trigger_created,
     apply_hub_triggers, apply_hub_webhook_token, apply_hub_worker_templates, apply_hub_workspaces,
-    close_hub_agent_form, selected_orchestrator_id,
+    apply_mcp_oauth_started, apply_workspace_catalog, close_hub_agent_form,
+    selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 
@@ -94,7 +101,10 @@ fn attach_hub_event_source(handle: StoreHandle, slot: Rc<RefCell<HubEventSlot>>)
             HubSseAction::RefreshWorkspaces => {
                 let ws = selected_workspace(msg_handle);
                 fetch_workspaces(msg_handle);
-                fetch_agents(msg_handle, ws);
+                fetch_agents(msg_handle, ws.clone());
+                if let Some(ws) = ws {
+                    fetch_workspace_catalog(msg_handle, ws);
+                }
             }
             HubSseAction::RefreshInbox => {
                 let ws = selected_workspace(msg_handle);
@@ -174,6 +184,9 @@ pub(super) fn refresh_all(handle: StoreHandle) {
         fetch_status(handle);
         fetch_workspaces(handle);
         fetch_agents(handle, ws.clone());
+        if let Some(path) = ws.clone() {
+            fetch_workspace_catalog(handle, path);
+        }
         fetch_tasks(handle, ws.clone());
         fetch_runs(handle, ws.clone(), None);
         fetch_triggers(handle, ws.clone());
@@ -190,6 +203,9 @@ pub(super) fn refresh_workspace_scoped(handle: StoreHandle) {
     spawn_local(async move {
         let ws = selected_workspace(handle);
         fetch_agents(handle, ws.clone());
+        if let Some(path) = ws.clone() {
+            fetch_workspace_catalog(handle, path);
+        }
         fetch_tasks(handle, ws.clone());
         fetch_runs(handle, ws.clone(), None);
         fetch_triggers(handle, ws.clone());
@@ -383,6 +399,9 @@ pub(super) fn trust_workspace(handle: StoreHandle, req: TrustWorkspaceRequest) {
                     state.hub.notice = Some("Updated workspace trust".to_owned());
                 });
                 fetch_workspaces(handle);
+                if let Some(ws) = selected_workspace(handle) {
+                    fetch_workspace_catalog(handle, ws);
+                }
             }
             Err(err) => set_hub_error(handle, err),
         }
@@ -1233,4 +1252,311 @@ pub(super) fn reset_vault(handle: StoreHandle) {
             Err(err) => set_hub_error(handle, err),
         }
     });
+}
+
+pub(super) fn fetch_workspace_catalog(handle: StoreHandle, workspace: String) {
+    handle.update(|state| state.hub.workspace_catalog_loading = true);
+    spawn_local(async move {
+        let path = format!(
+            "/api/hub/workspaces/catalog?workspace={}",
+            encode_query_component(&workspace)
+        );
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<WorkspaceCatalogDto>(&body) {
+                Ok(catalog) => handle.update(|state| apply_workspace_catalog(state, catalog)),
+                Err(err) => {
+                    handle.update(|state| state.hub.workspace_catalog_loading = false);
+                    set_hub_error(handle, format!("Invalid workspace catalog: {err}"));
+                }
+            },
+            Err(err) => {
+                handle.update(|state| state.hub.workspace_catalog_loading = false);
+                set_hub_error(handle, err);
+            }
+        }
+    });
+}
+
+enum CatalogPostTarget {
+    None,
+    CloseMcpForm,
+    CloseMcpAuth,
+    CloseSubagentForm,
+    CloseToolForm,
+    ClearDirInput,
+}
+
+fn post_workspace_catalog(
+    handle: StoreHandle,
+    path: &'static str,
+    payload: String,
+    notice: &'static str,
+    target: CatalogPostTarget,
+) {
+    spawn_local(async move {
+        match session_request("POST", path, Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<WorkspaceCatalogDto>(&body) {
+                Ok(catalog) => {
+                    handle.update(|state| {
+                        apply_workspace_catalog(state, catalog);
+                        match target {
+                            CatalogPostTarget::None => {}
+                            CatalogPostTarget::CloseMcpForm => {
+                                state.hub.settings.mcp_form = Default::default();
+                            }
+                            CatalogPostTarget::CloseMcpAuth => {
+                                state.hub.settings.mcp_auth = None;
+                            }
+                            CatalogPostTarget::CloseSubagentForm => {
+                                state.hub.settings.subagent_form = Default::default();
+                            }
+                            CatalogPostTarget::CloseToolForm => {
+                                state.hub.settings.tool_form = Default::default();
+                            }
+                            CatalogPostTarget::ClearDirInput => {
+                                state.hub.settings.dir_path_input.replace_text("");
+                            }
+                        }
+                        state.hub.notice = Some(notice.to_owned());
+                    });
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid workspace catalog: {err}")),
+            },
+            Err(err) => {
+                handle.update(|state| match target {
+                    CatalogPostTarget::CloseMcpForm => {
+                        state.hub.settings.mcp_form.busy = false;
+                        state.hub.settings.mcp_form.error = Some(err.clone());
+                    }
+                    CatalogPostTarget::CloseMcpAuth => {
+                        if let Some(panel) = state.hub.settings.mcp_auth.as_mut() {
+                            panel.busy = false;
+                            panel.error = Some(err.clone());
+                        }
+                    }
+                    CatalogPostTarget::CloseSubagentForm => {
+                        state.hub.settings.subagent_form.busy = false;
+                        state.hub.settings.subagent_form.error = Some(err.clone());
+                    }
+                    CatalogPostTarget::CloseToolForm => {
+                        state.hub.settings.tool_form.busy = false;
+                        state.hub.settings.tool_form.error = Some(err.clone());
+                    }
+                    CatalogPostTarget::None | CatalogPostTarget::ClearDirInput => {}
+                });
+                set_hub_error(handle, err);
+            }
+        }
+    });
+}
+
+pub(super) fn upsert_workspace_mcp(handle: StoreHandle, req: UpsertWorkspaceMcpRequest) {
+    handle.update(|state| {
+        state.hub.settings.mcp_form.busy = true;
+        state.hub.settings.mcp_form.error = None;
+    });
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/upsert",
+        payload,
+        "Saved workspace MCP server",
+        CatalogPostTarget::CloseMcpForm,
+    );
+}
+
+pub(super) fn toggle_workspace_mcp(handle: StoreHandle, req: ToggleWorkspaceMcpRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/toggle",
+        payload,
+        "Updated MCP server status",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn delete_workspace_mcp(handle: StoreHandle, req: DeleteWorkspaceMcpRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/delete",
+        payload,
+        "Removed MCP server",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn start_workspace_mcp_oauth(handle: StoreHandle, req: StartWorkspaceMcpAuthRequest) {
+    handle.update(|state| {
+        if let Some(panel) = state.hub.settings.mcp_auth.as_mut() {
+            panel.busy = true;
+            panel.error = None;
+        }
+    });
+    spawn_local(async move {
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces/mcp/auth/start", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<StartWorkspaceMcpAuthResponse>(&body) {
+                Ok(started) => {
+                    let url = started.authorize_url.clone();
+                    handle.update_with_effects(|state, tx| {
+                        apply_mcp_oauth_started(state, started);
+                        tx.open_url(&url);
+                    });
+                }
+                Err(err) => {
+                    set_hub_error(handle, format!("Invalid MCP OAuth start payload: {err}"))
+                }
+            },
+            Err(err) => {
+                handle.update(|state| {
+                    if let Some(panel) = state.hub.settings.mcp_auth.as_mut() {
+                        panel.busy = false;
+                        panel.error = Some(err.clone());
+                    }
+                });
+                set_hub_error(handle, err);
+            }
+        }
+    });
+}
+
+pub(super) fn complete_workspace_mcp_oauth(
+    handle: StoreHandle,
+    req: CompleteWorkspaceMcpAuthRequest,
+) {
+    handle.update(|state| {
+        if let Some(panel) = state.hub.settings.mcp_auth.as_mut() {
+            panel.busy = true;
+            panel.error = None;
+        }
+    });
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/auth/complete",
+        payload,
+        "Completed MCP sign-in and stored token in SQLite vault",
+        CatalogPostTarget::CloseMcpAuth,
+    );
+}
+
+pub(super) fn save_workspace_mcp_credentials(
+    handle: StoreHandle,
+    req: SaveWorkspaceMcpCredentialsRequest,
+) {
+    handle.update(|state| {
+        if let Some(panel) = state.hub.settings.mcp_auth.as_mut() {
+            panel.busy = true;
+            panel.error = None;
+        }
+    });
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/auth/credentials",
+        payload,
+        "Saved MCP credentials in SQLite vault",
+        CatalogPostTarget::CloseMcpAuth,
+    );
+}
+
+pub(super) fn clear_workspace_mcp_credentials(
+    handle: StoreHandle,
+    req: ClearWorkspaceMcpAuthRequest,
+) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/mcp/auth/clear",
+        payload,
+        "Cleared stored MCP credentials",
+        CatalogPostTarget::CloseMcpAuth,
+    );
+}
+
+pub(super) fn upsert_workspace_subagent(handle: StoreHandle, req: UpsertWorkspaceSubagentRequest) {
+    handle.update(|state| {
+        state.hub.settings.subagent_form.busy = true;
+        state.hub.settings.subagent_form.error = None;
+    });
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/subagents/upsert",
+        payload,
+        "Saved workspace subagent",
+        CatalogPostTarget::CloseSubagentForm,
+    );
+}
+
+pub(super) fn toggle_workspace_subagent(handle: StoreHandle, req: ToggleWorkspaceSubagentRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/subagents/toggle",
+        payload,
+        "Updated subagent status",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn delete_workspace_subagent(handle: StoreHandle, req: DeleteWorkspaceSubagentRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/subagents/delete",
+        payload,
+        "Deleted workspace subagent",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn upsert_workspace_tool(handle: StoreHandle, req: UpsertWorkspaceToolRequest) {
+    handle.update(|state| {
+        state.hub.settings.tool_form.busy = true;
+        state.hub.settings.tool_form.error = None;
+    });
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/tools/upsert",
+        payload,
+        "Saved workspace tool",
+        CatalogPostTarget::CloseToolForm,
+    );
+}
+
+pub(super) fn toggle_workspace_tool(handle: StoreHandle, req: ToggleWorkspaceToolRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/tools/toggle",
+        payload,
+        "Updated tool status",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn delete_workspace_tool(handle: StoreHandle, req: DeleteWorkspaceToolRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/tools/delete",
+        payload,
+        "Deleted workspace tool",
+        CatalogPostTarget::None,
+    );
+}
+
+pub(super) fn update_workspace_dirs(handle: StoreHandle, req: UpdateWorkspaceDirsRequest) {
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        "/api/hub/workspaces/dirs",
+        payload,
+        "Updated external working directories",
+        CatalogPostTarget::ClearDirInput,
+    );
 }

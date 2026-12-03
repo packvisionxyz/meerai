@@ -1160,7 +1160,7 @@ orchestrator ping-pong loops indefinitely.
 | A worker that creates another agent, spawns `subagent-run`/`acp-run`, or switches workspaces | Q3, R17. Flat 2-level org: one orchestrator per workspace owns its workers; workers stay scoped. |
 | A 3-level meta-orchestrator hierarchy (`CEO -> workspace orchestrator -> worker`) | Q3. Each business/product workspace is a flat 2-level org (`orchestrator -> worker`). |
 | Direct worker-to-worker messaging | Q3, §4.6. Cross-worker messages route through the workspace orchestrator. |
-| Auto-trusting or auto-importing `.meerai/hub.yml`, `.meerai/hooks.json`, or `.mcp.json` on hub startup | D10, R33. Project blueprints, hooks, and MCP configs require explicit operator trust. |
+| Auto-trusting or auto-importing `.meerai/hub.yml` or `.meerai/hooks.json` on hub startup | D10, R33. Project blueprints and hooks require explicit operator trust. Workspace MCP (`.meerai/mcp.json` / `.mcp.json`) is auto-trusted for Hub workspaces, and MCP credentials/OAuth tokens live encrypted in SQLite `vault_secrets` (`kind = 'mcp'`). |
 | A pushed full worker report | R21. Reports are pulled via `hub-follow` and capped; full text stays in the worker's thread. |
 | Cross-workspace file, roster, trigger, or worker control — or unlinked cross-workspace messaging | R19, Q6, R34. Enforced by SQLite partial unique index, `403` workspace gate, and deny-by-default `hub_workspace_links` (allowing only explicit `hub-message_orchestrator` links). |
 
@@ -1251,7 +1251,15 @@ a schedule that fires into an unobservable process is worse than no schedule at 
     the same thread via `hub-continue`; interrupted write/execute/external turns require inspection
     (and support `hub-rewind`) before replay. Workspace writers serialize under `shared_lock` by
     default or isolate via `git_worktree`.
-18. **Single daemon, explicit workspace trust.** One hub engine serves all workspaces
-    (guarded by a lockfile); directory blueprints (`.meerai/hub.yml`), `.meerai/hooks.json`, and
-    `.mcp.json` are never auto-trusted or auto-applied on startup, never duplicate `.mcp.json`, and
-    never contain secrets.
+18. **Single daemon, workspace-scoped discovery & trust.** One hub engine serves all workspaces
+    (guarded by a lockfile). Directory blueprints (`.meerai/hub.yml`) and `.meerai/hooks.json` require
+    explicit operator trust. Workspace MCP servers live in `<workspace>/.meerai/mcp.json` (plus root
+    `.mcp.json`), are auto-trusted for Hub workspaces, and store OAuth/Bearer/Env secrets encrypted in
+    SQLite `vault_secrets`; custom workspace tools live in `<workspace>/.meerai/tools/*.yml`, custom
+    subagents in `<workspace>/.meerai/agents/*.md`, and workspace tool/subagent disables in
+    `<workspace>/.meerai/settings.yml`. External working directories exist strictly for worker work,
+    data storage, and reusable/removable temp scripts and are never scanned for discovery.
+19. **Role separation & fixed orchestrator mode.** Hub Orchestrators always run in `auto` approval
+    mode (`ApprovalMode::Auto`, non-editable in UI and normalized across create/update/import/amend/startup),
+    while Workers support per-agent approval modes, tool profiles, isolation, notify-manager rules,
+    and workspace-only capability pickers.

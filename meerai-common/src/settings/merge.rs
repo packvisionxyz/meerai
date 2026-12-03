@@ -27,6 +27,16 @@ pub fn load_project_settings(workspace: &Path) -> Result<Option<AppSettings>> {
     Ok(Some(settings))
 }
 
+pub fn save_project_settings(workspace: &Path, settings: &AppSettings) -> Result<()> {
+    let dir = workspace.join(".meerai");
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let path = dir.join(PROJECT_SETTINGS_FILE);
+    let yaml = serde_yaml::to_string(settings).context("failed to encode project settings")?;
+    fs::write(&path, yaml)
+        .with_context(|| format!("failed to write project settings at {}", path.display()))?;
+    Ok(())
+}
+
 pub fn merge_project_settings(
     user: AppSettings,
     project: AppSettings,
@@ -99,7 +109,30 @@ pub fn merge_project_settings(
         merged.theme = Some(theme);
     }
 
+    if !project.disabled_tools.is_empty() {
+        merged.disabled_tools = merge_string_set(merged.disabled_tools, project.disabled_tools);
+    }
+    if !project.disabled_subagents.is_empty() {
+        merged.disabled_subagents =
+            merge_string_set(merged.disabled_subagents, project.disabled_subagents);
+    }
+
     (merged, warnings)
+}
+
+fn merge_string_set(mut base: Vec<String>, extra: Vec<String>) -> Vec<String> {
+    let mut set: std::collections::BTreeSet<String> = base
+        .drain(..)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for item in extra {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() {
+            set.insert(trimmed.to_string());
+        }
+    }
+    set.into_iter().collect()
 }
 
 pub(super) fn combine_rules(

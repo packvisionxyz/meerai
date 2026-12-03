@@ -542,6 +542,70 @@ async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mu
     .await;
     assert_eq!(s_prov, 403);
 
+    let (s_mcp_w, _, _) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces/mcp/upsert",
+        Some(TEST_SECRET),
+        &hdr,
+        Some(
+            &serde_json::json!({
+                "workspace": overview.workspace,
+                "name": "rogue_mcp",
+                "transport": "stdio",
+                "command": "echo"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(s_mcp_w, 403);
+
+    let (s_mcp_ok, _, body_mcp) = send_req(
+        server.addr,
+        "POST",
+        "/api/hub/workspaces/mcp/upsert",
+        Some(TEST_SECRET),
+        &[],
+        Some(
+            &serde_json::json!({
+                "workspace": overview.workspace,
+                "name": "local_echo",
+                "transport": "stdio",
+                "command": "echo",
+                "args": ["ok"]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(s_mcp_ok, 200, "upsert mcp body: {body_mcp}");
+    let cat: meerai_hub::WorkspaceCatalogDto =
+        serde_json::from_str(&body_mcp).expect("workspace catalog response");
+    assert!(cat.mcp_servers.iter().any(|m| m.name == "local_echo"));
+
+    let (s_cat, _, body_cat) = send_req(
+        server.addr,
+        "GET",
+        &format!(
+            "/api/hub/workspaces/catalog?workspace={}",
+            overview.workspace
+        ),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_cat, 200, "get catalog body: {body_cat}");
+    let fetched_cat: meerai_hub::WorkspaceCatalogDto =
+        serde_json::from_str(&body_cat).expect("fetched catalog");
+    assert!(
+        fetched_cat
+            .mcp_servers
+            .iter()
+            .any(|m| m.name == "local_echo")
+    );
+
     server.shutdown().await.expect("shutdown");
 }
 

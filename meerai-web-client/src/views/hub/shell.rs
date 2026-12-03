@@ -53,7 +53,7 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                         aria-expanded=move || store.with(|s| s.hub.notifications_open).to_string()
                         on:click=move |_| store.update(|s| s.hub.notifications_open = !s.hub.notifications_open)
                     >
-                        <span>"Bell"</span>
+                        <span>"Alerts"</span>
                         {move || {
                             let unacked = store.with(|s| s.hub.notifications.iter().filter(|n| !n.acknowledged).count());
                             (unacked > 0).then(|| view! { <span class="hub-bell-count">{unacked}</span> })
@@ -74,7 +74,7 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                                         <div class="hub-notif-row">
                                             <div class="hub-notif-top">
                                                 <span class="hub-notif-agent">{item.agent_name}</span>
-                                                <span class="hub-notif-state">{format!("{:?}", item.state)}</span>
+                                                <span class="hub-notif-state">{run_state_label(item.state)}</span>
                                             </div>
                                             <div class="hub-notif-summary">{item.summary}</div>
                                             <button type="button" class="btn small" on:click=move |_| {
@@ -159,6 +159,9 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
         HubTab::Chat => transport.hub_refresh_workspace_scoped(),
         HubTab::Team => {
             let ws = store.with(|s| s.hub.selected_workspace.clone());
+            if let Some(path) = ws.clone() {
+                transport.hub_fetch_workspace_catalog(path);
+            }
             transport.hub_fetch_agents(ws);
             transport.hub_fetch_providers();
             transport.hub_fetch_worker_templates();
@@ -345,6 +348,18 @@ fn worker_label(count: usize) -> String {
         "1 worker".to_owned()
     } else {
         format!("{count} workers")
+    }
+}
+
+fn run_state_label(state: HubRunState) -> &'static str {
+    match state {
+        HubRunState::Queued => "queued",
+        HubRunState::Running => "running",
+        HubRunState::Parked => "parked",
+        HubRunState::Done => "done",
+        HubRunState::Failed => "failed",
+        HubRunState::Cancelled => "cancelled",
+        HubRunState::Interrupted => "interrupted",
     }
 }
 

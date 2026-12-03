@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use meerai_common::definitions::load_definitions;
 use meerai_common::hooks::project_is_trusted;
 use meerai_common::settings::AppSettings;
-use meerai_mcp::MCP_CONFIG_FILE;
+use meerai_mcp::{MCP_CONFIG_FILE, WORKSPACE_MCP_CONFIG_FILE, load_workspace_only_config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -86,8 +86,9 @@ pub fn inspect_workspace(
     let skills = defs.skills.iter().map(|s| s.id.clone()).collect();
     let warnings = defs.warnings;
 
-    let (_, mcp_hash, _) = meerai_mcp::load_project_config(workspace);
-    let mcp_present = workspace.join(MCP_CONFIG_FILE).is_file();
+    let (_, mcp_hash, _, _) = load_workspace_only_config(workspace);
+    let mcp_present = workspace.join(WORKSPACE_MCP_CONFIG_FILE).is_file()
+        || workspace.join(MCP_CONFIG_FILE).is_file();
     let mcp_trust = if !mcp_present {
         TrustState::Absent
     } else {
@@ -153,7 +154,7 @@ pub fn inspect_workspace(
 }
 
 pub fn trust_workspace_mcp_in_store(workspace: &Path, store: &meerai_store::Store) -> Result<bool> {
-    let (_, Some(hash), _) = meerai_mcp::load_project_config(workspace) else {
+    let (_, Some(hash), _, _) = load_workspace_only_config(workspace) else {
         return Ok(false);
     };
     let mut settings = meerai_common::settings::load_user_settings(store).unwrap_or_default();

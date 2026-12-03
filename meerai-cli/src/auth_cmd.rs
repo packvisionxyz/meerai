@@ -171,7 +171,9 @@ async fn log_out(provider_id: &str, secrets: &dyn SecretStore) -> Result<()> {
     match secrets.read_credential(provider_id)? {
         Some(Credential::OAuth(_)) => revoke_chatgpt_credential(secrets, provider_id).await,
         Some(Credential::ApiKey(_)) => secrets.delete_key(provider_id),
-        Some(Credential::Webhook(_)) | None => secrets.delete_credential(provider_id),
+        Some(Credential::Webhook(_)) | Some(Credential::Mcp(_)) | None => {
+            secrets.delete_credential(provider_id)
+        }
     }
 }
 

@@ -5,6 +5,10 @@ use meerai_web_protocol::hub::{TrustState, TrustTargetKind, TrustWorkspaceReques
 use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
+use super::workspace_items::{
+    HubWorkspaceExternalDirsCard, HubWorkspaceSubagentsCard, HubWorkspaceToolsCard,
+};
+use super::workspace_mcp::HubWorkspaceMcpCard;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
@@ -53,10 +57,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 };
                 let path = ws.workspace.clone();
                 let bp_path = path.clone();
-                let mcp_path = path.clone();
+                let refresh_path = path.clone();
                 let hooks_path = path.clone();
                 let remove_path = path.clone();
-                let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
                 let needs_bp = matches!(ws.discovery.hub_yml_trust, TrustState::NeedsTrust);
                 let can_remove = true;
@@ -73,6 +76,7 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 <div>
                                     <strong>{short_name(&path)}</strong>
                                     <span class="hub-badge">{worker_label(ws.worker_count)}</span>
+                                    <span class="hub-badge fixed">"MCP auto-trusted"</span>
                                 </div>
                                 <span class="hub-muted">{selected_path}</span>
                             </div>
@@ -87,6 +91,18 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 <button
                                     type="button"
                                     class="btn small"
+                                    title="Re-scan .meerai configuration and probe MCP authentication"
+                                    on:click=move |_| {
+                                        if let Some(transport) = crate::transport::current() {
+                                            transport.hub_fetch_workspace_catalog(refresh_path.clone());
+                                        }
+                                    }
+                                >
+                                    "Refresh discovery"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn small"
                                     title="Import .meerai/hub.yml blueprint"
                                     on:click=move |_| {
                                         if let Some(transport) = crate::transport::current() {
@@ -96,36 +112,22 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 >
                                     "Import blueprint"
                                 </button>
-                                <button
-                                    type="button"
-                                    class="btn small"
-                                    class:primary=needs_mcp
-                                    on:click=move |_| {
-                                        if let Some(transport) = crate::transport::current() {
-                                            transport.hub_trust_workspace(TrustWorkspaceRequest {
-                                                workspace: mcp_path.clone(),
-                                                kind: TrustTargetKind::Mcp,
-                                            });
+                                {needs_hooks.then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn small primary"
+                                        on:click=move |_| {
+                                            if let Some(transport) = crate::transport::current() {
+                                                transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                    workspace: hooks_path.clone(),
+                                                    kind: TrustTargetKind::Hooks,
+                                                });
+                                            }
                                         }
-                                    }
-                                >
-                                    {if needs_mcp { "Trust .mcp.json" } else { "Re-trust .mcp.json" }}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn small"
-                                    class:primary=needs_hooks
-                                    on:click=move |_| {
-                                        if let Some(transport) = crate::transport::current() {
-                                            transport.hub_trust_workspace(TrustWorkspaceRequest {
-                                                workspace: hooks_path.clone(),
-                                                kind: TrustTargetKind::Hooks,
-                                            });
-                                        }
-                                    }
-                                >
-                                    {if needs_hooks { "Trust hooks" } else { "Re-trust hooks" }}
-                                </button>
+                                    >
+                                        "Trust hooks"
+                                    </button>
+                                })}
                                 {lifecycle_buttons(store, path.clone())}
                                 {can_remove.then(|| view! {
                                     <button
@@ -172,16 +174,20 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     </div>
                                 }
                             })}
-                            {(needs_mcp || needs_hooks || needs_bp).then(|| view! {
+                            {(needs_hooks || needs_bp).then(|| view! {
                                 <p class="hub-muted">
-                                    "A project file can tighten policy but never grant it. Trust binds to the file's bytes: editing it drops trust and asks again."
+                                    "Project hooks and blueprints can tighten policy but never grant it. Trust binds to the file's bytes."
                                 </p>
                             })}
                             <p class="hub-muted">
-                                "The config directory is derived from the workspace directory, not stored: project settings, agents, skills, hooks, and instructions always load from <workspace>/.meerai. The Hub database stays in the app data directory."
+                                "All MCP servers, subagents, custom tools, and settings above are stored directly in <workspace>/.meerai and discovered automatically for this workspace."
                             </p>
 
                         </div>
+                        <HubWorkspaceMcpCard store=store />
+                        <HubWorkspaceSubagentsCard store=store />
+                        <HubWorkspaceToolsCard store=store />
+                        <HubWorkspaceExternalDirsCard store=store />
                         <HubDirectoryView store=store />
                     </>
                 }.into_any()

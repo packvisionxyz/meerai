@@ -17,6 +17,56 @@ pub enum CredentialKind {
     ApiKey,
     OAuth,
     Webhook,
+    Mcp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum McpCredential {
+    Bearer {
+        token: String,
+    },
+    Env {
+        values: std::collections::BTreeMap<String, String>,
+    },
+    OAuth {
+        access_token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_endpoint: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scopes: Vec<String>,
+    },
+}
+
+impl McpCredential {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Bearer { token } => {
+                anyhow::ensure!(!token.trim().is_empty(), "MCP bearer token cannot be empty");
+            }
+            Self::Env { values } => {
+                anyhow::ensure!(
+                    values
+                        .iter()
+                        .any(|(k, v)| !k.trim().is_empty() && !v.is_empty()),
+                    "MCP env credentials must contain at least one non-empty entry"
+                );
+            }
+            Self::OAuth { access_token, .. } => {
+                anyhow::ensure!(
+                    !access_token.trim().is_empty(),
+                    "MCP OAuth access token cannot be empty"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +106,7 @@ pub enum Credential {
     ApiKey(String),
     OAuth(OAuthCredential),
     Webhook(String),
+    Mcp(McpCredential),
 }
 
 impl Credential {
@@ -64,27 +115,35 @@ impl Credential {
             Self::ApiKey(_) => CredentialKind::ApiKey,
             Self::OAuth(_) => CredentialKind::OAuth,
             Self::Webhook(_) => CredentialKind::Webhook,
+            Self::Mcp(_) => CredentialKind::Mcp,
         }
     }
 
     pub fn api_key(&self) -> Option<&str> {
         match self {
             Self::ApiKey(key) => Some(key),
-            Self::OAuth(_) | Self::Webhook(_) => None,
+            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) => None,
         }
     }
 
     pub fn oauth(&self) -> Option<&OAuthCredential> {
         match self {
             Self::OAuth(credential) => Some(credential),
-            Self::ApiKey(_) | Self::Webhook(_) => None,
+            Self::ApiKey(_) | Self::Webhook(_) | Self::Mcp(_) => None,
         }
     }
 
     pub fn webhook(&self) -> Option<&str> {
         match self {
             Self::Webhook(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) => None,
+        }
+    }
+
+    pub fn mcp(&self) -> Option<&McpCredential> {
+        match self {
+            Self::Mcp(credential) => Some(credential),
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) => None,
         }
     }
 }
@@ -107,6 +166,9 @@ pub trait SecretStore: Send + Sync {
             }
             Credential::Webhook(_) => {
                 anyhow::bail!("this credential store cannot persist webhook tokens")
+            }
+            Credential::Mcp(_) => {
+                anyhow::bail!("this credential store cannot persist MCP credentials")
             }
         }
     }
@@ -208,6 +270,7 @@ impl SecretStore for MemorySecretStore {
             Credential::Webhook(token) if token.trim().is_empty() => {
                 anyhow::bail!("webhook token cannot be empty");
             }
+            Credential::Mcp(mcp) => mcp.validate()?,
             _ => {}
         }
         self.set_credential(provider_id, credential.clone())
@@ -312,5 +375,34 @@ mod tests {
         let mut no_scope = credential;
         no_scope.scopes.clear();
         assert!(!no_scope.has_plan_scope());
+    }
+
+    #[test]
+    fn memory_store_persists_mcp_credentials_apart_from_providers() {
+        let store = MemorySecretStore::new();
+        let mcp = McpCredential::Bearer {
+            token: "tok-secret".to_string(),
+        };
+        store
+            .write_credential("hub:mcp:abc:github", &Credential::Mcp(mcp.clone()))
+            .unwrap();
+        assert_eq!(
+            store
+                .read_credential("hub:mcp:abc:github")
+                .unwrap()
+                .and_then(|c| c.mcp().cloned()),
+            Some(mcp)
+        );
+        assert!(store.list_providers().unwrap().is_empty());
+        assert!(
+            store
+                .write_credential(
+                    "hub:mcp:abc:empty",
+                    &Credential::Mcp(McpCredential::Bearer {
+                        token: "   ".to_string()
+                    })
+                )
+                .is_err()
+        );
     }
 }

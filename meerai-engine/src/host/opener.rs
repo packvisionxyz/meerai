@@ -268,6 +268,9 @@ impl SessionHost {
     }
 
     fn mcp_config_reports(&self, project_root: &Path) -> Vec<meerai_mcp::ServerReport> {
+        if self.paths.profile == meerai_common::profile::RuntimeProfile::Hub {
+            return meerai_mcp::build_hub_workspace_setup(project_root).servers;
+        }
         let user = self.user_settings_snapshot();
         let trusted = user
             .mcp
@@ -289,6 +292,7 @@ impl SessionHost {
                     meerai_mcp::ServerStatus::Unsupported => HostMcpStatus::Unsupported,
                     meerai_mcp::ServerStatus::Untrusted => HostMcpStatus::Untrusted,
                     meerai_mcp::ServerStatus::Undeclared => HostMcpStatus::Undeclared,
+                    meerai_mcp::ServerStatus::NeedsAuth => HostMcpStatus::NeedsAuth,
                     meerai_mcp::ServerStatus::Configured => HostMcpStatus::Configured,
                     meerai_mcp::ServerStatus::Connected => HostMcpStatus::Connected,
                     meerai_mcp::ServerStatus::Failed => HostMcpStatus::Failed,
@@ -1305,6 +1309,10 @@ impl SessionOpener for SessionHost {
         let registry = self.mcp_registry(project_root).await;
         registry.toolsets().await;
         Ok(self.mcp_snapshot(project_root).await)
+    }
+
+    async fn invalidate_mcp(&self, project_root: &Path) {
+        self.invalidate_mcp_registry(project_root).await;
     }
 
     async fn read_session_blob(&self, id: &SessionId, blob_key: &str) -> Result<String> {

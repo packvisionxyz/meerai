@@ -275,3 +275,57 @@ impl Toolset for CapabilityToolsToolset {
         self.inner.permission_spec(fn_name)
     }
 }
+
+pub struct DisabledToolsToolset {
+    pub inner: Box<dyn Toolset>,
+    pub disabled: Vec<String>,
+}
+
+impl DisabledToolsToolset {
+    fn is_disabled(&self, fn_name: &str) -> bool {
+        self.disabled
+            .iter()
+            .any(|pattern| matches_tool_pattern(pattern, fn_name))
+    }
+}
+
+#[async_trait]
+impl Toolset for DisabledToolsToolset {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn definition(&self) -> Vec<ToolDefinition> {
+        self.inner
+            .definition()
+            .into_iter()
+            .filter(|def| !self.is_disabled(&def.name))
+            .collect()
+    }
+
+    fn contain(&self, fn_name: &str) -> bool {
+        !self.is_disabled(fn_name) && self.inner.contain(fn_name)
+    }
+
+    fn effect_of(&self, fn_name: &str) -> EffectClass {
+        self.inner.effect_of(fn_name)
+    }
+
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        self.inner.effect_of_call(fn_name, args)
+    }
+
+    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        if self.is_disabled(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner.invoke(fn_name, args).await
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        if self.is_disabled(fn_name) {
+            return None;
+        }
+        self.inner.permission_spec(fn_name)
+    }
+}

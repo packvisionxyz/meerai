@@ -94,10 +94,14 @@ make verify                                    # fmt --check + clippy + test (al
 
 ### MCP
 
-- `.mcp.json` is the only MCP config surface: `.mcp.json` at the project root, plus
-  `$XDG_CONFIG_HOME/meerai/.mcp.json`. Do not add a second format or a `.meerai` variant.
-- Trust is per project and bound to the SHA-256 of the file bytes. An edited file drops trust and
-  asks again. Never fall back to path-only trust, and never let a project file trust itself.
+- `.mcp.json` is the MCP config surface for standalone Agent/TUI runs: `.mcp.json` at the project root,
+  plus `$XDG_CONFIG_HOME/meerai/.mcp.json`. Hub workspaces also store workspace-managed MCP servers in
+  `<workspace>/.meerai/mcp.json` (while still discovering root `.mcp.json`), auto-trust workspace MCP on
+  Hub workspace creation/registration and Settings edits, and store MCP OAuth 2.1, Bearer, and env
+  credentials encrypted in SQLite `vault_secrets` (never inside `.mcp.json`).
+- In standalone Agent/TUI runs, trust is per project and bound to the SHA-256 of the file bytes. An
+  edited file drops trust and asks again. Never fall back to path-only trust, and never let a project
+  file trust itself.
 - The first interactive run in a project may prompt once for MCP trust. Headless runs, a piped
   stdin, and a declined prompt stay untrusted. An untrusted project file must list its servers as
   `needs trust` in the statusline, sidebar, and panel; never render it as "no servers".
