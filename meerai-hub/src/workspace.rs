@@ -184,12 +184,13 @@ impl HubRunner {
                 managed_by: None,
                 agent_definition: None,
                 instructions: req.orchestrator_instructions,
-                provider: req.provider,
-                model: req.model,
+                provider: req.provider.clone(),
+                model: req.model.clone(),
                 approval_mode: "ask".to_string(),
                 tool_profile: HubToolProfile::Full,
                 allowed_tools: None,
                 permissions_yaml: None,
+                capabilities: None,
                 workspace_isolation: HubWorkspaceIsolation::SharedLock,
                 notify_manager: HubNotifyMode::Always,
                 run_deadline_secs: DEFAULT_DEADLINE_SECS,
@@ -199,6 +200,17 @@ impl HubRunner {
                 temperature: None,
             })?;
             self.emit_sse(HubSseEvent::AgentUpdated { agent });
+        }
+        let has_workers = hub
+            .list_agents(Some(&canonical))?
+            .iter()
+            .any(|agent| agent.role == HubAgentRole::Worker);
+        if !has_workers {
+            let _ = self.seed_starter_workers(
+                &canonical,
+                req.provider.as_deref(),
+                req.model.as_deref(),
+            )?;
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical,

@@ -181,6 +181,161 @@ pub struct WorkspaceDiscoveryDto {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubPermissionLevel {
+    Deny,
+    Ask,
+    Allow,
+}
+
+impl HubPermissionLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Ask => "ask",
+            Self::Allow => "allow",
+        }
+    }
+
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deny" => Self::Deny,
+            "allow" => Self::Allow,
+            _ => Self::Ask,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubDirAccess {
+    None,
+    Read,
+    ReadWrite,
+}
+
+impl HubDirAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Read => "read",
+            Self::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" | "deny" => Self::None,
+            "read_write" | "write" | "edit" => Self::ReadWrite,
+            _ => Self::Read,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubMcpGrant {
+    pub server: String,
+    pub permission: HubPermissionLevel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubDirGrant {
+    pub path: String,
+    pub permission: HubDirAccess,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubSubagentGrant {
+    pub agent_type: String,
+    pub permission: HubPermissionLevel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubToolGrant {
+    pub tool: String,
+    pub permission: HubPermissionLevel,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubAgentCapabilities {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<HubMcpGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_dirs: Vec<HubDirGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<HubSubagentGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<HubToolGrant>,
+}
+
+impl HubAgentCapabilities {
+    pub fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty()
+            && self.working_dirs.is_empty()
+            && self.subagents.is_empty()
+            && self.tools.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubPermissionRequestKind {
+    Mcp,
+    WorkingDir,
+    Subagent,
+    Tool,
+}
+
+impl HubPermissionRequestKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mcp => "MCP server",
+            Self::WorkingDir => "Working dir",
+            Self::Subagent => "Subagent",
+            Self::Tool => "Tool",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubPermissionRequestStatus {
+    PendingOrchestrator,
+    Escalated,
+    Approved,
+    Denied,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubPermissionRequestDto {
+    pub id: String,
+    pub workspace: String,
+    pub worker_id: String,
+    pub worker_name: String,
+    pub session_id: Option<String>,
+    pub kind: HubPermissionRequestKind,
+    pub target: String,
+    pub requested_level: String,
+    pub reason: String,
+    pub status: HubPermissionRequestStatus,
+    pub decision_note: Option<String>,
+    pub decided_by: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecidePermissionRequest {
+    pub approve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default = "default_true")]
+    pub resume_worker: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubAgentDto {
     pub id: String,
@@ -197,6 +352,8 @@ pub struct HubAgentDto {
     pub tool_profile: HubToolProfile,
     pub allowed_tools: Option<Vec<String>>,
     pub permissions_yaml: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<HubAgentCapabilities>,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
@@ -277,6 +434,8 @@ pub struct CreateAgentRequest {
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     pub permissions_yaml: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<HubAgentCapabilities>,
     #[serde(default = "default_isolation")]
     pub workspace_isolation: HubWorkspaceIsolation,
     #[serde(default = "default_notify")]
@@ -291,34 +450,95 @@ pub struct CreateAgentRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpdateAgentRequest {
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub agent_definition: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub instructions: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub provider: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub model: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_mode: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_profile: Option<HubToolProfile>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub allowed_tools: Option<Option<Vec<String>>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub permissions_yaml: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub capabilities: Option<Option<HubAgentCapabilities>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_isolation: Option<HubWorkspaceIsolation>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_manager: Option<HubNotifyMode>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_deadline_secs: Option<u64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub max_cost_usd: Option<Option<f64>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub max_concurrency: Option<Option<u32>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<HubAgentState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerTemplateDto {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub tool_profile: HubToolProfile,
+    pub approval_mode: String,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedStarterWorkersRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeedStarterWorkersResponse {
+    pub workspace: String,
+    pub created: Vec<HubAgentDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +988,14 @@ fn default_deadline() -> u64 {
     1_800
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +1016,25 @@ mod tests {
         assert!(sse_json.contains("\"type\":\"workspace_updated\""));
         let decoded_sse: HubSseEvent = serde_json::from_str(&sse_json).unwrap();
         assert_eq!(decoded_sse, sse);
+    }
+
+    #[test]
+    fn update_agent_request_distinguishes_omitted_from_explicit_null() {
+        let partial: UpdateAgentRequest = serde_json::from_str(r#"{"provider":null}"#).unwrap();
+        assert_eq!(partial.provider, Some(None));
+        assert_eq!(partial.model, None);
+        assert_eq!(partial.instructions, None);
+
+        let cleared = UpdateAgentRequest {
+            provider: Some(None),
+            model: Some(Some("gpt-5".into())),
+            instructions: Some(Some("focus on tests".into())),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&cleared).unwrap();
+        assert!(encoded.contains("\"provider\":null"));
+        assert!(!encoded.contains("\"agent_definition\""));
+        let decoded: UpdateAgentRequest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cleared);
     }
 }

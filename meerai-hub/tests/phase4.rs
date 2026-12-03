@@ -250,6 +250,7 @@ fn create_worker(
             tool_profile: profile,
             allowed_tools: None,
             permissions_yaml: None,
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager,
             run_deadline_secs: 300,

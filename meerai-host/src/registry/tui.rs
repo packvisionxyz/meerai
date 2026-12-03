@@ -134,6 +134,38 @@ impl SessionRegistry {
         }
         Ok(())
     }
+    pub fn close_if_idle(&self, session_id: &SessionId) -> bool {
+        let Ok(mut state) = self.lock_state() else {
+            return false;
+        };
+        let is_idle = state
+            .sessions
+            .get(session_id)
+            .is_some_and(|record| record.summary.status == SessionStatus::Idle);
+        if !is_idle {
+            return false;
+        }
+        let Some(record) = state.sessions.remove(session_id) else {
+            return false;
+        };
+        state.session_order.retain(|id| id != session_id);
+        let next_active = if state.active_session_id.as_ref() == Some(session_id) {
+            state.active_session_id = state.session_order.first().cloned();
+            state.active_session_id.clone()
+        } else {
+            state.active_session_id.clone()
+        };
+        let _ = record.cmd_tx.send(AgentCommand::Quit);
+        state.push_event(
+            &self.inner.broadcast_tx,
+            RegistryEventKind::SessionClosed {
+                session_id: session_id.clone(),
+                next_active_session_id: next_active,
+            },
+        );
+        state.pump_handles.remove(session_id);
+        true
+    }
     pub async fn close_and_wait_session(&self, session_id: &SessionId) -> Result<(), HostError> {
         let handle = {
             let mut state = self.lock_state()?;

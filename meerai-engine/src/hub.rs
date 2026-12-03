@@ -8,7 +8,7 @@ use meerai_common::settings::load_user_settings;
 use meerai_core::Toolset;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_hub::{
-    HubEngine, HubEngineConfig, HubManagerToolset, HubRunner, HubRuntimeConfig,
+    HubEngine, HubEngineConfig, HubManagerToolset, HubRunner, HubRuntimeConfig, HubWorkerToolset,
     RegisterWorkspaceRequest, canonicalize_workspace,
 };
 use meerai_store::HubAgentRole;
@@ -57,10 +57,9 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
     let hub_toolset_factory = Arc::new(move |agent_id: &str| -> Option<Box<dyn Toolset>> {
         let runner = factory_slot.get()?.upgrade()?;
         let agent = runner.store().hub().get_agent(agent_id).ok().flatten()?;
-        if agent.role == HubAgentRole::Orchestrator {
-            Some(Box::new(HubManagerToolset::new(runner, agent.id)))
-        } else {
-            None
+        match agent.role {
+            HubAgentRole::Orchestrator => Some(Box::new(HubManagerToolset::new(runner, agent.id))),
+            HubAgentRole::Worker => Some(Box::new(HubWorkerToolset::new(runner, agent.id, None))),
         }
     });
 
@@ -113,12 +112,13 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
             let _ = engine
                 .runner()
                 .register_workspace(RegisterWorkspaceRequest {
-                    path: canonical,
+                    path: canonical.clone(),
                     orchestrator_name: None,
                     create_orchestrator: true,
                     model: None,
                     provider: None,
                 });
+            let _ = engine.runner().seed_starter_workers(&canonical, None, None);
         }
     }
 
@@ -382,6 +382,15 @@ mod tests {
         let runner = hub.engine.runner();
         let overview = runner.list_workspaces().unwrap().remove(0);
         let orch = overview.orchestrator.expect("orchestrator");
+        runner
+            .update_agent(
+                &orch.id,
+                meerai_hub::UpdateAgentRequest {
+                    approval_mode: Some("auto".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         let created = runner
             .create_agent(meerai_hub::CreateAgentRequest {
@@ -396,6 +405,7 @@ mod tests {
                 tool_profile: meerai_store::HubToolProfile::Full,
                 allowed_tools: None,
                 permissions_yaml: None,
+                capabilities: None,
                 workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
                 notify_manager: meerai_store::HubNotifyMode::Always,
                 run_deadline_secs: 1800,

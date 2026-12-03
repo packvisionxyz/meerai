@@ -5,13 +5,15 @@ use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
     AmendRunRequest, AnswerQuestionRequest, CompactSessionRequest, ContinueRunRequest,
     CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
-    DeleteWorkspaceLinkRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
-    HubAgentDto, HubAgentThreadsResponse, HubNotificationDto, HubRunDto, HubSessionEventsResponse,
-    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
-    ImportBlueprintRequest, InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
-    SetHubSessionModeRequest, SetHubSessionModelRequest, SubmitPromptRequest, ToggleTriggerRequest,
-    TriggerCreatedResponse, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest,
-    WebhookTokenResponse, WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    DecidePermissionRequest, DeleteWorkspaceLinkRequest, GenerateInstructionsRequest,
+    GenerateInstructionsResponse, HubAgentDto, HubAgentThreadsResponse, HubNotificationDto,
+    HubPermissionRequestDto, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
+    HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto, ImportBlueprintRequest,
+    InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
+    SeedStarterWorkersRequest, SeedStarterWorkersResponse, SetHubSessionModeRequest,
+    SetHubSessionModelRequest, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -24,10 +26,11 @@ use web_sys::{ErrorEvent, EventSource, MessageEvent};
 
 use crate::state::{
     ActiveModal, HubSseAction, apply_hub_agent_threads, apply_hub_agents, apply_hub_inbox,
-    apply_hub_links, apply_hub_notification_acked, apply_hub_notifications, apply_hub_providers,
-    apply_hub_runs, apply_hub_session_events, apply_hub_sse_event, apply_hub_status,
-    apply_hub_tasks, apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token,
-    apply_hub_workspaces, selected_orchestrator_id,
+    apply_hub_links, apply_hub_notification_acked, apply_hub_notifications,
+    apply_hub_permission_requests, apply_hub_providers, apply_hub_runs, apply_hub_session_events,
+    apply_hub_sse_event, apply_hub_status, apply_hub_tasks, apply_hub_trigger_created,
+    apply_hub_triggers, apply_hub_webhook_token, apply_hub_worker_templates, apply_hub_workspaces,
+    close_hub_agent_form, selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 
@@ -94,7 +97,9 @@ fn attach_hub_event_source(handle: StoreHandle, slot: Rc<RefCell<HubEventSlot>>)
                 fetch_agents(msg_handle, ws);
             }
             HubSseAction::RefreshInbox => {
-                fetch_inbox(msg_handle, selected_workspace(msg_handle));
+                let ws = selected_workspace(msg_handle);
+                fetch_inbox(msg_handle, ws.clone());
+                fetch_permission_requests(msg_handle, ws);
             }
             HubSseAction::RefreshLinks => {
                 fetch_links(msg_handle);
@@ -159,6 +164,7 @@ impl HubStateExt for crate::state::HubState {
 pub(super) fn bootstrap_badge(handle: StoreHandle) {
     fetch_status(handle);
     fetch_inbox(handle, None);
+    fetch_permission_requests(handle, None);
     fetch_notifications(handle);
 }
 
@@ -171,10 +177,12 @@ pub(super) fn refresh_all(handle: StoreHandle) {
         fetch_tasks(handle, ws.clone());
         fetch_runs(handle, ws.clone(), None);
         fetch_triggers(handle, ws.clone());
-        fetch_inbox(handle, ws);
+        fetch_inbox(handle, ws.clone());
+        fetch_permission_requests(handle, ws);
         fetch_links(handle);
         fetch_notifications(handle);
         fetch_providers(handle);
+        fetch_worker_templates(handle);
     });
 }
 
@@ -185,7 +193,8 @@ pub(super) fn refresh_workspace_scoped(handle: StoreHandle) {
         fetch_tasks(handle, ws.clone());
         fetch_runs(handle, ws.clone(), None);
         fetch_triggers(handle, ws.clone());
-        fetch_inbox(handle, ws);
+        fetch_inbox(handle, ws.clone());
+        fetch_permission_requests(handle, ws);
         fetch_orchestrator_session(handle);
     });
 }
@@ -419,6 +428,44 @@ pub(super) fn fetch_agents(handle: StoreHandle, workspace: Option<String>) {
     });
 }
 
+pub(super) fn fetch_worker_templates(handle: StoreHandle) {
+    spawn_local(async move {
+        if let Ok(body) = session_request("GET", "/api/hub/worker-templates", None).await
+            && let Ok(list) = serde_json::from_str::<Vec<WorkerTemplateDto>>(&body)
+        {
+            handle.update(|state| apply_hub_worker_templates(state, list));
+        }
+    });
+}
+
+pub(super) fn seed_starter_workers(handle: StoreHandle, workspace: String) {
+    spawn_local(async move {
+        let ws = Some(workspace.clone());
+        let payload = serde_json::to_string(&SeedStarterWorkersRequest { workspace })
+            .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/workspaces/seed-workers", Some(&payload)).await {
+            Ok(body) => match serde_json::from_str::<SeedStarterWorkersResponse>(&body) {
+                Ok(resp) => {
+                    let count = resp.created.len();
+                    handle.update(|state| {
+                        state.hub.notice = Some(if count == 0 {
+                            "All starter workers already exist in this workspace".to_owned()
+                        } else if count == 1 {
+                            "Added 1 starter worker".to_owned()
+                        } else {
+                            format!("Added {count} starter workers")
+                        });
+                    });
+                    fetch_agents(handle, ws);
+                    fetch_workspaces(handle);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid seed response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
 pub(super) fn create_agent(handle: StoreHandle, req: CreateAgentRequest) {
     spawn_local(async move {
         let ws = Some(req.workspace.clone());
@@ -426,13 +473,16 @@ pub(super) fn create_agent(handle: StoreHandle, req: CreateAgentRequest) {
         match session_request("POST", "/api/hub/agents", Some(&payload)).await {
             Ok(_) => {
                 handle.update(|state| {
-                    state.hub.agent_form.open = false;
+                    close_hub_agent_form(state);
                     state.hub.notice = Some("Saved Hub agent".to_owned());
                 });
                 fetch_agents(handle, ws);
                 fetch_workspaces(handle);
             }
-            Err(err) => set_hub_error(handle, err),
+            Err(err) => handle.update(|state| {
+                state.hub.agent_form.error = Some(err.clone());
+                state.hub.error = Some(err);
+            }),
         }
     });
 }
@@ -445,13 +495,16 @@ pub(super) fn update_agent(handle: StoreHandle, agent_id: String, req: UpdateAge
         match session_request("POST", &path, Some(&payload)).await {
             Ok(_) => {
                 handle.update(|state| {
-                    state.hub.agent_form.open = false;
+                    close_hub_agent_form(state);
                     state.hub.notice = Some("Updated Hub agent".to_owned());
                 });
                 fetch_agents(handle, ws);
                 fetch_workspaces(handle);
             }
-            Err(err) => set_hub_error(handle, err),
+            Err(err) => handle.update(|state| {
+                state.hub.agent_form.error = Some(err.clone());
+                state.hub.error = Some(err);
+            }),
         }
     });
 }
@@ -870,6 +923,56 @@ pub(super) fn fetch_inbox(handle: StoreHandle, workspace: Option<String>) {
                 Ok(list) => handle.update(|state| apply_hub_inbox(state, list)),
                 Err(err) => set_hub_error(handle, format!("Invalid inbox payload: {err}")),
             },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn fetch_permission_requests(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let path = match workspace {
+            Some(ws) => format!(
+                "/api/hub/permission-requests?workspace={}",
+                encode_query_component(&ws)
+            ),
+            None => "/api/hub/permission-requests".to_owned(),
+        };
+        match session_request("GET", &path, None).await {
+            Ok(body) => match serde_json::from_str::<Vec<HubPermissionRequestDto>>(&body) {
+                Ok(list) => handle.update(|state| apply_hub_permission_requests(state, list)),
+                Err(err) => set_hub_error(
+                    handle,
+                    format!("Invalid permission requests payload: {err}"),
+                ),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn decide_permission_request(
+    handle: StoreHandle,
+    request_id: String,
+    req: DecidePermissionRequest,
+) {
+    spawn_local(async move {
+        let ws = selected_workspace(handle);
+        let path = format!("/api/hub/permission-requests/{request_id}/decide");
+        let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", &path, Some(&payload)).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.perm_decision_notes.remove(&request_id);
+                    state.hub.notice = Some(if req.approve {
+                        "Approved permission request".to_owned()
+                    } else {
+                        "Denied permission request".to_owned()
+                    });
+                });
+                fetch_permission_requests(handle, ws.clone());
+                fetch_agents(handle, ws.clone());
+                fetch_runs(handle, ws, None);
+            }
             Err(err) => set_hub_error(handle, err),
         }
     });

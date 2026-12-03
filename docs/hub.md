@@ -345,13 +345,14 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 5.
+### D4 — Database. One `Store`, schema version 6.
 
 The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
 each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
 is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub tables, version 4
 adds per-session and per-hub-agent `effort`/`temperature` columns plus the `hub_workspaces` and
-`hub_workspace_dirs` tables, and version 5 drops the unused `hub_workspaces.root_dir` column. No
+`hub_workspace_dirs` tables, version 5 drops the unused `hub_workspaces.root_dir` column, and
+version 6 adds `hub_agents.capabilities_json` and the `hub_permission_requests` table. No
 second database file, because the hub's cost, task, and identity rows
 must join `sessions` and `usage_ledger` for FK and for one read path.
 
@@ -660,9 +661,10 @@ and bounded live memory:
    `N` entries in RAM) and `meerai-hub` serves older pre-compaction pages on demand via
    `GET /api/hub/sessions/{id}/events?before_seq=...` using `replay_from_events`.
 5. **Compaction-proof operational state.** Before every orchestrator turn, the hub injects a fresh
-   `RuntimeContext` brief of live `hub_agents`, `hub_tasks`, `hub_runs`, and `hub_triggers` in that
-   workspace; standing instructions live in `hub_agents.instructions` and pinned `project_memories`;
-   critical directive turns can be pinned via `AgentCommand::SetTurnPinned`.
+   `RuntimeContext` brief of live `hub_agents`, built-in `[WorkerTemplates]`, `hub_tasks`,
+   `hub_runs`, and `hub_triggers` in that workspace; standing instructions live in
+   `hub_agents.instructions` and pinned `project_memories`; critical directive turns can be pinned
+   via `AgentCommand::SetTurnPinned`.
 
 ### 4.6 Manager (Orchestrator) and Subordinates (Workers)
 
@@ -674,17 +676,39 @@ only. Every `hub-*` tool is strictly scoped to the caller orchestrator's own can
 (`hub.max_workers` applies per workspace), and cross-workspace reads or mutations are refused (`403`)
 — with the sole exception of operator-allowlisted `hub-message_orchestrator` links (Q6).
 
+**Starter worker templates.** Creating a workspace (or auto-registering the startup workspace)
+seeds five domain-agnostic starter workers (`<ws>-explorer`, `<ws>-planner`, `<ws>-implementer`,
+`<ws>-reviewer`, `<ws>-integrator`): `explorer`, `planner`, and `reviewer` use `readonly` / `plan`,
+while `implementer` and `integrator` (building tools, connectors, workflows, and `.mcp.json`
+integrations for other workers) use `full` / `ask`. The orchestrator can reuse these workers via
+`hub-assign`, tailor their instructions via `hub-agent_update`, or spawn new specialized workers
+directly from any template via `template` on `hub-agent_create` or `hub-assign`. Operators can
+also list templates via `GET /api/hub/worker-templates` and idempotently seed any missing starter
+workers via `POST /api/hub/workspaces/seed-workers`.
+
+**Per-worker scoped capabilities and escalation.** Each Hub agent can hold structured
+`capabilities` (`hub_agents.capabilities_json`) across four dimensions: `mcp_servers` (`deny | ask
+| allow` per server), `working_dirs` (`none | read | read_write` per path), `subagents` (`deny |
+ask | allow` per subagent type), and `tools` (`deny | ask | allow` per tool or glob). Worker
+permissions never exceed the workspace orchestrator's permissions (`approval_mode`, `tool_profile`,
+and all four capability dimensions are clamped on create, update, orchestrator grant, and session
+build). Workers have a read-classified `hub-request_permission` tool to request extra permissions
+from the orchestrator. The orchestrator decides via `hub-list_permission_requests` and
+`hub-decide_permission_request` (`grant`, `deny`, or `ask_user`); grants above the orchestrator's
+ceiling are refused (`403`) and must be escalated (`ask_user`) to the operator Ops Inbox, where
+operator approval updates both the orchestrator ceiling and the worker capability together.
+
 #### Manager toolset (`hub-*`, registered on `role = orchestrator` only)
 
 | Tool | Effect | Authority / Clamping |
 | --- | --- | --- |
-| `hub-agent_create` | Create a persistent subordinate (`name`, `workspace`, `definition`, `instructions`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`) | `workspace` must equal or sit inside the orchestrator's canonical workspace (cross-workspace refused `403`); `approval_mode`, `tool_profile`, `allowed_tools`, and `permissions_yaml` cannot loosen past orchestrator ceilings; `max_cost_usd` <= orchestrator remaining budget; workspace roster count < `hub.max_workers` |
-| `hub-agent_update` | Update subordinate `instructions`, `definition`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`, or `state` (`active \| paused`) | Same workspace and ceiling clamping rules; cannot promote to `orchestrator` |
+| `hub-agent_create` | Create a persistent subordinate (`name`, `workspace`, optional `template` in `explorer \| planner \| implementer \| reviewer \| integrator`, `definition`, `instructions`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`) | `workspace` must equal or sit inside the orchestrator's canonical workspace (cross-workspace refused `403`); `approval_mode`, `tool_profile`, `capabilities`, `allowed_tools`, and `permissions_yaml` cannot loosen past orchestrator ceilings; `max_cost_usd` <= orchestrator remaining budget; workspace roster count < `hub.max_workers` |
+| `hub-agent_update` | Update subordinate `instructions`, `definition`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `run_deadline_secs`, or `state` (`active \| paused`); explicit `null` clears optional fields and refreshes idle live sessions | Same workspace and ceiling clamping rules; cannot promote to `orchestrator` |
 | `hub-agent_remove` | Delete a worker (with confirmation if active) | Only `role = worker` in the orchestrator's workspace; cancels active runs first |
 | `hub-trigger_set` | Create or update a `schedule` trigger (`cron` or `every`, `prompt`, `enabled`) on a worker | `schedule` only, same workspace; **never** creates or reads `webhook` triggers or tokens |
 | `hub-trigger_remove` | Delete a worker's `schedule` trigger | `schedule` only, same workspace |
 | `hub-task_upsert` / `hub-task_list` | Create, update (`open \| in_progress \| blocked \| done \| cancelled`), assign, and list durable workspace orders in `hub_tasks` | Scoped to the orchestrator's workspace |
-| `hub-assign` | Enqueue a task run (`prompt`, optional `task_id`) on an existing worker by `agent_id`/`name`, or create-and-run a new worker; returns `(agent_id, run_id)` immediately without awaiting | Target must be in the orchestrator's workspace; clamps any newly created worker fields to orchestrator ceilings; checks budget and concurrency |
+| `hub-assign` | Enqueue a task run (`prompt`, optional `task_id`) on an existing worker by `agent_id`/`name`, or create-and-run a new worker (optionally from `template`); returns `(agent_id, run_id)` immediately without awaiting | Target must be in the orchestrator's workspace; clamps any newly created worker fields to orchestrator ceilings; checks budget and concurrency |
 | `hub-observe` | Read workspace roster status, `hub_tasks`, active/recent `hub_runs` (`state`, `parked_reason`, `steps_used`, `active_tool`, `last_event_at_ms`, `stalled`, `cost`, `duration`), and pending inbox summary | Read-only, scoped to the orchestrator's workspace |
 | `hub-follow` | Pull the bounded tail of a worker's thread (capped at `hub.report_max_chars`, default 4 000 chars) plus thread/run id | Read-only, same workspace; never pushes full transcript into orchestrator context |
 | `hub-amend` | Modify a live or queued worker run: `steer` (`AgentCommand::Steer`), `approval_mode` (`AgentCommand::SetPermissionMode`), `max_session_tokens` / `max_cost_usd` (`AgentCommand::SetBudget`) | Same workspace; mode cannot loosen past orchestrator's mode; budget cannot exceed orchestrator remaining budget |
@@ -692,6 +716,8 @@ only. Every `hub-*` tool is strictly scoped to the caller orchestrator's own can
 | `hub-rewind` | Roll back partial workspace file edits from a stopped/crashed worker turn via `AgentCommand::Rewind` on existing `CheckpointCreated` snapshots | Same workspace; `role = worker` only |
 | `hub-answer_question` | Answer a worker's parked `question-ask` via `SessionRegistry::answer_question` | Questions only, same workspace; **never** answers `ApprovalRequested` |
 | `hub-escalate_question` | Mark a worker's parked `question-ask` as escalated to the operator inbox | Read/supervision only, same workspace |
+| `hub-list_permission_requests` | List worker permission requests in this workspace (optionally filtered by status) | Read-only, same workspace |
+| `hub-decide_permission_request` | Decide a worker permission request (`grant`, `deny`, or `ask_user` to escalate to operator) | Same workspace; `grant` refused `403` when requested level exceeds orchestrator ceiling |
 | `hub-stop` | Cancel a worker's active or queued run (`AgentCommand::Cancel`, run moves to `cancelled`) | Only `role = worker` in the orchestrator's workspace |
 | `hub-message_orchestrator` | Send a bounded message (`target_workspace`, `subject`, `message`) to another workspace's active orchestrator | Requires an enabled directed link in `hub_workspace_links` (`403` otherwise); capped at `hub.report_max_chars`; screened via `screen_untrusted_text`; shares `hub.max_chain_depth`; never accesses target files, roster, or workers |
 
@@ -759,7 +785,7 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
 | Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ Agent` opens one form with a **Role** choice (`Worker` always, `Orchestrator` only while the workspace has no **active** orchestrator, plus the role of the agent being edited) and a visible `Workspace:` line, so a new agent never lands in an unshown directory. A paused orchestrator does not count as active: it drops out of the partial unique index, so the option returns and the form hints that the paused one must stay paused or be resumed instead. The orchestrator card offers `Run`, `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`; a worker card offers `Open chat`, `Edit`, `Pause`/`Resume`, and `Delete`, because operator work normally flows through orchestrator chat and `hub-assign`. Provider and model are per agent, backed by Hub's isolated credentials | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
 | Work | One tab for delivery: the durable task board (`open \| in_progress \| blocked \| done \| cancelled`) with assignee picker, followed by run history with state/parked badges, cost, errors, `Stop`, `Amend`, and `Continue` | `GET/POST /api/hub/tasks`, `GET /api/hub/runs`, `POST /api/hub/runs/{id}/{stop\|amend\|continue}` |
 | Triggers | Cron schedules and webhooks (`bearer \| hmac_sha256`), one-time secret reveal/copy banner, `Enable`/`Disable`, `Rotate`/`Revoke` token, and delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|delete\|rotate-token\|revoke-token}` |
-| Ops | Pending approvals and questions across workspaces plus run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
+| Ops | Pending approvals, escalated worker permission requests, and questions across workspaces plus run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/permission-requests`, `POST /api/hub/permission-requests/{id}/decide`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
 | Settings | Configuration only, never creation. In-tab sections selected by cards: `Workspace` (the selected workspace's path, discovery, `.mcp.json` / hook trust, blueprint import, and the lifecycle row: `Start` resumes the workspace so agents become active and triggers re-enable, `Stop` pauses every agent and disables every trigger, `Reset` clears runs, tasks, and sessions while keeping agents and configuration, and `Delete` removes the workspace with its agents, runs, tasks, triggers, and sessions behind a confirmation while leaving working-directory files and custom config in place), `Providers & models` (filtered list over the isolated Hub vault with API key, base URL, and ChatGPT OAuth), and `Appearance` (the shared browser color scheme). The orchestrator is configured in `Team`, not here | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,delete}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
 
 ### 4.8 Hub as an unconditional mode of `meerai web`

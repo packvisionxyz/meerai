@@ -1,9 +1,11 @@
 use std::fmt::Write;
 
 use meerai_session::{LoggedEvent, SessionEvent};
-use meerai_store::{HubAgentRole, HubRunState, Store};
+use meerai_store::{HubAgentRole, HubPermissionRequestStatus, HubRunState, Store};
 
 use crate::error::HubError;
+use crate::permissions::format_capabilities_brief;
+use crate::templates::default_worker_templates;
 
 pub fn build_orchestrator_runtime_context(
     store: &Store,
@@ -26,9 +28,16 @@ pub fn build_orchestrator_runtime_context(
             .max_cost_usd
             .map(|v| format!(" cap=${v:.2}"))
             .unwrap_or_default();
+        let perms = agent
+            .capabilities
+            .as_ref()
+            .map(format_capabilities_brief)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" {s}"))
+            .unwrap_or_default();
         let _ = writeln!(
             out,
-            "- id={} name={} role={} state={} mode={} profile={}{}",
+            "- id={} name={} role={} state={} mode={} profile={}{}{}",
             agent.id,
             agent.name,
             agent.role.as_str(),
@@ -36,6 +45,42 @@ pub fn build_orchestrator_runtime_context(
             agent.approval_mode,
             agent.tool_profile.as_str(),
             cap,
+            perms,
+        );
+    }
+
+    let pending_perms = hub
+        .list_permission_requests(
+            Some(workspace),
+            Some(HubPermissionRequestStatus::PendingOrchestrator),
+        )
+        .unwrap_or_default();
+    if !pending_perms.is_empty() {
+        let _ = writeln!(out, "[PermissionRequests]");
+        for req in &pending_perms {
+            let _ = writeln!(
+                out,
+                "- id={} worker={} ({}) kind={} target={} level={} reason={}",
+                req.id,
+                req.worker_name,
+                req.worker_id,
+                req.kind.as_str(),
+                req.target,
+                req.requested_level,
+                req.reason,
+            );
+        }
+    }
+
+    let _ = writeln!(out, "[WorkerTemplates]");
+    for template in default_worker_templates() {
+        let _ = writeln!(
+            out,
+            "- template={} profile={} mode={}: {}",
+            template.id,
+            template.tool_profile.as_str(),
+            template.approval_mode,
+            template.summary,
         );
     }
 
@@ -192,6 +237,7 @@ mod tests {
                 tool_profile: HubToolProfile::Full,
                 allowed_tools: None,
                 permissions_yaml: None,
+                capabilities: None,
                 workspace_isolation: HubWorkspaceIsolation::SharedLock,
                 notify_manager: HubNotifyMode::Always,
                 run_deadline_secs: 600,
@@ -216,6 +262,9 @@ mod tests {
         let brief = build_orchestrator_runtime_context(&store, "/tmp/ws-ctx", 180, 1_000).unwrap();
         assert!(brief.contains("<hub_runtime_context workspace=\"/tmp/ws-ctx\">"));
         assert!(brief.contains("name=orch role=orchestrator"));
+        assert!(brief.contains("[WorkerTemplates]"));
+        assert!(brief.contains("template=explorer"));
+        assert!(brief.contains("template=integrator"));
         assert!(brief.contains("title=Audit SEO"));
     }
 }

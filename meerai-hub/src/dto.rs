@@ -4,9 +4,9 @@ use meerai_session::{
     ApprovalDecision, ApprovalKind, ApprovalPreview, GrantScope, QuestionAnswer, QuestionPrompt,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode, HubRun, HubRunState,
-    HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation, HubWorkspaceState,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubDirPermission, HubNotifyMode,
+    HubRun, HubRunState, HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger,
+    HubTriggerKind, HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation, HubWorkspaceState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -203,6 +203,8 @@ pub struct CreateAgentRequest {
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     pub permissions_yaml: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<HubAgentCapabilities>,
     #[serde(default = "default_isolation")]
     pub workspace_isolation: HubWorkspaceIsolation,
     #[serde(default = "default_notify")]
@@ -217,34 +219,114 @@ pub struct CreateAgentRequest {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UpdateAgentRequest {
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub agent_definition: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub instructions: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub provider: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub model: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_mode: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_profile: Option<HubToolProfile>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub allowed_tools: Option<Option<Vec<String>>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub permissions_yaml: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub capabilities: Option<Option<HubAgentCapabilities>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_isolation: Option<HubWorkspaceIsolation>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_manager: Option<HubNotifyMode>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_deadline_secs: Option<u64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub max_cost_usd: Option<Option<f64>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub max_concurrency: Option<Option<u32>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<HubAgentState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerTemplateDto {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub tool_profile: HubToolProfile,
+    pub approval_mode: String,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedStarterWorkersRequest {
+    pub workspace: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SeedStarterWorkersResponse {
+    pub workspace: String,
+    pub created: Vec<HubAgent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecisionAction {
+    Grant,
+    Deny,
+    AskUser,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DecidePermissionRequest {
+    pub approve: bool,
+    #[serde(default)]
+    pub granted_level: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default = "default_true")]
+    pub resume_worker: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -583,4 +665,14 @@ fn default_context_window_tokens() -> u64 {
 
 fn default_live_window_entries() -> usize {
     500
+}
+
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }

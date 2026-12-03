@@ -6,12 +6,12 @@ use meerai_agents::{AcpChild, AcpSpawner};
 use meerai_common::definitions::{DefinitionCatalog, validate_agent_model};
 use meerai_common::profile::RuntimePaths;
 use meerai_core::{
-    ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
+    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
 };
 use meerai_policy::{ApprovalMode, Effect, PermissionRule, PolicyEngine, rules_from_yaml};
 use meerai_session::{LoopState, Session};
 use meerai_skills::{load_definitions_for, load_definitions_with_builtins};
-use meerai_store::HubToolProfile;
+use meerai_store::{HubPermissionLevel, HubToolGrant, HubToolProfile};
 use meerai_tools::{CodeTools, LspToolset, RepoMapToolset, SearchAsCodeToolset, WebTools};
 
 pub struct EngineAcpSpawner;
@@ -179,6 +179,86 @@ impl Toolset for AllowlistToolset {
 
     fn contain(&self, fn_name: &str) -> bool {
         self.allowed(fn_name) && self.inner.contain(fn_name)
+    }
+
+    fn effect_of(&self, fn_name: &str) -> EffectClass {
+        self.inner.effect_of(fn_name)
+    }
+
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        self.inner.effect_of_call(fn_name, args)
+    }
+
+    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        if !self.allowed(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner.invoke(fn_name, args).await
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        if !self.allowed(fn_name) {
+            return None;
+        }
+        self.inner.permission_spec(fn_name)
+    }
+}
+
+pub struct CapabilityToolsToolset {
+    pub inner: Box<dyn Toolset>,
+    pub grants: Vec<HubToolGrant>,
+    pub allow_hub_manager: bool,
+}
+
+impl CapabilityToolsToolset {
+    fn allowed(&self, fn_name: &str) -> bool {
+        if fn_name == "question-ask"
+            || fn_name == "hub-request_permission"
+            || fn_name == "subagent-run"
+            || fn_name.starts_with("mcp__")
+        {
+            return true;
+        }
+        if self.allow_hub_manager && fn_name.starts_with("hub-") {
+            return true;
+        }
+        let mut matched: Option<HubPermissionLevel> = None;
+        for grant in &self.grants {
+            if matches_tool_pattern(&grant.tool, fn_name) {
+                matched = Some(grant.permission);
+            }
+        }
+        matches!(
+            matched,
+            Some(HubPermissionLevel::Ask | HubPermissionLevel::Allow)
+        )
+    }
+}
+
+#[async_trait]
+impl Toolset for CapabilityToolsToolset {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn definition(&self) -> Vec<ToolDefinition> {
+        self.inner
+            .definition()
+            .into_iter()
+            .filter(|def| self.allowed(&def.name))
+            .collect()
+    }
+
+    fn contain(&self, fn_name: &str) -> bool {
+        self.allowed(fn_name) && self.inner.contain(fn_name)
+    }
+
+    fn effect_of(&self, fn_name: &str) -> EffectClass {
+        self.inner.effect_of(fn_name)
+    }
+
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        self.inner.effect_of_call(fn_name, args)
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

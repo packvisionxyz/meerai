@@ -1,13 +1,14 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest, HubError, HubRunner,
-    HubSseEvent, ImportBlueprintRequest, RegisterWorkspaceRequest, RunNowRequest,
-    RunStartedResponse, SubmitPromptRequest, ToggleTriggerRequest, TrustWorkspaceRequest,
+    CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
+    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse, SeedStarterWorkersRequest,
+    SeedStarterWorkersResponse, SubmitPromptRequest, ToggleTriggerRequest, TrustWorkspaceRequest,
     UpdateAgentRequest, UpsertTaskRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
-use meerai_store::HubAgentRole;
+use meerai_store::{HubAgentRole, HubPermissionRequestStatus};
 use meerai_web_protocol::hub as proto;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -160,6 +161,22 @@ async fn dispatch_hub_get(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/permission-requests" => {
+            let ws = params.get("workspace").map(String::as_str);
+            let status = match params.get("status").map(String::as_str) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    match HubPermissionRequestStatus::parse(raw.trim()) {
+                        Ok(parsed) => Some(parsed),
+                        Err(err) => return hub_err_response(HubError::BadRequest(err.to_string())),
+                    }
+                }
+                _ => None,
+            };
+            return match runner.list_permission_requests(ws, status) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/workspace-links" => {
             return match runner.list_workspace_links() {
                 Ok(list) => json_response(StatusCode::OK, &list),
@@ -171,6 +188,9 @@ async fn dispatch_hub_get(
         }
         "/api/hub/providers" => {
             return providers::handle_get_providers_with(&mount.opener).await;
+        }
+        "/api/hub/worker-templates" => {
+            return json_response(StatusCode::OK, &runner.worker_templates());
         }
         _ => {}
     }
@@ -350,6 +370,22 @@ async fn dispatch_hub_post(
             };
             return match runner.import_blueprint(&body.workspace) {
                 Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/seed-workers" => {
+            let body: SeedStarterWorkersRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.seed_starter_workers(&body.workspace, None, None) {
+                Ok(created) => json_response(
+                    StatusCode::OK,
+                    &SeedStarterWorkersResponse {
+                        workspace: body.workspace,
+                        created,
+                    },
+                ),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -690,6 +726,17 @@ async fn dispatch_hub_post(
         };
     }
 
+    if let Some(req_id) = extract_hub_segment(path, "/api/hub/permission-requests/", "/decide") {
+        let body: DecidePermissionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.decide_permission_request_as_operator(req_id, body).await {
+            Ok(updated) => json_response(StatusCode::OK, &updated),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
     if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "/ack") {
         return match runner.ack_notification(notif_id) {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "acknowledged": true })),
@@ -771,12 +818,14 @@ fn check_worker_session_guard(
         || path == "/api/hub/workspaces/remove"
         || path == "/api/hub/workspaces/trust"
         || path == "/api/hub/workspaces/import-blueprint"
+        || path == "/api/hub/workspaces/seed-workers"
         || path == "/api/hub/agents"
         || path.starts_with("/api/hub/agents/")
         || path == "/api/hub/triggers"
         || path.starts_with("/api/hub/triggers/")
         || path == "/api/hub/workspace-links"
         || path == "/api/hub/workspace-links/delete"
+        || path.starts_with("/api/hub/permission-requests/")
         || path.starts_with("/api/hub/providers")
         || path == "/api/hub/vault/reset";
     if !is_mutation {

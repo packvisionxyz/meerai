@@ -81,6 +81,38 @@ pub struct Grant {
     pub scope: GrantScope,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPermissionRule {
+    pub pattern: String,
+    pub effect: Effect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirAccessLevel {
+    None,
+    Read,
+    ReadWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirPermissionRule {
+    pub path: PathBuf,
+    pub level: DirAccessLevel,
+}
+
+#[derive(Debug)]
+struct CompiledDirRule {
+    path: PathBuf,
+    level: DirAccessLevel,
+}
+
+#[derive(Debug)]
+struct CompiledToolRule {
+    matcher: globset::GlobMatcher,
+    effect: Effect,
+}
+
 #[derive(Debug)]
 struct CompiledRule {
     action: ActionSelector,
@@ -168,9 +200,15 @@ pub struct PolicyEngine {
     default_rules: Vec<PermissionRule>,
     rules: Vec<PermissionRule>,
     agent_rules: Vec<PermissionRule>,
+    capability_allows: Vec<PermissionRule>,
+    tool_rules: Vec<ToolPermissionRule>,
+    dir_rules: Vec<DirPermissionRule>,
     compiled_default_rules: Vec<CompiledRule>,
     compiled_rules: Vec<CompiledRule>,
     compiled_agent_rules: Vec<CompiledRule>,
+    compiled_capability_allows: Vec<CompiledRule>,
+    compiled_tool_rules: Vec<CompiledToolRule>,
+    compiled_dir_rules: Vec<CompiledDirRule>,
     grants: RwLock<Vec<CompiledGrant>>,
     warnings: RwLock<Vec<String>>,
 }
@@ -184,9 +222,15 @@ impl PolicyEngine {
             default_rules: default_sensitive_rules(),
             rules: Vec::new(),
             agent_rules: Vec::new(),
+            capability_allows: Vec::new(),
+            tool_rules: Vec::new(),
+            dir_rules: Vec::new(),
             compiled_default_rules: Vec::new(),
             compiled_rules: Vec::new(),
             compiled_agent_rules: Vec::new(),
+            compiled_capability_allows: Vec::new(),
+            compiled_tool_rules: Vec::new(),
+            compiled_dir_rules: Vec::new(),
             grants: RwLock::new(Vec::new()),
             warnings: RwLock::new(Vec::new()),
         };
@@ -212,6 +256,27 @@ impl PolicyEngine {
 
     pub fn with_agent_rules(mut self, rules: Vec<PermissionRule>) -> Self {
         self.agent_rules = rules;
+        self.recompile();
+        self
+    }
+
+    pub fn with_capability_allows(mut self, rules: Vec<PermissionRule>) -> Self {
+        self.capability_allows = rules
+            .into_iter()
+            .filter(|rule| rule.effect == Effect::Allow)
+            .collect();
+        self.recompile();
+        self
+    }
+
+    pub fn with_tool_rules(mut self, rules: Vec<ToolPermissionRule>) -> Self {
+        self.tool_rules = rules;
+        self.recompile();
+        self
+    }
+
+    pub fn with_dir_rules(mut self, rules: Vec<DirPermissionRule>) -> Self {
+        self.dir_rules = rules;
         self.recompile();
         self
     }
@@ -260,8 +325,29 @@ impl PolicyEngine {
     }
 
     pub fn matched_effect(&self, check: &PermissionCheck) -> Option<Effect> {
+        if self.dir_rule_denies(check) {
+            return Some(Effect::Deny);
+        }
         let candidate = Candidate::new(check.action, &check.resource, &self.workspace_root);
-        self.last_matching_rule(&candidate)
+        let rule = self.last_matching_rule(&candidate);
+        let tool_rule = self.last_matching_tool_rule(&check.tool_name);
+        if rule == Some(Effect::Deny) || tool_rule == Some(Effect::Deny) {
+            return Some(Effect::Deny);
+        }
+        if rule == Some(Effect::Ask) || tool_rule == Some(Effect::Ask) {
+            return Some(Effect::Ask);
+        }
+        rule.or_else(|| {
+            if check.action == PermissionAction::Mcp {
+                None
+            } else {
+                tool_rule
+            }
+        })
+        .or_else(|| {
+            self.capability_allow_applies(&candidate)
+                .then_some(Effect::Allow)
+        })
     }
 
     pub fn decide(&self, check: &PermissionCheck) -> Decision {
@@ -270,9 +356,15 @@ impl PolicyEngine {
                 reason: PLAN_READ_ONLY_REASON.to_string(),
             };
         }
+        if self.dir_rule_denies(check) {
+            return Decision::Deny {
+                reason: "denied by working directory capability".to_string(),
+            };
+        }
         let candidate = Candidate::new(check.action, &check.resource, &self.workspace_root);
         let rule = self.last_matching_rule(&candidate);
-        if rule == Some(Effect::Deny) {
+        let tool_rule = self.last_matching_tool_rule(&check.tool_name);
+        if rule == Some(Effect::Deny) || tool_rule == Some(Effect::Deny) {
             return Decision::Deny {
                 reason: DENY_REASON.to_string(),
             };
@@ -280,9 +372,15 @@ impl PolicyEngine {
         if self.grant_applies(&candidate) {
             return Decision::Allow;
         }
+        if rule == Some(Effect::Ask) || tool_rule == Some(Effect::Ask) {
+            return Decision::Ask;
+        }
         match rule {
             Some(Effect::Allow) => Decision::Allow,
-            Some(Effect::Ask) => Decision::Ask,
+            _ if check.action != PermissionAction::Mcp && tool_rule == Some(Effect::Allow) => {
+                Decision::Allow
+            }
+            _ if self.capability_allow_applies(&candidate) => Decision::Allow,
             _ if check.action == PermissionAction::Mcp => Decision::Ask,
             _ => self.tier_default(check),
         }
@@ -343,7 +441,51 @@ impl PolicyEngine {
             "agent permission rule",
             &mut warnings,
         );
+        self.compiled_capability_allows = compile_rules(
+            &self.workspace_root,
+            &self.capability_allows,
+            "capability allow rule",
+            &mut warnings,
+        );
+        self.compiled_tool_rules = compile_tool_rules(&self.tool_rules, &mut warnings);
+        self.compiled_dir_rules = self
+            .dir_rules
+            .iter()
+            .map(|rule| CompiledDirRule {
+                path: resolve_dir_path(&self.workspace_root, &rule.path),
+                level: rule.level,
+            })
+            .collect();
         *self.warnings_mut() = warnings;
+    }
+
+    fn dir_rule_denies(&self, check: &PermissionCheck) -> bool {
+        if self.compiled_dir_rules.is_empty()
+            || !matches!(
+                check.action,
+                PermissionAction::Read | PermissionAction::Edit
+            )
+        {
+            return false;
+        }
+        let trimmed = check.resource.trim();
+        let target = if trimmed.is_empty() {
+            resolve_dir_path(&self.workspace_root, Path::new("."))
+        } else {
+            resolve_dir_path(&self.workspace_root, Path::new(trimmed))
+        };
+        let best = self
+            .compiled_dir_rules
+            .iter()
+            .filter(|rule| target.starts_with(&rule.path))
+            .max_by_key(|rule| rule.path.components().count());
+        let Some(rule) = best else {
+            return true;
+        };
+        matches!(
+            (check.action, rule.level),
+            (_, DirAccessLevel::None) | (PermissionAction::Edit, DirAccessLevel::Read)
+        )
     }
 
     fn grant_applies(&self, candidate: &Candidate<'_>) -> bool {
@@ -359,6 +501,19 @@ impl PolicyEngine {
             .chain(self.compiled_agent_rules.iter())
             .rfind(|rule| rule.matches(candidate))
             .map(|rule| rule.effect)
+    }
+
+    fn last_matching_tool_rule(&self, tool_name: &str) -> Option<Effect> {
+        self.compiled_tool_rules
+            .iter()
+            .rfind(|rule| rule.matcher.is_match(tool_name))
+            .map(|rule| rule.effect)
+    }
+
+    fn capability_allow_applies(&self, candidate: &Candidate<'_>) -> bool {
+        self.compiled_capability_allows
+            .iter()
+            .any(|rule| rule.matches(candidate))
     }
 
     fn tier_default(&self, check: &PermissionCheck) -> Decision {
@@ -404,6 +559,49 @@ impl PolicyEngine {
     }
 }
 
+fn resolve_dir_path(workspace_root: &Path, raw: &Path) -> PathBuf {
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        workspace_root.join(raw)
+    };
+    let lexical = lexical_normalize(&joined);
+    if let Ok(canon) = std::fs::canonicalize(&lexical) {
+        return canon;
+    }
+    let mut cur = lexical.as_path();
+    let mut suffix = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut out = canon_parent;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    lexical
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn compile_rules(
     workspace_root: &Path,
     rules: &[PermissionRule],
@@ -424,6 +622,31 @@ fn compile_rules(
                         "skipped {label} for action {}: {warning}",
                         selector_label(rule.action)
                     ));
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+fn compile_tool_rules(
+    rules: &[ToolPermissionRule],
+    warnings: &mut Vec<String>,
+) -> Vec<CompiledToolRule> {
+    rules
+        .iter()
+        .filter_map(|rule| {
+            let trimmed = rule.pattern.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match globset::Glob::new(trimmed) {
+                Ok(glob) => Some(CompiledToolRule {
+                    matcher: glob.compile_matcher(),
+                    effect: rule.effect,
+                }),
+                Err(err) => {
+                    warnings.push(format!("skipped tool permission rule '{trimmed}': {err}"));
                     None
                 }
             }
@@ -1912,5 +2135,170 @@ read:
             engine.decide(&check(PermissionAction::Edit, ".env", EffectClass::Write)),
             Decision::Ask
         );
+    }
+
+    #[test]
+    fn tool_rules_and_capability_allows_respect_plan_sensitive_and_mcp_boundaries() {
+        let engine = PolicyEngine::new(ApprovalMode::Ask)
+            .with_rules(vec![rule(
+                ActionSelector::Action(PermissionAction::Mcp),
+                "blocked/*",
+                Effect::Deny,
+            )])
+            .with_capability_allows(vec![
+                rule(
+                    ActionSelector::Action(PermissionAction::Mcp),
+                    "github/*",
+                    Effect::Allow,
+                ),
+                rule(
+                    ActionSelector::Action(PermissionAction::Mcp),
+                    "blocked/*",
+                    Effect::Allow,
+                ),
+            ])
+            .with_tool_rules(vec![
+                ToolPermissionRule {
+                    pattern: "code-bash".into(),
+                    effect: Effect::Deny,
+                },
+                ToolPermissionRule {
+                    pattern: "code-edit_file".into(),
+                    effect: Effect::Allow,
+                },
+                ToolPermissionRule {
+                    pattern: "mcp__*".into(),
+                    effect: Effect::Allow,
+                },
+            ]);
+
+        let bash_check = PermissionCheck {
+            action: PermissionAction::Shell,
+            resource: "git status".into(),
+            effect: EffectClass::Execute,
+            tool_name: "code-bash".into(),
+        };
+        assert_eq!(engine.decide(&bash_check), deny());
+        assert_eq!(engine.matched_effect(&bash_check), Some(Effect::Deny));
+
+        let edit_src = PermissionCheck {
+            action: PermissionAction::Edit,
+            resource: "src/lib.rs".into(),
+            effect: EffectClass::Write,
+            tool_name: "code-edit_file".into(),
+        };
+        assert_eq!(engine.decide(&edit_src), Decision::Allow);
+
+        let edit_env = PermissionCheck {
+            action: PermissionAction::Edit,
+            resource: ".env".into(),
+            effect: EffectClass::Write,
+            tool_name: "code-edit_file".into(),
+        };
+        assert_eq!(engine.decide(&edit_env), deny());
+
+        let mcp_allowed = PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: "github/list_issues".into(),
+            effect: EffectClass::External,
+            tool_name: "mcp__github__list_issues".into(),
+        };
+        assert_eq!(engine.decide(&mcp_allowed), Decision::Allow);
+
+        let mcp_denied_by_user = PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: "blocked/op".into(),
+            effect: EffectClass::External,
+            tool_name: "mcp__blocked__op".into(),
+        };
+        assert_eq!(engine.decide(&mcp_denied_by_user), deny());
+
+        let mcp_other = PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: "slack/post".into(),
+            effect: EffectClass::External,
+            tool_name: "mcp__slack__post".into(),
+        };
+        assert_eq!(engine.decide(&mcp_other), Decision::Ask);
+
+        let plan_engine = PolicyEngine::new(ApprovalMode::Plan)
+            .with_capability_allows(vec![rule(
+                ActionSelector::Action(PermissionAction::Mcp),
+                "github/*",
+                Effect::Allow,
+            )])
+            .with_tool_rules(vec![ToolPermissionRule {
+                pattern: "code-edit_file".into(),
+                effect: Effect::Allow,
+            }]);
+        assert!(matches!(
+            plan_engine.decide(&edit_src),
+            Decision::Deny { .. }
+        ));
+        assert!(matches!(
+            plan_engine.decide(&mcp_allowed),
+            Decision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn dir_rules_enforce_read_write_and_block_traversal() {
+        let engine = PolicyEngine::new(ApprovalMode::Auto)
+            .with_workspace_root("/tmp/meerai-dir-test")
+            .with_dir_rules(vec![
+                DirPermissionRule {
+                    path: PathBuf::from("/tmp/meerai-dir-test"),
+                    level: DirAccessLevel::Read,
+                },
+                DirPermissionRule {
+                    path: PathBuf::from("/tmp/meerai-dir-test/docs"),
+                    level: DirAccessLevel::ReadWrite,
+                },
+                DirPermissionRule {
+                    path: PathBuf::from("/tmp/meerai-dir-test/docs/private"),
+                    level: DirAccessLevel::None,
+                },
+            ]);
+
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Read,
+                "src/main.rs",
+                EffectClass::Read
+            )),
+            Decision::Allow
+        );
+        assert!(matches!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                "src/main.rs",
+                EffectClass::Write
+            )),
+            Decision::Deny { .. }
+        ));
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                "docs/guide.md",
+                EffectClass::Write
+            )),
+            Decision::Allow
+        );
+        assert!(matches!(
+            engine.decide(&check(
+                PermissionAction::Read,
+                "docs/private/notes.md",
+                EffectClass::Read
+            )),
+            Decision::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                "docs/../src/main.rs",
+                EffectClass::Write
+            )),
+            Decision::Deny { .. }
+        ));
     }
 }

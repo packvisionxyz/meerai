@@ -1,0 +1,179 @@
+use std::path::Path;
+
+use meerai_store::{HubNotifyMode, HubToolProfile, HubWorkspaceIsolation};
+
+use crate::dto::WorkerTemplateDto;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerTemplate {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub tool_profile: HubToolProfile,
+    pub approval_mode: &'static str,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub instructions: &'static str,
+}
+
+impl WorkerTemplate {
+    pub fn to_dto(self) -> WorkerTemplateDto {
+        WorkerTemplateDto {
+            id: self.id.to_string(),
+            title: self.title.to_string(),
+            summary: self.summary.to_string(),
+            tool_profile: self.tool_profile,
+            approval_mode: self.approval_mode.to_string(),
+            workspace_isolation: self.workspace_isolation,
+            notify_manager: self.notify_manager,
+            instructions: self.instructions.to_string(),
+        }
+    }
+}
+
+pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 5] = [
+    WorkerTemplate {
+        id: "explorer",
+        title: "Explorer",
+        summary: "Read-only workspace investigation, search, and evidence gathering",
+        tool_profile: HubToolProfile::Readonly,
+        approval_mode: "plan",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: "\
+You are a domain-agnostic Explorer worker for this workspace.
+- Inspect files, directories, documents, configs, logs, and artifacts strictly read-only. Never modify files or run mutating commands.
+- Answer the assigned question with direct citations (exact paths and line ranges or section names).
+- Separate verified facts from inferences, call out gaps or unknowns, and keep your findings concise and structured so the orchestrator or planner can act immediately.",
+    },
+    WorkerTemplate {
+        id: "planner",
+        title: "Planner",
+        summary: "Read-only scoping, architecture, task breakdown, and verification planning",
+        tool_profile: HubToolProfile::Readonly,
+        approval_mode: "plan",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: "\
+You are a domain-agnostic Planner worker for this workspace.
+- Inspect workspace state strictly read-only without modifying files or running side-effecting commands.
+- Turn goals and exploration findings into a clear, sequenced execution plan: scope, non-goals, ordered deliverables with target paths or artifacts, dependencies, risks, acceptance criteria, and verification steps.
+- Recommend which worker roles (explorer, implementer, reviewer, integrator) should handle each stage when parallel or staged execution helps.",
+    },
+    WorkerTemplate {
+        id: "implementer",
+        title: "Implementer",
+        summary: "Executes approved tasks, edits artifacts, and runs verification",
+        tool_profile: HubToolProfile::Full,
+        approval_mode: "ask",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: "\
+You are a domain-agnostic Implementer worker for this workspace.
+- Execute the assigned task cleanly and within scope across code, documentation, data, configuration, or operational artifacts.
+- Follow the workspace instructions and conventions, keep changes minimal and coherent, and run relevant verification checks before finishing.
+- Report modified artifacts, exact verification commands and outcomes, and any blockers or open questions.",
+    },
+    WorkerTemplate {
+        id: "reviewer",
+        title: "Reviewer",
+        summary: "Read-only quality, correctness, security, and contract review",
+        tool_profile: HubToolProfile::Readonly,
+        approval_mode: "plan",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: "\
+You are a domain-agnostic Reviewer worker for this workspace.
+- Independently inspect deliverables, diffs, plans, or documents against the task goal, acceptance criteria, and workspace rules without editing files or running mutating commands.
+- Report findings grouped by severity (critical, high, medium, low) with exact path/line or section citations, concrete impact, and actionable fixes.
+- State clearly when no blocking issues are found and note anything you could not verify.",
+    },
+    WorkerTemplate {
+        id: "integrator",
+        title: "Integrator",
+        summary: "Builds tools, connectors, workflows, and MCP integrations for other workers",
+        tool_profile: HubToolProfile::Full,
+        approval_mode: "ask",
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: "\
+You are a domain-agnostic Integrator worker for this workspace.
+- Build, configure, test, and document reusable tools, helper scripts, API or webhook connectors, skills, and MCP server setups (.mcp.json) that other workers rely on.
+- Never hardcode credentials or secrets in files or scripts; use connect-time environment expansion (${VAR} or ${VAR|default}) in .mcp.json and document required env vars or vault entries.
+- When creating or editing .mcp.json or .meerai/hooks.json, remind the orchestrator and operator that explicit trust in Hub Workspace settings is required before unattended runs load them.
+- Return a concise usage contract (tool or command names, inputs, outputs, prerequisites, and end-to-end verification results) so other workers can adopt the integration right away.",
+    },
+];
+
+pub fn default_worker_templates() -> &'static [WorkerTemplate] {
+    &DEFAULT_WORKER_TEMPLATES
+}
+
+pub fn find_worker_template(id: &str) -> Option<&'static WorkerTemplate> {
+    let needle = id.trim().to_ascii_lowercase();
+    DEFAULT_WORKER_TEMPLATES
+        .iter()
+        .find(|template| template.id == needle)
+}
+
+pub fn default_worker_name(workspace: &Path, template_id: &str) -> String {
+    let base = workspace
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("workspace");
+    format!("{base}-{template_id}")
+}
+
+pub fn compose_template_instructions(template: &WorkerTemplate, extra: Option<&str>) -> String {
+    match extra.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(extra) => format!(
+            "{}\n\nAdditional instructions:\n{extra}",
+            template.instructions
+        ),
+        None => template.instructions.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_templates_cover_expected_roles_and_safe_defaults() {
+        let ids: Vec<&str> = default_worker_templates().iter().map(|t| t.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "explorer",
+                "planner",
+                "implementer",
+                "reviewer",
+                "integrator"
+            ]
+        );
+        for template in default_worker_templates() {
+            assert!(!template.instructions.trim().is_empty());
+            assert_ne!(template.approval_mode, "auto");
+            if template.tool_profile == HubToolProfile::Readonly {
+                assert_eq!(template.approval_mode, "plan");
+            }
+        }
+        assert!(find_worker_template("INTEGRATOR").is_some());
+        assert!(find_worker_template("unknown").is_none());
+    }
+
+    #[test]
+    fn compose_template_instructions_preserves_or_appends_extra() {
+        let tpl = find_worker_template("integrator").unwrap();
+        assert_eq!(compose_template_instructions(tpl, None), tpl.instructions);
+        assert_eq!(
+            compose_template_instructions(tpl, Some("   ")),
+            tpl.instructions
+        );
+        let merged = compose_template_instructions(tpl, Some("Wire GitHub MCP server."));
+        assert!(merged.starts_with(tpl.instructions));
+        assert!(merged.contains("Wire GitHub MCP server."));
+    }
+}

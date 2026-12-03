@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
-    HubAgentDto, HubAgentRole, HubAgentState, HubNotificationDto, HubNotifyMode, HubRewindScope,
-    HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubTaskDto, HubTaskStatus,
-    HubThreadSummaryDto, HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode,
-    HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, TriggerCreatedResponse,
-    WebhookTokenResponse, WorkspaceOverviewDto,
+    HubAgentCapabilities, HubAgentDto, HubAgentRole, HubAgentState, HubDirAccess, HubDirGrant,
+    HubMcpGrant, HubNotificationDto, HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto,
+    HubPermissionRequestStatus, HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent,
+    HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
+    HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation,
+    HubWorkspaceLinkDto, InboxItemDto, TriggerCreatedResponse, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -219,6 +221,7 @@ impl HubWorkspaceForm {
 pub struct HubAgentForm {
     pub open: bool,
     pub editing_agent_id: Option<String>,
+    pub selected_template: Option<String>,
     pub name: TextBuffer,
     pub role: HubAgentRole,
     pub provider: Option<String>,
@@ -231,6 +234,11 @@ pub struct HubAgentForm {
     pub agent_definition: TextBuffer,
     pub max_cost_usd: TextBuffer,
     pub run_deadline_secs: TextBuffer,
+    pub mcp_servers: Vec<HubMcpGrant>,
+    pub working_dirs: Vec<HubDirGrant>,
+    pub subagents: Vec<HubSubagentGrant>,
+    pub tools: Vec<HubToolGrant>,
+    pub error: Option<String>,
 }
 
 impl Default for HubAgentForm {
@@ -238,6 +246,7 @@ impl Default for HubAgentForm {
         Self {
             open: false,
             editing_agent_id: None,
+            selected_template: None,
             name: TextBuffer::new(""),
             role: HubAgentRole::Worker,
             provider: None,
@@ -250,7 +259,64 @@ impl Default for HubAgentForm {
             agent_definition: TextBuffer::new(""),
             max_cost_usd: TextBuffer::new(""),
             run_deadline_secs: TextBuffer::new("1800"),
+            mcp_servers: Vec::new(),
+            working_dirs: Vec::new(),
+            subagents: Vec::new(),
+            tools: Vec::new(),
+            error: None,
         }
+    }
+}
+
+impl HubAgentForm {
+    pub fn capabilities(&self) -> Option<HubAgentCapabilities> {
+        let caps = HubAgentCapabilities {
+            mcp_servers: self
+                .mcp_servers
+                .iter()
+                .filter_map(|g| {
+                    let server = g.server.trim();
+                    (!server.is_empty()).then(|| HubMcpGrant {
+                        server: server.to_owned(),
+                        permission: g.permission,
+                    })
+                })
+                .collect(),
+            working_dirs: self
+                .working_dirs
+                .iter()
+                .filter_map(|g| {
+                    let path = g.path.trim();
+                    (!path.is_empty()).then(|| HubDirGrant {
+                        path: path.to_owned(),
+                        permission: g.permission,
+                    })
+                })
+                .collect(),
+            subagents: self
+                .subagents
+                .iter()
+                .filter_map(|g| {
+                    let agent_type = g.agent_type.trim();
+                    (!agent_type.is_empty()).then(|| HubSubagentGrant {
+                        agent_type: agent_type.to_owned(),
+                        permission: g.permission,
+                    })
+                })
+                .collect(),
+            tools: self
+                .tools
+                .iter()
+                .filter_map(|g| {
+                    let tool = g.tool.trim();
+                    (!tool.is_empty()).then(|| HubToolGrant {
+                        tool: tool.to_owned(),
+                        permission: g.permission,
+                    })
+                })
+                .collect(),
+        };
+        (!caps.is_empty()).then_some(caps)
     }
 }
 
@@ -434,11 +500,14 @@ pub struct HubState {
     pub workspaces: Vec<WorkspaceOverviewDto>,
     pub selected_workspace: Option<String>,
     pub agents: Vec<HubAgentDto>,
+    pub worker_templates: Vec<WorkerTemplateDto>,
     pub tasks: Vec<HubTaskDto>,
     pub runs: Vec<HubRunDto>,
     pub triggers: Vec<HubTriggerDto>,
     pub latest_webhook_secret: Option<HubWebhookSecretBanner>,
     pub inbox: Vec<InboxItemDto>,
+    pub permission_requests: Vec<HubPermissionRequestDto>,
+    pub perm_decision_notes: HashMap<String, TextBuffer>,
     pub inbox_decline_reasons: HashMap<String, TextBuffer>,
     pub inbox_question_selected: HashMap<String, HashMap<String, Vec<String>>>,
     pub inbox_question_custom: HashMap<String, HashMap<String, TextBuffer>>,
@@ -472,11 +541,14 @@ impl Default for HubState {
             workspaces: Vec::new(),
             selected_workspace: None,
             agents: Vec::new(),
+            worker_templates: Vec::new(),
             tasks: Vec::new(),
             runs: Vec::new(),
             triggers: Vec::new(),
             latest_webhook_secret: None,
             inbox: Vec::new(),
+            permission_requests: Vec::new(),
+            perm_decision_notes: HashMap::new(),
             inbox_decline_reasons: HashMap::new(),
             inbox_question_selected: HashMap::new(),
             inbox_question_custom: HashMap::new(),
@@ -542,7 +614,19 @@ pub fn hub_badge_count(state: &AppState) -> usize {
         .iter()
         .filter(|item| !item.acknowledged)
         .count();
-    state.hub.inbox.len() + unacked
+    let pending_perms = state
+        .hub
+        .permission_requests
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.status,
+                HubPermissionRequestStatus::Escalated
+                    | HubPermissionRequestStatus::PendingOrchestrator
+            )
+        })
+        .count();
+    state.hub.inbox.len() + pending_perms + unacked
 }
 
 pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
@@ -958,6 +1042,10 @@ pub fn apply_hub_agents(state: &mut AppState, agents: Vec<HubAgentDto>) {
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
 }
 
+pub fn apply_hub_worker_templates(state: &mut AppState, templates: Vec<WorkerTemplateDto>) {
+    state.hub.worker_templates = templates;
+}
+
 pub fn apply_hub_tasks(state: &mut AppState, tasks: Vec<HubTaskDto>) {
     state.hub.tasks = tasks;
 }
@@ -994,6 +1082,11 @@ pub fn apply_hub_webhook_token(state: &mut AppState, response: WebhookTokenRespo
 
 pub fn apply_hub_inbox(state: &mut AppState, inbox: Vec<InboxItemDto>) {
     state.hub.inbox = inbox;
+}
+
+pub fn apply_hub_permission_requests(state: &mut AppState, mut list: Vec<HubPermissionRequestDto>) {
+    list.sort_by_key(|item| std::cmp::Reverse(item.created_at_ms));
+    state.hub.permission_requests = list;
 }
 
 pub fn apply_hub_links(state: &mut AppState, links: Vec<HubWorkspaceLinkDto>) {
@@ -1229,9 +1322,11 @@ pub fn open_new_agent_form(state: &mut AppState) {
     }
     form.open = true;
     state.hub.agent_form = form;
+    state.modal = Some(ActiveModal::HubAgentForm);
 }
 
 pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
+    let caps = agent.capabilities.clone().unwrap_or_default();
     let mut form = HubAgentForm {
         open: true,
         editing_agent_id: Some(agent.id.clone()),
@@ -1241,6 +1336,10 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         tool_profile: agent.tool_profile,
         workspace_isolation: agent.workspace_isolation,
         notify_manager: agent.notify_manager,
+        mcp_servers: caps.mcp_servers,
+        working_dirs: caps.working_dirs,
+        subagents: caps.subagents,
+        tools: caps.tools,
         ..HubAgentForm::default()
     };
     form.name.replace_text(agent.name.clone());
@@ -1259,6 +1358,209 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
     form.run_deadline_secs
         .replace_text(agent.run_deadline_secs.to_string());
     state.hub.agent_form = form;
+    state.modal = Some(ActiveModal::HubAgentForm);
+}
+
+pub fn close_hub_agent_form(state: &mut AppState) {
+    state.hub.agent_form.open = false;
+    state.hub.agent_form.error = None;
+    if matches!(state.modal, Some(ActiveModal::HubAgentForm)) {
+        state.modal = None;
+    }
+}
+
+pub fn apply_worker_template_to_form(state: &mut AppState, template: &WorkerTemplateDto) {
+    let workspace_prefix = state
+        .hub
+        .selected_workspace
+        .as_deref()
+        .and_then(|path| {
+            path.trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("workspace");
+    if state.hub.agent_form.editing_agent_id.is_none() {
+        state.hub.agent_form.role = HubAgentRole::Worker;
+        state
+            .hub
+            .agent_form
+            .name
+            .replace_text(format!("{workspace_prefix}-{}", template.id));
+    }
+    state.hub.agent_form.selected_template = Some(template.id.clone());
+    state.hub.agent_form.tool_profile = template.tool_profile;
+    state.hub.agent_form.approval_mode = template.approval_mode.clone();
+    state.hub.agent_form.workspace_isolation = template.workspace_isolation;
+    state.hub.agent_form.notify_manager = template.notify_manager;
+    state
+        .hub
+        .agent_form
+        .instructions
+        .replace_text(template.instructions.clone());
+    if let Some(ws) = state.hub.selected_workspace.clone() {
+        let caps = default_form_capabilities_for_template(&template.id, &ws);
+        state.hub.agent_form.mcp_servers = caps.mcp_servers;
+        state.hub.agent_form.working_dirs = caps.working_dirs;
+        state.hub.agent_form.subagents = caps.subagents;
+        state.hub.agent_form.tools = caps.tools;
+    }
+    state.hub.agent_form.error = None;
+}
+
+fn default_form_capabilities_for_template(
+    template_id: &str,
+    workspace: &str,
+) -> HubAgentCapabilities {
+    let read_tools = || {
+        vec![
+            HubToolGrant {
+                tool: "code-read_file".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "code-list_dir".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "code-grep".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "code-glob".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "retrieval-repo_map".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "lsp-*".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+        ]
+    };
+    match template_id {
+        "explorer" | "planner" | "reviewer" => HubAgentCapabilities {
+            mcp_servers: Vec::new(),
+            working_dirs: vec![HubDirGrant {
+                path: workspace.to_owned(),
+                permission: HubDirAccess::Read,
+            }],
+            subagents: vec![HubSubagentGrant {
+                agent_type: "explore".into(),
+                permission: HubPermissionLevel::Allow,
+            }],
+            tools: read_tools(),
+        },
+        "integrator" => {
+            let mut tools = read_tools();
+            tools.extend([
+                HubToolGrant {
+                    tool: "code-write_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-edit_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-bash".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "web-*".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+            ]);
+            HubAgentCapabilities {
+                mcp_servers: vec![HubMcpGrant {
+                    server: "*".into(),
+                    permission: HubPermissionLevel::Ask,
+                }],
+                working_dirs: vec![HubDirGrant {
+                    path: workspace.to_owned(),
+                    permission: HubDirAccess::ReadWrite,
+                }],
+                subagents: vec![
+                    HubSubagentGrant {
+                        agent_type: "explore".into(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                    HubSubagentGrant {
+                        agent_type: "general".into(),
+                        permission: HubPermissionLevel::Ask,
+                    },
+                ],
+                tools,
+            }
+        }
+        _ => {
+            let mut tools = read_tools();
+            tools.extend([
+                HubToolGrant {
+                    tool: "code-write_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-edit_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-bash".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "web-*".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+            ]);
+            HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: vec![HubDirGrant {
+                    path: workspace.to_owned(),
+                    permission: HubDirAccess::ReadWrite,
+                }],
+                subagents: vec![
+                    HubSubagentGrant {
+                        agent_type: "explore".into(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                    HubSubagentGrant {
+                        agent_type: "general".into(),
+                        permission: HubPermissionLevel::Ask,
+                    },
+                ],
+                tools,
+            }
+        }
+    }
+}
+
+pub fn missing_starter_templates<'a>(
+    workspace: &str,
+    agents: &[HubAgentDto],
+    templates: &'a [WorkerTemplateDto],
+) -> Vec<&'a WorkerTemplateDto> {
+    let prefix = workspace
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("workspace");
+    templates
+        .iter()
+        .filter(|tpl| {
+            let expected = format!("{prefix}-{}", tpl.id);
+            !agents.iter().any(|agent| {
+                agent.workspace == workspace
+                    && agent.role == HubAgentRole::Worker
+                    && (agent.name.eq_ignore_ascii_case(&expected)
+                        || agent.name.eq_ignore_ascii_case(&tpl.id))
+            })
+        })
+        .collect()
 }
 
 pub fn open_new_task_form(state: &mut AppState) {
@@ -1448,6 +1750,7 @@ mod tests {
             tool_profile: HubToolProfile::Full,
             allowed_tools: None,
             permissions_yaml: None,
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::Always,
             run_deadline_secs: 1800,
@@ -1799,6 +2102,7 @@ mod tests {
             tool_profile: HubToolProfile::Full,
             allowed_tools: None,
             permissions_yaml: None,
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::Always,
             run_deadline_secs: 60,
@@ -2330,5 +2634,165 @@ mod tests {
         form.orchestrator_instructions
             .replace_text("# Mission\nShip it.");
         assert!(form.can_advance());
+    }
+
+    #[test]
+    fn editing_orchestrator_or_worker_opens_hub_agent_modal() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/tmp/ws".to_owned());
+        let mut orch = sample_agent("ag-orch", "ws-secretary", HubAgentRole::Orchestrator);
+        orch.provider = Some("openai".to_owned());
+        orch.model = Some("gpt-5".to_owned());
+        orch.instructions = Some("Lead the workspace.".to_owned());
+
+        open_edit_agent_form(&mut state, &orch);
+        assert!(matches!(state.modal, Some(ActiveModal::HubAgentForm)));
+        assert_eq!(
+            state.hub.agent_form.editing_agent_id.as_deref(),
+            Some("ag-orch")
+        );
+        assert_eq!(state.hub.agent_form.role, HubAgentRole::Orchestrator);
+        assert_eq!(state.hub.agent_form.provider.as_deref(), Some("openai"));
+        assert_eq!(state.hub.agent_form.model.text, "gpt-5");
+        assert_eq!(
+            state.hub.agent_form.instructions.text,
+            "Lead the workspace."
+        );
+
+        let mut worker = sample_agent("ag-w1", "ws-integrator", HubAgentRole::Worker);
+        worker.provider = Some("anthropic".to_owned());
+        worker.model = Some("claude-sonnet-4".to_owned());
+        worker.instructions = Some("Build MCP tools.".to_owned());
+
+        open_edit_agent_form(&mut state, &worker);
+        assert!(matches!(state.modal, Some(ActiveModal::HubAgentForm)));
+        assert_eq!(
+            state.hub.agent_form.editing_agent_id.as_deref(),
+            Some("ag-w1")
+        );
+        assert_eq!(state.hub.agent_form.role, HubAgentRole::Worker);
+        assert_eq!(state.hub.agent_form.provider.as_deref(), Some("anthropic"));
+        assert_eq!(state.hub.agent_form.model.text, "claude-sonnet-4");
+        assert_eq!(state.hub.agent_form.instructions.text, "Build MCP tools.");
+
+        close_hub_agent_form(&mut state);
+        assert!(state.modal.is_none());
+        assert!(!state.hub.agent_form.open);
+    }
+
+    #[test]
+    fn worker_template_application_and_missing_detection() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/tmp/acme".to_owned());
+        let explorer = WorkerTemplateDto {
+            id: "explorer".to_owned(),
+            title: "Explorer".to_owned(),
+            summary: "Read-only search".to_owned(),
+            tool_profile: HubToolProfile::Readonly,
+            approval_mode: "plan".to_owned(),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            instructions: "Inspect read-only.".to_owned(),
+        };
+        let integrator = WorkerTemplateDto {
+            id: "integrator".to_owned(),
+            title: "Integrator".to_owned(),
+            summary: "Build MCP tools".to_owned(),
+            tool_profile: HubToolProfile::Full,
+            approval_mode: "ask".to_owned(),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            instructions: "Build integrations.".to_owned(),
+        };
+
+        open_new_agent_form(&mut state);
+        apply_worker_template_to_form(&mut state, &explorer);
+        assert_eq!(state.hub.agent_form.name.text, "acme-explorer");
+        assert_eq!(state.hub.agent_form.tool_profile, HubToolProfile::Readonly);
+        assert_eq!(state.hub.agent_form.approval_mode, "plan");
+        assert_eq!(state.hub.agent_form.instructions.text, "Inspect read-only.");
+
+        let mut existing_worker = sample_agent("w-1", "acme-explorer", HubAgentRole::Worker);
+        existing_worker.workspace = "/tmp/acme".to_owned();
+        let existing = vec![existing_worker];
+        let templates = [explorer, integrator];
+        let missing = missing_starter_templates("/tmp/acme", &existing, &templates);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].id, "integrator");
+    }
+
+    #[test]
+    fn agent_form_capabilities_roundtrip_and_permission_requests_count_in_badge() {
+        let mut state = AppState::default();
+        let mut worker = sample_agent("w-perm", "acme-integrator", HubAgentRole::Worker);
+        worker.capabilities = Some(HubAgentCapabilities {
+            mcp_servers: vec![HubMcpGrant {
+                server: "github".into(),
+                permission: HubPermissionLevel::Ask,
+            }],
+            working_dirs: vec![HubDirGrant {
+                path: "/tmp/acme".into(),
+                permission: HubDirAccess::ReadWrite,
+            }],
+            subagents: vec![HubSubagentGrant {
+                agent_type: "explore".into(),
+                permission: HubPermissionLevel::Allow,
+            }],
+            tools: vec![HubToolGrant {
+                tool: "code-read_file".into(),
+                permission: HubPermissionLevel::Allow,
+            }],
+        });
+
+        open_edit_agent_form(&mut state, &worker);
+        state.hub.agent_form.mcp_servers.push(HubMcpGrant {
+            server: "   ".into(),
+            permission: HubPermissionLevel::Allow,
+        });
+        let caps = state.hub.agent_form.capabilities().expect("capabilities");
+        assert_eq!(caps.mcp_servers.len(), 1);
+        assert_eq!(caps.mcp_servers[0].server, "github");
+        assert_eq!(caps.working_dirs[0].permission, HubDirAccess::ReadWrite);
+        assert_eq!(caps.subagents[0].agent_type, "explore");
+        assert_eq!(caps.tools[0].tool, "code-read_file");
+
+        apply_hub_permission_requests(
+            &mut state,
+            vec![
+                HubPermissionRequestDto {
+                    id: "pr-1".into(),
+                    workspace: "/tmp/acme".into(),
+                    worker_id: "w-perm".into(),
+                    worker_name: "acme-integrator".into(),
+                    session_id: None,
+                    kind: meerai_web_protocol::hub::HubPermissionRequestKind::Mcp,
+                    target: "linear".into(),
+                    requested_level: "ask".into(),
+                    reason: "need issues".into(),
+                    status: HubPermissionRequestStatus::Escalated,
+                    decision_note: None,
+                    decided_by: None,
+                    created_at_ms: 10,
+                    updated_at_ms: 10,
+                },
+                HubPermissionRequestDto {
+                    id: "pr-2".into(),
+                    workspace: "/tmp/acme".into(),
+                    worker_id: "w-perm".into(),
+                    worker_name: "acme-integrator".into(),
+                    session_id: None,
+                    kind: meerai_web_protocol::hub::HubPermissionRequestKind::Tool,
+                    target: "code-bash".into(),
+                    requested_level: "ask".into(),
+                    reason: "done".into(),
+                    status: HubPermissionRequestStatus::Approved,
+                    decision_note: None,
+                    decided_by: Some("operator".into()),
+                    created_at_ms: 5,
+                    updated_at_ms: 5,
+                },
+            ],
+        );
+        assert_eq!(hub_badge_count(&state), 1);
     }
 }

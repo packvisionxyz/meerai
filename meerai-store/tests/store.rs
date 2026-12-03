@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 5),
+            ("user_version", 6),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "5");
+        assert_eq!(version, "6");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -83,6 +83,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
         "hub_tasks",
@@ -110,7 +111,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -127,6 +128,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
         "hub_tasks",
@@ -153,7 +155,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -168,12 +170,14 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
+    conn.execute("DROP TABLE hub_permission_requests", [])?;
     conn.execute("DROP TABLE hub_workspace_dirs", [])?;
     conn.execute("DROP TABLE hub_workspaces", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN temperature", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
     conn.pragma_update(None, "user_version", 3)?;
     conn.execute(
         "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
@@ -183,7 +187,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id, path, state FROM hub_workspaces LIMIT 0", [])?;
@@ -403,6 +407,7 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         tool_profile: HubToolProfile::Full,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 1800,
@@ -444,6 +449,7 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         tool_profile: HubToolProfile::Support,
         allowed_tools: Some(vec!["mcp__fb__*".into()]),
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
         run_deadline_secs: 300,
@@ -516,6 +522,7 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         tool_profile: HubToolProfile::Full,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
@@ -648,6 +655,7 @@ fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Res
         tool_profile: HubToolProfile::Readonly,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 300,
@@ -743,6 +751,7 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         tool_profile: HubToolProfile::Full,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
@@ -765,6 +774,7 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         tool_profile: HubToolProfile::Support,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
         run_deadline_secs: 300,
@@ -845,6 +855,7 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
         tool_profile: HubToolProfile::Full,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 600,
@@ -928,6 +939,7 @@ fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
         tool_profile: HubToolProfile::Full,
         allowed_tools: None,
         permissions_yaml: None,
+        capabilities: None,
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         run_deadline_secs: 60,
@@ -975,6 +987,8 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     let path = dir.path().join("store.db");
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
+    conn.execute("DROP TABLE hub_permission_requests", [])?;
+    conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
     conn.execute(
         "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
         [],
@@ -998,7 +1012,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),

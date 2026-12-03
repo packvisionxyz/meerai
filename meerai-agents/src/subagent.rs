@@ -471,6 +471,7 @@ pub struct SubagentToolset {
     model: Arc<RwLock<String>>,
     tool_factory: SubagentToolFactory,
     custom_agents: Vec<AgentDefinition>,
+    allowed_agent_types: Option<Vec<String>>,
     hooks: Option<Arc<HookEngine>>,
 }
 
@@ -485,6 +486,7 @@ impl SubagentToolset {
             model,
             tool_factory,
             custom_agents: Vec::new(),
+            allowed_agent_types: None,
             hooks: None,
         }
     }
@@ -498,13 +500,30 @@ impl SubagentToolset {
         self
     }
 
+    pub fn with_allowed_agent_types(mut self, allowed: Vec<String>) -> Self {
+        self.allowed_agent_types = Some(allowed);
+        self
+    }
+
     pub fn with_hooks(mut self, hooks: Arc<HookEngine>) -> Self {
         self.hooks = Some(hooks);
         self
     }
 
+    fn is_type_allowed(&self, id: &str) -> bool {
+        let Some(allowed) = &self.allowed_agent_types else {
+            return true;
+        };
+        allowed
+            .iter()
+            .any(|pattern| pattern == "*" || pattern.eq_ignore_ascii_case(id))
+    }
+
     fn resolve_agent(&self, id: &str) -> Option<ResolvedAgent<'_>> {
         let trimmed = id.trim();
+        if !self.is_type_allowed(trimmed) {
+            return None;
+        }
         if let Some(builtin) = find_builtin_agent(trimmed) {
             return Some(ResolvedAgent::Builtin(builtin));
         }
@@ -517,10 +536,13 @@ impl SubagentToolset {
     fn available_agent_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = BUILTIN_AGENTS
             .iter()
+            .filter(|agent| self.is_type_allowed(agent.id))
             .map(|agent| agent.id.to_string())
             .collect();
         for agent in &self.custom_agents {
-            ids.push(agent.id.clone());
+            if self.is_type_allowed(&agent.id) {
+                ids.push(agent.id.clone());
+            }
         }
         ids
     }
@@ -552,8 +574,7 @@ impl SubagentToolset {
     }
 
     fn tool_description(&self) -> String {
-        let mut ids: Vec<&str> = BUILTIN_AGENTS.iter().map(|agent| agent.id).collect();
-        ids.extend(self.custom_agents.iter().map(|agent| agent.id.as_str()));
+        let ids = self.available_agent_ids();
         format!(
             "Run an isolated subagent for a focused task. Available agents: {}.",
             ids.join(", ")

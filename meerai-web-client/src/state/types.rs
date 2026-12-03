@@ -180,6 +180,7 @@ pub enum ActiveModal {
         selected: usize,
     },
     HubWorkspaceCreate,
+    HubAgentForm,
     SubagentOverlay {
         entry_id: String,
         name: Option<String>,

@@ -22,19 +22,25 @@ use meerai_common::settings::{
     AppSettings, ContextSettings, find_project_root, load_project_settings, load_user_settings,
     merge_project_settings, save_user_settings,
 };
-use meerai_core::Toolset;
+use meerai_core::{PermissionAction, Toolset};
 use meerai_mcp::McpRegistry;
-use meerai_policy::{ApprovalMode, Effect, parse_approval_mode};
+use meerai_policy::{
+    ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionRule,
+    ToolPermissionRule, parse_approval_mode,
+};
 use meerai_session::{Session, SessionConfig, SessionId};
 use meerai_skills::{LoopToolset, SkillToolset, new_loop_handle};
-use meerai_store::{HubAgentRole, HubDirPermission, HubToolProfile, Store};
+use meerai_store::{
+    HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirPermission, HubPermissionLevel,
+    HubToolProfile, Store,
+};
 use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tools::{CodeTools, ExecutionWorld, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 
 use crate::toolsets::{
-    AllowlistToolset, EngineAcpSpawner, build_policy, build_workspace_toolsets,
-    build_workspace_toolsets_for_profile, last_loop_state, load_definitions_for_paths,
-    parse_allowed_tools, tighten_only_rules,
+    AllowlistToolset, CapabilityToolsToolset, EngineAcpSpawner, build_policy,
+    build_workspace_toolsets, build_workspace_toolsets_for_profile, last_loop_state,
+    load_definitions_for_paths, parse_allowed_tools, tighten_only_rules,
 };
 
 #[cfg(feature = "host")]
@@ -329,18 +335,76 @@ impl SessionHost {
         let is_hub_worker = hub_agent
             .as_ref()
             .is_some_and(|agent| agent.role == HubAgentRole::Worker);
-        let tool_profile = hub_agent.as_ref().map(|agent| agent.tool_profile);
+        let hub_workspace = hub_agent.as_ref().and_then(|agent| {
+            self.store()
+                .ok()
+                .and_then(|store| store.hub().get_workspace_by_path(&agent.workspace).ok())
+                .flatten()
+        });
+        let hub_orchestrator = if is_hub_worker {
+            hub_agent.as_ref().and_then(|agent| {
+                self.store()
+                    .ok()
+                    .and_then(|store| {
+                        store
+                            .hub()
+                            .active_orchestrator_for_workspace(&agent.workspace)
+                            .ok()
+                    })
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        let tool_profile = hub_agent.as_ref().map(|agent| {
+            if let Some(orch) = &hub_orchestrator {
+                clamp_tool_profile_rank(agent.tool_profile, orch.tool_profile)
+            } else {
+                agent.tool_profile
+            }
+        });
         let effective_read_only =
             read_only || matches!(tool_profile, Some(HubToolProfile::Readonly));
         let mode = if effective_read_only {
             ApprovalMode::Plan
         } else if let Some(agent) = &hub_agent {
-            parse_approval_mode(&agent.approval_mode).ok_or_else(|| {
+            let parsed = parse_approval_mode(&agent.approval_mode).ok_or_else(|| {
                 anyhow::anyhow!("invalid approval mode for hub agent {}", agent.id)
-            })?
+            })?;
+            if let Some(orch) = &hub_orchestrator {
+                let ceiling = parse_approval_mode(&orch.approval_mode).unwrap_or(ApprovalMode::Ask);
+                clamp_approval_mode_rank(parsed, ceiling)
+            } else {
+                parsed
+            }
         } else {
             approval_mode
         };
+        let effective_caps: Option<HubAgentCapabilities> = hub_agent.as_ref().and_then(|agent| {
+            #[cfg(feature = "hub")]
+            if let Some(orch) = &hub_orchestrator {
+                let ws_dirs = hub_workspace
+                    .as_ref()
+                    .map(|ws| ws.dirs.as_slice())
+                    .unwrap_or(&[]);
+                let effective_profile = tool_profile.unwrap_or(agent.tool_profile);
+                let effective_mode = match mode {
+                    ApprovalMode::Plan => "plan",
+                    ApprovalMode::Ask => "ask",
+                    ApprovalMode::Auto => "auto",
+                };
+                if let Some(req) = agent.capabilities.as_ref().or(orch.capabilities.as_ref()) {
+                    return Some(meerai_hub::clamp_worker_capabilities(
+                        req,
+                        orch,
+                        ws_dirs,
+                        effective_profile,
+                        effective_mode,
+                    ));
+                }
+            }
+            agent.capabilities.clone()
+        });
         let workspace_root = session.meta().cwd;
         let policy_project_root = hub_agent
             .as_ref()
@@ -348,12 +412,45 @@ impl SessionHost {
             .unwrap_or_else(|| find_project_root(&workspace_root));
         let settings = self.settings_for(&policy_project_root);
         let mut policy = build_policy(mode, settings.permissions.as_ref(), &workspace_root)?;
-        if let Some(agent) = &hub_agent
-            && let Ok(Some(workspace)) = self
-                .store()
-                .map(|store| store.hub().get_workspace_by_path(&agent.workspace))
-                .unwrap_or(Ok(None))
-        {
+        let cap_dirs = effective_caps
+            .as_ref()
+            .filter(|caps| !caps.working_dirs.is_empty())
+            .map(|caps| caps.working_dirs.as_slice());
+        if let Some(grants) = cap_dirs {
+            let extra: Vec<PathBuf> = grants
+                .iter()
+                .filter(|grant| grant.permission != HubDirAccess::None)
+                .map(|grant| PathBuf::from(&grant.path))
+                .filter(|root| root != &workspace_root)
+                .collect();
+            if !extra.is_empty() {
+                policy = policy.with_extra_workspace_roots(extra);
+            }
+            let mut dir_rules: Vec<DirPermissionRule> = grants
+                .iter()
+                .map(|grant| DirPermissionRule {
+                    path: PathBuf::from(&grant.path),
+                    level: match grant.permission {
+                        HubDirAccess::None => DirAccessLevel::None,
+                        HubDirAccess::Read => DirAccessLevel::Read,
+                        HubDirAccess::ReadWrite => {
+                            if effective_read_only {
+                                DirAccessLevel::Read
+                            } else {
+                                DirAccessLevel::ReadWrite
+                            }
+                        }
+                    },
+                })
+                .collect();
+            if let Some(dir) = session.dir() {
+                dir_rules.push(DirPermissionRule {
+                    path: dir.to_path_buf(),
+                    level: DirAccessLevel::Read,
+                });
+            }
+            policy = policy.with_dir_rules(dir_rules);
+        } else if let Some(workspace) = &hub_workspace {
             let extra: Vec<PathBuf> = workspace
                 .dirs
                 .iter()
@@ -369,6 +466,7 @@ impl SessionHost {
             is_hub_agent.then(|| load_definitions_for_paths(&self.paths, &policy_project_root));
         let mut system = system;
         let mut agent_rules = Vec::new();
+        let mut capability_allows = Vec::new();
         if let Some(agent) = &hub_agent {
             if let (Some(def_id), Some(catalog)) =
                 (agent.agent_definition.as_deref(), ws_catalog.as_ref())
@@ -402,8 +500,71 @@ impl SessionHost {
                 agent_rules.extend(tighten_only_rules(perms));
             }
         }
+        if let Some(caps) = &effective_caps {
+            for grant in &caps.mcp_servers {
+                let resource = if grant.server == "*" {
+                    "*/*".to_string()
+                } else {
+                    format!("{}/*", grant.server)
+                };
+                match grant.permission {
+                    HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Mcp),
+                        resource,
+                        effect: Effect::Deny,
+                    }),
+                    HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Mcp),
+                        resource,
+                        effect: Effect::Ask,
+                    }),
+                    HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Mcp),
+                        resource,
+                        effect: Effect::Allow,
+                    }),
+                }
+            }
+            for grant in &caps.subagents {
+                match grant.permission {
+                    HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Subagent),
+                        resource: grant.agent_type.clone(),
+                        effect: Effect::Deny,
+                    }),
+                    HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Subagent),
+                        resource: grant.agent_type.clone(),
+                        effect: Effect::Ask,
+                    }),
+                    HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Subagent),
+                        resource: grant.agent_type.clone(),
+                        effect: Effect::Allow,
+                    }),
+                }
+            }
+            if !caps.tools.is_empty() {
+                let tool_rules = caps
+                    .tools
+                    .iter()
+                    .map(|grant| ToolPermissionRule {
+                        pattern: grant.tool.clone(),
+                        effect: match grant.permission {
+                            HubPermissionLevel::Deny => Effect::Deny,
+                            HubPermissionLevel::Ask => Effect::Ask,
+                            HubPermissionLevel::Allow => Effect::Allow,
+                        },
+                    })
+                    .collect();
+                policy = policy.with_tool_rules(tool_rules);
+            }
+        }
         if !agent_rules.is_empty() {
             policy = policy.with_agent_rules(agent_rules);
+        }
+        if !capability_allows.is_empty() {
+            policy = policy.with_capability_allows(capability_allows);
         }
 
         let effective_hooks = if is_hub_agent {
@@ -424,30 +585,54 @@ impl SessionHost {
         };
         let custom_agents = self.custom_agents.clone();
 
-        let mut readable_roots = vec![workspace_root.clone()];
-        let mut writable_roots = vec![workspace_root.clone()];
-        if let Some(dir) = session.dir() {
-            readable_roots.push(dir.to_path_buf());
-        }
-        if let Some(agent) = &hub_agent
-            && let Ok(Some(workspace)) = self
-                .store()
-                .map(|store| store.hub().get_workspace_by_path(&agent.workspace))
-                .unwrap_or(Ok(None))
-        {
-            for dir in &workspace.dirs {
-                let root = PathBuf::from(&dir.path);
-                if root == workspace_root {
-                    continue;
+        let (readable_roots, writable_roots) = if let Some(grants) = cap_dirs {
+            let mut readable = Vec::new();
+            let mut writable = Vec::new();
+            if let Some(dir) = session.dir() {
+                readable.push(dir.to_path_buf());
+            }
+            for grant in grants {
+                let root = PathBuf::from(&grant.path);
+                if grant.permission != HubDirAccess::None && !readable.contains(&root) {
+                    readable.push(root.clone());
                 }
-                if !readable_roots.contains(&root) {
-                    readable_roots.push(root.clone());
-                }
-                if dir.permission == HubDirPermission::Edit && !writable_roots.contains(&root) {
-                    writable_roots.push(root);
+                if !effective_read_only
+                    && grant.permission == HubDirAccess::ReadWrite
+                    && !writable.contains(&root)
+                {
+                    writable.push(root);
                 }
             }
-        }
+            (readable, writable)
+        } else {
+            let mut readable = vec![workspace_root.clone()];
+            let mut writable = if effective_read_only {
+                Vec::new()
+            } else {
+                vec![workspace_root.clone()]
+            };
+            if let Some(dir) = session.dir() {
+                readable.push(dir.to_path_buf());
+            }
+            if let Some(workspace) = &hub_workspace {
+                for dir in &workspace.dirs {
+                    let root = PathBuf::from(&dir.path);
+                    if root == workspace_root {
+                        continue;
+                    }
+                    if !readable.contains(&root) {
+                        readable.push(root.clone());
+                    }
+                    if !effective_read_only
+                        && dir.permission == HubDirPermission::Edit
+                        && !writable.contains(&root)
+                    {
+                        writable.push(root);
+                    }
+                }
+            }
+            (readable, writable)
+        };
 
         let require_for_shell = settings
             .sandbox
@@ -525,6 +710,9 @@ impl SessionHost {
         }
         let mcp_registry = self.mcp_registry(&policy_project_root).await;
         let plan_mode = mode == ApprovalMode::Plan;
+        let filter_mcp_by_caps = effective_caps
+            .as_ref()
+            .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
         // Policy denies every `mcp` call in plan mode, so registering a server
         // would spend prompt budget on tools that cannot run.
         let mcp_toolsets = if plan_mode || effective_read_only {
@@ -532,14 +720,37 @@ impl SessionHost {
         } else {
             mcp_registry.toolsets_filtered(false).await
         };
+        let mut allowed_mcp_servers: Vec<String> = Vec::new();
         for (server, connection) in mcp_toolsets {
+            if filter_mcp_by_caps
+                && effective_caps
+                    .as_ref()
+                    .is_some_and(|caps| !mcp_server_allowed(caps, &server))
+            {
+                continue;
+            }
             let Some(config) = mcp_registry.server(&server).cloned() else {
                 continue;
             };
+            allowed_mcp_servers.push(server);
             initial_tools.push(Box::new(McpRegistry::build_toolset(
                 connection,
                 config.timeout_ms,
             )));
+        }
+        if let Some(caps) = &effective_caps
+            && !caps.tools.is_empty()
+        {
+            initial_tools = initial_tools
+                .into_iter()
+                .map(|inner| {
+                    Box::new(CapabilityToolsToolset {
+                        inner,
+                        grants: caps.tools.clone(),
+                        allow_hub_manager: !is_hub_worker,
+                    }) as Box<dyn Toolset>
+                })
+                .collect();
         }
         if let Some(agent) = &hub_agent {
             let allowlist = parse_allowed_tools(agent.allowed_tools.as_deref());
@@ -556,10 +767,22 @@ impl SessionHost {
             }
         }
         let mcp_for_subagents = mcp_registry.clone();
+        let subagent_mcp_allowlist = filter_mcp_by_caps.then_some(allowed_mcp_servers);
+        let subagent_tool_grants = effective_caps
+            .as_ref()
+            .filter(|caps| !caps.tools.is_empty())
+            .map(|caps| caps.tools.clone());
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
-            let mut tools = build_workspace_toolsets(&code_tools, &repo_map, &lsp, &sac, sub_ro);
+            let effective_sub_ro = sub_ro || effective_read_only;
+            let mut tools =
+                build_workspace_toolsets(&code_tools, &repo_map, &lsp, &sac, effective_sub_ro);
             for server in mcp_for_subagents.servers() {
-                if !server.is_connectable() || sub_ro {
+                if !server.is_connectable() || effective_sub_ro {
+                    continue;
+                }
+                if let Some(allowed) = &subagent_mcp_allowlist
+                    && !allowed.iter().any(|name| name == &server.name)
+                {
                     continue;
                 }
                 if let Some(connection) = mcp_for_subagents.cached(&server.name) {
@@ -568,6 +791,18 @@ impl SessionHost {
                         server.timeout_ms,
                     )));
                 }
+            }
+            if let Some(grants) = &subagent_tool_grants {
+                tools = tools
+                    .into_iter()
+                    .map(|inner| {
+                        Box::new(CapabilityToolsToolset {
+                            inner,
+                            grants: grants.clone(),
+                            allow_hub_manager: false,
+                        }) as Box<dyn Toolset>
+                    })
+                    .collect();
             }
             tools
         });
@@ -627,10 +862,15 @@ impl SessionHost {
                 .and_then(|context| context.post_edit_diagnostics)
                 .unwrap_or(false),
         );
-        if !effective_read_only && !is_hub_worker {
-            let subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
+        let subagent_access =
+            resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref());
+        if let Some(allowed_types) = subagent_access {
+            let mut subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
                 .with_hooks(effective_hooks)
                 .with_custom_agents(custom_agents.clone());
+            if let Some(types) = allowed_types {
+                subagent_tool = subagent_tool.with_allowed_agent_types(types);
+            }
             agent.add_tool(subagent_tool);
             agent.set_subagent_support(subagent_factory, custom_agents);
         }
@@ -723,4 +963,103 @@ impl SessionHost {
         }
         (user, merged, warnings)
     }
+}
+
+fn clamp_tool_profile_rank(requested: HubToolProfile, ceiling: HubToolProfile) -> HubToolProfile {
+    let rank = |profile: HubToolProfile| match profile {
+        HubToolProfile::Readonly => 0u8,
+        HubToolProfile::Support => 1,
+        HubToolProfile::Content => 2,
+        HubToolProfile::Full => 3,
+    };
+    if rank(requested) <= rank(ceiling) {
+        requested
+    } else {
+        ceiling
+    }
+}
+
+fn clamp_approval_mode_rank(requested: ApprovalMode, ceiling: ApprovalMode) -> ApprovalMode {
+    let rank = |mode: ApprovalMode| match mode {
+        ApprovalMode::Plan => 0u8,
+        ApprovalMode::Ask => 1,
+        ApprovalMode::Auto => 2,
+    };
+    if rank(requested) <= rank(ceiling) {
+        requested
+    } else {
+        ceiling
+    }
+}
+
+fn mcp_server_allowed(caps: &HubAgentCapabilities, server: &str) -> bool {
+    let mut matched: Option<HubPermissionLevel> = None;
+    for grant in &caps.mcp_servers {
+        if grant.server == "*" || grant.server == server {
+            matched = Some(grant.permission);
+        }
+    }
+    matches!(
+        matched,
+        Some(HubPermissionLevel::Ask | HubPermissionLevel::Allow)
+    )
+}
+
+fn resolve_subagent_access(
+    is_hub_worker: bool,
+    effective_read_only: bool,
+    caps: Option<&HubAgentCapabilities>,
+) -> Option<Option<Vec<String>>> {
+    let grants = caps.map(|c| c.subagents.as_slice()).unwrap_or(&[]);
+    if !is_hub_worker {
+        if effective_read_only {
+            return None;
+        }
+        if grants.is_empty() {
+            return Some(None);
+        }
+        let mut wildcard = false;
+        let mut allowed = Vec::new();
+        for grant in grants {
+            if grant.permission == HubPermissionLevel::Deny {
+                continue;
+            }
+            if grant.agent_type == "*" {
+                wildcard = true;
+            } else if !allowed.contains(&grant.agent_type) {
+                allowed.push(grant.agent_type.clone());
+            }
+        }
+        if wildcard {
+            return Some(None);
+        }
+        return (!allowed.is_empty()).then_some(Some(allowed));
+    }
+    if grants.is_empty() {
+        return None;
+    }
+    let mut wildcard = false;
+    let mut allowed = Vec::new();
+    for grant in grants {
+        if grant.permission == HubPermissionLevel::Deny {
+            continue;
+        }
+        if grant.agent_type == "*" {
+            wildcard = true;
+            continue;
+        }
+        if effective_read_only && !matches!(grant.agent_type.as_str(), "explore" | "plan") {
+            continue;
+        }
+        if !allowed.contains(&grant.agent_type) {
+            allowed.push(grant.agent_type.clone());
+        }
+    }
+    if wildcard {
+        if effective_read_only {
+            return Some(Some(vec!["explore".into(), "plan".into()]));
+        }
+        return Some(None);
+    }
+    (!allowed.is_empty()).then_some(Some(allowed))
 }

@@ -7,18 +7,24 @@ use meerai_core::{
 };
 use meerai_session::QuestionAnswer;
 use meerai_store::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubTaskStatus,
-    HubToolProfile, HubTriggerKind, HubWorkspaceIsolation,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubNotifyMode,
+    HubPermissionRequestStatus, HubTaskStatus, HubToolProfile, HubTriggerKind,
+    HubWorkspaceIsolation,
 };
 use serde::Deserialize;
 
 use crate::discovery::canonicalize_workspace;
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, UpsertTaskRequest,
+    CreateTriggerRequest, PermissionDecisionAction, UpdateAgentRequest, UpsertTaskRequest,
+    deserialize_double_option,
 };
 use crate::error::HubError;
+use crate::permissions::{clamp_worker_capabilities, default_capabilities_for_template};
 use crate::runner::{HubRunner, clamp_approval_mode};
+use crate::templates::{
+    compose_template_instructions, default_worker_templates, find_worker_template,
+};
 
 const TOOLSET_NAME: &str = "hub";
 
@@ -37,6 +43,8 @@ const TOOL_CONTINUE: &str = "hub-continue";
 const TOOL_REWIND: &str = "hub-rewind";
 const TOOL_ANSWER_QUESTION: &str = "hub-answer_question";
 const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
+const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
+const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
 const TOOL_STOP: &str = "hub-stop";
 const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
 
@@ -134,26 +142,71 @@ impl HubManagerToolset {
             )));
         }
 
+        let template = match req
+            .template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => Some(find_worker_template(id).ok_or_else(|| {
+                let valid = default_worker_templates()
+                    .iter()
+                    .map(|t| t.id)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tool_err(format!(
+                    "unknown worker template '{id}' (available: {valid})"
+                ))
+            })?),
+            None => None,
+        };
+
         let spent = self
             .runner
             .store()
             .usage()
             .total_cost_by_agent(&orch.id)
             .map_err(|e| tool_err(e.to_string()))?;
-        let tool_profile = clamp_tool_profile(
-            req.tool_profile.unwrap_or(HubToolProfile::Full),
-            orch.tool_profile,
-        );
-        let approval_mode = clamp_approval_mode(
-            req.approval_mode.as_deref().unwrap_or(&orch.approval_mode),
-            &orch.approval_mode,
-        );
+        let requested_profile = req
+            .tool_profile
+            .or_else(|| template.map(|t| t.tool_profile))
+            .unwrap_or(HubToolProfile::Full);
+        let tool_profile = clamp_tool_profile(requested_profile, orch.tool_profile);
+        let requested_mode = req
+            .approval_mode
+            .as_deref()
+            .or_else(|| template.map(|t| t.approval_mode))
+            .unwrap_or(&orch.approval_mode);
+        let approval_mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         let approval_mode = if tool_profile == HubToolProfile::Readonly {
             "plan".to_string()
         } else {
             approval_mode
         };
         let max_cost_usd = clamp_budget(req.max_cost_usd, orch.max_cost_usd, spent);
+        let instructions = match template {
+            Some(tpl) => Some(compose_template_instructions(
+                tpl,
+                req.instructions.as_deref(),
+            )),
+            None => req.instructions,
+        };
+        let workspace_isolation = req
+            .workspace_isolation
+            .or_else(|| template.map(|t| t.workspace_isolation))
+            .unwrap_or(HubWorkspaceIsolation::SharedLock);
+        let notify_manager = req
+            .notify_manager
+            .or_else(|| template.map(|t| t.notify_manager))
+            .unwrap_or(HubNotifyMode::Always);
+
+        let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
+        let requested_caps = req.capabilities.or_else(|| {
+            template.map(|tpl| default_capabilities_for_template(tpl.id, &workspace))
+        });
+        let capabilities = requested_caps.map(|caps| {
+            clamp_worker_capabilities(&caps, orch, &workspace_dirs, tool_profile, &approval_mode)
+        });
 
         self.runner
             .create_agent(CreateAgentRequest {
@@ -161,7 +214,7 @@ impl HubManagerToolset {
                 workspace,
                 role: HubAgentRole::Worker,
                 agent_definition: req.definition,
-                instructions: req.instructions,
+                instructions,
                 provider: req
                     .provider
                     .map(|p| p.trim().to_string())
@@ -171,10 +224,9 @@ impl HubManagerToolset {
                 tool_profile,
                 allowed_tools: req.allowed_tools,
                 permissions_yaml: req.permissions_yaml,
-                workspace_isolation: req
-                    .workspace_isolation
-                    .unwrap_or(HubWorkspaceIsolation::SharedLock),
-                notify_manager: req.notify_manager.unwrap_or(HubNotifyMode::Always),
+                capabilities,
+                workspace_isolation,
+                notify_manager,
                 run_deadline_secs: req.run_deadline_secs.unwrap_or(1_800),
                 max_cost_usd,
                 max_concurrency: req.max_concurrency,
@@ -193,27 +245,29 @@ impl HubManagerToolset {
         #[derive(Deserialize)]
         struct Args {
             agent_id: String,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             definition: Option<Option<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             instructions: Option<Option<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             provider: Option<Option<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             model: Option<Option<String>>,
             #[serde(default)]
             approval_mode: Option<String>,
             #[serde(default)]
             tool_profile: Option<HubToolProfile>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             allowed_tools: Option<Option<Vec<String>>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             permissions_yaml: Option<Option<String>>,
+            #[serde(default, deserialize_with = "deserialize_double_option")]
+            capabilities: Option<Option<HubAgentCapabilities>>,
             #[serde(default)]
             workspace_isolation: Option<HubWorkspaceIsolation>,
             #[serde(default)]
             notify_manager: Option<HubNotifyMode>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             max_cost_usd: Option<Option<f64>>,
             #[serde(default)]
             run_deadline_secs: Option<u64>,
@@ -245,36 +299,46 @@ impl HubManagerToolset {
             .max_cost_usd
             .map(|opt| clamp_budget(opt, orch.max_cost_usd, spent));
 
+        let effective_mode = clamped_mode
+            .as_deref()
+            .unwrap_or(&target.approval_mode)
+            .to_string();
+        let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
+        let clamped_caps = req.capabilities.map(|opt| {
+            opt.map(|caps| {
+                clamp_worker_capabilities(
+                    &caps,
+                    &orch,
+                    &workspace_dirs,
+                    effective_profile,
+                    &effective_mode,
+                )
+            })
+        });
+
         let updated = self
             .runner
-            .store()
-            .hub()
             .update_agent(
                 &req.agent_id,
-                &HubAgentPatch {
-                    name: None,
+                UpdateAgentRequest {
                     agent_definition: req.definition,
                     instructions: req.instructions,
-                    provider: req
-                        .provider
-                        .map(|opt| opt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())),
+                    provider: req.provider,
                     model: req.model,
                     approval_mode: clamped_mode,
                     tool_profile: clamped_profile,
                     allowed_tools: req.allowed_tools,
                     permissions_yaml: req.permissions_yaml,
+                    capabilities: clamped_caps,
                     workspace_isolation: req.workspace_isolation,
                     notify_manager: req.notify_manager,
                     run_deadline_secs: req.run_deadline_secs,
                     max_cost_usd: clamped_cost,
                     max_concurrency: None,
                     state: req.state,
-                    effort: None,
-                    temperature: None,
                 },
             )
-            .map_err(|e| tool_err(e.to_string()))?
-            .ok_or_else(|| tool_err(format!("agent {} not found", req.agent_id)))?;
+            .map_err(hub_err)?;
         json_out(&updated)
     }
 
@@ -426,6 +490,8 @@ impl HubManagerToolset {
             agent_id: Option<String>,
             #[serde(default)]
             name: Option<String>,
+            #[serde(default)]
+            template: Option<String>,
             prompt: String,
             #[serde(default)]
             task_id: Option<String>,
@@ -441,6 +507,8 @@ impl HubManagerToolset {
             approval_mode: Option<String>,
             #[serde(default)]
             tool_profile: Option<HubToolProfile>,
+            #[serde(default)]
+            capabilities: Option<HubAgentCapabilities>,
             #[serde(default)]
             max_cost_usd: Option<f64>,
             #[serde(default)]
@@ -472,6 +540,7 @@ impl HubManagerToolset {
                     WorkerCreateArgs {
                         name: name.to_string(),
                         workspace: Some(orch.workspace.clone()),
+                        template: req.template,
                         definition: req.definition,
                         instructions: req.instructions,
                         provider: req.provider,
@@ -480,6 +549,7 @@ impl HubManagerToolset {
                         tool_profile: req.tool_profile,
                         allowed_tools: None,
                         permissions_yaml: None,
+                        capabilities: req.capabilities,
                         workspace_isolation: None,
                         notify_manager: req.notify_manager,
                         max_cost_usd: req.max_cost_usd,
@@ -702,6 +772,54 @@ impl HubManagerToolset {
         json_out(&serde_json::json!({ "escalated": true }))
     }
 
+    async fn handle_list_permission_requests(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            status: Option<HubPermissionRequestStatus>,
+        }
+        let orch = self.load_orchestrator()?;
+        let status = if args.trim().is_empty() {
+            None
+        } else {
+            parse_args::<Args>(args)?.status
+        };
+        let list = self
+            .runner
+            .list_permission_requests(Some(&orch.workspace), status)
+            .map_err(hub_err)?;
+        json_out(&list)
+    }
+
+    async fn handle_decide_permission_request(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            request_id: String,
+            decision: PermissionDecisionAction,
+            #[serde(default)]
+            granted_level: Option<String>,
+            #[serde(default)]
+            note: Option<String>,
+            #[serde(default)]
+            resume_prompt: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let updated = self
+            .runner
+            .decide_permission_request_as_orchestrator(
+                &orch.id,
+                &req.request_id,
+                req.decision,
+                req.granted_level,
+                req.note,
+                req.resume_prompt,
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&updated)
+    }
+
     async fn handle_stop(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
@@ -757,13 +875,13 @@ impl Toolset for HubManagerToolset {
         vec![
             def(
                 TOOL_AGENT_CREATE,
-                "Create a persistent worker in this workspace.",
-                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
+                "Create a persistent worker in this workspace, optionally seeded from a starter template (explorer, planner, implementer, reviewer, integrator) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions.",
+                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":["explorer","planner","implementer","reviewer","integrator"]},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
             ),
             def(
                 TOOL_AGENT_UPDATE,
-                "Update a subordinate worker configuration or state.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]}},"required":["agent_id"]}),
+                "Update a subordinate worker configuration, instructions, capabilities (mcp_servers, working_dirs, subagents, tools; clamped to orchestrator permissions), or state.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":["object","null"]},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]}},"required":["agent_id"]}),
             ),
             def(
                 TOOL_AGENT_REMOVE,
@@ -792,8 +910,8 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_ASSIGN,
-                "Enqueue a prompt run on an existing or newly created worker immediately.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"prompt":{"type":"string"},"task_id":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"max_cost_usd":{"type":"number"}},"required":["prompt"]}),
+                "Enqueue a prompt run on an existing worker or spawn a new worker (optionally from a starter template with scoped capabilities) immediately.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":["explorer","planner","implementer","reviewer","integrator"]},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"}},"required":["prompt"]}),
             ),
             def(
                 TOOL_OBSERVE,
@@ -831,6 +949,16 @@ impl Toolset for HubManagerToolset {
                 serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"request_id":{"type":"string"}},"required":["session_id","request_id"]}),
             ),
             def(
+                TOOL_LIST_PERMISSION_REQUESTS,
+                "List permission requests submitted by workers in this workspace.",
+                serde_json::json!({"type":"object","properties":{"status":{"type":"string","enum":["pending_orchestrator","escalated","approved","denied"]}}}),
+            ),
+            def(
+                TOOL_DECIDE_PERMISSION_REQUEST,
+                "Decide a worker permission request: grant (only within orchestrator ceiling), deny, or ask_user (escalate to operator inbox).",
+                serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"granted_level":{"type":"string"},"note":{"type":"string"},"resume_prompt":{"type":"string"}},"required":["request_id","decision"]}),
+            ),
+            def(
                 TOOL_STOP,
                 "Cancel an active or queued worker run.",
                 serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
@@ -861,6 +989,8 @@ impl Toolset for HubManagerToolset {
                 | TOOL_REWIND
                 | TOOL_ANSWER_QUESTION
                 | TOOL_ESCALATE_QUESTION
+                | TOOL_LIST_PERMISSION_REQUESTS
+                | TOOL_DECIDE_PERMISSION_REQUEST
                 | TOOL_STOP
                 | TOOL_MESSAGE_ORCHESTRATOR
         )
@@ -868,7 +998,9 @@ impl Toolset for HubManagerToolset {
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
         match fn_name {
-            TOOL_TASK_LIST | TOOL_OBSERVE | TOOL_FOLLOW => EffectClass::Read,
+            TOOL_TASK_LIST | TOOL_OBSERVE | TOOL_FOLLOW | TOOL_LIST_PERMISSION_REQUESTS => {
+                EffectClass::Read
+            }
             TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
             _ => EffectClass::Write,
         }
@@ -896,6 +1028,8 @@ impl Toolset for HubManagerToolset {
             TOOL_REWIND => self.handle_rewind(args).await,
             TOOL_ANSWER_QUESTION => self.handle_answer_question(args).await,
             TOOL_ESCALATE_QUESTION => self.handle_escalate_question(args).await,
+            TOOL_LIST_PERMISSION_REQUESTS => self.handle_list_permission_requests(args).await,
+            TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
             TOOL_STOP => self.handle_stop(args).await,
             TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
@@ -933,6 +1067,8 @@ struct WorkerCreateArgs {
     #[serde(default)]
     workspace: Option<String>,
     #[serde(default)]
+    template: Option<String>,
+    #[serde(default)]
     definition: Option<String>,
     #[serde(default)]
     instructions: Option<String>,
@@ -948,6 +1084,8 @@ struct WorkerCreateArgs {
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     permissions_yaml: Option<String>,
+    #[serde(default)]
+    capabilities: Option<HubAgentCapabilities>,
     #[serde(default)]
     workspace_isolation: Option<HubWorkspaceIsolation>,
     #[serde(default)]

@@ -3068,6 +3068,7 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
                 "- action: shell\n  resource: \"*\"\n  effect: allow\n- action: read\n  resource: \"secrets/**\"\n  effect: deny\n"
                     .to_string(),
             ),
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::OnException,
             state: HubAgentState::Active,
@@ -3220,6 +3221,7 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
             tool_profile: HubToolProfile::Full,
             allowed_tools: None,
             permissions_yaml: None,
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::Never,
             state: HubAgentState::Active,

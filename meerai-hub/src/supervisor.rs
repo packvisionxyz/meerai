@@ -1246,6 +1246,17 @@ impl HubSupervisor {
         });
     }
 
+    pub(crate) fn notify_permission_request(self: &Arc<Self>, workspace: String, line: String) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let sup = Arc::clone(self);
+        tokio::spawn(async move {
+            sup.enqueue_coalesced_wakeup(&workspace, None, 1, &line)
+                .await;
+        });
+    }
+
     fn spawn_stall_watchdog_loop(self: &Arc<Self>) -> Option<JoinHandle<()>> {
         if self.runtime.stall_warn_secs == 0 {
             return None;

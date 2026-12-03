@@ -161,6 +161,7 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
             let ws = store.with(|s| s.hub.selected_workspace.clone());
             transport.hub_fetch_agents(ws);
             transport.hub_fetch_providers();
+            transport.hub_fetch_worker_templates();
         }
         HubTab::Work => {
             let ws = store.with(|s| s.hub.selected_workspace.clone());
@@ -173,7 +174,8 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
         }
         HubTab::Ops => {
             let ws = store.with(|s| s.hub.selected_workspace.clone());
-            transport.hub_fetch_inbox(ws);
+            transport.hub_fetch_inbox(ws.clone());
+            transport.hub_fetch_permission_requests(ws);
             transport.hub_fetch_notifications();
         }
         HubTab::Settings => {

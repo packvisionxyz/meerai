@@ -9,7 +9,7 @@ mod wasm;
 use crate::store::StoreHandle;
 use meerai_web_protocol::hub::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, GenerateInstructionsRequest, RewindSessionRequest,
     TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WorkspaceLinkRequest,
 };
@@ -482,6 +482,18 @@ impl TransportClient {
         let _ = workspace;
     }
 
+    pub fn hub_fetch_worker_templates(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_worker_templates(self.inner.handle);
+    }
+
+    pub fn hub_seed_starter_workers(&self, workspace: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::seed_starter_workers(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
     pub fn hub_fetch_agents(&self, workspace: Option<String>) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::fetch_agents(self.inner.handle, workspace);
@@ -707,6 +719,20 @@ impl TransportClient {
         hub_wasm::fetch_inbox(self.inner.handle, workspace);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = workspace;
+    }
+
+    pub fn hub_fetch_permission_requests(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_permission_requests(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_decide_permission_request(&self, request_id: String, req: DecidePermissionRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::decide_permission_request(self.inner.handle, request_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (request_id, req);
     }
 
     pub fn hub_decide_approval(

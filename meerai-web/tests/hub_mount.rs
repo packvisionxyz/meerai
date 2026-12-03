@@ -454,6 +454,7 @@ async fn hub_worker_session_header_returns_403_on_roster_trigger_and_provider_mu
             tool_profile: HubToolProfile::Full,
             allowed_tools: None,
             permissions_yaml: None,
+            capabilities: None,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::Never,
             run_deadline_secs: 300,
@@ -804,5 +805,217 @@ async fn create_workspace_writes_a_starter_config_file_and_never_overwrites_it()
         std::fs::read_to_string(&instructions).expect("kept instructions"),
         "# Edited\n\nKeep it.",
         "a second create must not overwrite operator edits"
+    );
+}
+
+#[tokio::test]
+async fn starter_worker_templates_seed_and_agent_updates_clear_null_fields() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-team");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let (status, _, body) = send_req(
+        addr,
+        "GET",
+        "/api/hub/worker-templates",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "templates body: {body}");
+    let templates: Vec<meerai_hub::WorkerTemplateDto> =
+        serde_json::from_str(&body).expect("templates json");
+    let ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "explorer",
+            "planner",
+            "implementer",
+            "reviewer",
+            "integrator"
+        ]
+    );
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "team".into(),
+            path: ws.to_string_lossy().to_string(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            dirs: Vec::new(),
+            orchestrator_instructions: Some("Coordinate delivery.".into()),
+        })
+        .expect("create");
+
+    let agents = runner
+        .store()
+        .hub()
+        .list_agents(Some(&created.workspace))
+        .expect("agents");
+    assert_eq!(
+        agents.len(),
+        6,
+        "workspace create seeds 1 orchestrator + 5 starter workers"
+    );
+    let orch = agents
+        .iter()
+        .find(|a| a.role == meerai_store::HubAgentRole::Orchestrator)
+        .expect("orchestrator");
+    let integrator = agents
+        .iter()
+        .find(|a| a.name.ends_with("-integrator"))
+        .expect("integrator worker");
+    assert_eq!(integrator.managed_by.as_deref(), Some(orch.id.as_str()));
+    assert_eq!(integrator.provider.as_deref(), Some("openai"));
+    assert_eq!(integrator.model.as_deref(), Some("gpt-5"));
+
+    let seed_payload = serde_json::json!({ "workspace": created.workspace }).to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/seed-workers",
+        Some(TEST_SECRET),
+        &[],
+        Some(&seed_payload),
+    )
+    .await;
+    assert_eq!(status, 200, "seed body: {body}");
+    let seeded: meerai_hub::SeedStarterWorkersResponse =
+        serde_json::from_str(&body).expect("seed json");
+    assert!(
+        seeded.created.is_empty(),
+        "re-seeding must be idempotent when all starter workers exist"
+    );
+
+    let update_orch = serde_json::json!({
+        "instructions": "Updated orchestrator rules.",
+        "provider": null,
+        "model": null
+    })
+    .to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/agents/{}/update", orch.id),
+        Some(TEST_SECRET),
+        &[],
+        Some(&update_orch),
+    )
+    .await;
+    assert_eq!(status, 200, "update orch body: {body}");
+    let updated_orch: meerai_store::HubAgent = serde_json::from_str(&body).expect("updated orch");
+    assert_eq!(
+        updated_orch.instructions.as_deref(),
+        Some("Updated orchestrator rules.")
+    );
+    assert_eq!(updated_orch.provider, None, "explicit null clears provider");
+    assert_eq!(updated_orch.model, None, "explicit null clears model");
+
+    let update_worker = serde_json::json!({
+        "instructions": "Build Linear MCP connector.",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4"
+    })
+    .to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/agents/{}/update", integrator.id),
+        Some(TEST_SECRET),
+        &[],
+        Some(&update_worker),
+    )
+    .await;
+    assert_eq!(status, 200, "update worker body: {body}");
+    let updated_worker: meerai_store::HubAgent =
+        serde_json::from_str(&body).expect("updated worker");
+    assert_eq!(
+        updated_worker.instructions.as_deref(),
+        Some("Build Linear MCP connector.")
+    );
+    assert_eq!(updated_worker.provider.as_deref(), Some("anthropic"));
+    assert_eq!(updated_worker.model.as_deref(), Some("claude-sonnet-4"));
+
+    let perm_req = runner
+        .request_worker_permission(
+            &integrator.id,
+            None,
+            meerai_store::HubPermissionRequestKind::Mcp,
+            "linear".into(),
+            "ask".into(),
+            "Need Linear MCP for issue sync".into(),
+        )
+        .expect("worker permission request");
+
+    let (status, _, body) = send_req(
+        addr,
+        "GET",
+        "/api/hub/permission-requests",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "list permission requests body: {body}");
+    let listed: Vec<meerai_store::HubPermissionRequest> =
+        serde_json::from_str(&body).expect("list json");
+    assert!(listed.iter().any(|r| r.id == perm_req.id));
+
+    runner
+        .store()
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES ('perm-worker-ses', ?1, ?1, 1, 1)",
+                [&created.workspace],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    runner
+        .store()
+        .hub()
+        .attach_session_to_agent("perm-worker-ses", &integrator.id, None)
+        .unwrap();
+    let decide_body = serde_json::json!({
+        "approve": true,
+        "resume_worker": false
+    })
+    .to_string();
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/permission-requests/{}/decide", perm_req.id),
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "perm-worker-ses")],
+        Some(&decide_body),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "worker session must be forbidden from deciding permission requests: {body}"
+    );
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/permission-requests/{}/decide", perm_req.id),
+        Some(TEST_SECRET),
+        &[],
+        Some(&decide_body),
+    )
+    .await;
+    assert_eq!(status, 200, "operator decide body: {body}");
+    let decided: meerai_store::HubPermissionRequest =
+        serde_json::from_str(&body).expect("decided json");
+    assert_eq!(
+        decided.status,
+        meerai_store::HubPermissionRequestStatus::Approved
     );
 }

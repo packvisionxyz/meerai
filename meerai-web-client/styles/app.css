@@ -697,6 +697,16 @@ kbd {
   font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hub-template-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .hub-card-meta {
@@ -5818,4 +5828,40 @@ h6.md-h {
 .hub-notif-summary {
   color: var(--m-muted);
   font-size: 12.5px;
+}
+
+.hub-perm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--m-border);
+  border-radius: 10px;
+  background: var(--m-surface-2, var(--m-surface));
+}
+
+.hub-perm-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hub-perm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hub-perm-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hub-perm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px auto;
+  gap: 6px;
+  align-items: center;
 }

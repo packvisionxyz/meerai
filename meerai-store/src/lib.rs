@@ -3,6 +3,7 @@ mod hub;
 mod config;
 mod db;
 mod files;
+mod hub_permissions;
 mod memory;
 mod packs;
 mod routes;
@@ -18,6 +19,11 @@ pub use hub::{
     HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
     HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubRun,
     NewHubTask, NewHubTrigger, new_hub_thread_key,
+};
+pub use hub_permissions::{
+    HubAgentCapabilities, HubDirAccess, HubDirGrant, HubMcpGrant, HubPermissionLevel,
+    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubSubagentGrant,
+    HubToolGrant, NewHubPermissionRequest,
 };
 pub use memory::{
     DEFAULT_MEMORY_PROMPT_BYTES, MemoryRepo, NewProjectMemory, ProjectMemory, ProjectMemoryKind,

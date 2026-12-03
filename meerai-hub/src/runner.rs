@@ -13,10 +13,11 @@ use meerai_session::{
     replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubRun, HubRunOrigin,
-    HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubTask,
-    NewHubTrigger, Store,
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode,
+    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubRun,
+    HubRunOrigin, HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger,
+    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink,
+    NewHubAgent, NewHubPermissionRequest, NewHubTask, NewHubTrigger, Store,
 };
 use tokio::sync::broadcast;
 
@@ -27,16 +28,22 @@ use crate::discovery::{
 };
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
-    HubNotificationDto, HubRuntimeConfig, HubSseEvent, InboxActionResponse, InboxItemDto,
-    InboxItemKind, RegisterWorkspaceRequest, SessionEventsResponse, TriggerCreatedResponse,
-    TrustTargetKind, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
+    InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
+    RegisterWorkspaceRequest, SessionEventsResponse, TriggerCreatedResponse, TrustTargetKind,
+    UpdateAgentRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
     WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use crate::error::HubError;
+use crate::permissions::{
+    apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
+    clamp_worker_capabilities, default_capabilities_for_template,
+};
 use crate::schedule::ScheduleSpec;
 use crate::scheduler::HubScheduler;
 use crate::supervisor::{HubSupervisor, ParkedInput};
+use crate::templates::{default_worker_name, default_worker_templates};
 use crate::threads::open_or_create_thread;
 use crate::webhook::{
     WebhookAuthFailure, compose_webhook_prompt, generate_webhook_token, verify_webhook_auth,
@@ -359,6 +366,7 @@ impl HubRunner {
                     tool_profile: HubToolProfile::Full,
                     allowed_tools: None,
                     permissions_yaml: None,
+                    capabilities: None,
                     workspace_isolation: HubWorkspaceIsolation::SharedLock,
                     notify_manager: HubNotifyMode::Always,
                     run_deadline_secs: DEFAULT_DEADLINE_SECS,
@@ -458,15 +466,34 @@ impl HubRunner {
             )));
         }
 
-        let managed_by = if req.role == HubAgentRole::Worker {
+        let workspace_orch = if req.role == HubAgentRole::Worker {
             hub.list_agents(Some(&canonical))?
                 .into_iter()
                 .find(|agent| {
                     agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
                 })
-                .map(|agent| agent.id)
         } else {
             None
+        };
+        let managed_by = workspace_orch.as_ref().map(|agent| agent.id.clone());
+        let workspace_dirs = self.workspace_dirs_for(&canonical);
+        let (approval_mode, tool_profile) = if let Some(orch) = workspace_orch.as_ref() {
+            (
+                clamp_approval_mode_str(&req.approval_mode, &orch.approval_mode),
+                crate::tools::clamp_tool_profile(req.tool_profile, orch.tool_profile),
+            )
+        } else {
+            (req.approval_mode, req.tool_profile)
+        };
+        let capabilities = match (req.capabilities, workspace_orch.as_ref()) {
+            (Some(caps), Some(orch)) => Some(clamp_worker_capabilities(
+                &caps,
+                orch,
+                &workspace_dirs,
+                tool_profile,
+                &approval_mode,
+            )),
+            (other, _) => other,
         };
 
         let agent = hub.create_agent(&NewHubAgent {
@@ -479,10 +506,11 @@ impl HubRunner {
             instructions: req.instructions,
             provider: req.provider,
             model: req.model,
-            approval_mode: req.approval_mode,
-            tool_profile: req.tool_profile,
+            approval_mode,
+            tool_profile,
             allowed_tools: req.allowed_tools,
             permissions_yaml: req.permissions_yaml,
+            capabilities,
             workspace_isolation: req.workspace_isolation,
             notify_manager: req.notify_manager,
             run_deadline_secs: req.run_deadline_secs,
@@ -521,6 +549,40 @@ impl HubRunner {
         let model = req
             .model
             .map(|opt| opt.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()));
+        let (approval_mode, tool_profile, capabilities) = if existing.role == HubAgentRole::Worker {
+            let orch = hub.active_orchestrator_for_workspace(&existing.workspace)?;
+            let workspace_dirs = self.workspace_dirs_for(&existing.workspace);
+            let clamped_profile = match (req.tool_profile, orch.as_ref()) {
+                (Some(profile), Some(orch)) => {
+                    Some(crate::tools::clamp_tool_profile(profile, orch.tool_profile))
+                }
+                (other, _) => other,
+            };
+            let clamped_mode = match (req.approval_mode.as_deref(), orch.as_ref()) {
+                (Some(mode), Some(orch)) => Some(clamp_approval_mode_str(mode, &orch.approval_mode)),
+                (other, _) => other.map(str::to_string),
+            };
+            let effective_profile = clamped_profile.unwrap_or(existing.tool_profile);
+            let effective_mode = clamped_mode
+                .as_deref()
+                .unwrap_or(&existing.approval_mode)
+                .to_string();
+            let caps = req.capabilities.map(|opt| {
+                opt.map(|caps| match orch.as_ref() {
+                    Some(orch) => clamp_worker_capabilities(
+                        &caps,
+                        orch,
+                        &workspace_dirs,
+                        effective_profile,
+                        &effective_mode,
+                    ),
+                    None => caps,
+                })
+            });
+            (clamped_mode, clamped_profile, caps)
+        } else {
+            (req.approval_mode, req.tool_profile, req.capabilities)
+        };
         let updated = hub
             .update_agent(
                 id,
@@ -530,10 +592,11 @@ impl HubRunner {
                     instructions: req.instructions,
                     provider: provider.clone(),
                     model: model.clone(),
-                    approval_mode: req.approval_mode,
-                    tool_profile: req.tool_profile,
+                    approval_mode,
+                    tool_profile,
                     allowed_tools: req.allowed_tools,
                     permissions_yaml: req.permissions_yaml,
+                    capabilities,
                     workspace_isolation: req.workspace_isolation,
                     notify_manager: req.notify_manager,
                     run_deadline_secs: req.run_deadline_secs,
@@ -545,20 +608,519 @@ impl HubRunner {
                 },
             )?
             .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
-        self.sync_live_model(&updated);
+        let provider_or_model_cleared = (existing.provider != updated.provider
+            && updated.provider.is_none())
+            || (existing.model != updated.model && updated.model.is_none());
+        let needs_session_refresh = existing.instructions != updated.instructions
+            || existing.agent_definition != updated.agent_definition
+            || provider_or_model_cleared
+            || existing.tool_profile != updated.tool_profile
+            || existing.allowed_tools != updated.allowed_tools
+            || existing.permissions_yaml != updated.permissions_yaml
+            || existing.capabilities != updated.capabilities
+            || existing.workspace_isolation != updated.workspace_isolation;
+        self.sync_live_agent(&updated, needs_session_refresh);
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: updated.clone(),
         });
         Ok(updated)
     }
 
-    pub(crate) fn sync_live_model(&self, agent: &HubAgent) {
+    pub(crate) fn workspace_dirs_for(&self, workspace: &str) -> Vec<HubWorkspaceDir> {
+        self.store
+            .hub()
+            .get_workspace_by_path(workspace)
+            .ok()
+            .flatten()
+            .map(|ws| ws.dirs)
+            .unwrap_or_default()
+    }
+}
+
+fn clamp_approval_mode_str(requested: &str, ceiling: &str) -> String {
+    let rank = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+        "plan" => 0u8,
+        "auto" => 2,
+        _ => 1,
+    };
+    if rank(requested) <= rank(ceiling) {
+        requested.trim().to_ascii_lowercase()
+    } else {
+        ceiling.trim().to_ascii_lowercase()
+    }
+}
+
+impl HubRunner {
+
+    pub fn request_worker_permission(
+        &self,
+        worker_id: &str,
+        session_id: Option<&str>,
+        kind: HubPermissionRequestKind,
+        target: String,
+        level: String,
+        reason: String,
+    ) -> Result<HubPermissionRequest, HubError> {
+        let hub = self.store.hub();
+        let worker = hub
+            .get_agent(worker_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {worker_id} not found")))?;
+        if worker.role != HubAgentRole::Worker {
+            return Err(HubError::BadRequest(
+                "only workers can submit permission requests".to_string(),
+            ));
+        }
+        let target = target.trim().to_string();
+        if target.is_empty() {
+            return Err(HubError::BadRequest(
+                "permission target cannot be empty".to_string(),
+            ));
+        }
+        let normalized_level = match kind {
+            HubPermissionRequestKind::WorkingDir => meerai_store::HubDirAccess::parse(&level)
+                .map_err(|e| HubError::BadRequest(e.to_string()))?
+                .as_str()
+                .to_string(),
+            HubPermissionRequestKind::Mcp
+            | HubPermissionRequestKind::Subagent
+            | HubPermissionRequestKind::Tool => meerai_store::HubPermissionLevel::parse(&level)
+                .map_err(|e| HubError::BadRequest(e.to_string()))?
+                .as_str()
+                .to_string(),
+        };
+        let orch = hub.active_orchestrator_for_workspace(&worker.workspace)?;
+        let initial_status = if orch.is_some() {
+            HubPermissionRequestStatus::PendingOrchestrator
+        } else {
+            HubPermissionRequestStatus::Escalated
+        };
+        let created = hub.create_permission_request(&NewHubPermissionRequest {
+            workspace: worker.workspace.clone(),
+            worker_id: worker.id.clone(),
+            worker_name: worker.name.clone(),
+            session_id: session_id.map(ToOwned::to_owned),
+            kind,
+            target: target.clone(),
+            requested_level: normalized_level.clone(),
+            reason: reason.clone(),
+            status: initial_status,
+        })?;
+        if let Some(orch) = orch {
+            let ws_dirs = self.workspace_dirs_for(&worker.workspace);
+            let within = check_request_within_orchestrator_ceiling(
+                &orch,
+                &ws_dirs,
+                kind,
+                &target,
+                &normalized_level,
+            )
+            .is_ok();
+            let ceiling_hint = if within {
+                "within your ceiling — you may call hub-decide_permission_request(decision='grant'), 'deny', or 'ask_user'"
+            } else {
+                "exceeds your ceiling — call hub-decide_permission_request(decision='ask_user') to ask the human operator, or 'deny'"
+            };
+            let line = format!(
+                "Worker '{}' ({}) requested permission id={} kind={} target='{}' level={} reason='{}' ({ceiling_hint}).",
+                worker.name,
+                worker.id,
+                created.id,
+                kind.as_str(),
+                target,
+                normalized_level,
+                reason.trim(),
+            );
+            self.supervisor
+                .notify_permission_request(worker.workspace.clone(), line);
+        }
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        Ok(created)
+    }
+
+    pub fn list_permission_requests(
+        &self,
+        workspace: Option<&str>,
+        status: Option<HubPermissionRequestStatus>,
+    ) -> Result<Vec<HubPermissionRequest>, HubError> {
+        Ok(self
+            .store
+            .hub()
+            .list_permission_requests(workspace, status)?)
+    }
+
+    pub async fn decide_permission_request_as_orchestrator(
+        &self,
+        orchestrator_id: &str,
+        request_id: &str,
+        decision: PermissionDecisionAction,
+        granted_level: Option<String>,
+        note: Option<String>,
+        resume_prompt: Option<String>,
+    ) -> Result<HubPermissionRequest, HubError> {
+        let hub = self.store.hub();
+        let orch = hub
+            .get_agent(orchestrator_id)?
+            .ok_or_else(|| HubError::NotFound(format!("orchestrator {orchestrator_id} not found")))?;
+        if orch.role != HubAgentRole::Orchestrator || orch.state != HubAgentState::Active {
+            return Err(HubError::Forbidden(
+                "active orchestrator required to decide permission requests".to_string(),
+            ));
+        }
+        let req = hub
+            .get_permission_request(request_id)?
+            .ok_or_else(|| {
+                HubError::NotFound(format!("permission request {request_id} not found"))
+            })?;
+        if req.workspace != orch.workspace {
+            return Err(HubError::Forbidden(
+                "cross-workspace permission request access denied".to_string(),
+            ));
+        }
+        if !matches!(
+            req.status,
+            HubPermissionRequestStatus::PendingOrchestrator | HubPermissionRequestStatus::Escalated
+        ) {
+            return Err(HubError::Conflict(format!(
+                "permission request {request_id} is already {}",
+                req.status.as_str()
+            )));
+        }
+
+        match decision {
+            PermissionDecisionAction::Deny => {
+                let updated = hub
+                    .update_permission_request(
+                        request_id,
+                        HubPermissionRequestStatus::Denied,
+                        note.as_deref(),
+                        Some("orchestrator"),
+                    )?
+                    .ok_or_else(|| {
+                        HubError::NotFound(format!("permission request {request_id} not found"))
+                    })?;
+                self.emit_sse(HubSseEvent::InboxUpdated);
+                Ok(updated)
+            }
+            PermissionDecisionAction::AskUser => {
+                let updated = hub
+                    .update_permission_request(
+                        request_id,
+                        HubPermissionRequestStatus::Escalated,
+                        note.as_deref(),
+                        Some("orchestrator"),
+                    )?
+                    .ok_or_else(|| {
+                        HubError::NotFound(format!("permission request {request_id} not found"))
+                    })?;
+                self.emit_sse(HubSseEvent::InboxUpdated);
+                Ok(updated)
+            }
+            PermissionDecisionAction::Grant => {
+                let effective_level = granted_level
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&req.requested_level);
+                let ws_dirs = self.workspace_dirs_for(&orch.workspace);
+                check_request_within_orchestrator_ceiling(
+                    &orch,
+                    &ws_dirs,
+                    req.kind,
+                    &req.target,
+                    effective_level,
+                )
+                .map_err(HubError::Forbidden)?;
+
+                let worker = hub
+                    .get_agent(&req.worker_id)?
+                    .ok_or_else(|| {
+                        HubError::NotFound(format!("worker {} not found", req.worker_id))
+                    })?;
+                let mut caps = worker.capabilities.clone().unwrap_or_default();
+                apply_grant_to_capabilities(&mut caps, req.kind, &req.target, effective_level)
+                    .map_err(HubError::BadRequest)?;
+                let (next_profile, next_mode) =
+                    adjust_worker_profile_for_grant(&worker, &orch, req.kind, effective_level);
+                let clamped = clamp_worker_capabilities(
+                    &caps,
+                    &orch,
+                    &ws_dirs,
+                    next_profile,
+                    &next_mode,
+                );
+                self.update_agent(
+                    &worker.id,
+                    UpdateAgentRequest {
+                        tool_profile: (next_profile != worker.tool_profile).then_some(next_profile),
+                        approval_mode: (next_mode != worker.approval_mode).then_some(next_mode),
+                        capabilities: Some(Some(clamped)),
+                        ..Default::default()
+                    },
+                )?;
+                let updated = hub
+                    .update_permission_request(
+                        request_id,
+                        HubPermissionRequestStatus::Approved,
+                        note.as_deref(),
+                        Some("orchestrator"),
+                    )?
+                    .ok_or_else(|| {
+                        HubError::NotFound(format!("permission request {request_id} not found"))
+                    })?;
+                if let Some(prompt) = resume_prompt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = self.run_manual(&worker.id, prompt.to_string()).await;
+                }
+                self.emit_sse(HubSseEvent::InboxUpdated);
+                Ok(updated)
+            }
+        }
+    }
+
+    pub async fn decide_permission_request_as_operator(
+        &self,
+        request_id: &str,
+        req_body: DecidePermissionRequest,
+    ) -> Result<HubPermissionRequest, HubError> {
+        let hub = self.store.hub();
+        let req = hub
+            .get_permission_request(request_id)?
+            .ok_or_else(|| {
+                HubError::NotFound(format!("permission request {request_id} not found"))
+            })?;
+        if !matches!(
+            req.status,
+            HubPermissionRequestStatus::PendingOrchestrator | HubPermissionRequestStatus::Escalated
+        ) {
+            return Err(HubError::Conflict(format!(
+                "permission request {request_id} is already {}",
+                req.status.as_str()
+            )));
+        }
+        if !req_body.approve {
+            let updated = hub
+                .update_permission_request(
+                    request_id,
+                    HubPermissionRequestStatus::Denied,
+                    req_body.note.as_deref(),
+                    Some("operator"),
+                )?
+                .ok_or_else(|| {
+                    HubError::NotFound(format!("permission request {request_id} not found"))
+                })?;
+            self.emit_sse(HubSseEvent::InboxUpdated);
+            Ok(updated)
+        } else {
+            let effective_level = req_body
+                .granted_level
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&req.requested_level);
+            let worker = hub
+                .get_agent(&req.worker_id)?
+                .ok_or_else(|| {
+                    HubError::NotFound(format!("worker {} not found", req.worker_id))
+                })?;
+
+            // Keep the invariant worker <= orchestrator: if the operator approves a grant
+            // exceeding the active orchestrator's ceiling, widen the orchestrator first.
+            if let Some(orch) = hub.active_orchestrator_for_workspace(&req.workspace)? {
+                let ws_dirs = self.workspace_dirs_for(&req.workspace);
+                if check_request_within_orchestrator_ceiling(
+                    &orch,
+                    &ws_dirs,
+                    req.kind,
+                    &req.target,
+                    effective_level,
+                )
+                .is_err()
+                {
+                    let mut orch_caps = orch.capabilities.clone().unwrap_or_default();
+                    if req.kind == HubPermissionRequestKind::WorkingDir
+                        && orch_caps.working_dirs.is_empty()
+                    {
+                        orch_caps.working_dirs =
+                            crate::permissions::OrchestratorCeiling::from_agent(&orch, &ws_dirs)
+                                .dirs;
+                    }
+                    apply_grant_to_capabilities(
+                        &mut orch_caps,
+                        req.kind,
+                        &req.target,
+                        effective_level,
+                    )
+                    .map_err(HubError::BadRequest)?;
+                    let (orch_profile, orch_mode) =
+                        widen_agent_profile_for_operator_grant(&orch, req.kind, effective_level);
+                    self.update_agent(
+                        &orch.id,
+                        UpdateAgentRequest {
+                            tool_profile: (orch_profile != orch.tool_profile)
+                                .then_some(orch_profile),
+                            approval_mode: (orch_mode != orch.approval_mode).then_some(orch_mode),
+                            capabilities: Some(Some(orch_caps)),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+            }
+
+            let mut worker_caps = worker.capabilities.clone().unwrap_or_default();
+            apply_grant_to_capabilities(&mut worker_caps, req.kind, &req.target, effective_level)
+                .map_err(HubError::BadRequest)?;
+            let (worker_profile, worker_mode) =
+                widen_agent_profile_for_operator_grant(&worker, req.kind, effective_level);
+            self.update_agent(
+                &worker.id,
+                UpdateAgentRequest {
+                    tool_profile: (worker_profile != worker.tool_profile)
+                        .then_some(worker_profile),
+                    approval_mode: (worker_mode != worker.approval_mode).then_some(worker_mode),
+                    capabilities: Some(Some(worker_caps)),
+                    ..Default::default()
+                },
+            )?;
+
+            let updated = hub
+                .update_permission_request(
+                    request_id,
+                    HubPermissionRequestStatus::Approved,
+                    req_body.note.as_deref(),
+                    Some("operator"),
+                )?
+                .ok_or_else(|| {
+                    HubError::NotFound(format!("permission request {request_id} not found"))
+                })?;
+
+            if req_body.resume_worker {
+                let prompt = format!(
+                    "Permission approved by operator: {} '{}' ({}). Continue your task.",
+                    req.kind.as_str(),
+                    req.target,
+                    effective_level
+                );
+                let _ = self.run_manual(&worker.id, prompt).await;
+            }
+            self.emit_sse(HubSseEvent::InboxUpdated);
+            Ok(updated)
+        }
+    }
+
+    pub fn worker_templates(&self) -> Vec<WorkerTemplateDto> {
+        default_worker_templates()
+            .iter()
+            .copied()
+            .map(|template| template.to_dto())
+            .collect()
+    }
+
+    pub fn seed_starter_workers(
+        &self,
+        workspace: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Vec<HubAgent>, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let existing = hub.list_agents(Some(&canonical))?;
+        let orchestrator = existing
+            .iter()
+            .find(|agent| {
+                agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
+            })
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|agent| agent.role == HubAgentRole::Orchestrator)
+            });
+        let managed_by = orchestrator.map(|agent| agent.id.clone());
+        let resolved_provider = provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| orchestrator.and_then(|agent| agent.provider.clone()));
+        let resolved_model = model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| orchestrator.and_then(|agent| agent.model.clone()));
+
+        let workspace_dirs = self.workspace_dirs_for(&canonical);
+        let mut created = Vec::new();
+        for template in default_worker_templates() {
+            let expected_name = default_worker_name(Path::new(&canonical), template.id);
+            let already_exists = existing.iter().any(|agent| {
+                agent.role == HubAgentRole::Worker
+                    && (agent.name.eq_ignore_ascii_case(&expected_name)
+                        || agent.name.eq_ignore_ascii_case(template.id))
+            });
+            if already_exists {
+                continue;
+            }
+            let name = self.unique_agent_name(&expected_name)?;
+            let base_caps = default_capabilities_for_template(template.id, &canonical);
+            let capabilities = match orchestrator {
+                Some(orch) => Some(clamp_worker_capabilities(
+                    &base_caps,
+                    orch,
+                    &workspace_dirs,
+                    template.tool_profile,
+                    template.approval_mode,
+                )),
+                None => Some(base_caps),
+            };
+            let agent = hub.create_agent(&NewHubAgent {
+                name,
+                workspace: canonical.clone(),
+                role: HubAgentRole::Worker,
+                state: HubAgentState::Active,
+                managed_by: managed_by.clone(),
+                agent_definition: None,
+                instructions: Some(template.instructions.to_string()),
+                provider: resolved_provider.clone(),
+                model: resolved_model.clone(),
+                approval_mode: template.approval_mode.to_string(),
+                tool_profile: template.tool_profile,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities,
+                workspace_isolation: template.workspace_isolation,
+                notify_manager: template.notify_manager,
+                run_deadline_secs: DEFAULT_DEADLINE_SECS,
+                max_cost_usd: None,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })?;
+            self.emit_sse(HubSseEvent::AgentUpdated {
+                agent: agent.clone(),
+            });
+            created.push(agent);
+        }
+        if !created.is_empty() {
+            self.emit_sse(HubSseEvent::WorkspaceUpdated {
+                workspace: canonical,
+            });
+        }
+        Ok(created)
+    }
+
+    pub(crate) fn sync_live_agent(&self, agent: &HubAgent, close_idle: bool) {
         let Ok(threads) = self.store.hub().list_agent_threads(&agent.id) else {
             return;
         };
+        let parsed_mode = ApprovalMode::parse(&agent.approval_mode);
         for thread in threads {
             let sid = SessionId::from(thread.session_id.as_str());
             if !self.registry.has_session(&sid) {
+                continue;
+            }
+            if close_idle && self.registry.close_if_idle(&sid) {
                 continue;
             }
             sync_thread_model(
@@ -568,6 +1130,9 @@ impl HubRunner {
                 agent.provider.as_deref().unwrap_or_default(),
                 agent.model.as_deref(),
             );
+            if let Some(mode) = parsed_mode {
+                let _ = self.registry.set_approval_mode(&sid, mode);
+            }
         }
     }
 
@@ -1035,7 +1600,7 @@ impl HubRunner {
                 .await?;
             self.registry.register_opened(opened);
         } else {
-            self.sync_live_model(&agent);
+            self.sync_live_agent(&agent, false);
         }
         self.supervisor
             .enqueue_run(&agent, sid, prompt, HubRunOrigin::Manual)
@@ -2181,6 +2746,58 @@ fn replay_status_str(status: ToolCallStatus) -> &'static str {
         ToolCallStatus::Stopped => "stopped",
         ToolCallStatus::Cancelled => "cancelled",
     }
+}
+
+fn needs_non_readonly_profile(kind: HubPermissionRequestKind, level: &str) -> bool {
+    match kind {
+        HubPermissionRequestKind::Mcp => !level.eq_ignore_ascii_case("deny"),
+        HubPermissionRequestKind::WorkingDir => {
+            matches!(
+                meerai_store::HubDirAccess::parse(level),
+                Ok(meerai_store::HubDirAccess::ReadWrite)
+            )
+        }
+        HubPermissionRequestKind::Subagent | HubPermissionRequestKind::Tool => {
+            !level.eq_ignore_ascii_case("deny")
+        }
+    }
+}
+
+fn adjust_worker_profile_for_grant(
+    worker: &HubAgent,
+    orch: &HubAgent,
+    kind: HubPermissionRequestKind,
+    level: &str,
+) -> (HubToolProfile, String) {
+    let mut profile = worker.tool_profile;
+    let mut mode = worker.approval_mode.clone();
+    if needs_non_readonly_profile(kind, level) {
+        if profile == HubToolProfile::Readonly {
+            profile = crate::tools::clamp_tool_profile(HubToolProfile::Full, orch.tool_profile);
+        }
+        if mode.eq_ignore_ascii_case("plan") {
+            mode = clamp_approval_mode("ask", &orch.approval_mode);
+        }
+    }
+    (profile, mode)
+}
+
+fn widen_agent_profile_for_operator_grant(
+    agent: &HubAgent,
+    kind: HubPermissionRequestKind,
+    level: &str,
+) -> (HubToolProfile, String) {
+    let mut profile = agent.tool_profile;
+    let mut mode = agent.approval_mode.clone();
+    if needs_non_readonly_profile(kind, level) {
+        if profile == HubToolProfile::Readonly {
+            profile = HubToolProfile::Full;
+        }
+        if mode.eq_ignore_ascii_case("plan") {
+            mode = "ask".to_string();
+        }
+    }
+    (profile, mode)
 }
 
 #[cfg(test)]

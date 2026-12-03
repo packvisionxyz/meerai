@@ -4,14 +4,17 @@ pub mod discovery;
 pub mod dto;
 pub mod engine;
 pub mod error;
+pub mod permissions;
 pub mod profile;
 pub mod runner;
 pub mod schedule;
 pub mod scheduler;
 pub mod supervisor;
+pub mod templates;
 pub mod threads;
 pub mod tools;
 pub mod webhook;
+pub mod worker_tools;
 pub mod workspace;
 pub mod worktree;
 
@@ -27,13 +30,14 @@ pub use discovery::{
 pub use dto::{
     AgentActionResponse, AgentThreadsResponse, AmendRunRequest, AnswerQuestionRequest,
     ApiErrorBody, BlueprintImportResponse, CompactSessionRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DeleteWorkspaceLinkRequest,
-    HealthResponse, HubNotificationDto, HubRuntimeConfig, HubSseEvent, ImportBlueprintRequest,
-    InboxActionResponse, InboxItemDto, InboxItemKind, RegisterWorkspaceRequest,
-    RewindSessionRequest, RunNowRequest, RunStartedResponse, SessionEventsResponse,
-    SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustTargetKind,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
-    WebhookTokenResponse, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, HealthResponse, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
+    ImportBlueprintRequest, InboxActionResponse, InboxItemDto, InboxItemKind,
+    PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest,
+    RunStartedResponse, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
+    SessionEventsResponse, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
+    TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
+    WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 pub use dto::{
     HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto,
@@ -41,10 +45,20 @@ pub use dto::{
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use error::HubError;
+pub use permissions::{
+    OrchestratorCeiling, apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
+    clamp_worker_capabilities, default_capabilities_for_template, format_capabilities_brief,
+    is_manager_only_tool, is_read_only_subagent,
+};
 pub use profile::{ToolProfileSpec, allowed_code_tools};
 pub use runner::HubRunner;
 pub use schedule::ScheduleSpec;
 pub use scheduler::HubScheduler;
+pub use templates::{
+    DEFAULT_WORKER_TEMPLATES, WorkerTemplate, compose_template_instructions, default_worker_name,
+    default_worker_templates, find_worker_template,
+};
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};
+pub use worker_tools::{HubWorkerToolset, TOOL_REQUEST_PERMISSION};
 pub use worktree::{ensure_agent_worktree, remove_agent_worktree};

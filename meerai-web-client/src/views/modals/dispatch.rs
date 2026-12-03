@@ -23,6 +23,7 @@ enum ModalIdentity {
     Help,
     McpServers,
     HubWorkspaceCreate,
+    HubAgentForm,
     SubagentOverlay(String),
     Runs,
     ShellRun(String),
@@ -68,6 +69,7 @@ fn modal_identity(modal: &ActiveModal) -> ModalIdentity {
         ActiveModal::Help => ModalIdentity::Help,
         ActiveModal::McpServers { .. } => ModalIdentity::McpServers,
         ActiveModal::HubWorkspaceCreate => ModalIdentity::HubWorkspaceCreate,
+        ActiveModal::HubAgentForm => ModalIdentity::HubAgentForm,
         ActiveModal::WorkspacePanel { .. } => ModalIdentity::WorkspacePanel,
         ActiveModal::SubagentOverlay { entry_id, .. } => {
             ModalIdentity::SubagentOverlay(entry_id.clone())
@@ -158,6 +160,7 @@ pub fn ModalLayer(store: StoreHandle) -> impl IntoView {
             Some(ModalIdentity::Help) => help_modal(store),
             Some(ModalIdentity::McpServers) => view! { <McpServersModal store=store /> }.into_any(),
             Some(ModalIdentity::HubWorkspaceCreate) => view! { <HubWorkspaceCreateModal store=store /> }.into_any(),
+            Some(ModalIdentity::HubAgentForm) => view! { <HubAgentModal store=store /> }.into_any(),
             Some(ModalIdentity::SubagentOverlay(_)) => view! { <SubagentModal store=store /> }.into_any(),
             Some(ModalIdentity::Runs) => view! { <RunsModal store=store /> }.into_any(),
             Some(ModalIdentity::ShellRun(_)) => view! { <ShellRunModal store=store /> }.into_any(),

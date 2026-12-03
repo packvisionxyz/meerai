@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Store;
+use crate::hub_permissions::HubAgentCapabilities;
 
 const HUB_WORKSPACES_KEY: &str = "hub_workspaces";
 
@@ -118,6 +119,8 @@ pub struct HubAgent {
     pub tool_profile: HubToolProfile,
     pub allowed_tools: Option<Vec<String>>,
     pub permissions_yaml: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<HubAgentCapabilities>,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
@@ -144,6 +147,7 @@ pub struct NewHubAgent {
     pub tool_profile: HubToolProfile,
     pub allowed_tools: Option<Vec<String>>,
     pub permissions_yaml: Option<String>,
+    pub capabilities: Option<HubAgentCapabilities>,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
     pub run_deadline_secs: u64,
@@ -164,6 +168,7 @@ pub struct HubAgentPatch {
     pub tool_profile: Option<HubToolProfile>,
     pub allowed_tools: Option<Option<Vec<String>>>,
     pub permissions_yaml: Option<Option<String>>,
+    pub capabilities: Option<Option<HubAgentCapabilities>>,
     pub workspace_isolation: Option<HubWorkspaceIsolation>,
     pub notify_manager: Option<HubNotifyMode>,
     pub run_deadline_secs: Option<u64>,
@@ -416,6 +421,11 @@ impl HubRepo {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let capabilities_json = draft
+            .capabilities
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let max_concurrency = draft.max_concurrency.map(i64::from);
         let run_deadline_secs = i64::try_from(draft.run_deadline_secs)?;
         let ts = i64::try_from(now)?;
@@ -425,14 +435,14 @@ impl HubRepo {
                 "INSERT INTO hub_agents (
                     id, name, workspace, agent_definition, instructions, provider, model,
                     approval_mode, tool_profile, allowed_tools_json, permissions_yaml,
-                    workspace_isolation, run_deadline_secs, max_cost_usd, max_concurrency,
-                    role, managed_by, notify_manager, state, effort, temperature,
-                    created_at_ms, updated_at_ms
+                    capabilities_json, workspace_isolation, run_deadline_secs, max_cost_usd,
+                    max_concurrency, role, managed_by, notify_manager, state, effort,
+                    temperature, created_at_ms, updated_at_ms
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
-                    ?12, ?13, ?14, ?15,
-                    ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
+                    ?12, ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
                  )",
                 params![
                     id,
@@ -446,6 +456,7 @@ impl HubRepo {
                     draft.tool_profile.as_str(),
                     allowed_tools_json,
                     draft.permissions_yaml,
+                    capabilities_json,
                     draft.workspace_isolation.as_str(),
                     run_deadline_secs,
                     draft.max_cost_usd,
@@ -575,6 +586,9 @@ impl HubRepo {
         if let Some(perms) = &patch.permissions_yaml {
             current.permissions_yaml = perms.clone();
         }
+        if let Some(caps) = &patch.capabilities {
+            current.capabilities = caps.clone();
+        }
         if let Some(isolation) = patch.workspace_isolation {
             current.workspace_isolation = isolation;
         }
@@ -606,6 +620,11 @@ impl HubRepo {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let capabilities_json = current
+            .capabilities
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let max_concurrency = current.max_concurrency.map(i64::from);
         let run_deadline_secs = i64::try_from(current.run_deadline_secs)?;
         let updated = i64::try_from(current.updated_at_ms)?;
@@ -615,9 +634,10 @@ impl HubRepo {
                 "UPDATE hub_agents SET
                     name = ?2, agent_definition = ?3, instructions = ?4, provider = ?5,
                     model = ?6, approval_mode = ?7, tool_profile = ?8, allowed_tools_json = ?9,
-                    permissions_yaml = ?10, workspace_isolation = ?11, run_deadline_secs = ?12,
-                    max_cost_usd = ?13, max_concurrency = ?14, notify_manager = ?15,
-                    state = ?16, effort = ?17, temperature = ?18, updated_at_ms = ?19
+                    permissions_yaml = ?10, capabilities_json = ?11, workspace_isolation = ?12,
+                    run_deadline_secs = ?13, max_cost_usd = ?14, max_concurrency = ?15,
+                    notify_manager = ?16, state = ?17, effort = ?18, temperature = ?19,
+                    updated_at_ms = ?20
                  WHERE id = ?1",
                 params![
                     id,
@@ -630,6 +650,7 @@ impl HubRepo {
                     current.tool_profile.as_str(),
                     allowed_tools_json,
                     current.permissions_yaml,
+                    capabilities_json,
                     current.workspace_isolation.as_str(),
                     run_deadline_secs,
                     current.max_cost_usd,
@@ -1514,8 +1535,8 @@ impl HubRepo {
 
 const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
     instructions, provider, model, approval_mode, tool_profile, allowed_tools_json, \
-    permissions_yaml, workspace_isolation, notify_manager, run_deadline_secs, max_cost_usd, \
-    max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
+    permissions_yaml, capabilities_json, workspace_isolation, notify_manager, run_deadline_secs, \
+    max_cost_usd, max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
 
 const TRIGGER_COLUMNS: &str = "id, agent_id, kind, spec, auth_mode, prompt, enabled, \
     next_fire_ms, created_at_ms, updated_at_ms";
@@ -1534,7 +1555,7 @@ const RUN_PREFIXED_COLUMNS: &str = "r.id, r.agent_id, r.trigger_id, r.task_id, r
     r.session_id, r.prompt, r.origin, r.state, r.parked_reason, r.started_at_ms, r.ended_at_ms, \
     r.last_event_at_ms, r.est_cost_usd, r.error";
 
-fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
+pub(crate) fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         col,
         rusqlite::types::Type::Text,
@@ -1550,12 +1571,17 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
     let state_raw: String = row.get(4)?;
     let profile_raw: String = row.get(11)?;
     let allowed_raw: Option<String> = row.get(12)?;
-    let iso_raw: String = row.get(14)?;
-    let notify_raw: String = row.get(15)?;
+    let caps_raw: Option<String> = row.get(14)?;
+    let iso_raw: String = row.get(15)?;
+    let notify_raw: String = row.get(16)?;
     let allowed_tools = allowed_raw
         .map(|json| serde_json::from_str::<Vec<String>>(&json))
         .transpose()
         .map_err(|err| sql_conv_error(12, err.into()))?;
+    let capabilities = caps_raw
+        .map(|json| serde_json::from_str::<HubAgentCapabilities>(&json))
+        .transpose()
+        .map_err(|err| sql_conv_error(14, err.into()))?;
 
     Ok(HubAgent {
         id: row.get(0)?,
@@ -1572,18 +1598,19 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
         tool_profile: HubToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(11, err))?,
         allowed_tools,
         permissions_yaml: row.get(13)?,
+        capabilities,
         workspace_isolation: HubWorkspaceIsolation::parse(&iso_raw)
-            .map_err(|err| sql_conv_error(14, err))?,
-        notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(15, err))?,
-        run_deadline_secs: u64::try_from(row.get::<_, i64>(16)?).unwrap_or(0),
-        max_cost_usd: row.get(17)?,
+            .map_err(|err| sql_conv_error(15, err))?,
+        notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(16, err))?,
+        run_deadline_secs: u64::try_from(row.get::<_, i64>(17)?).unwrap_or(0),
+        max_cost_usd: row.get(18)?,
         max_concurrency: row
-            .get::<_, Option<i64>>(18)?
+            .get::<_, Option<i64>>(19)?
             .and_then(|v| u32::try_from(v).ok()),
-        effort: row.get(19)?,
-        temperature: row.get(20)?,
-        created_at_ms: u64::try_from(row.get::<_, i64>(21)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
+        effort: row.get(20)?,
+        temperature: row.get(21)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(23)?).unwrap_or(0),
     })
 }
 
@@ -1665,13 +1692,13 @@ fn link_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspaceLink> {
     })
 }
 
-fn normalize_nonempty(value: &str, label: &str) -> Result<String> {
+pub(crate) fn normalize_nonempty(value: &str, label: &str) -> Result<String> {
     let trimmed = value.trim();
     ensure!(!trimmed.is_empty(), "{label} is empty");
     Ok(trimmed.to_string())
 }
 
-fn normalize_workspace(workspace: &str) -> Result<String> {
+pub(crate) fn normalize_workspace(workspace: &str) -> Result<String> {
     let trimmed = workspace.trim();
     ensure!(!trimmed.is_empty(), "workspace path is empty");
     let trimmed = trimmed.trim_end_matches(['/', '\\']);
@@ -1686,7 +1713,7 @@ pub fn new_hub_thread_key() -> Result<String> {
     new_id()
 }
 
-fn new_id() -> Result<String> {
+pub(crate) fn new_id() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("could not generate hub id"))?;
     let mut out = String::with_capacity(bytes.len() * 2);

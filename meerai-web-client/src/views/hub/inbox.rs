@@ -1,8 +1,9 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::{
-    AnswerQuestionRequest, DecideApprovalRequest, HubApprovalDecision, HubGrantScope,
-    HubQuestionAnswerDto, InboxItemDto, InboxItemKind,
+    AnswerQuestionRequest, DecideApprovalRequest, DecidePermissionRequest, HubApprovalDecision,
+    HubGrantScope, HubPermissionRequestDto, HubPermissionRequestStatus, HubQuestionAnswerDto,
+    InboxItemDto, InboxItemKind,
 };
 
 use crate::state::{hub_run_state_label, toggle_hub_question_option};
@@ -10,22 +11,48 @@ use crate::store::StoreHandle;
 
 #[component]
 pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
-    let inbox_memo =
-        Memo::new(move |_| store.with(|s| (s.hub.inbox.clone(), s.hub.notifications.clone())));
+    let inbox_memo = Memo::new(move |_| {
+        store.with(|s| {
+            (
+                s.hub.inbox.clone(),
+                s.hub.permission_requests.clone(),
+                s.hub.notifications.clone(),
+            )
+        })
+    });
 
     view! {
         <div class="hub-section">
             <div class="hub-section-head">
                 <div>
                     <h3>"Inbox & Notifications"</h3>
-                    <p class="hub-muted">"Resolve parked worker approvals, answer questions, and review notifications."</p>
+                    <p class="hub-muted">"Resolve parked worker approvals, permission requests, questions, and notifications."</p>
                 </div>
             </div>
 
             {move || {
-                let (inbox, notifications) = inbox_memo.get();
+                let (inbox, perm_requests, notifications) = inbox_memo.get();
+                let open_perms: Vec<_> = perm_requests
+                    .into_iter()
+                    .filter(|r| {
+                        matches!(
+                            r.status,
+                            HubPermissionRequestStatus::Escalated
+                                | HubPermissionRequestStatus::PendingOrchestrator
+                        )
+                    })
+                    .collect();
                 view! {
                     <>
+                        <h4>{format!("Permission requests ({})", open_perms.len())}</h4>
+                        {if open_perms.is_empty() {
+                            view! { <div class="hub-empty">"No pending worker permission requests."</div> }.into_any()
+                        } else {
+                            open_perms.into_iter().map(|req| {
+                                render_permission_request(store, req)
+                            }).collect_view().into_any()
+                        }}
+
                         <h4>{format!("Pending requests ({})", inbox.len())}</h4>
                         {if inbox.is_empty() {
                             view! { <div class="hub-empty">"No parked approvals or questions."</div> }.into_any()
@@ -77,6 +104,123 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
             }}
         </div>
     }
+}
+
+pub(super) fn render_permission_request(
+    store: StoreHandle,
+    req: HubPermissionRequestDto,
+) -> AnyView {
+    let id_input = req.id.clone();
+    let id_approve = req.id.clone();
+    let id_deny = req.id.clone();
+    let note_val = store.with(|s| {
+        s.hub
+            .perm_decision_notes
+            .get(&req.id)
+            .map(|b| b.text.clone())
+            .unwrap_or_default()
+    });
+    let is_escalated = req.status == HubPermissionRequestStatus::Escalated;
+    let status_label = if is_escalated {
+        "escalated to operator"
+    } else {
+        "awaiting orchestrator"
+    };
+    view! {
+        <article class="hub-card">
+            <div class="hub-card-head">
+                <div>
+                    <strong>{req.worker_name}</strong>
+                    <span class="hub-badge info">{req.kind.label()}</span>
+                    <span class="hub-badge" class:warn=is_escalated>{status_label}</span>
+                </div>
+                <span class="hub-muted">{req.workspace}</span>
+            </div>
+            <div class="hub-card-title">
+                {format!("Request {} = {}", req.target, req.requested_level)}
+            </div>
+            <p class="hub-card-desc">{req.reason}</p>
+            {req.decision_note.as_ref().filter(|n| !n.trim().is_empty()).map(|note| view! {
+                <div class="hub-card-meta">
+                    <span>{format!("Orchestrator note: {note}")}</span>
+                </div>
+            })}
+            <div class="hub-card-meta">
+                <span>"Approving grants this worker capability and widens the orchestrator ceiling if needed."</span>
+            </div>
+            <input
+                type="text"
+                class="input"
+                placeholder="Optional note for worker..."
+                prop:value=note_val
+                on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    store.update(|s| {
+                        s.hub
+                            .perm_decision_notes
+                            .entry(id_input.clone())
+                            .or_insert_with(|| crate::text::TextBuffer::new(""))
+                            .replace_text(v);
+                    });
+                }
+            />
+            <div class="hub-card-actions">
+                <button
+                    type="button"
+                    class="btn small primary"
+                    on:click=move |_| {
+                        let note = store.with(|s| {
+                            s.hub
+                                .perm_decision_notes
+                                .get(&id_approve)
+                                .map(|b| b.text.trim().to_owned())
+                                .filter(|t| !t.is_empty())
+                        });
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_decide_permission_request(
+                                id_approve.clone(),
+                                DecidePermissionRequest {
+                                    approve: true,
+                                    granted_level: None,
+                                    note,
+                                    resume_worker: true,
+                                },
+                            );
+                        }
+                    }
+                >
+                    "Approve"
+                </button>
+                <button
+                    type="button"
+                    class="btn small danger"
+                    on:click=move |_| {
+                        let note = store.with(|s| {
+                            s.hub
+                                .perm_decision_notes
+                                .get(&id_deny)
+                                .map(|b| b.text.trim().to_owned())
+                                .filter(|t| !t.is_empty())
+                        });
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_decide_permission_request(
+                                id_deny.clone(),
+                                DecidePermissionRequest {
+                                    approve: false,
+                                    granted_level: None,
+                                    note,
+                                    resume_worker: true,
+                                },
+                            );
+                        }
+                    }
+                >
+                    "Deny"
+                </button>
+            </div>
+        </article>
+    }
+    .into_any()
 }
 
 pub(super) fn render_inbox_item(store: StoreHandle, item: InboxItemDto) -> AnyView {
