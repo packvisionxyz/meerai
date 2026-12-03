@@ -22,27 +22,36 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
     });
 
     view! {
-        <div class="hub-card">
-            <div class="hub-card-head">
-                <div>
-                    <strong>"Subagents"</strong>
-                    <span class="hub-badge">".meerai/agents & built-ins"</span>
+        <div class="hub-card hub-settings-card">
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <h4>"Subagents"</h4>
+                        <span class="hub-badge">".meerai/agents & built-ins"</span>
+                        {move || sub_memo.get().1.as_ref().map(|cat| {
+                            let enabled_count = cat.subagents.iter().filter(|a| a.enabled).count();
+                            let total = cat.subagents.len();
+                            view! { <span class="hub-badge">{format!("{enabled_count} / {total} enabled")}</span> }
+                        })}
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Subagents discovered in the current workspace. Disable unused ones or add custom role prompts under <workspace>/.meerai/agents/."
+                    </p>
                 </div>
-                <button
-                    type="button"
-                    class="btn small primary"
-                    on:click=move |_| store.update(|s| {
-                        let open = !s.hub.settings.subagent_form.open;
-                        s.hub.settings.subagent_form = Default::default();
-                        s.hub.settings.subagent_form.open = open;
-                    })
-                >
-                    {move || if sub_memo.get().2.open { "Close" } else { "+ Add subagent" }}
-                </button>
+                <div class="hub-settings-card-actions">
+                    <button
+                        type="button"
+                        class=move || if sub_memo.get().2.open { "btn small" } else { "btn small primary" }
+                        on:click=move |_| store.update(|s| {
+                            let open = !s.hub.settings.subagent_form.open;
+                            s.hub.settings.subagent_form = Default::default();
+                            s.hub.settings.subagent_form.open = open;
+                        })
+                    >
+                        {move || if sub_memo.get().2.open { "Close" } else { "+ Add subagent" }}
+                    </button>
+                </div>
             </div>
-            <p class="hub-field-hint">
-                "Subagents discovered in the current workspace. Disable unused ones or add custom role prompts saved under <workspace>/.meerai/agents/."
-            </p>
 
             {move || {
                 let (ws, catalog, form) = sub_memo.get();
@@ -51,9 +60,9 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                     <>
                         {form.open.then(|| view! {
                             <div class="hub-inline-form">
-                                {form.error.clone().map(|err| view! { <div class="banner error">{err}</div> })}
+                                {form.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
                                 <div class="hub-form-three">
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Subagent ID"</label>
                                         <input
                                             type="text"
@@ -67,7 +76,7 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                                             }
                                         />
                                     </div>
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Description"</label>
                                         <input
                                             type="text"
@@ -80,7 +89,7 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                                             }
                                         />
                                     </div>
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Optional model override"</label>
                                         <input
                                             type="text"
@@ -94,7 +103,7 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                                         />
                                     </div>
                                 </div>
-                                <div>
+                                <div class="hub-field">
                                     <label class="hub-label">"System prompt"</label>
                                     <textarea
                                         class="input hub-textarea"
@@ -107,36 +116,45 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                                         }
                                     ></textarea>
                                 </div>
-                                <div>
-                                    <button
-                                        type="button"
-                                        class="btn small primary"
-                                        disabled=form.busy
-                                        on:click=move |_| {
-                                            let f = store.with(|s| s.hub.settings.subagent_form.clone());
-                                            let id = f.id.text.trim().to_owned();
-                                            let prompt = f.instructions.text.trim().to_owned();
-                                            if id.is_empty() || prompt.is_empty() {
-                                                store.update(|s| {
-                                                    s.hub.settings.subagent_form.error =
-                                                        Some("Subagent ID and prompt are required.".to_owned());
-                                                });
-                                                return;
+                                <div class="hub-inline-form-foot">
+                                    <div class="hub-inline-form-foot-actions">
+                                        <button
+                                            type="button"
+                                            class="btn small"
+                                            on:click=move |_| store.update(|s| s.hub.settings.subagent_form.open = false)
+                                        >
+                                            "Cancel"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            disabled=form.busy
+                                            on:click=move |_| {
+                                                let f = store.with(|s| s.hub.settings.subagent_form.clone());
+                                                let id = f.id.text.trim().to_owned();
+                                                let prompt = f.instructions.text.trim().to_owned();
+                                                if id.is_empty() || prompt.is_empty() {
+                                                    store.update(|s| {
+                                                        s.hub.settings.subagent_form.error =
+                                                            Some("Subagent ID and prompt are required.".to_owned());
+                                                    });
+                                                    return;
+                                                }
+                                                if let Some(t) = crate::transport::current() {
+                                                    t.hub_upsert_workspace_subagent(UpsertWorkspaceSubagentRequest {
+                                                        workspace: ws_submit.clone(),
+                                                        id,
+                                                        description: (!f.description.text.trim().is_empty()).then(|| f.description.text.trim().to_owned()),
+                                                        model: (!f.model.text.trim().is_empty()).then(|| f.model.text.trim().to_owned()),
+                                                        prompt,
+                                                        enabled: true,
+                                                    });
+                                                }
                                             }
-                                            if let Some(t) = crate::transport::current() {
-                                                t.hub_upsert_workspace_subagent(UpsertWorkspaceSubagentRequest {
-                                                    workspace: ws_submit.clone(),
-                                                    id,
-                                                    description: (!f.description.text.trim().is_empty()).then(|| f.description.text.trim().to_owned()),
-                                                    model: (!f.model.text.trim().is_empty()).then(|| f.model.text.trim().to_owned()),
-                                                    prompt,
-                                                    enabled: true,
-                                                });
-                                            }
-                                        }
-                                    >
-                                        "Save subagent"
-                                    </button>
+                                        >
+                                            "Save subagent"
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         })}
@@ -162,7 +180,7 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                                                     </div>
                                                     {item.description.as_ref().map(|d| view! { <span class="hub-muted">{d.clone()}</span> })}
                                                 </div>
-                                                <div class="hub-card-actions">
+                                                <div class="hub-row-actions">
                                                     <button
                                                         type="button"
                                                         class="btn small"
@@ -243,27 +261,36 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
     });
 
     view! {
-        <div class="hub-card">
-            <div class="hub-card-head">
-                <div>
-                    <strong>"Tools"</strong>
-                    <span class="hub-badge">"Built-ins & .meerai/tools/*.yml"</span>
+        <div class="hub-card hub-settings-card">
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <h4>"Tools"</h4>
+                        <span class="hub-badge">"Built-ins & .meerai/tools/*.yml"</span>
+                        {move || tools_memo.get().1.as_ref().map(|cat| {
+                            let enabled_count = cat.tools.iter().filter(|t| t.enabled).count();
+                            let total = cat.tools.len();
+                            view! { <span class="hub-badge">{format!("{enabled_count} / {total} enabled")}</span> }
+                        })}
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Enable or disable built-in tools for this workspace, or define custom sandboxed tools saved under <workspace>/.meerai/tools/."
+                    </p>
                 </div>
-                <button
-                    type="button"
-                    class="btn small primary"
-                    on:click=move |_| store.update(|s| {
-                        let open = !s.hub.settings.tool_form.open;
-                        s.hub.settings.tool_form = Default::default();
-                        s.hub.settings.tool_form.open = open;
-                    })
-                >
-                    {move || if tools_memo.get().2.open { "Close" } else { "+ Add custom tool" }}
-                </button>
+                <div class="hub-settings-card-actions">
+                    <button
+                        type="button"
+                        class=move || if tools_memo.get().2.open { "btn small" } else { "btn small primary" }
+                        on:click=move |_| store.update(|s| {
+                            let open = !s.hub.settings.tool_form.open;
+                            s.hub.settings.tool_form = Default::default();
+                            s.hub.settings.tool_form.open = open;
+                        })
+                    >
+                        {move || if tools_memo.get().2.open { "Close" } else { "+ Add custom tool" }}
+                    </button>
+                </div>
             </div>
-            <p class="hub-field-hint">
-                "Enable or disable built-in tools for this workspace, or define custom CLI/script tools saved in <workspace>/.meerai/tools/."
-            </p>
 
             {move || {
                 let (ws, catalog, form) = tools_memo.get();
@@ -272,9 +299,9 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                     <>
                         {form.open.then(|| view! {
                             <div class="hub-inline-form">
-                                {form.error.clone().map(|err| view! { <div class="banner error">{err}</div> })}
+                                {form.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
                                 <div class="hub-form-three">
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Tool ID"</label>
                                         <input
                                             type="text"
@@ -288,7 +315,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                             }
                                         />
                                     </div>
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Effect class"</label>
                                         <select
                                             class="input"
@@ -308,7 +335,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                             <option value="external" prop:selected=form.effect == WorkspaceToolEffect::External>"External / network"</option>
                                         </select>
                                     </div>
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Timeout (seconds)"</label>
                                         <input
                                             type="text"
@@ -322,7 +349,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                         />
                                     </div>
                                 </div>
-                                <div>
+                                <div class="hub-field">
                                     <label class="hub-label">"Description"</label>
                                     <input
                                         type="text"
@@ -336,7 +363,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                     />
                                 </div>
                                 <div class="hub-form-two">
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Command / script"</label>
                                         <input
                                             type="text"
@@ -349,7 +376,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                             }
                                         />
                                     </div>
-                                    <div>
+                                    <div class="hub-field">
                                         <label class="hub-label">"Arguments"</label>
                                         <input
                                             type="text"
@@ -363,46 +390,55 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                         />
                                     </div>
                                 </div>
-                                <div>
-                                    <button
-                                        type="button"
-                                        class="btn small primary"
-                                        disabled=form.busy
-                                        on:click=move |_| {
-                                            let f = store.with(|s| s.hub.settings.tool_form.clone());
-                                            let id = f.id.text.trim().to_owned();
-                                            let description = f.description.text.trim().to_owned();
-                                            let command = f.command.text.trim().to_owned();
-                                            if id.is_empty() || description.is_empty() || command.is_empty() {
-                                                store.update(|s| {
-                                                    s.hub.settings.tool_form.error =
-                                                        Some("Tool ID, description, and command are required.".to_owned());
-                                                });
-                                                return;
+                                <div class="hub-inline-form-foot">
+                                    <div class="hub-inline-form-foot-actions">
+                                        <button
+                                            type="button"
+                                            class="btn small"
+                                            on:click=move |_| store.update(|s| s.hub.settings.tool_form.open = false)
+                                        >
+                                            "Cancel"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            disabled=form.busy
+                                            on:click=move |_| {
+                                                let f = store.with(|s| s.hub.settings.tool_form.clone());
+                                                let id = f.id.text.trim().to_owned();
+                                                let description = f.description.text.trim().to_owned();
+                                                let command = f.command.text.trim().to_owned();
+                                                if id.is_empty() || description.is_empty() || command.is_empty() {
+                                                    store.update(|s| {
+                                                        s.hub.settings.tool_form.error =
+                                                            Some("Tool ID, description, and command are required.".to_owned());
+                                                    });
+                                                    return;
+                                                }
+                                                let timeout_secs = f.timeout_secs.text.trim().parse::<u64>().unwrap_or(60).max(1);
+                                                if let Some(t) = crate::transport::current() {
+                                                    t.hub_upsert_workspace_tool(UpsertWorkspaceToolRequest {
+                                                        workspace: ws_submit.clone(),
+                                                        id,
+                                                        description,
+                                                        command,
+                                                        args: parse_command_args(&f.args.text),
+                                                        effect: f.effect,
+                                                        timeout_ms: timeout_secs.saturating_mul(1000),
+                                                        enabled: true,
+                                                    });
+                                                }
                                             }
-                                            let timeout_secs = f.timeout_secs.text.trim().parse::<u64>().unwrap_or(60).max(1);
-                                            if let Some(t) = crate::transport::current() {
-                                                t.hub_upsert_workspace_tool(UpsertWorkspaceToolRequest {
-                                                    workspace: ws_submit.clone(),
-                                                    id,
-                                                    description,
-                                                    command,
-                                                    args: parse_command_args(&f.args.text),
-                                                    effect: f.effect,
-                                                    timeout_ms: timeout_secs.saturating_mul(1000),
-                                                    enabled: true,
-                                                });
-                                            }
-                                        }
-                                    >
-                                        "Save custom tool"
-                                    </button>
+                                        >
+                                            "Save custom tool"
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         })}
                         {match catalog {
                             Some(cat) if !cat.tools.is_empty() => view! {
-                                <div class="hub-settings-list">
+                                <div class="hub-settings-list scrollable">
                                     {cat.tools.into_iter().map(|tool| {
                                         let name = tool.name.clone();
                                         let name_toggle = name.clone();
@@ -424,7 +460,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                                     </div>
                                                     <span class="hub-muted">{tool.description.clone()}</span>
                                                 </div>
-                                                <div class="hub-card-actions">
+                                                <div class="hub-row-actions">
                                                     <button
                                                         type="button"
                                                         class="btn small"
@@ -514,16 +550,18 @@ pub fn HubWorkspaceExternalDirsCard(store: StoreHandle) -> impl IntoView {
     });
 
     view! {
-        <div class="hub-card">
-            <div class="hub-card-head">
-                <div>
-                    <strong>"External Working Directories"</strong>
-                    <span class="hub-badge">"Worker storage & scripts"</span>
+        <div class="hub-card hub-settings-card">
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <h4>"External Working Directories"</h4>
+                        <span class="hub-badge">"Worker storage & scripts"</span>
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Directories outside the workspace root where workers store task data and temporary scripts. Never scanned for MCP servers, subagents, or tools."
+                    </p>
                 </div>
             </div>
-            <p class="hub-field-hint">
-                "Directories outside the workspace root where workers perform work, store task data, and keep reusable or removable temp scripts. Never scanned for MCP servers, subagents, or tools."
-            </p>
             {move || {
                 let (ws, dirs, input_path, input_perm) = dir_memo.get();
                 let dirs_for_add = dirs.clone();
@@ -541,6 +579,27 @@ pub fn HubWorkspaceExternalDirsCard(store: StoreHandle) -> impl IntoView {
                                     store.update(|s| s.hub.settings.dir_path_input.replace_text(v));
                                 }
                             />
+                            <button
+                                type="button"
+                                class="btn small"
+                                on:click=move |_| {
+                                    let initial = store.with(|s| {
+                                        let current = s.hub.settings.dir_path_input.text.trim().to_owned();
+                                        if current.is_empty() {
+                                            s.hub.selected_workspace.clone().unwrap_or_default()
+                                        } else {
+                                            current
+                                        }
+                                    });
+                                    crate::views::modals::trigger_dir_browser(
+                                        store,
+                                        crate::state::HubDirPickerTarget::SettingsExternalDir,
+                                        initial,
+                                    );
+                                }
+                            >
+                                "Browse…"
+                            </button>
                             <select
                                 class="input"
                                 on:change=move |ev| {
@@ -595,8 +654,12 @@ pub fn HubWorkspaceExternalDirsCard(store: StoreHandle) -> impl IntoView {
                                         let ws_r = ws.clone();
                                         view! {
                                             <div class="hub-catalog-row">
-                                                <code>{path}</code>
-                                                <div class="hub-card-actions">
+                                                <div class="hub-catalog-row-main">
+                                                    <div class="hub-catalog-row-meta">
+                                                        <code>{path}</code>
+                                                    </div>
+                                                </div>
+                                                <div class="hub-row-actions">
                                                     <select
                                                         class="input"
                                                         on:change=move |ev| {

@@ -3,10 +3,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
-use meerai_common::settings::{
+use crate::settings::{
     AppSettings, EffortLevel, ProviderOptions, resolve_config_api_key, user_providers_path,
 };
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::secrets::{Credential, SecretStore};
@@ -930,7 +930,7 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.providers.insert(
             "openai".to_string(),
-            meerai_common::settings::SavedProviderSettings {
+            crate::settings::SavedProviderSettings {
                 options: Some(ProviderOptions {
                     api_key: Some("sk-proj-abcdefgh9999".to_string()),
                 }),

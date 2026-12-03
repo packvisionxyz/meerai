@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rust workspace for Pack Vision's terminal agent harness: twenty-two library crates plus the
+Rust workspace for Pack Vision's terminal agent harness: twenty-one library crates plus the
 `meerai` binary (`meerai-cli`) and `meerai-web-bindgen`. This file holds working rules only.
 
 It is injected into the system prompt with a 32 KiB cap. Keep it rules-only and short. Put
@@ -18,6 +18,7 @@ implementation detail in `docs/`, not here.
 | Security controls and residual risk | [docs/threat-model.md](docs/threat-model.md) |
 | ACP client and trust boundary | [docs/acp.md](docs/acp.md) |
 | Long-running agent hub (hub mode of the web client) | [docs/hub.md](docs/hub.md) |
+| Agent mode vs. Hub mode comparison & `.meerai/` rules | [docs/agent-vs-hub.md](docs/agent-vs-hub.md) |
 | MCP config, trust, and policy | [README.md](README.md#mcp-servers), [docs/threat-model.md](docs/threat-model.md) §2.10 |
 
 ## Commands
@@ -50,7 +51,7 @@ make verify                                    # fmt --check + clippy + test (al
 - Use adjacent serde tagging (`tag = "type", content = "data"`) for enums with string-carrying
   variants. Internally tagged enums cannot hold them.
 - `meerai-tui` must not depend on `meerai-tools`, `meerai-providers`, or `meerai-web`. Use
-  `meerai_host::WorkspaceQuery`, `meerai-client`, and `meerai-syntax` instead.
+  `meerai_host::WorkspaceQuery`, `meerai-common`, and `meerai-syntax` instead.
 - Provider model metadata belongs in `ProviderCatalog`, not `HarnessConfig`.
 - Keep one `impl Toolset` per toolset. Macro-generated code needs `meerai_core`, `schemars`, and
   `serde_json` as direct dependencies of the consuming crate.
@@ -97,8 +98,9 @@ make verify                                    # fmt --check + clippy + test (al
 - `.mcp.json` is the MCP config surface for standalone Agent/TUI runs: `.mcp.json` at the project root,
   plus `$XDG_CONFIG_HOME/meerai/.mcp.json`. Hub workspaces also store workspace-managed MCP servers in
   `<workspace>/.meerai/mcp.json` (while still discovering root `.mcp.json`), auto-trust workspace MCP on
-  Hub workspace creation/registration and Settings edits, and store MCP OAuth 2.1, Bearer, and env
-  credentials encrypted in SQLite `vault_secrets` (never inside `.mcp.json`).
+  explicit Hub workspace creation (`create_workspace`) and Workspace Settings edits (pre-existing repos
+  on auto-registration stay untrusted until explicitly trusted), and store MCP OAuth 2.1, Bearer, and
+  env credentials encrypted in SQLite `vault_secrets` (never inside `.mcp.json`).
 - In standalone Agent/TUI runs, trust is per project and bound to the SHA-256 of the file bytes. An
   edited file drops trust and asks again. Never fall back to path-only trust, and never let a project
   file trust itself.

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use meerai_agents::TurnId;
-use meerai_client::secrets::{Credential, McpCredential, SecretStore};
+use meerai_common::secrets::{Credential, McpCredential, SecretStore};
 use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
     CreateAgentRequest, HubDirPermissionDto, HubEngine, HubEngineConfig, HubRuntimeConfig,
@@ -365,6 +365,75 @@ async fn workspace_catalog_discovers_only_workspace_dir_and_persists_mcp_creds_i
             .find(|t| t.name == "code-shell")
             .unwrap()
             .enabled
+    );
+
+    // Pre-existing .mcp.json on register_workspace starts NeedsTrust; create_workspace auto-trusts.
+    let existing_ws = dir.path().join("existing-repo");
+    fs::create_dir_all(&existing_ws).unwrap();
+    fs::write(
+        existing_ws.join(".mcp.json"),
+        r#"{"mcpServers":{"repo_mcp":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    let reg_overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: existing_ws.to_string_lossy().to_string(),
+            orchestrator_name: None,
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    assert_eq!(
+        reg_overview.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+
+    let created_ws = dir.path().join("created-ws");
+    fs::create_dir_all(&created_ws).unwrap();
+    let created_ov = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "created-ws".to_string(),
+            path: created_ws.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    runner
+        .upsert_workspace_mcp(UpsertWorkspaceMcpRequest {
+            workspace: created_ov.workspace.clone(),
+            name: "added".to_string(),
+            transport: WorkspaceMcpTransportKind::Stdio,
+            command: Some("echo".to_string()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            url: None,
+            headers: BTreeMap::new(),
+            enabled: true,
+            read_only: false,
+            timeout_ms: 2_000,
+            auth_kind: WorkspaceMcpAuthKind::None,
+            auth_header: None,
+            auth_env_keys: Vec::new(),
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+            oauth_authorization_url: None,
+            oauth_token_url: None,
+        })
+        .await
+        .unwrap();
+    let after_edit = runner
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == created_ov.workspace)
+        .unwrap();
+    assert_eq!(
+        after_edit.discovery.mcp_trust,
+        meerai_hub::TrustState::Trusted
     );
 
     engine.shutdown();

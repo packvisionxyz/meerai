@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
-    HubAgentCapabilities, HubAgentDto, HubAgentRole, HubAgentState, HubDirAccess, HubDirGrant,
-    HubDirPermissionDto, HubMcpGrant, HubNotificationDto, HubNotifyMode, HubPermissionLevel,
-    HubPermissionRequestDto, HubPermissionRequestStatus, HubRewindScope, HubRunDto,
-    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubSubagentGrant, HubTaskDto,
-    HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile, HubTriggerDto,
-    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
+    BrowseDirectoriesResponse, DirectoryEntryDto, HubAgentCapabilities, HubAgentDto, HubAgentRole,
+    HubAgentState, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant, HubNotificationDto,
+    HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto, HubPermissionRequestStatus,
+    HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
+    HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile,
+    HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
     HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
     WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceMcpAuthKind,
     WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto,
@@ -271,6 +271,30 @@ impl HubCapabilityPicker {
     }
 }
 
+pub const ORCHESTRATOR_DELEGATE_ONLY_TOOLS: &[&str] = &[
+    "hub-*",
+    "code-read_file",
+    "code-list_dir",
+    "code-grep",
+    "code-glob",
+    "retrieval-*",
+    "lsp-*",
+    "memory-*",
+    "question-*",
+    "skill-*",
+];
+
+pub fn is_orchestrator_delegate_only(allowed_tools: Option<&[String]>) -> bool {
+    let Some(list) = allowed_tools else {
+        return false;
+    };
+    !list.is_empty()
+        && list.iter().any(|item| item == "hub-*")
+        && list
+            .iter()
+            .all(|item| ORCHESTRATOR_DELEGATE_ONLY_TOOLS.contains(&item.as_str()))
+}
+
 #[derive(Clone, Debug)]
 pub struct HubAgentForm {
     pub open: bool,
@@ -282,6 +306,7 @@ pub struct HubAgentForm {
     pub model: TextBuffer,
     pub custom_model_mode: bool,
     pub approval_mode: String,
+    pub delegate_only: bool,
     pub tool_profile: HubToolProfile,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
@@ -310,6 +335,7 @@ impl Default for HubAgentForm {
             model: TextBuffer::new(""),
             custom_model_mode: false,
             approval_mode: "ask".to_owned(),
+            delegate_only: false,
             tool_profile: HubToolProfile::Full,
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::Always,
@@ -717,6 +743,57 @@ pub struct HubState {
     pub confirm: Option<HubConfirmAction>,
     pub link_form: HubLinkForm,
     pub provider_form: HubProviderForm,
+    pub dir_browser: Option<HubDirBrowserState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubDirPickerTarget {
+    WorkspaceRoot,
+    WizardExternalDir(usize),
+    SettingsExternalDir,
+    CrossWorkspaceLinkFrom,
+    CrossWorkspaceLinkTo,
+}
+
+impl HubDirPickerTarget {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::WorkspaceRoot => "Choose workspace directory",
+            Self::WizardExternalDir(_) | Self::SettingsExternalDir => {
+                "Choose external working directory"
+            }
+            Self::CrossWorkspaceLinkFrom | Self::CrossWorkspaceLinkTo => {
+                "Choose linked workspace directory"
+            }
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::WorkspaceRoot => {
+                "Select the project root folder. Configuration and discovery load from <workspace>/.meerai."
+            }
+            Self::WizardExternalDir(_) | Self::SettingsExternalDir => {
+                "Select a folder outside the workspace root where workers store task data and temporary scripts."
+            }
+            Self::CrossWorkspaceLinkFrom | Self::CrossWorkspaceLinkTo => {
+                "Select a Hub workspace folder for cross-workspace orchestrator handoffs."
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubDirBrowserState {
+    pub target: HubDirPickerTarget,
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub home_path: Option<String>,
+    pub entries: Vec<DirectoryEntryDto>,
+    pub filter: TextBuffer,
+    pub show_hidden: bool,
+    pub loading: bool,
+    pub error: Option<String>,
 }
 
 impl Default for HubState {
@@ -761,6 +838,7 @@ impl Default for HubState {
             confirm: None,
             link_form: HubLinkForm::default(),
             provider_form: HubProviderForm::default(),
+            dir_browser: None,
         }
     }
 }
@@ -1606,6 +1684,8 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
     } else {
         agent.approval_mode.clone()
     };
+    let delegate_only = agent.role == HubAgentRole::Orchestrator
+        && is_orchestrator_delegate_only(agent.allowed_tools.as_deref());
     let mut form = HubAgentForm {
         open: true,
         editing_agent_id: Some(agent.id.clone()),
@@ -1613,6 +1693,7 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         provider: agent.provider.clone(),
         custom_model_mode,
         approval_mode,
+        delegate_only,
         tool_profile: agent.tool_profile,
         workspace_isolation: agent.workspace_isolation,
         notify_manager: agent.notify_manager,
@@ -1655,6 +1736,80 @@ pub fn open_capability_picker(state: &mut AppState, kind: HubCapabilityPickerKin
 
 pub fn close_capability_picker(state: &mut AppState) {
     state.hub.agent_form.picker = None;
+}
+
+pub fn open_dir_browser(state: &mut AppState, target: HubDirPickerTarget, initial_path: String) {
+    state.hub.dir_browser = Some(HubDirBrowserState {
+        target,
+        current_path: initial_path,
+        parent_path: None,
+        home_path: None,
+        entries: Vec::new(),
+        filter: TextBuffer::new(""),
+        show_hidden: false,
+        loading: true,
+        error: None,
+    });
+}
+
+pub fn close_dir_browser(state: &mut AppState) {
+    state.hub.dir_browser = None;
+}
+
+pub fn apply_dir_listing(state: &mut AppState, listing: BrowseDirectoriesResponse) {
+    if let Some(browser) = state.hub.dir_browser.as_mut() {
+        browser.current_path = listing.current_path;
+        browser.parent_path = listing.parent_path;
+        browser.home_path = listing.home_path;
+        browser.entries = listing.entries;
+        browser.filter.replace_text("");
+        browser.loading = false;
+        browser.error = None;
+    }
+}
+
+pub fn apply_dir_browser_error(state: &mut AppState, err: String) {
+    if let Some(browser) = state.hub.dir_browser.as_mut() {
+        browser.loading = false;
+        browser.error = Some(err);
+    }
+}
+
+pub fn select_dir_browser_path(state: &mut AppState, selected_path: String) {
+    let trimmed = selected_path.trim().to_owned();
+    let Some(browser) = state.hub.dir_browser.take() else {
+        return;
+    };
+    if trimmed.is_empty() {
+        return;
+    }
+    match browser.target {
+        HubDirPickerTarget::WorkspaceRoot => {
+            state.hub.workspace_form.path.replace_text(trimmed.clone());
+            if state.hub.workspace_form.name.text.trim().is_empty()
+                && let Some(base) = trimmed
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .find(|s| !s.is_empty())
+            {
+                state.hub.workspace_form.name.replace_text(base);
+            }
+        }
+        HubDirPickerTarget::WizardExternalDir(index) => {
+            if let Some(dir) = state.hub.workspace_form.dirs.get_mut(index) {
+                dir.path.replace_text(trimmed);
+            }
+        }
+        HubDirPickerTarget::SettingsExternalDir => {
+            state.hub.settings.dir_path_input.replace_text(trimmed);
+        }
+        HubDirPickerTarget::CrossWorkspaceLinkFrom => {
+            state.hub.link_form.from_workspace = trimmed;
+        }
+        HubDirPickerTarget::CrossWorkspaceLinkTo => {
+            state.hub.link_form.to_workspace.replace_text(trimmed);
+        }
+    }
 }
 
 pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDto) {
@@ -3296,10 +3451,20 @@ mod tests {
 
         let mut old_orch = sample_agent("ag-orch", "orch", HubAgentRole::Orchestrator);
         old_orch.approval_mode = "ask".to_owned();
+        old_orch.allowed_tools = Some(
+            ORCHESTRATOR_DELEGATE_ONLY_TOOLS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        );
         open_edit_agent_form(&mut state, &old_orch);
         assert_eq!(
             state.hub.agent_form.approval_mode, "auto",
             "editing an orchestrator must normalize its approval mode to auto"
+        );
+        assert!(
+            state.hub.agent_form.delegate_only,
+            "delegate-only orchestrator allowlist must round-trip"
         );
     }
 
@@ -3411,5 +3576,64 @@ mod tests {
         select_hub_workspace(&mut state, "/ws/other".to_owned());
         assert!(state.hub.workspace_catalog.is_none());
         assert!(state.hub.settings.mcp_auth.is_none());
+    }
+
+    #[test]
+    fn dir_browser_routes_selection_to_all_targets_and_fills_workspace_name() {
+        let mut state = AppState::default();
+
+        open_dir_browser(&mut state, HubDirPickerTarget::WorkspaceRoot, String::new());
+        apply_dir_listing(
+            &mut state,
+            BrowseDirectoriesResponse {
+                current_path: "/repos/acme".to_owned(),
+                parent_path: Some("/repos".to_owned()),
+                home_path: Some("/Users/dev".to_owned()),
+                entries: vec![DirectoryEntryDto {
+                    name: "api".to_owned(),
+                    path: "/repos/acme/api".to_owned(),
+                }],
+            },
+        );
+        select_dir_browser_path(&mut state, "/repos/acme/api".to_owned());
+        assert!(state.hub.dir_browser.is_none());
+        assert_eq!(state.hub.workspace_form.path.text(), "/repos/acme/api");
+        assert_eq!(state.hub.workspace_form.name.text(), "api");
+
+        state.hub.workspace_form.add_dir();
+        open_dir_browser(
+            &mut state,
+            HubDirPickerTarget::WizardExternalDir(0),
+            String::new(),
+        );
+        select_dir_browser_path(&mut state, "/tmp/worker-scratch".to_owned());
+        assert_eq!(
+            state.hub.workspace_form.dirs[0].path.text(),
+            "/tmp/worker-scratch"
+        );
+
+        open_dir_browser(
+            &mut state,
+            HubDirPickerTarget::SettingsExternalDir,
+            String::new(),
+        );
+        select_dir_browser_path(&mut state, "/var/data/worker".to_owned());
+        assert_eq!(state.hub.settings.dir_path_input.text(), "/var/data/worker");
+
+        open_dir_browser(
+            &mut state,
+            HubDirPickerTarget::CrossWorkspaceLinkFrom,
+            String::new(),
+        );
+        select_dir_browser_path(&mut state, "/repos/source".to_owned());
+        assert_eq!(state.hub.link_form.from_workspace, "/repos/source");
+
+        open_dir_browser(
+            &mut state,
+            HubDirPickerTarget::CrossWorkspaceLinkTo,
+            String::new(),
+        );
+        select_dir_browser_path(&mut state, "/repos/target".to_owned());
+        assert_eq!(state.hub.link_form.to_workspace.text(), "/repos/target");
     }
 }

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use meerai_agents::{
     AgentCommand, AgentEvent, ItemDelta, ItemId, SessionItem, TurnEndReason, TurnId,
 };
-use meerai_client::secrets::MemorySecretStore;
+use meerai_common::secrets::MemorySecretStore;
 use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
     HubEngine, HubEngineConfig, HubRuntimeConfig, RegisterWorkspaceRequest, TrustState,
@@ -284,7 +284,7 @@ async fn ac_1_4_multi_workspace_and_untrusted_discovery() {
 
     let canonical_b = meerai_hub::canonicalize_workspace(&ws_b).unwrap();
     let item_b = list.iter().find(|w| w.workspace == canonical_b).unwrap();
-    assert_eq!(item_b.discovery.mcp_trust, TrustState::Trusted);
+    assert_eq!(item_b.discovery.mcp_trust, TrustState::NeedsTrust);
     assert_eq!(item_b.discovery.hub_yml_trust, TrustState::NeedsTrust);
 
     let agents_a = store

@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 
 use meerai_agents::events::{ApprovalRequest, QuestionAnswer, QuestionPrompt, QuestionRequest};
 use meerai_agents::{AgentCommand, ItemId, TurnId};
-use meerai_client::providers::{
+use meerai_common::definitions::{AgentDefinition, SkillDefinition};
+use meerai_common::providers::{
     KeyStatus, ProviderAuthKind, ProviderInfo, RuntimeProviderState, canonical_provider_id,
     check_key_status,
 };
-use meerai_client::secrets::SecretStore;
-use meerai_common::definitions::{AgentDefinition, SkillDefinition};
+use meerai_common::secrets::SecretStore;
 use meerai_common::settings::{AppSettings, EffortLevel};
 use meerai_core::env::now_millis;
 use meerai_core::text::truncate_single_line;

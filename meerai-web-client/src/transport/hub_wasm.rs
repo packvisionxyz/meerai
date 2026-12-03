@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest, CompactSessionRequest,
-    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    AmendRunRequest, AnswerQuestionRequest, BrowseDirectoriesResponse,
+    ClearWorkspaceMcpAuthRequest, CompactSessionRequest, CompleteWorkspaceMcpAuthRequest,
+    ContinueRunRequest, CopyProvidersFromAgentResponse, CreateAgentRequest, CreateTriggerRequest,
     CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
     DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
     DeleteWorkspaceToolRequest, GenerateInstructionsRequest, GenerateInstructionsResponse,
@@ -31,13 +32,13 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{ErrorEvent, EventSource, MessageEvent};
 
 use crate::state::{
-    ActiveModal, HubSseAction, apply_hub_agent_threads, apply_hub_agents, apply_hub_inbox,
-    apply_hub_links, apply_hub_notification_acked, apply_hub_notifications,
-    apply_hub_permission_requests, apply_hub_providers, apply_hub_runs, apply_hub_session_events,
-    apply_hub_sse_event, apply_hub_status, apply_hub_tasks, apply_hub_trigger_created,
-    apply_hub_triggers, apply_hub_webhook_token, apply_hub_worker_templates, apply_hub_workspaces,
-    apply_mcp_oauth_started, apply_workspace_catalog, close_hub_agent_form,
-    selected_orchestrator_id,
+    ActiveModal, HubSseAction, apply_dir_browser_error, apply_dir_listing, apply_hub_agent_threads,
+    apply_hub_agents, apply_hub_inbox, apply_hub_links, apply_hub_notification_acked,
+    apply_hub_notifications, apply_hub_permission_requests, apply_hub_providers, apply_hub_runs,
+    apply_hub_session_events, apply_hub_sse_event, apply_hub_status, apply_hub_tasks,
+    apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token,
+    apply_hub_worker_templates, apply_hub_workspaces, apply_mcp_oauth_started,
+    apply_workspace_catalog, close_hub_agent_form, selected_orchestrator_id,
 };
 use crate::store::StoreHandle;
 
@@ -1254,6 +1255,33 @@ pub(super) fn reset_vault(handle: StoreHandle) {
     });
 }
 
+pub(super) fn copy_providers_from_agent(handle: StoreHandle) {
+    spawn_local(async move {
+        match session_request("POST", "/api/hub/providers/copy-from-agent", None).await {
+            Ok(body) => match serde_json::from_str::<CopyProvidersFromAgentResponse>(&body) {
+                Ok(resp) => {
+                    handle.update(|state| {
+                        state.hub.notice = Some(if resp.copied == 0 {
+                            format!(
+                                "No new provider keys to copy ({} already set in Hub vault)",
+                                resp.skipped
+                            )
+                        } else {
+                            format!(
+                                "Copied {} provider credential(s) from Agent vault ({} skipped)",
+                                resp.copied, resp.skipped
+                            )
+                        });
+                    });
+                    fetch_providers(handle);
+                }
+                Err(err) => set_hub_error(handle, format!("Invalid copy response: {err}")),
+            },
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
 pub(super) fn fetch_workspace_catalog(handle: StoreHandle, workspace: String) {
     handle.update(|state| state.hub.workspace_catalog_loading = true);
     spawn_local(async move {
@@ -1559,4 +1587,28 @@ pub(super) fn update_workspace_dirs(handle: StoreHandle, req: UpdateWorkspaceDir
         "Updated external working directories",
         CatalogPostTarget::ClearDirInput,
     );
+}
+
+pub(super) fn browse_dirs(handle: StoreHandle, path: Option<String>) {
+    handle.update(|state| {
+        if let Some(browser) = state.hub.dir_browser.as_mut() {
+            browser.loading = true;
+            browser.error = None;
+        }
+    });
+    spawn_local(async move {
+        let url = match path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()) {
+            Some(p) => format!("/api/hub/fs/dirs?path={}", encode_query_component(&p)),
+            None => "/api/hub/fs/dirs".to_owned(),
+        };
+        match session_request("GET", &url, None).await {
+            Ok(body) => match serde_json::from_str::<BrowseDirectoriesResponse>(&body) {
+                Ok(listing) => handle.update(|state| apply_dir_listing(state, listing)),
+                Err(err) => handle.update(|state| {
+                    apply_dir_browser_error(state, format!("Invalid directory listing: {err}"))
+                }),
+            },
+            Err(err) => handle.update(|state| apply_dir_browser_error(state, err)),
+        }
+    });
 }

@@ -106,7 +106,7 @@ impl SessionOpener for DummyOpener {
 fn new_engine(dir: &Path, store: Store) -> HubEngine {
     let registry = SessionRegistry::new();
     let opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener::new(store.clone()));
-    let secrets = Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets = Arc::new(meerai_common::secrets::MemorySecretStore::new());
     HubEngine::new(
         HubEngineConfig {
             config_dir: Some(dir.join("cfg")),

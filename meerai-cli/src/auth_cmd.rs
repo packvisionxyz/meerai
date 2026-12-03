@@ -3,9 +3,9 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use meerai_client::providers::{ProviderCatalog, canonical_provider_id, format_auth_list};
-use meerai_client::secrets::{Credential, SecretStore};
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::providers::{ProviderCatalog, canonical_provider_id, format_auth_list};
+use meerai_common::secrets::{Credential, SecretStore};
 use meerai_common::settings::{AppSettings, load_user_settings, save_user_settings};
 use meerai_providers::models::fetch_plan_models;
 use meerai_providers::oauth::{LoginInteraction, login_chatgpt, revoke_chatgpt_credential};

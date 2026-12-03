@@ -226,8 +226,7 @@ Headless runs print the assistant text to stdout. `--json` prints one NDJSON
 | `meerai-input` | Shared multiline text input model for the TUI and browser |
 | `meerai-macros` | `#[tool]` and `#[derive(Toolset)]` macros |
 | `meerai-store` | Embedded SQLite store |
-| `meerai-common` | Settings, project config, definitions, and packs |
-| `meerai-client` | Provider catalog and the secret-store contract |
+| `meerai-common` | Settings, project config, definitions, packs, provider catalog, and secret-store contract |
 | `meerai-providers` | Provider clients and the encrypted credential vault |
 | `meerai-session` | Session event log, replay, fork, and rewind |
 | `meerai-policy` | Permission rules and approval modes |
@@ -844,7 +843,7 @@ YAML. Do not edit the database by hand.
 - `providers.yml` — provider overrides and an optional `models:` list with
   `context_window`, `max_output_tokens`, `input_cost_per_mtok`,
   `output_cost_per_mtok`, and `effort_levels` (`low`, `medium`, `high`,
-  `extrahigh`, `max`). The bundled `meerai-client/models.yml` carries
+  `extrahigh`, `max`). The bundled `meerai-common/models.yml` carries
   the shipped model table; `make sync-models` (`scripts/sync-models.py`)
   regenerates it from [models.dev](https://models.dev/api.json), and
   `make models-check` fails when the committed table is stale. A provider with
@@ -1110,7 +1109,7 @@ or `INSTA_UPDATE=always cargo test -p meerai-macros`.
 
 Key resolution order per provider is the stored vault credential → `api_key`
 in `providers.yml` → the provider's environment variables. The
-bundled [providers.yml](meerai-client/providers.yml) declares those variables,
+bundled [providers.yml](meerai-common/providers.yml) declares those variables,
 for example `OPENROUTER_API_KEY` (also `OPEN_ROUTER_API_KEY`) and
 `GEMINI_API_KEY`. Shipped providers are `opencode-go`, `opencode`,
 `openrouter`, `qwen-cloud` (`ALIBABA_TOKEN_PLAN_API_KEY`, also
@@ -1218,6 +1217,7 @@ OS sandboxing on Windows hosts.
 - [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai web`): host registry, parity HTTP/SSE API, `web.lock`, and the Leptos DOM client (Agent + Hub modes) behind `--features web`
 - [docs/acp.md](docs/acp.md) — Agent Client Protocol: the landed `agy` client (M13), the planned `meerai acp` editor surface (M14), and the trust boundary
 - [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai web` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
+- [docs/agent-vs-hub.md](docs/agent-vs-hub.md) — comparison between Agent mode and Hub mode: shared built-ins vs. isolated `meerai/` and `meerai/hub/` profiles, `<workspace>/.meerai/` usage, external directories, and MCP/trust rules
 - [docs/token-efficiency.md](docs/token-efficiency.md) — initiative for prompt caching, tool-result pruning, live call repair, and verified recovery
 - [docs/openai-chatgpt-plan-usage.md](docs/openai-chatgpt-plan-usage.md) — initiative for using a ChatGPT Plus/Pro subscription through OpenAI's Sign in with ChatGPT plan-usage flow
 - [docs/refactor-review.md](docs/refactor-review.md) — crate-by-crate audit of coding standards and structure: measured baseline, six findings axes, and a ranked cleanup backlog

@@ -10,8 +10,8 @@ use meerai_agents::{
     AgentEvent, ErrorCode, ItemDelta, ItemId, QuestionAnswer, QuestionPrompt, SessionItem,
     TurnEndReason, TurnId, Usage,
 };
-use meerai_client::providers::{ProviderCatalog, RuntimeProviderState};
-use meerai_client::secrets::{Credential, MemorySecretStore, OAuthCredential, SecretStore};
+use meerai_common::providers::{ProviderCatalog, RuntimeProviderState};
+use meerai_common::secrets::{Credential, MemorySecretStore, OAuthCredential, SecretStore};
 use meerai_common::settings::AppSettings;
 use meerai_policy::ApprovalMode;
 use ratatui::Terminal;
@@ -1858,7 +1858,7 @@ fn renders_provider_connection_modal() {
     app.modal = Some(ActiveModal::ProviderConnection {
         provider_id: "openai".to_string(),
         provider_name: "OpenAI".to_string(),
-        status: meerai_client::providers::KeyStatus::OAuth {
+        status: meerai_common::providers::KeyStatus::OAuth {
             expires_at_ms: u64::MAX,
             needs_relogin: false,
         },

@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use meerai_agents::builtin_agents;
-use meerai_client::secrets::{Credential, McpCredential};
 use meerai_common::definitions::{
     DefinitionSource, WorkspaceAgentDefinitionDraft, delete_workspace_agent_definition,
     load_workspace_only_definitions, save_workspace_agent_definition, set_workspace_agent_enabled,
 };
+use meerai_common::secrets::{Credential, McpCredential};
 use meerai_common::settings::{AppSettings, load_project_settings, save_project_settings};
 use meerai_common::workspace_tools::{
     CustomToolEffect, CustomWorkspaceTool, delete_workspace_custom_tool,

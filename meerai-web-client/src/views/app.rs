@@ -67,6 +67,44 @@ pub fn App(store: StoreHandle) -> impl IntoView {
         }
     });
 
+    let hub_notice_timer: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
+    let hub_notice_timer_cleanup = hub_notice_timer.clone();
+    let hub_notice_key = Memo::new(move |_| store.with(|s| s.hub.notice.clone()));
+    Effect::new(move |_| {
+        let notice = hub_notice_key.get();
+        if let Some(window) = web_sys::window() {
+            if let Ok(mut guard) = hub_notice_timer.lock()
+                && let Some(prev) = guard.take()
+            {
+                window.clear_timeout_with_handle(prev);
+            }
+            if let Some(expected) = notice {
+                let cb = Closure::once_into_js(move || {
+                    store.update(|s| {
+                        if s.hub.notice.as_deref() == Some(expected.as_str()) {
+                            s.hub.notice = None;
+                        }
+                    });
+                });
+                if let Some(func) = cb.dyn_ref::<js_sys::Function>()
+                    && let Ok(id) =
+                        window.set_timeout_with_callback_and_timeout_and_arguments_0(func, 4200)
+                    && let Ok(mut guard) = hub_notice_timer.lock()
+                {
+                    *guard = Some(id);
+                }
+            }
+        }
+    });
+    on_cleanup(move || {
+        if let Ok(mut guard) = hub_notice_timer_cleanup.lock()
+            && let Some(id) = guard.take()
+            && let Some(window) = web_sys::window()
+        {
+            window.clear_timeout_with_handle(id);
+        }
+    });
+
     let theme = RwSignal::new(BrowserTheme::load());
     provide_context(theme);
     let host_scheme =

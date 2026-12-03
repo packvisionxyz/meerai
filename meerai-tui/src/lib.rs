@@ -3,9 +3,9 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use meerai_agents::{AgentCommand, AgentEvent};
-use meerai_client::providers::RuntimeProviderState;
-use meerai_client::secrets::SecretStore;
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
+use meerai_common::providers::RuntimeProviderState;
+use meerai_common::secrets::SecretStore;
 use meerai_common::settings::AppSettings;
 use meerai_policy::ApprovalMode;
 use meerai_session::{LoggedEvent, SessionId};

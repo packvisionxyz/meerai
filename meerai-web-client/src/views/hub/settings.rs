@@ -12,15 +12,31 @@ use super::workspace_mcp::HubWorkspaceMcpCard;
 
 #[component]
 pub fn HubSettingsView(store: StoreHandle) -> impl IntoView {
+    let selected_memo = Memo::new(move |_| store.with(|s| s.hub.selected_workspace.clone()));
+
     view! {
-        <div class="hub-section">
+        <div class="hub-section hub-settings-page">
             <div class="hub-section-head">
                 <div>
                     <h3>"Workspace"</h3>
                     <p class="hub-muted">
-                        "Paths, project files, and trust for the selected workspace. Providers and appearance live in the Settings dialog."
+                        "Configuration stored in <workspace>/.meerai, trust status, and lifecycle for the selected workspace."
                     </p>
                 </div>
+                {move || selected_memo.get().map(|path| view! {
+                    <button
+                        type="button"
+                        class="btn small"
+                        title="Re-scan .meerai configuration and probe MCP authentication"
+                        on:click=move |_| {
+                            if let Some(transport) = crate::transport::current() {
+                                transport.hub_fetch_workspace_catalog(path.clone());
+                            }
+                        }
+                    >
+                        "Refresh discovery"
+                    </button>
+                })}
             </div>
             {workspace_body(store)}
         </div>
@@ -51,139 +67,220 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 let Some(ws) = overview else {
                     return view! {
                         <div class="hub-empty">
-                            "Select a workspace in the left rail. Use the rail's + Workspace button to add one."
+                            "Select a workspace in the left rail. Use + Workspace to add one."
                         </div>
                     }.into_any();
                 };
                 let path = ws.workspace.clone();
                 let bp_path = path.clone();
-                let refresh_path = path.clone();
+                let mcp_path = path.clone();
                 let hooks_path = path.clone();
                 let remove_path = path.clone();
+                let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
+                let mcp_trusted = matches!(ws.discovery.mcp_trust, TrustState::Trusted);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
                 let needs_bp = matches!(ws.discovery.hub_yml_trust, TrustState::NeedsTrust);
-                let can_remove = true;
                 let removing = matches!(
                     &confirm,
                     Some(crate::state::HubConfirmAction::RemoveWorkspace { path: target }) if target == &path
                 );
-                let selected_path = selected.clone().unwrap_or_default();
+                let selected_path = selected.unwrap_or_default();
                 let config_dir = crate::state::workspace_config_dir(&path);
+                let d = &ws.discovery;
+                let file_summary = [
+                    d.has_agents_md.then_some("AGENTS.md"),
+                    d.has_instructions_md.then_some("instructions.md"),
+                    d.has_settings_yml.then_some("settings.yml"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                let file_text = if file_summary.is_empty() {
+                    format!(
+                        "no root files · {} agents · {} skills",
+                        d.agent_definitions.len(),
+                        d.skills.len()
+                    )
+                } else {
+                    format!(
+                        "{} · {} agents · {} skills",
+                        file_summary.join(", "),
+                        d.agent_definitions.len(),
+                        d.skills.len()
+                    )
+                };
+
                 view! {
                     <>
-                        <div class="hub-card">
-                            <div class="hub-card-head">
-                                <div>
-                                    <strong>{short_name(&path)}</strong>
-                                    <span class="hub-badge">{worker_label(ws.worker_count)}</span>
-                                    <span class="hub-badge fixed">"MCP auto-trusted"</span>
+                        <div class="hub-card hub-settings-card">
+                            <div class="hub-settings-card-head">
+                                <div class="hub-settings-card-title-group">
+                                    <div class="hub-settings-card-title">
+                                        <h4>{short_name(&path)}</h4>
+                                        <span class="hub-badge">{worker_label(ws.worker_count)}</span>
+                                        {needs_mcp.then(|| view! { <span class="hub-badge warn">"MCP needs trust"</span> })}
+                                        {mcp_trusted.then(|| view! { <span class="hub-badge ok">"MCP trusted"</span> })}
+                                    </div>
+                                    <p class="hub-settings-card-desc">
+                                        "All workspace MCP servers, subagents, custom tools, and settings live in <workspace>/.meerai."
+                                    </p>
                                 </div>
-                                <span class="hub-muted">{selected_path}</span>
+                                <div class="hub-settings-card-actions">
+                                    {lifecycle_buttons(path.clone())}
+                                </div>
                             </div>
-                            <div class="hub-card-meta hub-paths">
-                                <span>{format!("config: {config_dir}")}</span>
+
+                            <div class="hub-kv-grid">
+                                <div class="hub-kv-item">
+                                    <span class="hub-kv-label">"Workspace path"</span>
+                                    <span class="hub-kv-value mono">{selected_path}</span>
+                                </div>
+                                <div class="hub-kv-item">
+                                    <span class="hub-kv-label">"Config directory"</span>
+                                    <span class="hub-kv-value mono">{config_dir}</span>
+                                </div>
+                                <div class="hub-kv-item">
+                                    <span class="hub-kv-label">"Runtime"</span>
+                                    <div class="hub-kv-value">
+                                        <span class="hub-badge" class:ok={ws.running_runs > 0}>
+                                            {format!("running: {}", ws.running_runs)}
+                                        </span>
+                                        <span class="hub-badge" class:error={ws.failed_runs > 0}>
+                                            {format!("failed: {}", ws.failed_runs)}
+                                        </span>
+                                    </div>
+                                </div>
+                                <div class="hub-kv-item">
+                                    <span class="hub-kv-label">"Discovery"</span>
+                                    <span class="hub-kv-value">{file_text}</span>
+                                </div>
                             </div>
-                            <div class="hub-card-meta">
-                                <span>{format!("running: {}", ws.running_runs)}</span>
-                                <span>{format!("failed: {}", ws.failed_runs)}</span>
-                            </div>
-                            <div class="hub-card-actions">
-                                <button
-                                    type="button"
-                                    class="btn small"
-                                    title="Re-scan .meerai configuration and probe MCP authentication"
-                                    on:click=move |_| {
-                                        if let Some(transport) = crate::transport::current() {
-                                            transport.hub_fetch_workspace_catalog(refresh_path.clone());
-                                        }
-                                    }
-                                >
-                                    "Refresh discovery"
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn small"
-                                    title="Import .meerai/hub.yml blueprint"
-                                    on:click=move |_| {
-                                        if let Some(transport) = crate::transport::current() {
-                                            transport.hub_import_blueprint(bp_path.clone());
-                                        }
-                                    }
-                                >
-                                    "Import blueprint"
-                                </button>
-                                {needs_hooks.then(|| view! {
+
+                            {(!d.warnings.is_empty()).then(|| view! {
+                                <div class="hub-entry warn">{d.warnings.join(" · ")}</div>
+                            })}
+
+                            <div class="hub-settings-toolbar">
+                                <div class="hub-picker-title-row">
+                                    <span class={trust_badge_class(d.mcp_trust)}>
+                                        {format!("MCP: {}", trust_label(d.mcp_trust))}
+                                    </span>
+                                    <span class={trust_badge_class(d.hooks_trust)}>
+                                        {format!("Hooks: {}", trust_label(d.hooks_trust))}
+                                    </span>
+                                    <span class={trust_badge_class(d.hub_yml_trust)}>
+                                        {format!("hub.yml: {}", trust_label(d.hub_yml_trust))}
+                                    </span>
+                                </div>
+                                <div class="hub-settings-card-actions">
+                                    {needs_mcp.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: mcp_path.clone(),
+                                                        kind: TrustTargetKind::Mcp,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust workspace MCP"
+                                        </button>
+                                    })}
+                                    {needs_hooks.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: hooks_path.clone(),
+                                                        kind: TrustTargetKind::Hooks,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust hooks"
+                                        </button>
+                                    })}
                                     <button
                                         type="button"
-                                        class="btn small primary"
+                                        class="btn small"
+                                        title="Import .meerai/hub.yml blueprint"
                                         on:click=move |_| {
                                             if let Some(transport) = crate::transport::current() {
-                                                transport.hub_trust_workspace(TrustWorkspaceRequest {
-                                                    workspace: hooks_path.clone(),
-                                                    kind: TrustTargetKind::Hooks,
-                                                });
+                                                transport.hub_import_blueprint(bp_path.clone());
                                             }
                                         }
                                     >
-                                        "Trust hooks"
+                                        "Import blueprint"
                                     </button>
-                                })}
-                                {lifecycle_buttons(store, path.clone())}
-                                {can_remove.then(|| view! {
-                                    <button
-                                        type="button"
-                                        class="btn small danger"
-                                        title="Remove this workspace from the Hub roster"
-                                        on:click=move |_| {
-                                            let path = remove_path.clone();
-                                            store.update(move |s| {
-                                                s.hub.confirm = Some(
-                                                    crate::state::HubConfirmAction::RemoveWorkspace { path }
-                                                );
-                                            });
-                                        }
-                                    >
-                                        "Delete workspace"
-                                    </button>
-                                })}
+                                </div>
                             </div>
+
+                            {(needs_mcp || needs_hooks || needs_bp).then(|| view! {
+                                <p class="hub-field-hint">
+                                    "Pre-existing project MCP configs, hooks, and blueprints require explicit trust and bind to the file's SHA-256 bytes."
+                                </p>
+                            })}
+
+                            <div class="hub-danger-row">
+                                <div class="hub-settings-card-title-group">
+                                    <strong>"Delete workspace"</strong>
+                                    <p class="hub-settings-card-desc">
+                                        "Removes this workspace, its agents, runs, tasks, triggers, and sessions from Hub. Files on disk stay untouched."
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="btn small danger"
+                                    title="Remove this workspace from the Hub roster"
+                                    on:click=move |_| {
+                                        let path = remove_path.clone();
+                                        store.update(move |s| {
+                                            s.hub.confirm = Some(
+                                                crate::state::HubConfirmAction::RemoveWorkspace { path }
+                                            );
+                                        });
+                                    }
+                                >
+                                    "Delete workspace"
+                                </button>
+                            </div>
+
                             {removing.then(|| {
                                 let confirm_path = path.clone();
                                 view! {
                                     <div class="hub-confirm">
-                                        <span>{format!("Delete workspace {confirm_path}? This removes its agents, runs, tasks, triggers, and sessions. Files in the working directories and custom config stay on disk.")}</span>
-                                        <button
-                                            type="button"
-                                            class="btn small danger"
-                                            on:click=move |_| {
-                                                if let Some(transport) = crate::transport::current() {
-                                                    transport.hub_delete_workspace(path.clone());
+                                        <span>{format!("Confirm deleting {confirm_path} from Hub?")}</span>
+                                        <div class="hub-settings-card-actions">
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| store.update(|s| s.hub.confirm = None)
+                                            >
+                                                "Cancel"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn small danger"
+                                                on:click=move |_| {
+                                                    if let Some(transport) = crate::transport::current() {
+                                                        transport.hub_delete_workspace(path.clone());
+                                                    }
+                                                    store.update(|s| s.hub.confirm = None);
                                                 }
-                                                store.update(|s| s.hub.confirm = None);
-                                            }
-                                        >
-                                            "Delete workspace"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn small"
-                                            on:click=move |_| store.update(|s| s.hub.confirm = None)
-                                        >
-                                            "Cancel"
-                                        </button>
+                                            >
+                                                "Confirm delete"
+                                            </button>
+                                        </div>
                                     </div>
                                 }
                             })}
-                            {(needs_hooks || needs_bp).then(|| view! {
-                                <p class="hub-muted">
-                                    "Project hooks and blueprints can tighten policy but never grant it. Trust binds to the file's bytes."
-                                </p>
-                            })}
-                            <p class="hub-muted">
-                                "All MCP servers, subagents, custom tools, and settings above are stored directly in <workspace>/.meerai and discovered automatically for this workspace."
-                            </p>
-
                         </div>
+
                         <HubWorkspaceMcpCard store=store />
                         <HubWorkspaceSubagentsCard store=store />
                         <HubWorkspaceToolsCard store=store />
@@ -214,10 +311,26 @@ fn short_name(path: &str) -> String {
         .to_owned()
 }
 
-fn lifecycle_buttons(_store: StoreHandle, path: String) -> AnyView {
+fn trust_label(state: TrustState) -> &'static str {
+    match state {
+        TrustState::Absent => "none",
+        TrustState::Trusted => "trusted",
+        TrustState::NeedsTrust => "needs trust",
+    }
+}
+
+fn trust_badge_class(state: TrustState) -> &'static str {
+    match state {
+        TrustState::Absent => "hub-badge",
+        TrustState::Trusted => "hub-badge ok",
+        TrustState::NeedsTrust => "hub-badge warn",
+    }
+}
+
+fn lifecycle_buttons(path: String) -> AnyView {
     let start_path = path.clone();
     let stop_path = path.clone();
-    let reset_path = path.clone();
+    let reset_path = path;
     view! {
         <button
             type="button"

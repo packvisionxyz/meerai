@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use meerai_agents::{TurnId, screen::screen_untrusted_text};
-use meerai_client::secrets::{Credential, MemorySecretStore, SecretStore};
+use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::settings::{AppSettings, load_user_settings};
 use meerai_core::env::now_millis;
 use meerai_host::{LiveEntry, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus};
@@ -352,7 +352,6 @@ impl HubRunner {
     ) -> Result<WorkspaceOverviewDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(&req.path))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let _ = trust_workspace_mcp_in_store(Path::new(&canonical), &self.store);
         let hub = self.store.hub();
         hub.register_workspace(&canonical)?;
 

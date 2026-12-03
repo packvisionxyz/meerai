@@ -83,8 +83,8 @@ All boxes below exist in the tree; the SDK/server client is planned (§3).
 │ meerai-tools — code/repo_map/lsp/sac/web toolsets · ExecutionWorld      │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ meerai-core — Toolset · ToolOutput · ToolObservation · FileDiff (genai)  │
-│ meerai-common — settings · definitions · hooks config                    │
-│ meerai-client/providers — ProviderCatalog · SecretStore · genai client   │
+│ meerai-common — settings · definitions · hooks · ProviderCatalog · SecretStore │
+│ meerai-providers — genai client · VaultSecretStore · OAuth                   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 

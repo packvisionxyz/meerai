@@ -631,7 +631,7 @@ boundary and behavior.
 ## 4. Reference: implementation architecture
 
 Dependencies: `ratatui` + `crossterm`, `tokio`,
-`meerai-agents`/`meerai-session`/`meerai-policy`/`meerai-client`/`meerai-common`,
+`meerai-agents`/`meerai-session`/`meerai-policy`/`meerai-common`,
 `grep-*` + `ignore` for search, `git2` for the change sidebar, `comrak` for
 markdown, `similar`, `anyhow`, `serde_json`, `futures`, `regex`. `reqwest`
 is behind the default `update` feature. The crate does not depend on
@@ -714,7 +714,7 @@ opens the dialog.
 - **Crate boundaries.** `meerai-tui` must not depend on `meerai-tools` or
   `meerai-providers`. File listing and content search go through
   `WorkspaceQuery`; provider catalog, key status, and secret contracts go
-  through `meerai-client`; highlighting goes through `meerai-syntax`.
+  through `meerai-common`; highlighting goes through `meerai-syntax`.
 - **Transcript cache.** The transcript document is cached
   (`TranscriptRenderCache`/`TranscriptRenderKey`, `app/mod.rs`) and rebuilt
   only when its fingerprint changes (tab id, width, `transcript_version`,

@@ -1,7 +1,7 @@
 use meerai_agents::AgentCommand;
-use meerai_client::providers::format_auth_list;
-use meerai_client::secrets::auth_file_path;
 use meerai_common::definitions::{AgentDefinition, SkillDefinition, validate_agent_model};
+use meerai_common::providers::format_auth_list;
+use meerai_common::secrets::auth_file_path;
 use meerai_common::settings::{Temperature, default_data_dir};
 use meerai_host::parse_host_action;
 

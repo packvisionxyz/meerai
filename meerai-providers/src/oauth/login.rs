@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use meerai_client::secrets::{Credential, OAuthCredential, SecretStore};
+use meerai_common::secrets::{Credential, OAuthCredential, SecretStore};
 
 use crate::oauth::authorize::{AuthorizeParams, authorize_url};
 use crate::oauth::callback::{
@@ -160,7 +160,7 @@ mod tests {
     use super::*;
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use meerai_client::secrets::MemorySecretStore;
+    use meerai_common::secrets::MemorySecretStore;
 
     fn id_token(nonce: &str, client_id: &str) -> String {
         let claims = serde_json::json!({

@@ -3,7 +3,7 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use meerai_agents::AgentCommand;
 use meerai_agents::events::{ApprovalDecision, GrantScope, QuestionAnswer, RewindScope};
-use meerai_client::providers::canonical_provider_id;
+use meerai_common::providers::canonical_provider_id;
 use meerai_common::settings::save_settings_to;
 
 use super::text_input::{TextAction, handle_text_key};

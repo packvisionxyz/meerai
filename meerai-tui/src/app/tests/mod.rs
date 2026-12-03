@@ -7,9 +7,9 @@ use meerai_agents::events::{
 use meerai_agents::{
     AbortCause, AgentEvent, ErrorCode, ItemDelta, ItemStatus, SessionItem, TurnEndReason, Usage,
 };
-use meerai_client::providers::ProviderCatalog;
-use meerai_client::secrets::{Credential, MemorySecretStore, OAuthCredential};
 use meerai_common::definitions::DefinitionSource;
+use meerai_common::providers::ProviderCatalog;
+use meerai_common::secrets::{Credential, MemorySecretStore, OAuthCredential};
 use meerai_core::EffectClass;
 
 use super::*;

@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use meerai_client::secrets::OAuthCredential;
-pub use meerai_client::secrets::{Credential, MemorySecretStore, SecretStore, auth_file_path};
+use meerai_common::secrets::OAuthCredential;
+pub use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore, auth_file_path};
 
 mod keychain;
 mod vault;

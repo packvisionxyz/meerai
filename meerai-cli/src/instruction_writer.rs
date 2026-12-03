@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use meerai_client::secrets::SecretStore;
+use meerai_common::secrets::SecretStore;
 use meerai_core::genai::Client;
 use meerai_core::genai::chat::{ChatMessage, ChatRequest};
 use meerai_providers::providers::build_genai_client_for;
@@ -10,7 +10,7 @@ use meerai_web::server::hub_instructions::{
 };
 
 pub(crate) struct ProviderInstructionWriter {
-    runtime: Arc<std::sync::RwLock<meerai_client::providers::RuntimeProviderState>>,
+    runtime: Arc<std::sync::RwLock<meerai_common::providers::RuntimeProviderState>>,
     secrets: Arc<dyn SecretStore>,
     default_provider: String,
     default_model: String,
@@ -19,7 +19,7 @@ pub(crate) struct ProviderInstructionWriter {
 
 impl ProviderInstructionWriter {
     pub(crate) fn new(
-        runtime: Arc<std::sync::RwLock<meerai_client::providers::RuntimeProviderState>>,
+        runtime: Arc<std::sync::RwLock<meerai_common::providers::RuntimeProviderState>>,
         secrets: Arc<dyn SecretStore>,
         default_provider: impl Into<String>,
         default_model: impl Into<String>,

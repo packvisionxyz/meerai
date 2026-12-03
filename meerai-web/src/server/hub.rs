@@ -213,6 +213,13 @@ async fn dispatch_hub_get(
         "/api/hub/worker-templates" => {
             return json_response(StatusCode::OK, &runner.worker_templates());
         }
+        "/api/hub/fs/dirs" => {
+            let requested = params.get("path").map(String::as_str);
+            return match browse_directories(requested) {
+                Ok(listing) => json_response(StatusCode::OK, &listing),
+                Err(err) => hub_err_response(err),
+            };
+        }
         _ => {}
     }
 
@@ -379,8 +386,17 @@ async fn dispatch_hub_post(
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
+            let is_mcp = matches!(body.kind, meerai_hub::TrustTargetKind::Mcp);
             return match runner.trust_workspace(&body.workspace, body.kind) {
-                Ok(overview) => json_response(StatusCode::OK, &overview),
+                Ok(overview) => {
+                    if is_mcp {
+                        mount
+                            .opener
+                            .invalidate_mcp(std::path::Path::new(&overview.workspace))
+                            .await;
+                    }
+                    json_response(StatusCode::OK, &overview)
+                }
                 Err(err) => hub_err_response(err),
             };
         }
@@ -606,6 +622,22 @@ async fn dispatch_hub_post(
                     json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
                 }
                 Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/providers/copy-from-agent" => {
+            let entries = match state.opener.list_vault_provider_credentials().await {
+                Ok(entries) => entries,
+                Err(err) => return hub_err_response(HubError::Internal(err)),
+            };
+            return match mount.opener.import_provider_credentials(entries).await {
+                Ok((copied, skipped)) => {
+                    mount.registry.emit_providers_updated();
+                    json_response(
+                        StatusCode::OK,
+                        &proto::CopyProvidersFromAgentResponse { copied, skipped },
+                    )
+                }
+                Err(err) => hub_err_response(HubError::Internal(err)),
             };
         }
         "/api/hub/vault/reset" => {
@@ -968,7 +1000,24 @@ fn check_worker_session_guard(
     method: &Method,
     path: &str,
 ) -> Option<Response<RespBody>> {
-    if *method != Method::POST && *method != Method::DELETE {
+    let is_restricted = if *method == Method::GET {
+        path == "/api/hub/fs/dirs"
+    } else if *method == Method::POST || *method == Method::DELETE {
+        path == "/api/hub/workspaces"
+            || path.starts_with("/api/hub/workspaces/")
+            || path == "/api/hub/agents"
+            || path.starts_with("/api/hub/agents/")
+            || path == "/api/hub/triggers"
+            || path.starts_with("/api/hub/triggers/")
+            || path == "/api/hub/workspace-links"
+            || path == "/api/hub/workspace-links/delete"
+            || path.starts_with("/api/hub/permission-requests/")
+            || path.starts_with("/api/hub/providers")
+            || path == "/api/hub/vault/reset"
+    } else {
+        false
+    };
+    if !is_restricted {
         return None;
     }
     let sid = req
@@ -977,21 +1026,6 @@ fn check_worker_session_guard(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-
-    let is_mutation = path == "/api/hub/workspaces"
-        || path.starts_with("/api/hub/workspaces/")
-        || path == "/api/hub/agents"
-        || path.starts_with("/api/hub/agents/")
-        || path == "/api/hub/triggers"
-        || path.starts_with("/api/hub/triggers/")
-        || path == "/api/hub/workspace-links"
-        || path == "/api/hub/workspace-links/delete"
-        || path.starts_with("/api/hub/permission-requests/")
-        || path.starts_with("/api/hub/providers")
-        || path == "/api/hub/vault/reset";
-    if !is_mutation {
-        return None;
-    }
 
     let Ok(Some(owner)) = runner.store().hub().session_owner(sid) else {
         return None;
@@ -1003,7 +1037,7 @@ fn check_worker_session_guard(
         return Some(json_error(
             StatusCode::FORBIDDEN,
             ApiErrorCode::Forbidden,
-            "worker sessions cannot mutate hub roster, triggers, workspaces, or providers",
+            "worker sessions cannot browse host directories or mutate hub configuration",
         ));
     }
     None
@@ -1244,4 +1278,97 @@ fn extract_signature_header(headers: &http::HeaderMap) -> Result<Option<String>,
         (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
         (None, None) => Ok(None),
     }
+}
+
+fn browse_directories(
+    requested: Option<&str>,
+) -> Result<proto::BrowseDirectoriesResponse, HubError> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir());
+
+    let candidate = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("~") => home.clone(),
+        Some(raw) => {
+            if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+                home.as_ref().map(|h| h.join(rest))
+            } else {
+                Some(std::path::PathBuf::from(raw))
+            }
+        }
+        None => home.clone(),
+    };
+
+    let raw_target = match candidate {
+        Some(path) => path,
+        None => std::env::current_dir()
+            .map_err(|err| HubError::Internal(anyhow::anyhow!("current_dir failed: {err}")))?,
+    };
+
+    let resolved = if raw_target.is_dir() {
+        raw_target
+    } else {
+        let ancestor = raw_target
+            .ancestors()
+            .find(|p| p.is_dir())
+            .map(std::path::Path::to_path_buf);
+        match ancestor.or_else(|| home.clone()) {
+            Some(dir) => dir,
+            None => std::env::current_dir().map_err(|_| {
+                HubError::BadRequest("requested directory does not exist".to_string())
+            })?,
+        }
+    };
+
+    let current = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    let parent_path = current
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned());
+    let home_path = home
+        .map(|h| std::fs::canonicalize(&h).unwrap_or(h))
+        .map(|h| h.to_string_lossy().into_owned());
+
+    let read_dir = std::fs::read_dir(&current)
+        .map_err(|err| HubError::BadRequest(format!("cannot read directory: {err}")))?;
+
+    let mut entries = Vec::new();
+    for entry_res in read_dir {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+            _ => false,
+        };
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let path = entry.path().to_string_lossy().into_owned();
+        entries.push(proto::DirectoryEntryDto { name, path });
+    }
+
+    entries.sort_by(|a, b| {
+        a.name
+            .starts_with('.')
+            .cmp(&b.name.starts_with('.'))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+    });
+    entries.truncate(500);
+
+    Ok(proto::BrowseDirectoriesResponse {
+        current_path: current.to_string_lossy().into_owned(),
+        parent_path,
+        home_path,
+        entries,
+    })
 }

@@ -2621,7 +2621,6 @@ dependencies = [
  "futures",
  "meerai-acp",
  "meerai-agents",
- "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-engine",
@@ -2641,17 +2640,6 @@ dependencies = [
  "serde_yaml",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "meerai-client"
-version = "0.4.1"
-dependencies = [
- "anyhow",
- "meerai-common",
- "serde",
- "serde_json",
- "serde_yaml",
 ]
 
 [[package]]
@@ -2696,7 +2684,6 @@ dependencies = [
  "futures",
  "meerai-acp",
  "meerai-agents",
- "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-host",
@@ -2753,7 +2740,6 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff 0.2.46",
  "meerai-agents",
- "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-host",
@@ -2840,7 +2826,6 @@ dependencies = [
  "genai",
  "getrandom 0.4.3",
  "jsonwebtoken",
- "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-store",
@@ -2978,7 +2963,6 @@ dependencies = [
  "git2",
  "jiff 0.2.46",
  "meerai-agents",
- "meerai-client",
  "meerai-commands",
  "meerai-common",
  "meerai-core",
@@ -3013,7 +2997,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "meerai-agents",
- "meerai-client",
  "meerai-common",
  "meerai-core",
  "meerai-host",

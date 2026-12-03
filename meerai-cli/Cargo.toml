@@ -22,7 +22,6 @@ web = ["dep:meerai-web", "dep:meerai-hub", "dep:meerai-host", "meerai-engine/hub
 [dependencies]
 meerai-acp = { path = "../meerai-acp/" }
 meerai-agents = { path = "../meerai-agents/" }
-meerai-client = { path = "../meerai-client/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
 meerai-engine = { path = "../meerai-engine/" }

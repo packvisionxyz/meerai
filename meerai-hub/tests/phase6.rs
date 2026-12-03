@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use meerai_agents::{AgentCommand, AgentEvent, TurnEndReason, TurnId};
-use meerai_client::secrets::MemorySecretStore;
+use meerai_common::secrets::MemorySecretStore;
 use meerai_core::Toolset;
 use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
@@ -586,7 +586,7 @@ async fn ac_6_5_untrusted_project_hooks_and_mcp_remain_untrusted() {
     let overview = register_ws(&engine, &ws, "orch-6-5");
     assert_eq!(
         overview.discovery.mcp_trust,
-        meerai_hub::TrustState::Trusted
+        meerai_hub::TrustState::NeedsTrust
     );
     assert_eq!(
         overview.discovery.hooks_trust,
@@ -630,7 +630,10 @@ async fn ac_6_5_untrusted_project_hooks_and_mcp_remain_untrusted() {
     wait_for_run_state(&engine, &started.id, HubRunState::Done).await;
 
     let list = engine.runner().list_workspaces().unwrap();
-    assert_eq!(list[0].discovery.mcp_trust, meerai_hub::TrustState::Trusted);
+    assert_eq!(
+        list[0].discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
     assert_eq!(
         list[0].discovery.hooks_trust,
         meerai_hub::TrustState::NeedsTrust

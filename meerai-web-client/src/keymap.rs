@@ -39,6 +39,26 @@ pub fn handle_global_key(store: StoreHandle, ev: &web_sys::KeyboardEvent) {
     let text_target = is_text_target(ev);
 
     if key == "Escape" {
+        let overlay = store.with(|s| {
+            if s.hub.dir_browser.is_some() {
+                Some(true)
+            } else if s.hub.agent_form.picker.is_some() {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        if let Some(is_dir_browser) = overlay {
+            store.update(|s| {
+                if is_dir_browser {
+                    crate::state::close_dir_browser(s);
+                } else {
+                    crate::state::close_capability_picker(s);
+                }
+            });
+            ev.prevent_default();
+            return;
+        }
         let action = store.with(|s| match &s.modal {
             None => EscapeAction::Ignore,
             Some(ActiveModal::Approval {

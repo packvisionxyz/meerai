@@ -41,7 +41,6 @@ tokio-stream = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 meerai-agents = { path = "../meerai-agents/" }
-meerai-client = { path = "../meerai-client/" }
 meerai-policy = { path = "../meerai-policy/" }
 meerai-session = { path = "../meerai-session/" }
 tempfile = "3"

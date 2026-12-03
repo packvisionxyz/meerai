@@ -5,8 +5,8 @@ use meerai_web_protocol::hub::{
 };
 
 use crate::state::{
-    HubCapabilityPickerKind, apply_worker_template_to_form, close_hub_agent_form,
-    open_capability_picker,
+    HubCapabilityPickerKind, ORCHESTRATOR_DELEGATE_ONLY_TOOLS, apply_worker_template_to_form,
+    close_hub_agent_form, open_capability_picker,
 };
 
 const CUSTOM_MODEL_SENTINEL: &str = "__custom__";
@@ -28,6 +28,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let custom_model_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.custom_model_mode));
     let name_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.name.text.clone()));
     let approval_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.approval_mode.clone()));
+    let delegate_only_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.delegate_only));
     let profile_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.tool_profile));
     let isolation_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.workspace_isolation));
     let notify_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.notify_manager));
@@ -289,6 +290,34 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                         <p class="hub-field-hint">
                             "The Orchestrator plans tasks, delegates work, and runs workspace chat. Approval mode is always Auto and cannot be changed."
                         </p>
+                        <div style="margin-top: 8px;">
+                            <label class="hub-label" for="hub-orch-exec-mode">"Orchestrator execution mode"</label>
+                            <select
+                                id="hub-orch-exec-mode"
+                                class="input"
+                                on:change=move |ev| {
+                                    let delegate = event_target_value(&ev) == "delegate";
+                                    store.update(|s| s.hub.agent_form.delegate_only = delegate);
+                                }
+                            >
+                                {move || {
+                                    let delegate = delegate_only_memo.get();
+                                    view! {
+                                        <>
+                                            <option value="full" prop:selected=!delegate>
+                                                "Full access (can edit files & run tools directly)"
+                                            </option>
+                                            <option value="delegate" prop:selected=delegate>
+                                                "Delegate only (read workspace & coordinate workers)"
+                                            </option>
+                                        </>
+                                    }
+                                }}
+                            </select>
+                            <span class="hub-field-hint">
+                                "Delegate-only restricts the Orchestrator to read-only inspection and Hub coordination tools without limiting its workers."
+                            </span>
+                        </div>
                     </div>
                 }.into_any(),
                 HubAgentRole::Worker => view! {
@@ -798,6 +827,16 @@ fn save_agent(store: StoreHandle) {
     } else {
         form.approval_mode.clone()
     };
+    let orch_allowed_tools = if form.role == HubAgentRole::Orchestrator && form.delegate_only {
+        Some(
+            ORCHESTRATOR_DELEGATE_ONLY_TOOLS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        )
+    } else {
+        None
+    };
     let capabilities = form.capabilities();
 
     if let Some(id) = form.editing_agent_id {
@@ -810,6 +849,8 @@ fn save_agent(store: StoreHandle) {
                 model: Some(model),
                 approval_mode: Some(approval_mode),
                 tool_profile: Some(form.tool_profile),
+                allowed_tools: (form.role == HubAgentRole::Orchestrator)
+                    .then_some(orch_allowed_tools),
                 capabilities: Some(capabilities),
                 workspace_isolation: Some(form.workspace_isolation),
                 notify_manager: Some(form.notify_manager),
@@ -842,7 +883,7 @@ fn save_agent(store: StoreHandle) {
             model,
             approval_mode,
             tool_profile: form.tool_profile,
-            allowed_tools: None,
+            allowed_tools: orch_allowed_tools,
             permissions_yaml: None,
             capabilities,
             workspace_isolation: form.workspace_isolation,

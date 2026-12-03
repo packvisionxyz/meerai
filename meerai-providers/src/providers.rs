@@ -5,10 +5,10 @@ use anyhow::Result;
 use genai::chat::ChatOptions;
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, Headers, ModelIden};
-pub use meerai_client::providers::*;
+pub use meerai_common::providers::*;
 pub use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id};
 
-use meerai_client::secrets::{Credential, SecretStore};
+use meerai_common::secrets::{Credential, SecretStore};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -157,7 +157,7 @@ pub fn build_genai_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meerai_client::secrets::{MemorySecretStore, OAuthCredential};
+    use meerai_common::secrets::{MemorySecretStore, OAuthCredential};
 
     fn oauth(expires: u64) -> OAuthCredential {
         OAuthCredential {

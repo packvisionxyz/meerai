@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
 use meerai_agents::events::ApprovalKind;
-use meerai_client::providers::KeyStatus;
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
+use meerai_common::providers::KeyStatus;
 use meerai_core::EffectClass;
 use meerai_core::env::now_millis;
 use meerai_core::text::truncate_single_line;

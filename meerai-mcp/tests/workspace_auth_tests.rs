@@ -55,8 +55,19 @@ fn workspace_mcp_crud_stores_in_meerai_dir_and_ignores_external_and_user_dirs() 
     assert_eq!(sources.get("github").copied(), Some(".meerai/mcp.json"));
     assert_eq!(sources.get("legacy").copied(), Some(".mcp.json"));
 
-    let setup = build_hub_workspace_setup(&ws);
+    let untrusted = build_hub_workspace_setup(&ws, None);
+    assert!(untrusted.project_untrusted);
+    assert!(untrusted.configs.is_empty());
+    assert!(
+        untrusted
+            .servers
+            .iter()
+            .all(|s| s.status == ServerStatus::Untrusted)
+    );
+
+    let setup = build_hub_workspace_setup(&ws, hash.as_deref());
     assert!(!setup.project_untrusted);
+    assert_eq!(setup.configs.len(), 2);
     assert_eq!(setup.servers.len(), 2);
 
     set_workspace_server_enabled(&ws, "legacy", false).unwrap();

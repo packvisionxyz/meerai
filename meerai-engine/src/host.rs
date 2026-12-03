@@ -11,20 +11,20 @@ use meerai_agents::{
     MultiTurnAgentConfig, QuestionToolset, RoutingCoordinator, SubagentToolFactory,
     SubagentToolset, TokenPricing, WorkspaceToolset, load_memory_prompt,
 };
-use meerai_client::providers::{
-    ProviderCatalog, RuntimeProviderState, canonical_provider_id, resolve_credential,
-};
-use meerai_client::secrets::{Credential, McpCredential, SecretStore};
 use meerai_common::definitions::{
     AgentDefinition, SkillDefinition, load_workspace_only_definitions,
 };
 use meerai_common::hooks::load_hooks_for_run;
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::providers::{
+    ProviderCatalog, RuntimeProviderState, canonical_provider_id, resolve_credential,
+};
+use meerai_common::secrets::{Credential, McpCredential, SecretStore};
 use meerai_common::settings::{
     AppSettings, ContextSettings, find_project_root, load_project_settings, load_user_settings,
     merge_project_settings, save_user_settings,
 };
-use meerai_common::workspace_tools::{CustomToolEffect, load_workspace_custom_tools};
+use meerai_common::workspace_tools::load_workspace_custom_tools;
 use meerai_core::{PermissionAction, Toolset};
 use meerai_mcp::{
     McpAuthConfig, McpAuthResolver, McpRegistry, McpServerConfig, ResolvedMcpAuth,
@@ -697,6 +697,7 @@ impl SessionHost {
             .and_then(|sandbox| sandbox.strict_env)
             .unwrap_or(false);
 
+        let custom_writable_roots = writable_roots.clone();
         let code_tools = CodeTools::new(workspace_root.clone())
             .with_writable_roots(writable_roots)
             .with_readable_roots(readable_roots.clone())
@@ -755,31 +756,24 @@ impl SessionHost {
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
             ));
         }
-        if is_hub_agent {
+        if is_hub_agent
+            && !effective_read_only
+            && mode != ApprovalMode::Plan
+            && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
+        {
             let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
             let allowed_custom: Vec<_> = custom_tools
                 .into_iter()
-                .filter(|tool| {
-                    tool.enabled
-                        && (!effective_read_only || tool.effect == CustomToolEffect::Read)
-                        && match tool_profile {
-                            Some(HubToolProfile::Readonly) => tool.effect == CustomToolEffect::Read,
-                            Some(HubToolProfile::Support) => {
-                                matches!(
-                                    tool.effect,
-                                    CustomToolEffect::Read | CustomToolEffect::External
-                                )
-                            }
-                            Some(HubToolProfile::Content) => {
-                                tool.effect != CustomToolEffect::Execute
-                            }
-                            Some(HubToolProfile::Full) | None => true,
-                        }
-                })
+                .filter(|tool| tool.enabled)
                 .collect();
             if !allowed_custom.is_empty() {
                 initial_tools.push(Box::new(CustomWorkspaceToolset::new(
                     workspace_root.clone(),
+                    custom_writable_roots,
+                    self.execution_world.clone(),
+                    self.sensitive_env_vars.clone(),
+                    require_for_shell,
+                    strict_env,
                     allowed_custom,
                 )));
             }
@@ -1039,7 +1033,12 @@ impl SessionHost {
             return registry.clone();
         }
         let registry = if self.paths.profile == RuntimeProfile::Hub {
-            let report = build_hub_workspace_setup(project_root);
+            let user = self.user_settings_snapshot();
+            let trusted = user
+                .mcp
+                .as_ref()
+                .and_then(|mcp| mcp.trusted_hash(project_root));
+            let report = build_hub_workspace_setup(project_root, trusted);
             let resolver = self.hub_mcp_auth_resolver(project_root, &report.configs);
             McpRegistry::new(report.configs, project_root).with_auth_resolver(resolver)
         } else {

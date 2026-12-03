@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,21 +9,40 @@ use meerai_core::{
     EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
     Toolset,
 };
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use meerai_tools::world::{
+    ExecutionWorld, SandboxPolicy, WorldCommand, WorldExecOutcome, strict_env_allowlist,
+};
 
 const MAX_OUTPUT_CHARS: usize = 64 * 1024;
 
 pub struct CustomWorkspaceToolset {
     workspace_root: PathBuf,
+    writable_roots: Vec<PathBuf>,
+    execution_world: Arc<dyn ExecutionWorld>,
+    sensitive_env_vars: Vec<String>,
+    require_sandbox: bool,
+    strict_env: bool,
     tools: Vec<CustomWorkspaceTool>,
 }
 
 impl CustomWorkspaceToolset {
-    pub fn new(workspace_root: PathBuf, tools: Vec<CustomWorkspaceTool>) -> Self {
+    pub fn new(
+        workspace_root: PathBuf,
+        writable_roots: Vec<PathBuf>,
+        execution_world: Arc<dyn ExecutionWorld>,
+        sensitive_env_vars: Vec<String>,
+        require_sandbox: bool,
+        strict_env: bool,
+        tools: Vec<CustomWorkspaceTool>,
+    ) -> Self {
         let enabled = tools.into_iter().filter(|tool| tool.enabled).collect();
         Self {
             workspace_root,
+            writable_roots,
+            execution_world,
+            sensitive_env_vars,
+            require_sandbox,
+            strict_env,
             tools: enabled,
         }
     }
@@ -64,23 +83,15 @@ impl Toolset for CustomWorkspaceToolset {
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
         match self.find_tool(fn_name).map(|t| t.effect) {
-            Some(CustomToolEffect::Read) => EffectClass::Read,
-            Some(CustomToolEffect::Write) => EffectClass::Write,
             Some(CustomToolEffect::External) => EffectClass::External,
-            Some(CustomToolEffect::Execute) | None => EffectClass::Execute,
+            _ => EffectClass::Execute,
         }
     }
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        let tool = self.find_tool(fn_name)?;
-        let action = match tool.effect {
-            CustomToolEffect::Read => PermissionAction::Read,
-            CustomToolEffect::Write => PermissionAction::Edit,
-            CustomToolEffect::Execute => PermissionAction::Shell,
-            CustomToolEffect::External => PermissionAction::WebFetch,
-        };
+        let _ = self.find_tool(fn_name)?;
         Some(ToolPermissionSpec {
-            action,
+            action: PermissionAction::Shell,
             resource_arg: None,
         })
     }
@@ -94,44 +105,67 @@ impl Toolset for CustomWorkspaceToolset {
             .find_tool(fn_name)
             .ok_or_else(|| ToolError::InvalidFunctionName(fn_name.to_string()))?;
 
-        let mut cmd = Command::new(&tool.command);
-        cmd.args(&tool.args)
-            .current_dir(&self.workspace_root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for var in sensitive_env_names(&[]) {
-            cmd.env_remove(var);
+        if self.require_sandbox && !self.execution_world.is_sandboxed() {
+            return Ok(ToolOutput::Fail(
+                "custom tool refused: OS sandbox is required but unavailable".to_string(),
+            ));
         }
-        cmd.env("MEERAI_TOOL_ARGS", args);
 
-        let mut child = cmd.spawn().map_err(|error| {
-            ToolError::Unknown(anyhow::anyhow!(
-                "spawn '{}' for {fn_name}: {error}",
-                tool.command
-            ))
-        })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(args.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
+        let argv: Vec<String> = tool
+            .args
+            .iter()
+            .map(|arg| {
+                if arg == "{args}" {
+                    args.to_string()
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect();
+        let command = WorldCommand {
+            program: tool.command.clone(),
+            args: argv,
+            cwd: self.workspace_root.clone(),
+            removed_env_vars: sensitive_env_names(&self.sensitive_env_vars),
+            env_allowlist: self.strict_env.then(strict_env_allowlist),
+        };
+        let policy = match tool.effect {
+            CustomToolEffect::Read => SandboxPolicy::ReadOnly {
+                workspace_root: self.workspace_root.clone(),
+                allow_network: false,
+            },
+            CustomToolEffect::Write | CustomToolEffect::Execute => SandboxPolicy::WorkspaceWrite {
+                workspace_root: self.workspace_root.clone(),
+                writable_roots: self.writable_roots.clone(),
+                allow_network: false,
+            },
+            CustomToolEffect::External => SandboxPolicy::WorkspaceWrite {
+                workspace_root: self.workspace_root.clone(),
+                writable_roots: self.writable_roots.clone(),
+                allow_network: true,
+            },
+        };
 
         let timeout = Duration::from_millis(tool.timeout_ms.max(1_000));
-        let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => {
-                return Err(ToolError::Unknown(anyhow::anyhow!(
-                    "run '{fn_name}': {error}"
-                )));
-            }
-            Err(_) => {
+        let outcome = self
+            .execution_world
+            .spawn_command(&command, &policy, timeout)
+            .await
+            .map_err(|error| {
+                ToolError::Unknown(anyhow::anyhow!(
+                    "spawn '{}' for {fn_name}: {error}",
+                    tool.command
+                ))
+            })?;
+
+        let output = match outcome {
+            WorldExecOutcome::TimedOut => {
                 return Ok(ToolOutput::Fail(format!(
                     "custom tool '{fn_name}' timed out after {}ms",
                     tool.timeout_ms
                 )));
             }
+            WorldExecOutcome::Output(output) => output,
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -166,5 +200,75 @@ impl Toolset for CustomWorkspaceToolset {
                 Ok(ToolOutput::Fail(format!("exit {code}:\n{combined}")))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerai_tools::HostWorld;
+    use tempfile::TempDir;
+
+    fn sample_tool(effect: CustomToolEffect, args: Vec<&str>) -> CustomWorkspaceTool {
+        CustomWorkspaceTool {
+            id: "check".to_string(),
+            description: "Run check".to_string(),
+            command: "echo".to_string(),
+            args: args.into_iter().map(ToOwned::to_owned).collect(),
+            effect,
+            timeout_ms: 5_000,
+            enabled: true,
+            parameters: None,
+        }
+    }
+
+    #[test]
+    fn custom_tools_never_downgrade_effect_or_permission_to_read() {
+        let dir = TempDir::new().unwrap();
+        let toolset = CustomWorkspaceToolset::new(
+            dir.path().to_path_buf(),
+            vec![dir.path().to_path_buf()],
+            Arc::new(HostWorld::new()),
+            Vec::new(),
+            false,
+            false,
+            vec![sample_tool(CustomToolEffect::Read, vec!["hi"])],
+        );
+
+        assert_eq!(toolset.effect_of("custom-check"), EffectClass::Execute);
+        assert_eq!(
+            toolset
+                .permission_spec("custom-check")
+                .map(|spec| spec.action),
+            Some(PermissionAction::Shell)
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_tool_requires_sandbox_when_enabled_and_runs_via_world() {
+        let dir = TempDir::new().unwrap();
+        let refused = CustomWorkspaceToolset::new(
+            dir.path().to_path_buf(),
+            vec![dir.path().to_path_buf()],
+            Arc::new(HostWorld::new()),
+            Vec::new(),
+            true,
+            false,
+            vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
+        );
+        let err_out = refused.invoke("custom-check", "hello").await.unwrap();
+        assert!(matches!(err_out, ToolOutput::Fail(msg) if msg.contains("OS sandbox")));
+
+        let allowed = CustomWorkspaceToolset::new(
+            dir.path().to_path_buf(),
+            vec![dir.path().to_path_buf()],
+            Arc::new(HostWorld::new()),
+            Vec::new(),
+            false,
+            false,
+            vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
+        );
+        let ok_out = allowed.invoke("custom-check", "hello-world").await.unwrap();
+        assert!(matches!(ok_out, ToolOutput::Text(text) if text.trim() == "hello-world"));
     }
 }

@@ -6,7 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, AeadInOut, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
-use meerai_client::secrets::{
+use meerai_common::secrets::{
     Credential, CredentialKind, McpCredential, OAuthCredential, SecretStore,
 };
 use meerai_store::Store;
@@ -603,7 +603,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use meerai_client::secrets::SecretStore;
+    use meerai_common::secrets::SecretStore;
     use meerai_store::Store;
     use zeroize::Zeroizing;
 

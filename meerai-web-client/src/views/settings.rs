@@ -37,9 +37,9 @@ pub fn SettingsModal(store: StoreHandle) -> impl IntoView {
     let writable = Memo::new(move |_| store.with(|s| s.host_info.settings.config_writable));
 
     let tabs = [
-        (SettingsSection::Connections, "Providers & Models"),
+        (SettingsSection::Connections, "Providers & models"),
         (SettingsSection::Session, "Current session"),
-        (SettingsSection::Context, "Context & Limits"),
+        (SettingsSection::Context, "Context & limits"),
         (SettingsSection::Theme, "Theme"),
         (SettingsSection::Sessions, "Retention"),
         (SettingsSection::Sandbox, "Sandbox"),
@@ -130,7 +130,7 @@ pub fn SettingsModal(store: StoreHandle) -> impl IntoView {
                 </div>
                 <div class="modal-actions">
                     <button
-                        class="btn"
+                        class="btn settings-footer-left"
                         disabled=move || status_and_busy.get().1
                         on:click=move |_| {
                             if let Some(t) = crate::transport::current() {
@@ -196,6 +196,13 @@ pub fn HubSettingsModal(store: StoreHandle) -> impl IntoView {
             _ => None,
         })
     });
+    let body_ref = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        section.track();
+        if let Some(body) = body_ref.get() {
+            body.set_scroll_top(0);
+        }
+    });
 
     let tabs = [
         (HubSettingsSection::Providers, "Providers & models"),
@@ -238,17 +245,19 @@ pub fn HubSettingsModal(store: StoreHandle) -> impl IntoView {
                     <nav class="settings-tabs" aria-label="Settings sections">
                         {AnyView::from(Fragment::new(tab_rows))}
                     </nav>
-                    <div class="settings-body">
+                    <div class="settings-body" node_ref=body_ref>
                         {move || match section.get() {
                             Some(HubSettingsSection::Providers) => {
                                 view! { <crate::views::hub::HubProvidersView store=store /> }.into_any()
                             }
                             Some(HubSettingsSection::Appearance) => {
                                 view! {
-                                    <crate::views::appearance::AppearanceSection
-                                        store=store
-                                        scope=crate::views::appearance::AppearanceScope::Hub
-                                    />
+                                    <div class="settings-section">
+                                        <crate::views::appearance::AppearanceSection
+                                            store=store
+                                            scope=crate::views::appearance::AppearanceScope::Hub
+                                        />
+                                    </div>
                                 }
                                 .into_any()
                             }
@@ -257,6 +266,16 @@ pub fn HubSettingsModal(store: StoreHandle) -> impl IntoView {
                     </div>
                 </div>
                 <div class="modal-actions">
+                    <button
+                        class="btn settings-footer-left"
+                        on:click=move |_| {
+                            if let Some(t) = crate::transport::current() {
+                                t.hub_fetch_providers();
+                            }
+                        }
+                    >
+                        "Reload providers"
+                    </button>
                     <button class="btn" on:click=move |_| store.update(|s| s.modal = None)>"Close"</button>
                 </div>
             </div>
@@ -572,24 +591,26 @@ fn session_body(store: StoreHandle) -> AnyView {
                 let no_skills = skill_rows.is_empty();
                 let model_provider = session.provider.clone();
                 view! {
-                    <div>
+                    <>
                         <h3>"Current session"</h3>
                         <p class="hint">"Applies immediately to the active session."</p>
-                        <div class="settings-row"><span>"Session ID"</span><code>{session.id.clone()}</code></div>
-                        <div class="settings-row"><span>"Backend"</span><strong>{backend_label}</strong></div>
-                        <div class="settings-row">
-                            <span>"Model"</span>
-                            <div class="settings-row-actions">
-                                <strong>{format!("{}/{}", session.provider, session.model)}</strong>
-                                {(!acp).then(|| view! {
-                                    <button class="btn tiny" on:click=move |_| {
-                                        let p = model_provider.clone();
-                                        store.update(|s| open_provider_model_select(s, p, ProviderModalReturn::SettingsConnections));
-                                    }>"Change"</button>
-                                })}
+                        <div class="settings-list">
+                            <div class="settings-row"><span>"Session ID"</span><code>{session.id.clone()}</code></div>
+                            <div class="settings-row"><span>"Backend"</span><strong>{backend_label}</strong></div>
+                            <div class="settings-row">
+                                <span>"Model"</span>
+                                <div class="settings-row-actions">
+                                    <strong>{format!("{}/{}", session.provider, session.model)}</strong>
+                                    {(!acp).then(|| view! {
+                                        <button class="btn tiny" on:click=move |_| {
+                                            let p = model_provider.clone();
+                                            store.update(|s| open_provider_model_select(s, p, ProviderModalReturn::SettingsConnections));
+                                        }>"Change"</button>
+                                    })}
+                                </div>
                             </div>
                         </div>
-                        <div class="settings-row"><span>"Approval mode"</span></div>
+                        <div class="settings-group-title">"Approval mode"</div>
                         <div class="choice-grid">{AnyView::from(Fragment::new(mode_row))}</div>
                         {if acp { view! { <div class="banner notice">"External ACP sessions keep their own tool policy. plan mode is not available."</div> }.into_any() } else { view! { <span></span> }.into_any() }}
                         <h3>"Agents"</h3>
@@ -597,16 +618,16 @@ fn session_body(store: StoreHandle) -> AnyView {
                         {if no_agents {
                             view! { <div class="hint">"No agents discovered in this workspace."</div> }.into_any()
                         } else {
-                            AnyView::from(Fragment::new(agent_rows))
+                            view! { <div class="settings-list">{AnyView::from(Fragment::new(agent_rows))}</div> }.into_any()
                         }}
                         <h3>"Skills"</h3>
                         <p class="hint">"Click a skill to inject its instructions into this session."</p>
                         {if no_skills {
                             view! { <div class="hint">"No skills discovered in this workspace."</div> }.into_any()
                         } else {
-                            AnyView::from(Fragment::new(skill_rows))
+                            view! { <div class="settings-list">{AnyView::from(Fragment::new(skill_rows))}</div> }.into_any()
                         }}
-                    </div>
+                    </>
                 }
                 .into_any()
             }}
@@ -681,23 +702,25 @@ fn theme_body(store: StoreHandle) -> AnyView {
         <div class="settings-section">
             <crate::views::appearance::AppearanceSection store=store scope=crate::views::appearance::AppearanceScope::Agent />
             <h3>"Host theme colors"</h3>
-            <label class="settings-row settings-toggle">
-                <span>"Reset to default theme"</span>
-                <input
-                    type="checkbox"
-                    prop:checked=reset
-                    on:change=move |ev| {
-                        let checked = event_target_checked(&ev);
-                        store.update(|s| {
-                            if let Some(ActiveModal::Settings(form)) = &mut s.modal {
-                                form.reset_theme = checked;
-                            }
-                        });
-                    }
-                />
-            </label>
-            <div class="hint">"Values accept #rgb, #rrggbb, or a CSS color name. Leave blank to keep existing overrides, or check Reset above."</div>
-            {AnyView::from(Fragment::new(rows))}
+            <p class="hint">"Values accept #rgb, #rrggbb, or a CSS color name. Leave blank to keep existing overrides, or check Reset below."</p>
+            <div class="settings-list">
+                <label class="settings-row settings-toggle">
+                    <span>"Reset to default theme"</span>
+                    <input
+                        type="checkbox"
+                        prop:checked=reset
+                        on:change=move |ev| {
+                            let checked = event_target_checked(&ev);
+                            store.update(|s| {
+                                if let Some(ActiveModal::Settings(form)) = &mut s.modal {
+                                    form.reset_theme = checked;
+                                }
+                            });
+                        }
+                    />
+                </label>
+                {AnyView::from(Fragment::new(rows))}
+            </div>
         </div>
     }
     .into_any()
@@ -915,27 +938,29 @@ fn sessions_body(store: StoreHandle) -> AnyView {
     view! {
         <div class="settings-section">
             <h3>"Session retention"</h3>
-            <label class="settings-row settings-field">
-                <div class="settings-field-label">
-                    <span>"Auto prune days"</span>
-                    <span class="settings-field-help">"Delete idle sessions older than this many days on host startup."</span>
-                </div>
-                <input class="input" placeholder="Disabled" prop:value=days on:input=move |ev| {
-                    let next = event_target_value(&ev);
-                    store.update(|s| if let Some(ActiveModal::Settings(form)) = &mut s.modal && let Some(field) = form.inputs.get_mut("auto_prune_days") { field.replace_text(next); });
-                } />
-            </label>
-            <label class="settings-row settings-field">
-                <div class="settings-field-label">
-                    <span>"Keep newest"</span>
-                    <span class="settings-field-help">"Always keep at least this many most recent sessions."</span>
-                </div>
-                <input class="input" placeholder="Keep all" prop:value=keep on:input=move |ev| {
-                    let next = event_target_value(&ev);
-                    store.update(|s| if let Some(ActiveModal::Settings(form)) = &mut s.modal && let Some(field) = form.inputs.get_mut("session_keep") { field.replace_text(next); });
-                } />
-            </label>
-            <div class="hint">"Only the user settings file controls retention. Session files are never pruned by the browser."</div>
+            <p class="hint">"Only the user settings file controls retention. Session files are never pruned by the browser."</p>
+            <div class="settings-list">
+                <label class="settings-row settings-field">
+                    <div class="settings-field-label">
+                        <span>"Auto prune days"</span>
+                        <span class="settings-field-help">"Delete idle sessions older than this many days on host startup."</span>
+                    </div>
+                    <input class="input" placeholder="Disabled" prop:value=days on:input=move |ev| {
+                        let next = event_target_value(&ev);
+                        store.update(|s| if let Some(ActiveModal::Settings(form)) = &mut s.modal && let Some(field) = form.inputs.get_mut("auto_prune_days") { field.replace_text(next); });
+                    } />
+                </label>
+                <label class="settings-row settings-field">
+                    <div class="settings-field-label">
+                        <span>"Keep newest"</span>
+                        <span class="settings-field-help">"Always keep at least this many most recent sessions."</span>
+                    </div>
+                    <input class="input" placeholder="Keep all" prop:value=keep on:input=move |ev| {
+                        let next = event_target_value(&ev);
+                        store.update(|s| if let Some(ActiveModal::Settings(form)) = &mut s.modal && let Some(field) = form.inputs.get_mut("session_keep") { field.replace_text(next); });
+                    } />
+                </label>
+            </div>
         </div>
     }
     .into_any()
@@ -985,8 +1010,10 @@ fn sandbox_body(store: StoreHandle) -> AnyView {
     view! {
         <div class="settings-section">
             <h3>"Sandbox"</h3>
-            {AnyView::from(Fragment::new(toggles))}
-            <div class="hint">"The host enforces these settings. The browser cannot lower them."</div>
+            <p class="hint">"The host enforces these settings. The browser cannot lower them."</p>
+            <div class="settings-list">
+                {AnyView::from(Fragment::new(toggles))}
+            </div>
         </div>
     }
     .into_any()

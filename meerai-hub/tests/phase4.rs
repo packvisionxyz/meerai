@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use meerai_agents::{AgentCommand, AgentEvent, TurnEndReason, TurnId};
-use meerai_client::providers::{ProviderCatalog, format_auth_list};
-use meerai_client::secrets::SecretStore;
+use meerai_common::providers::{ProviderCatalog, format_auth_list};
+use meerai_common::secrets::SecretStore;
 use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
     CreateAgentRequest, CreateTriggerRequest, HubEngine, HubEngineConfig, HubError,

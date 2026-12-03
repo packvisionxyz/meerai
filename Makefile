@@ -122,15 +122,15 @@ build-debug: ## Build debug binary
 build-web: ## Build the browser UI Wasm bundle into target/web (pass flags via WEB_ARGS="...")
 	python3 scripts/build-web.py $(WEB_ARGS)
 
-sync-models: ## Regenerate meerai-client/models.yml from models.dev (pass flags via MODELS_ARGS="...")
+sync-models: ## Regenerate meerai-common/models.yml from models.dev (pass flags via MODELS_ARGS="...")
 	python3 scripts/sync-models.py $(MODELS_ARGS)
 
-models-check: ## Fail when meerai-client/models.yml is stale (needs network; pass MODELS_ARGS="--source PATH")
+models-check: ## Fail when meerai-common/models.yml is stale (needs network; pass MODELS_ARGS="--source PATH")
 	@tmp="$$(mktemp)"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	python3 scripts/sync-models.py $(MODELS_ARGS) --output "$$tmp" >/dev/null; \
-	if ! diff -u meerai-client/models.yml "$$tmp" >/dev/null; then \
-		diff -u meerai-client/models.yml "$$tmp" | head -60; \
+	if ! diff -u meerai-common/models.yml "$$tmp" >/dev/null; then \
+		diff -u meerai-common/models.yml "$$tmp" | head -60; \
 		echo "models.yml is stale: run make sync-models and commit the result"; \
 		exit 1; \
 	fi; \

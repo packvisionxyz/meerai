@@ -42,7 +42,7 @@ fn engine(dir: &TempDir) -> HubEngine {
         Store::open(dir.path().join("store.db")).expect("store"),
         Arc::new(NullOpener),
         SessionRegistry::new(),
-        Arc::new(meerai_client::secrets::MemorySecretStore::new()),
+        Arc::new(meerai_common::secrets::MemorySecretStore::new()),
     )
     .expect("engine")
 }

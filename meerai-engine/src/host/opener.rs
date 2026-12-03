@@ -5,12 +5,12 @@ use async_trait::async_trait;
 use futures::FutureExt;
 use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, spawn_acp_worker};
 use meerai_agents::spawn_worker;
-use meerai_client::providers::{
-    ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
-};
-use meerai_client::secrets::Credential;
 use meerai_common::definitions::validate_agent_model;
 use meerai_common::hooks::load_hooks_for_run;
+use meerai_common::providers::{
+    ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
+};
+use meerai_common::secrets::Credential;
 use meerai_common::settings::{EffortLevel, find_project_root};
 use meerai_core::Toolset;
 use meerai_host::{
@@ -268,14 +268,14 @@ impl SessionHost {
     }
 
     fn mcp_config_reports(&self, project_root: &Path) -> Vec<meerai_mcp::ServerReport> {
-        if self.paths.profile == meerai_common::profile::RuntimeProfile::Hub {
-            return meerai_mcp::build_hub_workspace_setup(project_root).servers;
-        }
         let user = self.user_settings_snapshot();
         let trusted = user
             .mcp
             .as_ref()
             .and_then(|mcp| mcp.trusted_hash(project_root));
+        if self.paths.profile == meerai_common::profile::RuntimeProfile::Hub {
+            return meerai_mcp::build_hub_workspace_setup(project_root, trusted).servers;
+        }
         meerai_mcp::build_setup(self.paths.config_dir.as_deref(), project_root, trusted).servers
     }
 
@@ -1255,6 +1255,40 @@ impl SessionOpener for SessionHost {
     async fn reset_vault(&self) -> Result<usize> {
         let store = self.store()?;
         open_vault_for_store_with_env(store, self.paths.passphrase_env()).reset()
+    }
+
+    async fn list_vault_provider_credentials(&self) -> Result<Vec<(String, Credential)>> {
+        let mut out = Vec::new();
+        for id in self.secrets.list_providers()? {
+            if let Some(cred) = self.secrets.read_credential(&id)?
+                && matches!(cred, Credential::ApiKey(_) | Credential::OAuth(_))
+            {
+                out.push((id, cred));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn import_provider_credentials(
+        &self,
+        entries: Vec<(String, Credential)>,
+    ) -> Result<(usize, usize)> {
+        let existing: std::collections::HashSet<String> =
+            self.secrets.list_providers()?.into_iter().collect();
+        let mut copied = 0usize;
+        let mut skipped = 0usize;
+        for (id, cred) in entries {
+            if !matches!(cred, Credential::ApiKey(_) | Credential::OAuth(_)) {
+                continue;
+            }
+            if existing.contains(&id) {
+                skipped += 1;
+            } else {
+                self.secrets.write_credential(&id, &cred)?;
+                copied += 1;
+            }
+        }
+        Ok((copied, skipped))
     }
 
     async fn mcp_servers(&self, project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {

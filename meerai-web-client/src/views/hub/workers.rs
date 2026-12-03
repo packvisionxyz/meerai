@@ -3,8 +3,9 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::{HubAgentRole, HubAgentState, HubNotifyMode, HubWorkspaceIsolation};
 
 use crate::state::{
-    HubConfirmAction, HubRunPromptForm, HubTab, hub_agent_state_label, missing_starter_templates,
-    open_edit_agent_form, open_new_orchestrator_form, open_new_worker_form, select_hub_tab,
+    HubConfirmAction, HubRunPromptForm, HubTab, hub_agent_state_label,
+    is_orchestrator_delegate_only, missing_starter_templates, open_edit_agent_form,
+    open_new_orchestrator_form, open_new_worker_form, select_hub_tab,
 };
 use crate::store::StoreHandle;
 use crate::text::TextBuffer;
@@ -323,6 +324,7 @@ fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAge
         .clone()
         .unwrap_or_else(|| "provider default".to_owned());
     let is_paused = agent.state == HubAgentState::Paused;
+    let is_delegate_only = is_orchestrator_delegate_only(agent.allowed_tools.as_deref());
     let aid_toggle = agent.id.clone();
     let aid_threads = agent.id.clone();
     let aid_del = agent.id.clone();
@@ -339,6 +341,11 @@ fn orchestrator_card(store: StoreHandle, agent: meerai_web_protocol::hub::HubAge
                     <span class="hub-badge fixed" title="Orchestrator always runs in Auto approval mode">
                         "Approval: Auto (fixed)"
                     </span>
+                    {is_delegate_only.then(|| view! {
+                        <span class="hub-badge" title="Restricted to read-only inspection and Hub coordination tools">
+                            "Delegate only"
+                        </span>
+                    })}
                     <span class="hub-badge" class:warn=is_paused>
                         {hub_agent_state_label(agent.state)}
                     </span>

@@ -69,7 +69,7 @@ pub(super) fn render_composer(frame: &mut Frame<'_>, app: &mut AppState, area: R
         .unwrap_or_default();
     let temperature = if matches!(
         app.active_key_status(),
-        meerai_client::providers::KeyStatus::OAuth { .. }
+        meerai_common::providers::KeyStatus::OAuth { .. }
     ) {
         "temp plan".to_string()
     } else {

@@ -25,6 +25,7 @@ use crate::state::{
 mod chrome;
 mod dispatch;
 mod hub_agent;
+mod hub_dir_browser;
 mod hub_picker;
 mod hub_workspace;
 mod input;
@@ -37,6 +38,7 @@ use crate::views::settings::{HubSettingsModal, SettingsModal};
 pub use chrome::*;
 pub use dispatch::*;
 pub use hub_agent::*;
+pub use hub_dir_browser::*;
 pub use hub_picker::*;
 pub use hub_workspace::*;
 pub use input::*;

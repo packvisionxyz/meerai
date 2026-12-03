@@ -14,8 +14,6 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
     let tab_memo = Memo::new(move |_| store.with(|s| s.hub.tab));
     let badge_memo = Memo::new(move |_| store.with(hub_badge_count));
     let connected_memo = Memo::new(move |_| store.with(|s| s.hub.connected));
-    let banner_memo =
-        Memo::new(move |_| store.with(|s| (s.hub.error.clone(), s.hub.notice.clone())));
 
     view! {
         <div class="hub-shell" class:rail-closed=move || !store.with(|s| s.hub.rail_open)>
@@ -96,42 +94,6 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                         {move || if connected_memo.get() { "Live" } else { "Reconnecting" }}
                     </span>
                 </nav>
-
-                {move || {
-                    let (error, notice) = banner_memo.get();
-                    if error.is_none() && notice.is_none() {
-                        return view! { <span></span> }.into_any();
-                    }
-                    view! {
-                        <div class="hub-banners">
-                            {error.map(|msg| view! {
-                                <div class="hub-banner error" role="alert">
-                                    <span>{msg}</span>
-                                    <button
-                                        type="button"
-                                        class="btn small"
-                                        on:click=move |_| store.update(|s| s.hub.error = None)
-                                    >
-                                        "Dismiss"
-                                    </button>
-                                </div>
-                            })}
-                            {notice.map(|msg| view! {
-                                <div class="hub-banner info">
-                                    <span>{msg}</span>
-                                    <button
-                                        type="button"
-                                        class="btn small"
-                                        on:click=move |_| store.update(|s| s.hub.notice = None)
-                                    >
-                                        "Dismiss"
-                                    </button>
-                                </div>
-                            })}
-                        </div>
-                    }
-                    .into_any()
-                }}
 
                 <div class="hub-body">
                     {move || match tab_memo.get() {

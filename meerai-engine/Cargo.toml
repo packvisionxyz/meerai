@@ -18,7 +18,6 @@ hub = ["host", "dep:meerai-hub"]
 [dependencies]
 meerai-acp = { path = "../meerai-acp/" }
 meerai-agents = { path = "../meerai-agents/" }
-meerai-client = { path = "../meerai-client/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
 meerai-host = { path = "../meerai-host/", optional = true }

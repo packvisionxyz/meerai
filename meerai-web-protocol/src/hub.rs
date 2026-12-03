@@ -1229,6 +1229,26 @@ pub struct UpdateWorkspaceDirsRequest {
     pub dirs: Vec<HubWorkspaceDirDto>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyProvidersFromAgentResponse {
+    pub copied: usize,
+    pub skipped: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryEntryDto {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseDirectoriesResponse {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub home_path: Option<String>,
+    pub entries: Vec<DirectoryEntryDto>,
+}
+
 fn default_mcp_timeout() -> u64 {
     120_000
 }

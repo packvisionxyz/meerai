@@ -847,6 +847,11 @@ impl TransportClient {
         hub_wasm::reset_vault(self.inner.handle);
     }
 
+    pub fn hub_copy_providers_from_agent(&self) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::copy_providers_from_agent(self.inner.handle);
+    }
+
     pub fn hub_fetch_workspace_catalog(&self, workspace: String) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::fetch_workspace_catalog(self.inner.handle, workspace);
@@ -950,5 +955,12 @@ impl TransportClient {
         hub_wasm::update_workspace_dirs(self.inner.handle, req);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = req;
+    }
+
+    pub fn hub_browse_dirs(&self, path: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::browse_dirs(self.inner.handle, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = path;
     }
 }

@@ -8,7 +8,7 @@ use meerai_agents::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ItemId, QuestionRequest,
     RewindScope, SessionItem, TurnEndReason, TurnId,
 };
-use meerai_client::secrets::MemorySecretStore;
+use meerai_common::secrets::MemorySecretStore;
 use meerai_core::{ApprovalPreview, EffectClass, ToolOutput, Toolset};
 use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{

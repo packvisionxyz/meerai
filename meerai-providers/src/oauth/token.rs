@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use meerai_client::secrets::{Credential, SecretStore};
+use meerai_common::secrets::{Credential, SecretStore};
 use serde::Deserialize;
 use serde_json::Value;
 

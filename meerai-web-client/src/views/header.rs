@@ -294,6 +294,8 @@ pub fn BannerStack(store: StoreHandle) -> impl IntoView {
                 s.connection == ConnectionState::Disconnected,
                 s.error_banner.clone(),
                 s.status_notice.clone(),
+                s.hub.error.clone(),
+                s.hub.notice.clone(),
                 s.resume_command_hint(),
             )
         })
@@ -301,15 +303,26 @@ pub fn BannerStack(store: StoreHandle) -> impl IntoView {
 
     view! {
         {move || {
-            let (disconnected, banner, notice, resume_hint) = banner_info.get();
-            if !disconnected && banner.is_none() && notice.is_none() {
+            let (disconnected, banner, notice, hub_error, hub_notice, resume_hint) = banner_info.get();
+            if !disconnected
+                && banner.is_none()
+                && notice.is_none()
+                && hub_error.is_none()
+                && hub_notice.is_none()
+            {
                 return view! { <span></span> }.into_any();
             }
             let resume_cmd = resume_hint.unwrap_or_else(|| "meerai --resume <id>".to_owned());
             view! {
-                <div class="banner-stack" inert=move || sessions::background_inert(store)>
+                <div
+                    class="toast-stack"
+                    role="region"
+                    aria-live="polite"
+                    aria-label="Notifications"
+                    inert=move || sessions::background_inert(store)
+                >
                     {banner.map(|err| view! {
-                        <div class="banner error banner-row" role="alert">
+                        <div class="toast error banner-row" role="alert">
                             <span>{err}</span>
                             <button
                                 class="banner-close"
@@ -319,8 +332,19 @@ pub fn BannerStack(store: StoreHandle) -> impl IntoView {
                             ><IconClose /></button>
                         </div>
                     }.into_any())}
+                    {hub_error.map(|err| view! {
+                        <div class="toast error banner-row" role="alert">
+                            <span>{err}</span>
+                            <button
+                                class="banner-close"
+                                title="Dismiss"
+                                aria-label="Dismiss Hub error"
+                                on:click=move |_| store.update(|s| s.hub.error = None)
+                            ><IconClose /></button>
+                        </div>
+                    }.into_any())}
                     {notice.map(|msg| view! {
-                        <div class="banner notice banner-row">
+                        <div class="toast notice banner-row">
                             <span>{msg}</span>
                             <button
                                 class="banner-close"
@@ -330,8 +354,19 @@ pub fn BannerStack(store: StoreHandle) -> impl IntoView {
                             ><IconClose /></button>
                         </div>
                     }.into_any())}
+                    {hub_notice.map(|msg| view! {
+                        <div class="toast notice banner-row">
+                            <span>{msg}</span>
+                            <button
+                                class="banner-close"
+                                title="Dismiss"
+                                aria-label="Dismiss Hub notice"
+                                on:click=move |_| store.update(|s| s.hub.notice = None)
+                            ><IconClose /></button>
+                        </div>
+                    }.into_any())}
                     {disconnected.then(|| view! {
-                        <div class="banner error banner-row" role="alert">
+                        <div class="toast error banner-row" role="alert">
                             <span>
                                 "Host disconnected. The session log is safe. Restart with "
                                 <code>{resume_cmd}</code>

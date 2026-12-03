@@ -7,6 +7,7 @@ use crate::store::StoreHandle;
 
 #[component]
 pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
+    let filter = RwSignal::new(String::new());
     let list_memo = Memo::new(move |_| {
         store.with(|s| {
             let providers = s.hub.providers.as_ref().map(|p| p.providers.clone());
@@ -17,10 +18,24 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
     });
     let model_memo = Memo::new(move |_| {
         store.with(|s| {
+            let provider = s.hub.session.provider.clone();
+            let badge = s.hub.providers.as_ref().and_then(|resp| {
+                resp.providers
+                    .iter()
+                    .find(|p| p.id == provider)
+                    .map(|p| (p.status_badge.clone(), p.configured))
+            });
+            let default_provider = s
+                .hub
+                .providers
+                .as_ref()
+                .and_then(|p| p.default_provider.clone());
             (
-                s.hub.session.provider.clone(),
+                provider,
                 s.hub.session.model.clone(),
                 s.hub.session.session_id.is_some(),
+                badge,
+                default_provider,
             )
         })
     });
@@ -30,7 +45,7 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
         <div class="settings-section">
             <h3>"Active model"</h3>
             {move || {
-                let (provider, model, has_thread) = model_memo.get();
+                let (provider, model, has_thread, active_badge, default_provider) = model_memo.get();
                 let label = if provider.is_empty() && model.is_empty() {
                     "No model selected".to_owned()
                 } else {
@@ -41,6 +56,11 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                         <div class="settings-summary-main">
                             <div class="settings-summary-title">
                                 <strong>{label}</strong>
+                                {active_badge.map(|(badge, configured)| view! {
+                                    <span class=format!("badge {}", if configured { "ok" } else { "warn" })>
+                                        {badge}
+                                    </span>
+                                })}
                             </div>
                             <div class="hint">
                                 {if has_thread {
@@ -48,6 +68,7 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                                 } else {
                                     "Open a Hub thread to change the model."
                                 }}
+                                {default_provider.map(|dp| format!(" · Host default provider: {dp}")).unwrap_or_default()}
                             </div>
                         </div>
                         <button
@@ -62,20 +83,54 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                 .into_any()
             }}
 
-            <h3>"Providers"</h3>
+            <div class="settings-section-head">
+                <h3>"Providers"</h3>
+                <button
+                    type="button"
+                    class="btn tiny"
+                    title="Copy API keys and OAuth credentials from the Agent vault without overwriting keys already saved in Hub"
+                    on:click=move |_| {
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_copy_providers_from_agent();
+                        }
+                    }
+                >
+                    "Copy keys from Agent vault"
+                </button>
+            </div>
             <p class="hint">
                 "Connect API keys, ChatGPT plan sign-in, or custom Base URLs. Credentials stay in the isolated Hub vault, separate from Agent mode."
             </p>
+            <input
+                class="input settings-filter-input"
+                placeholder="Filter providers (name, id, status)…"
+                prop:value=move || filter.get()
+                on:input=move |ev| filter.set(event_target_value(&ev))
+            />
             {move || {
                 let (providers, active) = list_memo.get();
                 let Some(providers) = providers else {
                     return view! { <div class="hint">"Loading Hub providers…"</div> }.into_any();
                 };
-                if providers.is_empty() {
-                    return view! { <div class="hint">"No providers available."</div> }.into_any();
+                let query = filter.get().trim().to_ascii_lowercase();
+                let filtered = if query.is_empty() {
+                    providers
+                } else {
+                    providers
+                        .into_iter()
+                        .filter(|p| {
+                            p.id.to_ascii_lowercase().contains(&query)
+                                || p.display_name.to_ascii_lowercase().contains(&query)
+                                || p.adapter.to_ascii_lowercase().contains(&query)
+                                || p.status_badge.to_ascii_lowercase().contains(&query)
+                        })
+                        .collect()
+                };
+                if filtered.is_empty() {
+                    return view! { <div class="hint">"No providers match this filter."</div> }.into_any();
                 }
                 let (configured, available): (Vec<_>, Vec<_>) =
-                    providers.into_iter().partition(|p| p.configured);
+                    filtered.into_iter().partition(|p| p.configured);
                 view! {
                     <>
                         {hub_group(store, configured, active.clone(), "Configured")}
@@ -89,23 +144,29 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
             <p class="hint">
                 "Erases saved credentials in the Hub vault only. The Agent vault is untouched."
             </p>
-            <div class="settings-row settings-toggle">
-                <span>"Reset Hub vault"</span>
-                <button
-                    class="btn danger tiny"
-                    on:click=move |_| store.update(|s| {
-                        s.hub.provider_form.vault_reset_open = !s.hub.provider_form.vault_reset_open;
-                    })
-                >
-                    "Reset Hub vault"
-                </button>
+            <div class="settings-list">
+                <div class="settings-row">
+                    <div class="settings-field-label">
+                        <span>"Reset Hub vault"</span>
+                        <span class="settings-field-help">"Clears all Hub API keys, OAuth tokens, and webhook secrets."</span>
+                    </div>
+                    <button
+                        type="button"
+                        class="btn small danger"
+                        on:click=move |_| store.update(|s| {
+                            s.hub.provider_form.vault_reset_open = !s.hub.provider_form.vault_reset_open;
+                        })
+                    >
+                        {move || if reset_open_memo.get() { "Cancel" } else { "Reset Hub vault" }}
+                    </button>
+                </div>
             </div>
             {move || {
                 reset_open_memo.get().then(|| {
                     let confirm = store.with(|s| s.hub.provider_form.vault_reset_confirm.text.clone());
                     let can_confirm = confirm.trim() == "RESET";
                     view! {
-                        <div class="hub-inline-row">
+                        <div class="hub-inline-add settings-vault-confirm">
                             <input
                                 type="text"
                                 class="input"
@@ -117,7 +178,15 @@ pub fn HubProvidersView(store: StoreHandle) -> impl IntoView {
                                 }
                             />
                             <button
-                                class="btn danger"
+                                type="button"
+                                class="btn small"
+                                on:click=move |_| store.update(|s| s.hub.provider_form.vault_reset_open = false)
+                            >
+                                "Cancel"
+                            </button>
+                            <button
+                                type="button"
+                                class="btn small danger"
                                 disabled=!can_confirm
                                 on:click=move |_| {
                                     if let Some(transport) = crate::transport::current() {

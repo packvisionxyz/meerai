@@ -4,8 +4,8 @@ use leptos::prelude::*;
 use meerai_web_protocol::hub::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
     SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest, ToggleWorkspaceMcpRequest,
-    UpsertWorkspaceMcpRequest, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
-    WorkspaceMcpTransportKind,
+    TrustState, UpsertWorkspaceMcpRequest, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
+    WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
 };
 
 use crate::state::{mcp_auth_status_label, parse_command_args, start_mcp_auth_panel};
@@ -15,8 +15,17 @@ use crate::store::StoreHandle;
 pub fn HubWorkspaceMcpCard(store: StoreHandle) -> impl IntoView {
     let mcp_memo = Memo::new(move |_| {
         store.with(|s| {
+            let ws = s.hub.selected_workspace.clone().unwrap_or_default();
+            let trust = s
+                .hub
+                .workspaces
+                .iter()
+                .find(|w| w.workspace == ws)
+                .map(|w| w.discovery.mcp_trust)
+                .unwrap_or(TrustState::Absent);
             (
-                s.hub.selected_workspace.clone().unwrap_or_default(),
+                ws,
+                trust,
                 s.hub.workspace_catalog.clone(),
                 s.hub.workspace_catalog_loading,
                 s.hub.settings.mcp_form.clone(),
@@ -26,13 +35,26 @@ pub fn HubWorkspaceMcpCard(store: StoreHandle) -> impl IntoView {
     });
 
     view! {
-        <div class="hub-card">
-            <div class="hub-card-head">
-                <div>
-                    <strong>"MCP Servers"</strong>
-                    <span class="hub-badge fixed">"Auto-trusted in Hub"</span>
+        <div class="hub-card hub-settings-card">
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <h4>"MCP Servers"</h4>
+                        {move || match mcp_memo.get().1 {
+                            TrustState::NeedsTrust => Some(view! {
+                                <span class="hub-badge warn">"Needs trust"</span>
+                            }),
+                            TrustState::Trusted => Some(view! {
+                                <span class="hub-badge ok">"Trusted"</span>
+                            }),
+                            TrustState::Absent => None,
+                        }}
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Discovered in <workspace>/.meerai/mcp.json and <workspace>/.mcp.json. Pre-existing repos must be trusted before runs; credentials stay encrypted in SQLite."
+                    </p>
                 </div>
-                <div class="hub-card-actions">
+                <div class="hub-settings-card-actions">
                     <button
                         type="button"
                         class="btn small"
@@ -49,25 +71,27 @@ pub fn HubWorkspaceMcpCard(store: StoreHandle) -> impl IntoView {
                     </button>
                     <button
                         type="button"
-                        class="btn small primary"
+                        class=move || if mcp_memo.get().4.open { "btn small" } else { "btn small primary" }
                         on:click=move |_| store.update(|s| {
                             let open = !s.hub.settings.mcp_form.open;
                             s.hub.settings.mcp_form = Default::default();
                             s.hub.settings.mcp_form.open = open;
                         })
                     >
-                        {move || if mcp_memo.get().3.open { "Close" } else { "+ Add MCP server" }}
+                        {move || if mcp_memo.get().4.open { "Close" } else { "+ Add MCP server" }}
                     </button>
                 </div>
             </div>
-            <p class="hub-field-hint">
-                "Discovered in <workspace>/.meerai/mcp.json and <workspace>/.mcp.json. Authenticated tokens and secrets are encrypted in SQLite."
-            </p>
 
             {move || {
-                let (ws, catalog, loading, form, auth_panel) = mcp_memo.get();
+                let (ws, trust, catalog, loading, form, auth_panel) = mcp_memo.get();
                 view! {
                     <>
+                        {(trust == TrustState::NeedsTrust).then(|| view! {
+                            <div class="hub-banner error">
+                                "Pre-existing MCP config in this workspace is untrusted. Review the servers below and click Trust workspace MCP above before enabling runs."
+                            </div>
+                        })}
                         {form.open.then(|| mcp_add_form(store, ws.clone(), form.clone()))}
                         {match catalog {
                             None if loading => view! { <div class="hub-empty">"Probing MCP servers..."</div> }.into_any(),
@@ -120,6 +144,11 @@ fn mcp_server_row(
         WorkspaceMcpTransportKind::Http => "http",
         WorkspaceMcpTransportKind::Unsupported => "unsupported",
     };
+    let endpoint_label = item.url.clone().or_else(|| {
+        item.command
+            .as_ref()
+            .map(|cmd| format!("{cmd} {}", item.args.join(" ")).trim().to_owned())
+    });
 
     view! {
         <div class="hub-catalog-row">
@@ -137,19 +166,15 @@ fn mcp_server_row(
                         {mcp_auth_status_label(item.auth_status)}
                     </span>
                 </div>
-                <div class="hub-card-meta">
-                    {if let Some(url) = &item.url {
-                        view! { <code>{url.clone()}</code> }.into_any()
-                    } else if let Some(cmd) = &item.command {
-                        view! { <code>{format!("{cmd} {}", item.args.join(" "))}</code> }.into_any()
-                    } else {
-                        view! { <span></span> }.into_any()
-                    }}
-                    {item.auth_detail.as_ref().map(|d| view! { <span class="hub-muted">{d.clone()}</span> })}
-                </div>
+                {(endpoint_label.is_some() || item.auth_detail.is_some()).then(|| view! {
+                    <div class="hub-catalog-row-meta">
+                        {endpoint_label.map(|ep| view! { <code>{ep}</code> })}
+                        {item.auth_detail.as_ref().map(|d| view! { <span class="hub-muted">{d.clone()}</span> })}
+                    </div>
+                })}
             </div>
 
-            <div class="hub-card-actions">
+            <div class="hub-row-actions">
                 <button
                     type="button"
                     class="btn small"
@@ -174,7 +199,7 @@ fn mcp_server_row(
                             store.update(|s| start_mcp_auth_panel(s, &item_clone));
                         }
                     >
-                        {if needs_auth { "Start authentication" } else { "Authenticate" }}
+                        {if needs_auth { "Start auth" } else { "Authenticate" }}
                     </button>
                 })}
                 {is_authed.then(|| view! {
@@ -190,7 +215,7 @@ fn mcp_server_row(
                             }
                         }
                     >
-                        "Clear credentials"
+                        "Clear auth"
                     </button>
                 })}
                 {is_custom.then(|| view! {
@@ -255,8 +280,15 @@ fn mcp_auth_box(
 
     view! {
         <div class="hub-mcp-auth-box">
-            <div class="hub-card-head">
-                <strong>{format!("Authenticate MCP server: {server}")}</strong>
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <strong>{format!("Authenticate: {server}")}</strong>
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Secrets and OAuth tokens are encrypted and saved in SQLite (vault_secrets)."
+                    </p>
+                </div>
                 <button
                     type="button"
                     class="btn small"
@@ -265,37 +297,36 @@ fn mcp_auth_box(
                     "Close"
                 </button>
             </div>
-            <p class="hub-field-hint">
-                "Secrets and OAuth tokens are encrypted and saved in SQLite (vault_secrets)."
-            </p>
-            {panel.error.clone().map(|err| view! { <div class="banner error">{err}</div> })}
+            {panel.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
 
             {match panel.auth_kind {
                 WorkspaceMcpAuthKind::Oauth => view! {
                     <div class="hub-form-grid">
                         {match panel.pending_oauth {
                             None => view! {
-                                <div>
-                                    <button
-                                        type="button"
-                                        class="btn small primary"
-                                        disabled=panel.busy
-                                        on:click=move |_| {
-                                            if let Some(t) = crate::transport::current() {
-                                                t.hub_start_workspace_mcp_oauth(StartWorkspaceMcpAuthRequest {
-                                                    workspace: ws_oauth.clone(),
-                                                    name: server_oauth.clone(),
-                                                });
+                                <div class="hub-inline-form-foot">
+                                    <div class="hub-inline-form-foot-actions">
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            disabled=panel.busy
+                                            on:click=move |_| {
+                                                if let Some(t) = crate::transport::current() {
+                                                    t.hub_start_workspace_mcp_oauth(StartWorkspaceMcpAuthRequest {
+                                                        workspace: ws_oauth.clone(),
+                                                        name: server_oauth.clone(),
+                                                    });
+                                                }
                                             }
-                                        }
-                                    >
-                                        {if panel.busy { "Starting sign-in..." } else { "Start OAuth sign-in" }}
-                                    </button>
+                                        >
+                                            {if panel.busy { "Starting sign-in..." } else { "Start OAuth sign-in" }}
+                                        </button>
+                                    </div>
                                 </div>
                             }.into_any(),
                             Some(started) => view! {
                                 <div class="hub-form-grid">
-                                    <div class="hub-card-actions">
+                                    <div class="hub-settings-card-actions">
                                         <a
                                             class="btn small primary"
                                             href=started.authorize_url.clone()
@@ -421,36 +452,38 @@ fn mcp_auth_box(
                                 </div>
                             }
                         }).collect_view()}
-                        <div>
-                            <button
-                                type="button"
-                                class="btn small primary"
-                                disabled=panel.busy
-                                on:click=move |_| {
-                                    let env_values = store.with(|s| {
-                                        s.hub.settings.mcp_auth
-                                            .as_ref()
-                                            .map(|p| {
-                                                p.env_values
-                                                    .iter()
-                                                    .filter(|(_, v)| !v.text.trim().is_empty())
-                                                    .map(|(k, v)| (k.clone(), v.text.clone()))
-                                                    .collect::<BTreeMap<_, _>>()
-                                            })
-                                            .unwrap_or_default()
-                                    });
-                                    if let Some(t) = crate::transport::current() {
-                                        t.hub_save_workspace_mcp_credentials(SaveWorkspaceMcpCredentialsRequest {
-                                            workspace: ws_save.clone(),
-                                            name: server_save.clone(),
-                                            bearer_token: None,
-                                            env_values,
+                        <div class="hub-inline-form-foot">
+                            <div class="hub-inline-form-foot-actions">
+                                <button
+                                    type="button"
+                                    class="btn small primary"
+                                    disabled=panel.busy
+                                    on:click=move |_| {
+                                        let env_values = store.with(|s| {
+                                            s.hub.settings.mcp_auth
+                                                .as_ref()
+                                                .map(|p| {
+                                                    p.env_values
+                                                        .iter()
+                                                        .filter(|(_, v)| !v.text.trim().is_empty())
+                                                        .map(|(k, v)| (k.clone(), v.text.clone()))
+                                                        .collect::<BTreeMap<_, _>>()
+                                                })
+                                                .unwrap_or_default()
                                         });
+                                        if let Some(t) = crate::transport::current() {
+                                            t.hub_save_workspace_mcp_credentials(SaveWorkspaceMcpCredentialsRequest {
+                                                workspace: ws_save.clone(),
+                                                name: server_save.clone(),
+                                                bearer_token: None,
+                                                env_values,
+                                            });
+                                        }
                                     }
-                                }
-                            >
-                                "Save credentials to vault"
-                            </button>
+                                >
+                                    "Save credentials to vault"
+                                </button>
+                            </div>
                         </div>
                     </div>
                 }.into_any(),
@@ -464,12 +497,12 @@ fn mcp_add_form(
     ws: String,
     form: crate::state::HubMcpFormState,
 ) -> impl IntoView {
-    let ws_submit = ws.clone();
+    let ws_submit = ws;
     view! {
         <div class="hub-inline-form">
-            {form.error.clone().map(|err| view! { <div class="banner error">{err}</div> })}
+            {form.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
             <div class="hub-form-three">
-                <div>
+                <div class="hub-field">
                     <label class="hub-label">"Server name"</label>
                     <input
                         type="text"
@@ -483,7 +516,7 @@ fn mcp_add_form(
                         }
                     />
                 </div>
-                <div>
+                <div class="hub-field">
                     <label class="hub-label">"Transport"</label>
                     <select
                         class="input"
@@ -500,7 +533,7 @@ fn mcp_add_form(
                         <option value="http" prop:selected=form.transport == WorkspaceMcpTransportKind::Http>"Remote URL (HTTP)"</option>
                     </select>
                 </div>
-                <div>
+                <div class="hub-field">
                     <label class="hub-label">"Authentication"</label>
                     <select
                         class="input"
@@ -525,7 +558,7 @@ fn mcp_add_form(
             {if form.transport == WorkspaceMcpTransportKind::Stdio {
                 view! {
                     <div class="hub-form-two">
-                        <div>
+                        <div class="hub-field">
                             <label class="hub-label">"Command"</label>
                             <input
                                 type="text"
@@ -538,7 +571,7 @@ fn mcp_add_form(
                                 }
                             />
                         </div>
-                        <div>
+                        <div class="hub-field">
                             <label class="hub-label">"Arguments"</label>
                             <input
                                 type="text"
@@ -555,7 +588,7 @@ fn mcp_add_form(
                 }.into_any()
             } else {
                 view! {
-                    <div>
+                    <div class="hub-field">
                         <label class="hub-label">"Server URL"</label>
                         <input
                             type="text"
@@ -572,7 +605,7 @@ fn mcp_add_form(
             }}
 
             {(form.auth_kind == WorkspaceMcpAuthKind::Env).then(|| view! {
-                <div>
+                <div class="hub-field">
                     <label class="hub-label">"Required environment variable names (comma-separated)"</label>
                     <input
                         type="text"
@@ -587,7 +620,7 @@ fn mcp_add_form(
                 </div>
             })}
 
-            <div class="hub-card-actions">
+            <div class="hub-inline-form-foot">
                 <label class="hub-checkbox-label">
                     <input
                         type="checkbox"
@@ -599,44 +632,53 @@ fn mcp_add_form(
                     />
                     <span>"Read-only server"</span>
                 </label>
-                <button
-                    type="button"
-                    class="btn small primary"
-                    disabled=form.busy
-                    on:click=move |_| {
-                        let f = store.with(|s| s.hub.settings.mcp_form.clone());
-                        let name = f.name.text.trim().to_owned();
-                        if name.is_empty() {
-                            store.update(|s| s.hub.settings.mcp_form.error = Some("Server name is required.".to_owned()));
-                            return;
+                <div class="hub-inline-form-foot-actions">
+                    <button
+                        type="button"
+                        class="btn small"
+                        on:click=move |_| store.update(|s| s.hub.settings.mcp_form.open = false)
+                    >
+                        "Cancel"
+                    </button>
+                    <button
+                        type="button"
+                        class="btn small primary"
+                        disabled=form.busy
+                        on:click=move |_| {
+                            let f = store.with(|s| s.hub.settings.mcp_form.clone());
+                            let name = f.name.text.trim().to_owned();
+                            if name.is_empty() {
+                                store.update(|s| s.hub.settings.mcp_form.error = Some("Server name is required.".to_owned()));
+                                return;
+                            }
+                            if let Some(t) = crate::transport::current() {
+                                t.hub_upsert_workspace_mcp(UpsertWorkspaceMcpRequest {
+                                    workspace: ws_submit.clone(),
+                                    name,
+                                    transport: f.transport,
+                                    command: (!f.command.text.trim().is_empty()).then(|| f.command.text.trim().to_owned()),
+                                    args: parse_command_args(&f.args.text),
+                                    env: BTreeMap::new(),
+                                    cwd: None,
+                                    url: (!f.url.text.trim().is_empty()).then(|| f.url.text.trim().to_owned()),
+                                    headers: BTreeMap::new(),
+                                    enabled: true,
+                                    read_only: f.read_only,
+                                    timeout_ms: 120_000,
+                                    auth_kind: f.auth_kind,
+                                    auth_header: None,
+                                    auth_env_keys: parse_command_args(&f.env_keys.text),
+                                    oauth_client_id: None,
+                                    oauth_scopes: Vec::new(),
+                                    oauth_authorization_url: None,
+                                    oauth_token_url: None,
+                                });
+                            }
                         }
-                        if let Some(t) = crate::transport::current() {
-                            t.hub_upsert_workspace_mcp(UpsertWorkspaceMcpRequest {
-                                workspace: ws_submit.clone(),
-                                name,
-                                transport: f.transport,
-                                command: (!f.command.text.trim().is_empty()).then(|| f.command.text.trim().to_owned()),
-                                args: parse_command_args(&f.args.text),
-                                env: BTreeMap::new(),
-                                cwd: None,
-                                url: (!f.url.text.trim().is_empty()).then(|| f.url.text.trim().to_owned()),
-                                headers: BTreeMap::new(),
-                                enabled: true,
-                                read_only: f.read_only,
-                                timeout_ms: 120_000,
-                                auth_kind: f.auth_kind,
-                                auth_header: None,
-                                auth_env_keys: parse_command_args(&f.env_keys.text),
-                                oauth_client_id: None,
-                                oauth_scopes: Vec::new(),
-                                oauth_authorization_url: None,
-                                oauth_token_url: None,
-                            });
-                        }
-                    }
-                >
-                    "Save MCP server"
-                </button>
+                    >
+                        "Save MCP server"
+                    </button>
+                </div>
             </div>
         </div>
     }

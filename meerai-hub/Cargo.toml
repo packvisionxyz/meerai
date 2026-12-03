@@ -12,7 +12,6 @@ publish.workspace = true
 
 [dependencies]
 meerai-agents = { path = "../meerai-agents/" }
-meerai-client = { path = "../meerai-client/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
 meerai-host = { path = "../meerai-host/" }

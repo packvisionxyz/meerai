@@ -30,14 +30,14 @@ use meerai_agents::HookEngine;
 use meerai_agents::spawn_worker;
 #[cfg(test)]
 use meerai_agents::{AcpChild, AcpSpawner};
-use meerai_client::providers::{
-    ProviderCatalog, RuntimeProviderState, canonical_provider_id, first_configured_provider,
-    resolve_credential,
-};
-use meerai_client::secrets::Credential;
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::hooks::{add_trusted_project, load_hooks_for_run, project_is_trusted};
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::providers::{
+    ProviderCatalog, RuntimeProviderState, canonical_provider_id, first_configured_provider,
+    resolve_credential,
+};
+use meerai_common::secrets::Credential;
 #[cfg(feature = "tui")]
 use meerai_common::settings::Temperature;
 use meerai_common::settings::{

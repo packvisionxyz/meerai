@@ -11,7 +11,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-meerai-client = { path = "../meerai-client/" }
 meerai-common = { path = "../meerai-common/" }
 meerai-core = { path = "../meerai-core/" }
 

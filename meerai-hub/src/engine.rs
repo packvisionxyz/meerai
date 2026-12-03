@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use meerai_client::secrets::SecretStore;
+use meerai_common::secrets::SecretStore;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_store::Store;
 use tokio::sync::{broadcast, watch};

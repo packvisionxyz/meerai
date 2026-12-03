@@ -557,4 +557,17 @@ pub trait SessionOpener: Send + Sync {
     async fn reset_vault(&self) -> Result<usize> {
         anyhow::bail!("resetting the credential vault is not supported by this client")
     }
+
+    async fn list_vault_provider_credentials(
+        &self,
+    ) -> Result<Vec<(String, meerai_common::secrets::Credential)>> {
+        Ok(Vec::new())
+    }
+
+    async fn import_provider_credentials(
+        &self,
+        _entries: Vec<(String, meerai_common::secrets::Credential)>,
+    ) -> Result<(usize, usize)> {
+        anyhow::bail!("importing provider credentials is not supported by this client")
+    }
 }

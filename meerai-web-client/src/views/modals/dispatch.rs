@@ -137,34 +137,37 @@ pub fn ModalLayer(store: StoreHandle) -> impl IntoView {
     });
 
     view! {
-        {move || match key.get() {
-            None => view! { <span></span> }.into_any(),
-            Some(ModalIdentity::ProviderSelect) => view! { <ProviderSelectModal store=store /> }.into_any(),
-            Some(ModalIdentity::AuthMethodSelect(_)) => view! { <AuthMethodModal store=store /> }.into_any(),
-            Some(ModalIdentity::ProviderConnection(_)) => view! { <ProviderConnectionModal store=store /> }.into_any(),
-            Some(ModalIdentity::ChatGptLogin(_)) => view! { <ChatGptLoginModal store=store /> }.into_any(),
-            Some(ModalIdentity::ApiKeyInput(_)) => view! { <ApiKeyModal store=store /> }.into_any(),
-            Some(ModalIdentity::ModelInput) => view! { <ModelInputModal store=store /> }.into_any(),
-            Some(ModalIdentity::DiffView) => view! { <DiffModal store=store /> }.into_any(),
-            Some(ModalIdentity::Search) => view! { <SearchModal store=store /> }.into_any(),
-            Some(ModalIdentity::Approval(_, _)) => view! { <ApprovalModal store=store /> }.into_any(),
-            Some(ModalIdentity::Question(_, _)) => view! { <QuestionModal store=store /> }.into_any(),
-            Some(ModalIdentity::Terminal) => view! { <TerminalModal store=store /> }.into_any(),
-            Some(ModalIdentity::RewindMenu) => view! { <RewindModal store=store /> }.into_any(),
-            Some(ModalIdentity::CommandPalette) => view! { <CommandPaletteModal store=store /> }.into_any(),
-            Some(ModalIdentity::Settings) => view! { <SettingsModal store=store /> }.into_any(),
-            Some(ModalIdentity::HubSettings) => view! { <HubSettingsModal store=store /> }.into_any(),
-            Some(ModalIdentity::HubCredential(_)) => view! { <crate::views::hub::HubCredentialModal store=store /> }.into_any(),
-            Some(ModalIdentity::QueuedEdit) => view! { <QueuedEditModal store=store /> }.into_any(),
-            Some(ModalIdentity::VaultReset) => view! { <VaultResetModal store=store /> }.into_any(),
-            Some(ModalIdentity::Help) => help_modal(store),
-            Some(ModalIdentity::McpServers) => view! { <McpServersModal store=store /> }.into_any(),
-            Some(ModalIdentity::HubWorkspaceCreate) => view! { <HubWorkspaceCreateModal store=store /> }.into_any(),
-            Some(ModalIdentity::HubAgentForm) => view! { <HubAgentModal store=store /> }.into_any(),
-            Some(ModalIdentity::SubagentOverlay(_)) => view! { <SubagentModal store=store /> }.into_any(),
-            Some(ModalIdentity::Runs) => view! { <RunsModal store=store /> }.into_any(),
-            Some(ModalIdentity::ShellRun(_)) => view! { <ShellRunModal store=store /> }.into_any(),
-            Some(ModalIdentity::WorkspacePanel) => view! { <WorkspacePanelModal store=store /> }.into_any(),
-        }}
+        <>
+            {move || match key.get() {
+                None => view! { <span></span> }.into_any(),
+                Some(ModalIdentity::ProviderSelect) => view! { <ProviderSelectModal store=store /> }.into_any(),
+                Some(ModalIdentity::AuthMethodSelect(_)) => view! { <AuthMethodModal store=store /> }.into_any(),
+                Some(ModalIdentity::ProviderConnection(_)) => view! { <ProviderConnectionModal store=store /> }.into_any(),
+                Some(ModalIdentity::ChatGptLogin(_)) => view! { <ChatGptLoginModal store=store /> }.into_any(),
+                Some(ModalIdentity::ApiKeyInput(_)) => view! { <ApiKeyModal store=store /> }.into_any(),
+                Some(ModalIdentity::ModelInput) => view! { <ModelInputModal store=store /> }.into_any(),
+                Some(ModalIdentity::DiffView) => view! { <DiffModal store=store /> }.into_any(),
+                Some(ModalIdentity::Search) => view! { <SearchModal store=store /> }.into_any(),
+                Some(ModalIdentity::Approval(_, _)) => view! { <ApprovalModal store=store /> }.into_any(),
+                Some(ModalIdentity::Question(_, _)) => view! { <QuestionModal store=store /> }.into_any(),
+                Some(ModalIdentity::Terminal) => view! { <TerminalModal store=store /> }.into_any(),
+                Some(ModalIdentity::RewindMenu) => view! { <RewindModal store=store /> }.into_any(),
+                Some(ModalIdentity::CommandPalette) => view! { <CommandPaletteModal store=store /> }.into_any(),
+                Some(ModalIdentity::Settings) => view! { <SettingsModal store=store /> }.into_any(),
+                Some(ModalIdentity::HubSettings) => view! { <HubSettingsModal store=store /> }.into_any(),
+                Some(ModalIdentity::HubCredential(_)) => view! { <crate::views::hub::HubCredentialModal store=store /> }.into_any(),
+                Some(ModalIdentity::QueuedEdit) => view! { <QueuedEditModal store=store /> }.into_any(),
+                Some(ModalIdentity::VaultReset) => view! { <VaultResetModal store=store /> }.into_any(),
+                Some(ModalIdentity::Help) => help_modal(store),
+                Some(ModalIdentity::McpServers) => view! { <McpServersModal store=store /> }.into_any(),
+                Some(ModalIdentity::HubWorkspaceCreate) => view! { <HubWorkspaceCreateModal store=store /> }.into_any(),
+                Some(ModalIdentity::HubAgentForm) => view! { <HubAgentModal store=store /> }.into_any(),
+                Some(ModalIdentity::SubagentOverlay(_)) => view! { <SubagentModal store=store /> }.into_any(),
+                Some(ModalIdentity::Runs) => view! { <RunsModal store=store /> }.into_any(),
+                Some(ModalIdentity::ShellRun(_)) => view! { <ShellRunModal store=store /> }.into_any(),
+                Some(ModalIdentity::WorkspacePanel) => view! { <WorkspacePanelModal store=store /> }.into_any(),
+            }}
+            <HubDirBrowserModal store=store />
+        </>
     }
 }

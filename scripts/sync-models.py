@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate meerai-client/models.yml from the models.dev catalog.
+"""Regenerate meerai-common/models.yml from the models.dev catalog.
 
 Usage:
     python3 scripts/sync-models.py [--source PATH] [--output PATH]
@@ -184,7 +184,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "meerai-client" / "models.yml",
+        default=Path(__file__).resolve().parent.parent / "meerai-common" / "models.yml",
     )
     args = parser.parse_args()
 

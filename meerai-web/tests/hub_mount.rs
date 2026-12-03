@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use meerai_agents::AgentCommand;
-use meerai_client::secrets::MemorySecretStore;
+use meerai_common::secrets::MemorySecretStore;
 use meerai_host::{
     Backend, HostAuthKind, HostProviderItem, HostProvidersSnapshot, OpenedSession, SessionOpener,
     SessionRegistry,
@@ -172,6 +172,37 @@ impl SessionOpener for ProfileFakeOpener {
     async fn reset_vault(&self) -> anyhow::Result<usize> {
         let had = self.api_key.lock().unwrap().take().is_some();
         Ok(usize::from(had))
+    }
+
+    async fn list_vault_provider_credentials(
+        &self,
+    ) -> anyhow::Result<Vec<(String, meerai_common::secrets::Credential)>> {
+        let mut out = Vec::new();
+        if let Some(key) = self.api_key.lock().unwrap().clone() {
+            out.push((
+                self.provider_id.to_string(),
+                meerai_common::secrets::Credential::ApiKey(key),
+            ));
+        }
+        Ok(out)
+    }
+
+    async fn import_provider_credentials(
+        &self,
+        entries: Vec<(String, meerai_common::secrets::Credential)>,
+    ) -> anyhow::Result<(usize, usize)> {
+        let mut guard = self.api_key.lock().unwrap();
+        let mut copied = 0usize;
+        let mut skipped = 0usize;
+        for (_, cred) in entries {
+            if guard.is_some() {
+                skipped += 1;
+            } else if let meerai_common::secrets::Credential::ApiKey(key) = cred {
+                *guard = Some(key);
+                copied += 1;
+            }
+        }
+        Ok((copied, skipped))
     }
 }
 
@@ -643,6 +674,60 @@ async fn hub_providers_routes_stay_isolated_from_agent_providers_routes() {
     assert!(agent_list.contains("openai"));
     assert!(agent_list.contains("\"configured\":false"));
 
+    // Save an Agent key, then explicitly copy into Hub vault without overwriting existing Hub key.
+    let (s_agent_set, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/providers/openai/api-key",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"apiKey":"sk-agent-key"}"#),
+    )
+    .await;
+    assert_eq!(s_agent_set, 200);
+
+    // Since ProfileFakeOpener already has anthropic configured in Hub slot, copy returns skipped=1, copied=0.
+    let (s_copy_skip, _, copy_skip_body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/providers/copy-from-agent",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_copy_skip, 200, "copy body: {copy_skip_body}");
+    let skip_dto: meerai_web_protocol::hub::CopyProvidersFromAgentResponse =
+        serde_json::from_str(&copy_skip_body).expect("copy dto");
+    assert_eq!(skip_dto.copied, 0);
+    assert_eq!(skip_dto.skipped, 1);
+
+    // Reset Hub vault, then copy imports the Agent key into Hub.
+    let (s_reset, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/vault/reset",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_reset, 200);
+    let (s_copy_ok, _, copy_ok_body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/providers/copy-from-agent",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_copy_ok, 200, "copy body: {copy_ok_body}");
+    let ok_dto: meerai_web_protocol::hub::CopyProvidersFromAgentResponse =
+        serde_json::from_str(&copy_ok_body).expect("copy dto");
+    assert_eq!(ok_dto.copied, 1);
+    assert_eq!(ok_dto.skipped, 0);
+
     server.shutdown().await.expect("shutdown");
 }
 
@@ -1082,4 +1167,93 @@ async fn starter_worker_templates_seed_and_agent_updates_clear_null_fields() {
         decided.status,
         meerai_store::HubPermissionRequestStatus::Approved
     );
+}
+
+#[tokio::test]
+async fn hub_fs_dirs_lists_only_subdirectories_and_blocks_worker_sessions() {
+    let dir = TempDir::new().unwrap();
+    let sample_root = dir.path().join("browse-root");
+    let sub_alpha = sample_root.join("alpha");
+    let sub_hidden = sample_root.join(".hidden");
+    let regular_file = sample_root.join("notes.txt");
+    std::fs::create_dir_all(&sub_alpha).unwrap();
+    std::fs::create_dir_all(&sub_hidden).unwrap();
+    std::fs::write(&regular_file, "hello").unwrap();
+
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+    let engine = engine.unwrap();
+    let runner = engine.runner();
+
+    let query_path = sample_root.to_string_lossy();
+    let encoded: String = query_path
+        .bytes()
+        .flat_map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                vec![b as char]
+            }
+            _ => format!("%{b:02X}").chars().collect(),
+        })
+        .collect();
+    let (status, _, body) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/fs/dirs?path={encoded}"),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "fs dirs body: {body}");
+    let listing: meerai_web_protocol::hub::BrowseDirectoriesResponse =
+        serde_json::from_str(&body).expect("browse dirs json");
+    assert!(listing.parent_path.is_some());
+    assert_eq!(listing.entries.len(), 2);
+    assert_eq!(listing.entries[0].name, "alpha");
+    assert_eq!(listing.entries[1].name, ".hidden");
+
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "browse-ws".into(),
+            path: sample_root.to_string_lossy().into_owned(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    let worker = runner
+        .store()
+        .hub()
+        .list_agents(Some(&created.workspace))
+        .unwrap()
+        .into_iter()
+        .find(|a| a.role == HubAgentRole::Worker)
+        .expect("seeded worker");
+    runner
+        .store()
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES ('fs-worker-ses', ?1, ?1, 1, 1)",
+                [&created.workspace],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    runner
+        .store()
+        .hub()
+        .attach_session_to_agent("fs-worker-ses", &worker.id, None)
+        .unwrap();
+    let (status, _, body) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/fs/dirs?path={encoded}"),
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "fs-worker-ses")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "worker session must be blocked: {body}");
 }

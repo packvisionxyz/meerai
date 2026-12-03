@@ -138,18 +138,34 @@ fn identity_panel(
                 }
             />
         </label>
-        <label class="field">
+        <div class="field">
             <span class="field-label">"Workspace directory"</span>
-            <input
-                class="input"
-                placeholder="/path/to/repo"
-                prop:value=path
-                on:input=move |ev| {
-                    let v = event_target_value(&ev);
-                    store.update(|s| s.hub.workspace_form.path.replace_text(v));
-                }
-            />
-        </label>
+            <div class="hub-inline-add">
+                <input
+                    class="input"
+                    placeholder="/path/to/repo"
+                    prop:value=path
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        store.update(|s| s.hub.workspace_form.path.replace_text(v));
+                    }
+                />
+                <button
+                    type="button"
+                    class="btn"
+                    on:click=move |_| {
+                        let initial = store.with(|s| s.hub.workspace_form.path.text.clone());
+                        super::trigger_dir_browser(
+                            store,
+                            crate::state::HubDirPickerTarget::WorkspaceRoot,
+                            initial,
+                        );
+                    }
+                >
+                    "Browse…"
+                </button>
+            </div>
+        </div>
         <div class="hint">
             {move || {
                 let dir = store.with(|s| s.hub.workspace_form.path.text().trim().to_owned());
@@ -239,6 +255,27 @@ fn directories_panel(store: StoreHandle, form: &crate::state::HubWorkspaceForm) 
                             });
                         }
                     />
+                    <button
+                        type="button"
+                        class="btn"
+                        on:click=move |_| {
+                            let initial = store.with(|s| {
+                                s.hub
+                                    .workspace_form
+                                    .dirs
+                                    .get(index)
+                                    .map(|d| d.path.text.clone())
+                                    .unwrap_or_default()
+                            });
+                            super::trigger_dir_browser(
+                                store,
+                                crate::state::HubDirPickerTarget::WizardExternalDir(index),
+                                initial,
+                            );
+                        }
+                    >
+                        "Browse…"
+                    </button>
                     <select
                         class="input"
                         on:change=move |ev| {

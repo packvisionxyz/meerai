@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use meerai_agents::HookEngine;
-use meerai_client::providers::{
-    ProviderCatalog, RuntimeProviderState, canonical_provider_id, first_configured_provider,
-    resolve_credential,
-};
-use meerai_client::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::definitions::DefinitionCatalog;
 use meerai_common::hooks::load_hooks_for_run;
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::providers::{
+    ProviderCatalog, RuntimeProviderState, canonical_provider_id, first_configured_provider,
+    resolve_credential,
+};
+use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::settings::{
     AppSettings, find_project_root, load_project_settings, load_user_settings,
     merge_project_settings,

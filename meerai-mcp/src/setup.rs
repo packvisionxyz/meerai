@@ -160,21 +160,32 @@ pub fn build_setup(
     }
 }
 
-pub fn build_hub_workspace_setup(workspace_root: &Path) -> McpSetupReport {
+pub fn build_hub_workspace_setup(
+    workspace_root: &Path,
+    trusted_hash: Option<&str>,
+) -> McpSetupReport {
     let (config, hash, warnings, _sources) =
         crate::workspace_config::load_workspace_only_config(workspace_root);
     let project_config_present = hash.is_some();
+    let project_untrusted = hash
+        .as_deref()
+        .is_some_and(|digest| trusted_hash != Some(digest));
+    let rejected = project_untrusted.then_some(ServerStatus::Untrusted);
     let mut servers: Vec<ServerReport> = config
         .servers
         .iter()
-        .map(|server| report_for(server, None))
+        .map(|server| report_for(server, rejected))
         .collect();
     servers.sort_by(|left, right| left.name.cmp(&right.name));
     McpSetupReport {
-        configs: config.servers,
+        configs: if project_untrusted {
+            Vec::new()
+        } else {
+            config.servers
+        },
         servers,
         warnings,
-        project_untrusted: false,
+        project_untrusted,
         project_config_present,
     }
 }
@@ -185,6 +196,9 @@ fn report_for(server: &McpServerConfig, rejected: Option<ServerStatus>) -> Serve
             ServerStatus::Undeclared => format!(
                 "declare it in your own {MCP_CONFIG_FILE}: a project file cannot add a server"
             ),
+            ServerStatus::Untrusted => {
+                "trust workspace MCP in Hub Workspace Settings or run /mcp trust".to_string()
+            }
             _ => "run /mcp trust".to_string(),
         };
         (status, Some(detail))

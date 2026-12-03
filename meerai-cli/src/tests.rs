@@ -1733,8 +1733,8 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
     )));
     let expected_provider = runtime.read().unwrap().active_provider.clone();
     let expected_model = "test-model".to_string();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -1821,8 +1821,8 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         ProviderCatalog::new(),
     )));
     let provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -1920,8 +1920,8 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
         ProviderCatalog::new(),
     )));
     let provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -2021,8 +2021,8 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         ProviderCatalog::new(),
     )));
     let provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -2113,8 +2113,8 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         ProviderCatalog::new(),
     )));
     let expected_provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -3087,8 +3087,8 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
         ProviderCatalog::new(),
     )));
     let expected_provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),
@@ -3240,8 +3240,8 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
         ProviderCatalog::new(),
     )));
     let expected_provider = runtime.read().unwrap().active_provider.clone();
-    let secrets: Arc<dyn meerai_client::secrets::SecretStore> =
-        Arc::new(meerai_client::secrets::MemorySecretStore::new());
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
     let streamer = Arc::new(ProviderStreamer::new(
         runtime.clone(),
         secrets.clone(),

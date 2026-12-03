@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
-use meerai_client::secrets::{Credential, OAuthCredential, SecretStore};
+use meerai_common::secrets::{Credential, OAuthCredential, SecretStore};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::oauth::now_ms;
@@ -136,7 +136,7 @@ fn merge_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meerai_client::secrets::OAUTH_REFRESH_MARGIN_MS;
+    use meerai_common::secrets::OAUTH_REFRESH_MARGIN_MS;
 
     fn credential(expires: u64) -> OAuthCredential {
         OAuthCredential {
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn terminal_failure_blocks_the_matching_credential() {
-        let store = meerai_client::secrets::MemorySecretStore::new();
+        let store = meerai_common::secrets::MemorySecretStore::new();
         let current = credential(0);
         store
             .set_credential("openai", Credential::OAuth(current.clone()))
@@ -338,7 +338,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_fresh_credential_is_a_noop_without_a_plan_credential() {
-        let store = meerai_client::secrets::MemorySecretStore::new();
+        let store = meerai_common::secrets::MemorySecretStore::new();
         ensure_fresh_credential(&store, "openai").await.unwrap();
 
         store.set_key("openai", "sk-test").unwrap();
@@ -355,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_fresh_credential_fails_fast_when_relogin_is_required() {
-        let store = meerai_client::secrets::MemorySecretStore::new();
+        let store = meerai_common::secrets::MemorySecretStore::new();
         let mut blocked = credential(now_ms() + 60 * 60_000);
         blocked.needs_relogin = true;
         store

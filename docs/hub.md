@@ -1254,12 +1254,19 @@ a schedule that fires into an unobservable process is worse than no schedule at 
 18. **Single daemon, workspace-scoped discovery & trust.** One hub engine serves all workspaces
     (guarded by a lockfile). Directory blueprints (`.meerai/hub.yml`) and `.meerai/hooks.json` require
     explicit operator trust. Workspace MCP servers live in `<workspace>/.meerai/mcp.json` (plus root
-    `.mcp.json`), are auto-trusted for Hub workspaces, and store OAuth/Bearer/Env secrets encrypted in
-    SQLite `vault_secrets`; custom workspace tools live in `<workspace>/.meerai/tools/*.yml`, custom
-    subagents in `<workspace>/.meerai/agents/*.md`, and workspace tool/subagent disables in
-    `<workspace>/.meerai/settings.yml`. External working directories exist strictly for worker work,
-    data storage, and reusable/removable temp scripts and are never scanned for discovery.
+    `.mcp.json`) and store OAuth/Bearer/Env secrets encrypted in SQLite `vault_secrets`; explicit
+    Hub workspace creation (`create_workspace`) and Hub Settings MCP mutations auto-trust workspace
+    MCP, whereas pre-existing `.mcp.json` files on registered repositories (`register_workspace`) stay
+    `NeedsTrust` until the operator clicks **Trust workspace MCP**. Custom workspace tools live in
+    `<workspace>/.meerai/tools/*.yml` and execute inside the OS sandbox via `ExecutionWorld` as
+    `PermissionAction::Shell` / `EffectClass::Execute` (or `External` for network tools), disabled
+    in `plan` and `readonly` modes. Custom subagents live in `<workspace>/.meerai/agents/*.md`, and
+    workspace tool/subagent disables live in `<workspace>/.meerai/settings.yml`. External working
+    directories exist strictly for worker work, data storage, and reusable/removable temp scripts
+    and are never scanned for discovery.
 19. **Role separation & fixed orchestrator mode.** Hub Orchestrators always run in `auto` approval
     mode (`ApprovalMode::Auto`, non-editable in UI and normalized across create/update/import/amend/startup),
-    while Workers support per-agent approval modes, tool profiles, isolation, notify-manager rules,
+    and support an optional **Delegate only** preset (`allowed_tools` restricted to read-only
+    inspection plus `hub-*` coordination tools, keeping `tool_profile: full` so Worker ceilings stay
+    intact). Workers support per-agent approval modes, tool profiles, isolation, notify-manager rules,
     and workspace-only capability pickers.
