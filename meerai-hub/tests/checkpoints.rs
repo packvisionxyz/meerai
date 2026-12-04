@@ -156,11 +156,12 @@ async fn orchestrator_checkpoint_tools_enforce_role_and_running_worker_guard() {
         .find(|a| a.role == HubAgentRole::Orchestrator)
         .unwrap()
         .clone();
-    let worker = agents
-        .iter()
-        .find(|a| a.role == HubAgentRole::Worker)
+    let worker = runner
+        .seed_starter_workers(&created.workspace, None, None)
         .unwrap()
-        .clone();
+        .into_iter()
+        .next()
+        .unwrap();
 
     let orch_tools = HubManagerToolset::new(Arc::clone(runner), orch.id.clone());
     assert!(orch_tools.contain("hub-checkpoint_create"));

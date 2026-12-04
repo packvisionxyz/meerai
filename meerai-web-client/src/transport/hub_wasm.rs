@@ -747,10 +747,18 @@ pub(super) fn fetch_session_events(handle: StoreHandle, session_id: String, befo
         match session_request("GET", &path, None).await {
             Ok(body) => match serde_json::from_str::<HubSessionEventsResponse>(&body) {
                 Ok(resp) => {
-                    handle.update(|state| apply_hub_session_events(state, resp));
-                    handle.effect(crate::text::UiEffect::ScrollToBottomIfNear(
-                        "hub-messages".to_owned(),
-                    ));
+                    let near_bottom_before = before.is_none()
+                        && crate::store::is_scroll_near_bottom("hub-messages", 160);
+                    let mut was_empty = false;
+                    handle.update(|state| {
+                        was_empty = state.hub.session.events.is_none();
+                        apply_hub_session_events(state, resp);
+                    });
+                    if before.is_none() && (was_empty || near_bottom_before) {
+                        handle.effect(crate::text::UiEffect::ScrollToBottom(
+                            "hub-messages".to_owned(),
+                        ));
+                    }
                 }
                 Err(err) => set_hub_error(handle, format!("Invalid session events: {err}")),
             },

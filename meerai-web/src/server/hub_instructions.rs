@@ -17,9 +17,10 @@ pub trait OrchestratorInstructionWriter: Send + Sync {
 pub const INSTRUCTION_SYSTEM_PROMPT: &str = "\
 You write the operating instructions for an orchestrator agent. \
 Answer with the instructions only, in Markdown, in the second person. \
-State the mission, how the orchestrator delegates across starter workers \
-(explorer, planner, implementer, reviewer, integrator — reusing them, updating their instructions, \
-or spawning specialized workers from those templates), the quality bar, \
+State the mission, how the orchestrator creates dedicated workers only when needed \
+(from templates such as explorer, planner, implementer, reviewer, integrator, support, content, \
+or custom specs, reusing existing workers when appropriate), when to suggest missing tools/MCPs or \
+ask about coding via ACP versus a dedicated coding worker, the quality bar, \
 and when to report back. Do not mention this message. Do not add a preamble.";
 
 pub fn instruction_user_message(prompt: &str, workspace: Option<&str>) -> String {

@@ -65,6 +65,25 @@ fn after_frame(f: impl FnOnce() + 'static) {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) fn is_scroll_near_bottom(id: &str, threshold_px: i32) -> bool {
+    let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(id))
+    else {
+        return false;
+    };
+    element.scroll_height() - element.scroll_top() - element.client_height() <= threshold_px
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scroll_transcript_and_reasoning_to_bottom(element: &web_sys::Element) {
+    element.set_scroll_top(element.scroll_height());
+    if let Ok(Some(reasoning)) = element.query_selector(".reasoning-live .reasoning-body") {
+        reasoning.set_scroll_top(reasoning.scroll_height());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn apply_effect(effect: UiEffect) {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::spawn_local;
@@ -99,7 +118,7 @@ fn apply_effect(effect: UiEffect) {
                     .and_then(|window| window.document())
                     .and_then(|document| document.get_element_by_id(&id))
                 {
-                    element.set_scroll_top(element.scroll_height());
+                    scroll_transcript_and_reasoning_to_bottom(&element);
                 }
             });
         }
@@ -112,7 +131,7 @@ fn apply_effect(effect: UiEffect) {
                     let distance =
                         element.scroll_height() - element.scroll_top() - element.client_height();
                     if distance <= 160 {
-                        element.set_scroll_top(element.scroll_height());
+                        scroll_transcript_and_reasoning_to_bottom(&element);
                     }
                 }
             });

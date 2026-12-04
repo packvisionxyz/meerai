@@ -400,7 +400,20 @@ pub fn default_capabilities_for_template(
     template_id: &str,
     workspace: &str,
 ) -> HubAgentCapabilities {
+    default_capabilities_for_template_with_mode(template_id, workspace, "ask")
+}
+
+pub fn default_capabilities_for_template_with_mode(
+    template_id: &str,
+    workspace: &str,
+    approval_mode: &str,
+) -> HubAgentCapabilities {
     let ws = normalize_dir_path(workspace);
+    let action_perm = if approval_mode.eq_ignore_ascii_case("auto") {
+        HubPermissionLevel::Allow
+    } else {
+        HubPermissionLevel::Ask
+    };
     let read_tools = || {
         READ_TOOLS
             .iter()
@@ -481,7 +494,7 @@ pub fn default_capabilities_for_template(
             ] {
                 tools.push(HubToolGrant {
                     tool: tool.to_string(),
-                    permission: HubPermissionLevel::Ask,
+                    permission: action_perm,
                 });
             }
             HubAgentCapabilities {
@@ -521,13 +534,13 @@ pub fn default_capabilities_for_template(
             ] {
                 tools.push(HubToolGrant {
                     tool: tool.to_string(),
-                    permission: HubPermissionLevel::Ask,
+                    permission: action_perm,
                 });
             }
             HubAgentCapabilities {
                 mcp_servers: vec![HubMcpGrant {
                     server: "*".to_string(),
-                    permission: HubPermissionLevel::Ask,
+                    permission: action_perm,
                 }],
                 working_dirs: vec![HubDirGrant {
                     path: ws,
@@ -543,7 +556,7 @@ pub fn default_capabilities_for_template(
         "support" => HubAgentCapabilities {
             mcp_servers: vec![HubMcpGrant {
                 server: "*".to_string(),
-                permission: HubPermissionLevel::Ask,
+                permission: action_perm,
             }],
             working_dirs: vec![HubDirGrant {
                 path: ws,
@@ -566,13 +579,13 @@ pub fn default_capabilities_for_template(
             ] {
                 tools.push(HubToolGrant {
                     tool: tool.to_string(),
-                    permission: HubPermissionLevel::Ask,
+                    permission: action_perm,
                 });
             }
             HubAgentCapabilities {
                 mcp_servers: vec![HubMcpGrant {
                     server: "*".to_string(),
-                    permission: HubPermissionLevel::Ask,
+                    permission: action_perm,
                 }],
                 working_dirs: vec![HubDirGrant {
                     path: ws,
@@ -592,6 +605,24 @@ pub fn default_capabilities_for_template(
             }
         }
         _ => HubAgentCapabilities::default(),
+    }
+}
+
+pub fn promote_ask_grants_for_auto(caps: &mut HubAgentCapabilities) {
+    for grant in &mut caps.mcp_servers {
+        if grant.permission == HubPermissionLevel::Ask {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+    for grant in &mut caps.subagents {
+        if grant.permission == HubPermissionLevel::Ask {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+    for grant in &mut caps.tools {
+        if grant.permission == HubPermissionLevel::Ask && !is_manager_only_tool(&grant.tool) {
+            grant.permission = HubPermissionLevel::Allow;
+        }
     }
 }
 
@@ -1134,6 +1165,49 @@ mod tests {
         assert_eq!(
             plan_clamped.mcp_servers[0].permission,
             HubPermissionLevel::Deny
+        );
+    }
+
+    #[test]
+    fn auto_template_defaults_and_promote_upgrade_ask_without_widening_deny() {
+        let ask_caps = default_capabilities_for_template_with_mode("implementer", "/tmp/ws", "ask");
+        assert_eq!(
+            match_tool_permission(&ask_caps.tools, "code-shell"),
+            Some(HubPermissionLevel::Ask)
+        );
+
+        let auto_caps =
+            default_capabilities_for_template_with_mode("implementer", "/tmp/ws", "auto");
+        assert_eq!(
+            match_tool_permission(&auto_caps.tools, "code-shell"),
+            Some(HubPermissionLevel::Allow)
+        );
+        assert_eq!(
+            match_tool_permission(&auto_caps.tools, "code-edit_file"),
+            Some(HubPermissionLevel::Allow)
+        );
+
+        let mut mixed = ask_caps;
+        mixed.tools.push(HubToolGrant {
+            tool: "web-fetch".into(),
+            permission: HubPermissionLevel::Deny,
+        });
+        mixed.mcp_servers.push(HubMcpGrant {
+            server: "browse".into(),
+            permission: HubPermissionLevel::Ask,
+        });
+        promote_ask_grants_for_auto(&mut mixed);
+        assert_eq!(
+            match_tool_permission(&mixed.tools, "code-shell"),
+            Some(HubPermissionLevel::Allow)
+        );
+        assert_eq!(
+            match_tool_permission(&mixed.tools, "web-fetch"),
+            Some(HubPermissionLevel::Deny)
+        );
+        assert_eq!(
+            match_mcp_permission(&mixed.mcp_servers, "browse"),
+            Some(HubPermissionLevel::Allow)
         );
     }
 }

@@ -10,6 +10,7 @@ pub mod profile;
 pub mod runner;
 pub mod schedule;
 pub mod scheduler;
+pub mod suggestions;
 pub mod supervisor;
 pub mod telegram;
 pub mod telegram_config;

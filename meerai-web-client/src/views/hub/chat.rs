@@ -13,7 +13,7 @@ use crate::views::composer_controls as controls;
 use crate::views::icons::IconClose;
 use crate::views::transcript::{TranscriptScroll, render_hub_transcript, render_streaming};
 
-use super::inline_inbox::inbox_cards;
+use super::inline_inbox::{HubChatRequestsPanel, inbox_cards};
 
 #[component]
 fn HubQueueStrip(store: StoreHandle) -> impl IntoView {
@@ -236,146 +236,166 @@ pub fn HubChatView(store: StoreHandle) -> impl IntoView {
                     .is_some_and(|e| e.status != SessionStatus::Idle);
                 let streaming_text = events.as_ref().map(|e| e.streaming_text.clone()).unwrap_or_default();
                 let streaming_reasoning = events.as_ref().map(|e| e.streaming_reasoning.clone()).unwrap_or_default();
+                let empty_msg = if is_orch {
+                    "Send an objective below to run the Hub orchestrator for this workspace.".to_owned()
+                } else {
+                    format!("Send a message below to run {agent_name}.")
+                };
+                let composer_aria_label = if is_orch {
+                    "Message the Hub orchestrator".to_owned()
+                } else {
+                    format!("Message {agent_name}")
+                };
+                let composer_placeholder = if !has_target {
+                    "Configure an orchestrator to start.".to_owned()
+                } else if running {
+                    if is_orch {
+                        "The orchestrator is working… Enter queues your message, Stop cancels.".to_owned()
+                    } else {
+                        format!("{agent_name} is working… Enter queues your message, Stop cancels.")
+                    }
+                } else if is_orch {
+                    "Message the Hub orchestrator… (Enter sends, Shift+Enter newline)".to_owned()
+                } else {
+                    format!("Message {agent_name}… (Enter sends, Shift+Enter newline)")
+                };
 
                 view! {
                     <>
-                        <div class="hub-chat-bar">
-                            <div class="hub-chat-meta">
-                                <strong>{agent_name}</strong>
-                                <span class="hub-badge">{status_label}</span>
-                                {(!current_sid.is_empty()).then(|| {
-                                    let sid_for_copy = current_sid.clone();
+                        <div class="hub-chat-main">
+                            <div class="hub-chat-bar">
+                                <div class="hub-chat-meta">
+                                    <strong>{agent_name}</strong>
+                                    <span class="hub-badge">{status_label}</span>
+                                    {(!current_sid.is_empty()).then(|| {
+                                        let sid_for_copy = current_sid.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="hub-sid"
+                                                title=format!("Thread id: {current_sid} — click to copy")
+                                                on:click=move |_| {
+                                                    crate::store::copy_text(sid_for_copy.clone());
+                                                    store.update(|s| crate::state::set_status_notice(s, "Copied thread id"));
+                                                }
+                                            >
+                                                "id"
+                                            </button>
+                                        }
+                                    })}
+                                </div>
+                            </div>
+
+                            <TranscriptScroll store=store id="hub-messages">
+                                {has_more.then(|| {
+                                    let sid = sid_for_load_earlier.clone().unwrap_or_default();
                                     view! {
                                         <button
                                             type="button"
-                                            class="hub-sid"
-                                            title=format!("Thread id: {current_sid} — click to copy")
+                                            class="btn small"
                                             on:click=move |_| {
-                                                crate::store::copy_text(sid_for_copy.clone());
-                                                store.update(|s| crate::state::set_status_notice(s, "Copied thread id"));
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_fetch_session_events(sid.clone(), next_before);
+                                                }
                                             }
                                         >
-                                            "id"
+                                            "Load earlier messages"
                                         </button>
                                     }
                                 })}
-                            </div>
-                        </div>
 
-                        <TranscriptScroll store=store id="hub-messages">
-                            {has_more.then(|| {
-                                let sid = sid_for_load_earlier.clone().unwrap_or_default();
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="btn small"
-                                        on:click=move |_| {
-                                            if let Some(transport) = crate::transport::current() {
-                                                transport.hub_fetch_session_events(sid.clone(), next_before);
-                                            }
+                                {if entries.is_empty() && streaming_text.is_empty() && streaming_reasoning.is_empty() {
+                                    view! {
+                                        <div class="hub-empty">
+                                            {empty_msg}
+                                        </div>
+                                    }.into_any()
+                                } else {
+                                    render_hub_transcript(store, &entries)
+                                }}
+
+                                {move || inbox_cards(store, sid_for_inbox.clone())}
+                                {(!streaming_text.is_empty() || !streaming_reasoning.is_empty() || status == Some(SessionStatus::Running))
+                                    .then(|| render_streaming(&streaming_text, &streaming_reasoning, None, true))}
+                            </TranscriptScroll>
+
+                            <div class="composer">
+                                <div class="composer-shell conversation-column">
+                                    <HubQueueStrip store=store />
+                                    <form
+                                        class="composer-card"
+                                        class:busy=running
+                                        aria-label="Hub composer"
+                                        on:submit=move |ev: leptos::ev::SubmitEvent| {
+                                            ev.prevent_default();
+                                            send_chat(store, sid_for_submit.clone(), orch_for_submit.clone());
                                         }
                                     >
-                                        "Load earlier messages"
-                                    </button>
-                                }
-                            })}
-
-                            {if entries.is_empty() && streaming_text.is_empty() && streaming_reasoning.is_empty() {
-                                view! {
-                                    <div class="hub-empty">
-                                        "Send an objective below to run the Hub orchestrator for this workspace."
-                                    </div>
-                                }.into_any()
-                            } else {
-                                render_hub_transcript(store, &entries)
-                            }}
-
-                            {move || inbox_cards(store, sid_for_inbox.clone())}
-                            {(!streaming_text.is_empty() || !streaming_reasoning.is_empty() || status == Some(SessionStatus::Running))
-                                .then(|| render_streaming(&streaming_text, &streaming_reasoning, None, true))}
-                        </TranscriptScroll>
-
-                        <div class="composer">
-                            <div class="composer-shell conversation-column">
-                                <HubQueueStrip store=store />
-                                <form
-                                    class="composer-card"
-                                    class:busy=running
-                                    aria-label="Hub composer"
-                                    on:submit=move |ev: leptos::ev::SubmitEvent| {
-                                        ev.prevent_default();
-                                        send_chat(store, sid_for_submit.clone(), orch_for_submit.clone());
-                                    }
-                                >
-                                    <textarea
-                                        id="composer"
-                                        class="composer-input"
-                                        rows="2"
-                                        aria-label="Message the Hub orchestrator"
-                                        placeholder=move || if !has_target {
-                                            "Configure an orchestrator to start."
-                                        } else if running {
-                                            "The orchestrator is working… Enter queues your message, Stop cancels."
-                                        } else {
-                                            "Message the Hub orchestrator… (Enter sends, Shift+Enter newline)"
-                                        }
-                                        prop:value=move || draft.get()
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            store.update(|s| s.hub.session.draft.replace_text(v));
-                                        }
-                                        on:keydown=move |ev| {
-                                            if ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() && ev.code() == "KeyG" {
-                                                ev.prevent_default();
-                                                store.update(steer_oldest_hub_queued);
-                                                return;
+                                        <textarea
+                                            id="composer"
+                                            class="composer-input"
+                                            rows="2"
+                                            aria-label=composer_aria_label
+                                            placeholder=composer_placeholder
+                                            prop:value=move || draft.get()
+                                            on:input=move |ev| {
+                                                let v = event_target_value(&ev);
+                                                store.update(|s| s.hub.session.draft.replace_text(v));
                                             }
-                                            if controls::is_submit_key(&ev)                                            {
-                                                ev.prevent_default();
-                                                send_chat(store, sid_for_send.clone(), orch_for_send.clone());
+                                            on:keydown=move |ev| {
+                                                if ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() && ev.code() == "KeyG" {
+                                                    ev.prevent_default();
+                                                    store.update(steer_oldest_hub_queued);
+                                                    return;
+                                                }
+                                                if controls::is_submit_key(&ev) {
+                                                    ev.prevent_default();
+                                                    send_chat(store, sid_for_send.clone(), orch_for_send.clone());
+                                                }
                                             }
-                                        }
-                                    ></textarea>
-                                    <div class="composer-toolbar">
-                                        <div class="composer-toolbar-left">
-                                            {controls::tool(model_text, model_tooltip, "composer-tool", false,
-                                                move |_| store.update(open_hub_model_input))}
-                                            {controls::tool(effort_badge, "Reasoning effort — click to cycle",
-                                                "composer-tool effort", !has_target,
-                                                move |_| store.update(cycle_hub_effort))}
-                                            {controls::tool(temperature_badge, "Temperature — click to cycle",
-                                                "composer-tool temperature", !has_target,
-                                                move |_| store.update(cycle_hub_temperature))}
-                                            {if is_orch {
-                                                view! {
-                                                    <span
-                                                        class="composer-tool mode auto hub-badge-inline-fixed"
-                                                        title="Orchestrator approval mode is fixed to Auto"
-                                                    >
-                                                        "auto (fixed)"
-                                                    </span>
-                                                }.into_any()
-                                            } else {
-                                                controls::tool(hub_approval_mode_label(mode), "Approval mode — click to cycle",
-                                                    format!("composer-tool mode {}", hub_approval_mode_label(mode)), !has_thread,
-                                                    move |_| store.update(cycle_hub_approval_mode)).into_any()
-                                            }}
+                                        ></textarea>
+                                        <div class="composer-toolbar">
+                                            <div class="composer-toolbar-left">
+                                                {controls::tool(model_text, model_tooltip, "composer-tool", false,
+                                                    move |_| store.update(open_hub_model_input))}
+                                                {controls::tool(effort_badge, "Reasoning effort — click to cycle",
+                                                    "composer-tool effort", !has_target,
+                                                    move |_| store.update(cycle_hub_effort))}
+                                                {controls::tool(temperature_badge, "Temperature — click to cycle",
+                                                    "composer-tool temperature", !has_target,
+                                                    move |_| store.update(cycle_hub_temperature))}
+                                                {if is_orch {
+                                                    view! {
+                                                        <span
+                                                            class="composer-tool mode auto hub-badge-inline-fixed"
+                                                            title="Orchestrator approval mode is fixed to Auto"
+                                                        >
+                                                            "auto (fixed)"
+                                                        </span>
+                                                    }.into_any()
+                                                } else {
+                                                    controls::tool(hub_approval_mode_label(mode), "Approval mode — click to cycle",
+                                                        format!("composer-tool mode {}", hub_approval_mode_label(mode)), !has_thread,
+                                                        move |_| store.update(cycle_hub_approval_mode)).into_any()
+                                                }}
+                                            </div>
+                                            <div class="composer-toolbar-right">
+                                                {running.then(|| controls::stop(status_label, "Stop the running turn",
+                                                    matches!(status, Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)),
+                                                    move |_| {
+                                                        if let (Some(sid), Some(t)) = (stop_sid.clone(), crate::transport::current()) {
+                                                            t.hub_cancel_thread(sid);
+                                                        }
+                                                    }))}
+                                                {move || controls::submit(has_target && !sending && !draft.get().trim().is_empty(), false)}
+                                            </div>
                                         </div>
-                                        <div class="composer-toolbar-right">
-                                            {running.then(|| controls::stop(status_label, "Stop the running turn",
-                                                matches!(status, Some(SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion)),
-                                                move |_| {
-                                                    if let (Some(sid), Some(t)) = (stop_sid.clone(), crate::transport::current()) {
-                                                        t.hub_cancel_thread(sid);
-                                                    }
-                                                }))}
-                                            {move || controls::submit(has_target && !sending && !draft.get().trim().is_empty(), false)}
-                                        </div>
-                                    </div>
-                                </form>
-                                {controls::hints(false)}
+                                    </form>
+                                    {controls::hints(false)}
+                                </div>
                             </div>
                         </div>
+                        <HubChatRequestsPanel store=store />
                     </>
                 }.into_any()
             }}

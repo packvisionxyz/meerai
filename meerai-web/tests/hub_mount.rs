@@ -1085,20 +1085,13 @@ async fn starter_worker_templates_seed_and_agent_updates_clear_null_fields() {
         .expect("agents");
     assert_eq!(
         agents.len(),
-        6,
-        "workspace create seeds 1 orchestrator + 5 starter workers"
+        1,
+        "workspace create creates only the orchestrator without pre-seeding workers"
     );
     let orch = agents
         .iter()
         .find(|a| a.role == meerai_store::HubAgentRole::Orchestrator)
         .expect("orchestrator");
-    let integrator = agents
-        .iter()
-        .find(|a| a.name.ends_with("-integrator"))
-        .expect("integrator worker");
-    assert_eq!(integrator.managed_by.as_deref(), Some(orch.id.as_str()));
-    assert_eq!(integrator.provider.as_deref(), Some("openai"));
-    assert_eq!(integrator.model.as_deref(), Some("gpt-5"));
 
     let seed_payload = serde_json::json!({ "workspace": created.workspace }).to_string();
     let (status, _, body) = send_req(
@@ -1113,8 +1106,34 @@ async fn starter_worker_templates_seed_and_agent_updates_clear_null_fields() {
     assert_eq!(status, 200, "seed body: {body}");
     let seeded: meerai_hub::SeedStarterWorkersResponse =
         serde_json::from_str(&body).expect("seed json");
+    assert_eq!(
+        seeded.created.len(),
+        5,
+        "explicit seed-workers endpoint creates the 5 starter workers"
+    );
+    let integrator = seeded
+        .created
+        .iter()
+        .find(|a| a.name.ends_with("-integrator"))
+        .expect("integrator worker");
+    assert_eq!(integrator.managed_by.as_deref(), Some(orch.id.as_str()));
+    assert_eq!(integrator.provider.as_deref(), Some("openai"));
+    assert_eq!(integrator.model.as_deref(), Some("gpt-5"));
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/seed-workers",
+        Some(TEST_SECRET),
+        &[],
+        Some(&seed_payload),
+    )
+    .await;
+    assert_eq!(status, 200, "second seed body: {body}");
+    let reseeded: meerai_hub::SeedStarterWorkersResponse =
+        serde_json::from_str(&body).expect("reseed json");
     assert!(
-        seeded.created.is_empty(),
+        reseeded.created.is_empty(),
         "re-seeding must be idempotent when all starter workers exist"
     );
 
@@ -1299,12 +1318,10 @@ async fn hub_fs_dirs_lists_only_subdirectories_and_blocks_worker_sessions() {
         })
         .unwrap();
     let worker = runner
-        .store()
-        .hub()
-        .list_agents(Some(&created.workspace))
+        .seed_starter_workers(&created.workspace, None, None)
         .unwrap()
         .into_iter()
-        .find(|a| a.role == HubAgentRole::Worker)
+        .next()
         .expect("seeded worker");
     runner
         .store()
@@ -1368,12 +1385,10 @@ async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
         .unwrap()
         .unwrap();
     let worker = runner
-        .store()
-        .hub()
-        .list_agents(Some(&created.workspace))
+        .seed_starter_workers(&created.workspace, None, None)
         .unwrap()
         .into_iter()
-        .find(|a| a.role == HubAgentRole::Worker)
+        .next()
         .unwrap();
     runner
         .store()

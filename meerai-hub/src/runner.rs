@@ -46,7 +46,7 @@ use crate::error::HubError;
 use crate::permissions::{
     apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
     clamp_worker_capabilities, clamp_worker_capabilities_for_workspace,
-    default_capabilities_for_template,
+    default_capabilities_for_template, promote_ask_grants_for_auto,
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::HubScheduler;
@@ -272,6 +272,14 @@ impl HubRunner {
 
     pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
         self.supervisor.list_notifications()
+    }
+
+    pub(crate) fn record_agent_notification(
+        &self,
+        agent: &HubAgent,
+        summary: String,
+    ) -> Option<HubNotificationDto> {
+        self.supervisor.record_agent_notification(agent, summary)
     }
 
     pub fn ack_notification(&self, id: &str) -> Result<(), HubError> {
@@ -972,8 +980,8 @@ impl HubRunner {
                 .as_deref()
                 .unwrap_or(&existing.approval_mode)
                 .to_string();
-            let caps = req.capabilities.map(|opt| {
-                opt.map(|caps| match orch.as_ref() {
+            let caps = match req.capabilities {
+                Some(opt) => Some(opt.map(|caps| match orch.as_ref() {
                     Some(orch) => clamp_worker_capabilities(
                         &caps,
                         orch,
@@ -988,8 +996,34 @@ impl HubRunner {
                         effective_profile,
                         &effective_mode,
                     ),
-                })
-            });
+                })),
+                None if !existing.approval_mode.eq_ignore_ascii_case("auto")
+                    && effective_mode.eq_ignore_ascii_case("auto") =>
+                {
+                    existing.capabilities.as_ref().map(|prev| {
+                        let mut promoted = prev.clone();
+                        promote_ask_grants_for_auto(&mut promoted);
+                        let clamped = match orch.as_ref() {
+                            Some(orch) => clamp_worker_capabilities(
+                                &promoted,
+                                orch,
+                                &workspace_dirs,
+                                effective_profile,
+                                &effective_mode,
+                            ),
+                            None => clamp_worker_capabilities_for_workspace(
+                                &promoted,
+                                &existing.workspace,
+                                &workspace_dirs,
+                                effective_profile,
+                                &effective_mode,
+                            ),
+                        };
+                        Some(clamped)
+                    })
+                }
+                None => None,
+            };
             (clamped_mode, clamped_profile, caps)
         } else {
             let forced_mode = if existing.role == HubAgentRole::Orchestrator

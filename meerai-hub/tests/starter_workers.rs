@@ -141,21 +141,39 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
         .unwrap();
 
     let agents = store.hub().list_agents(Some(&created.workspace)).unwrap();
+    assert_eq!(
+        agents.len(),
+        1,
+        "workspace creation must only create the orchestrator (workers are created on demand)"
+    );
     let orch = agents
         .iter()
         .find(|a| a.role == HubAgentRole::Orchestrator)
         .unwrap()
         .clone();
-    let explorer = agents
-        .iter()
-        .find(|a| a.name == "acme-explorer")
-        .unwrap()
-        .clone();
-    assert_eq!(explorer.tool_profile, HubToolProfile::Readonly);
-    assert_eq!(explorer.approval_mode, "plan");
 
     let mut sse_rx = engine.subscribe_events();
     let toolset = HubManagerToolset::new(Arc::clone(runner), orch.id.clone());
+
+    let seeded_explorer_out = toolset
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "acme-explorer",
+                "template": "explorer"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let meerai_core::ToolOutput::Text(explorer_json) = seeded_explorer_out else {
+        panic!("expected text output");
+    };
+    let explorer: HubAgent = serde_json::from_str(&explorer_json).unwrap();
+    assert_eq!(explorer.tool_profile, HubToolProfile::Readonly);
+    assert_eq!(explorer.approval_mode, "plan");
+    let sse = sse_rx.try_recv().expect("AgentUpdated SSE emitted");
+    assert!(matches!(sse, HubSseEvent::AgentUpdated { agent } if agent.id == explorer.id));
 
     let updated_out = toolset
         .invoke(
@@ -183,6 +201,51 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
 
     let sse = sse_rx.try_recv().expect("AgentUpdated SSE emitted");
     assert!(matches!(sse, HubSseEvent::AgentUpdated { agent } if agent.id == explorer.id));
+
+    let suggest_out = toolset
+        .invoke(
+            "hub-suggest_tool",
+            &serde_json::json!({
+                "tools": ["nodejs", "uv", "nvm", "browse", "coding"],
+                "reason": "Workspace needs JS/Python tooling, browser MCP, and a coding strategy",
+                "notify_user": true
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let meerai_core::ToolOutput::Text(suggest_json) = suggest_out else {
+        panic!("expected text output");
+    };
+    let suggest_val: serde_json::Value = serde_json::from_str(&suggest_json).unwrap();
+    assert_eq!(suggest_val["notified"], true);
+    assert!(
+        suggest_val["user_message"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/anomalyco/browse")
+    );
+    assert!(
+        suggest_val["coding_question_hint"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("agy"))
+    );
+    assert!(
+        runner
+            .list_notifications()
+            .iter()
+            .any(|n| n.agent_id == orch.id && n.summary.contains("browser MCP"))
+    );
+    let mut saw_notif_sse = false;
+    while let Ok(ev) = sse_rx.try_recv() {
+        if matches!(ev, HubSseEvent::NotificationAdded { .. }) {
+            saw_notif_sse = true;
+            break;
+        }
+    }
+    assert!(saw_notif_sse, "NotificationAdded SSE emitted");
 
     let spawned_out = toolset
         .invoke(

@@ -263,17 +263,6 @@ impl HubRunner {
             })?;
             self.emit_sse(HubSseEvent::AgentUpdated { agent });
         }
-        let has_workers = hub
-            .list_agents(Some(&canonical))?
-            .iter()
-            .any(|agent| agent.role == HubAgentRole::Worker);
-        if !has_workers {
-            let _ = self.seed_starter_workers(
-                &canonical,
-                effective_provider.as_deref(),
-                effective_model.as_deref(),
-            )?;
-        }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical,
         });

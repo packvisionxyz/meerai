@@ -728,3 +728,106 @@ async fn trusting_workspace_mcp_auto_grants_allow_to_orchestrator() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("auto-impl-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let store = Store::open(tmp.path().join("hub.db")).unwrap();
+    let engine = new_engine(tmp.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "auto-impl-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let auto_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "auto-impl",
+                "template": "implementer",
+                "approval_mode": "auto"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let auto_worker: HubAgent = serde_json::from_str(&ok_text(auto_out)).unwrap();
+    let auto_tools = auto_worker.capabilities.unwrap().tools;
+    assert_eq!(
+        auto_tools
+            .iter()
+            .find(|t| t.tool == "code-shell")
+            .map(|t| t.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+    assert_eq!(
+        auto_tools
+            .iter()
+            .find(|t| t.tool == "code-edit_file")
+            .map(|t| t.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    let ask_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "ask-impl",
+                "template": "implementer"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let ask_worker: HubAgent = serde_json::from_str(&ok_text(ask_out)).unwrap();
+    assert_eq!(
+        ask_worker
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))
+            .map(|t| t.permission),
+        Some(HubPermissionLevel::Ask)
+    );
+
+    let promoted = runner
+        .update_agent(
+            &ask_worker.id,
+            meerai_hub::UpdateAgentRequest {
+                approval_mode: Some("auto".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(promoted.approval_mode, "auto");
+    assert_eq!(
+        promoted
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))
+            .map(|t| t.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    engine.shutdown();
+}

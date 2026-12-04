@@ -1,11 +1,12 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::hub::HubRunState;
+use meerai_web_protocol::hub::{HubAgentRole, HubRunState};
 
 use crate::state::{
-    HubTab, discovery_has_untrusted_items, hub_badge_count, latest_broken_orchestrator_run,
-    open_hub_trust_review, open_new_workspace_form, reopen_hub_session_recovery, select_hub_tab,
-    select_hub_workspace, start_new_hub_orchestrator_session,
+    HubTab, HubWorkerWorkTone, discovery_has_untrusted_items, hub_badge_count,
+    latest_broken_orchestrator_run, open_hub_session, open_hub_trust_review,
+    open_new_workspace_form, reopen_hub_session_recovery, select_hub_tab, select_hub_workspace,
+    start_new_hub_orchestrator_session, worker_works_for_workspace,
 };
 use crate::store::StoreHandle;
 
@@ -377,41 +378,140 @@ fn WorkspaceRail(store: StoreHandle) -> impl IntoView {
                     }
                 }}
             </div>
-            {move || {
-                let (running, agents) = store.with(|s| {
-                    (
-                        s.hub
-                            .runs
-                            .iter()
-                            .filter(|r| r.state == HubRunState::Running)
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                        s.hub.agents.clone(),
-                    )
-                });
-                if running.is_empty() {
-                    return view! { <span></span> }.into_any();
-                }
-                view! {
-                    <div class="hub-rail-subordinates">
-                        <h3>"Running now"</h3>
-                        {running.into_iter().map(|run| {
-                            let name = agents
-                                .iter()
-                                .find(|a| a.id == run.agent_id)
-                                .map(|a| a.name.clone())
-                                .unwrap_or_else(|| run.agent_id.clone());
-                            view! {
-                                <div class="hub-sub-row" title=run.prompt.clone()>
-                                    <span class="hub-dot running"></span>
-                                    <span class="hub-sub-name">{name}</span>
-                                </div>
-                            }
-                        }).collect_view()}
-                    </div>
-                }.into_any()
-            }}
+            <WorkerWorksSection store=store />
         </aside>
+    }
+}
+
+#[component]
+fn WorkerWorksSection(store: StoreHandle) -> impl IntoView {
+    let works_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let Some(ws) = s.hub.selected_workspace.as_deref() else {
+                return (false, 0usize, Vec::new());
+            };
+            let workers_count = s
+                .hub
+                .agents
+                .iter()
+                .filter(|a| a.workspace == ws && a.role == HubAgentRole::Worker)
+                .count();
+            (true, workers_count, worker_works_for_workspace(&s.hub, ws))
+        })
+    });
+
+    view! {
+        {move || {
+            let (has_ws, workers_count, works) = works_memo.get();
+            if !has_ws {
+                return view! { <span></span> }.into_any();
+            }
+            let active_count = works.iter().filter(|w| w.is_active).count();
+            view! {
+                <div class="hub-rail-works">
+                    <div class="hub-rail-works-head">
+                        <div class="hub-rail-works-title">
+                            <h3>"Worker works"</h3>
+                            {(active_count > 0).then(|| view! {
+                                <span class="hub-badge ok">{active_count}</span>
+                            })}
+                        </div>
+                        <button
+                            type="button"
+                            class="hub-rail-link"
+                            title="Open Work tab for full task board and run history"
+                            on:click=move |_| {
+                                store.update(|s| select_hub_tab(s, HubTab::Work));
+                                refresh_for_tab(store, HubTab::Work);
+                            }
+                        >
+                            "All"
+                        </button>
+                    </div>
+                    {if works.is_empty() {
+                        let empty_text = if workers_count == 0 {
+                            "No workers configured yet."
+                        } else {
+                            "All workers are idle."
+                        };
+                        view! {
+                            <p class="hub-muted hub-rail-works-empty">{empty_text}</p>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="hub-rail-works-list" role="list">
+                                {works.into_iter().map(|item| {
+                                    let dot_cls = match item.tone {
+                                        HubWorkerWorkTone::Running => "hub-dot running",
+                                        HubWorkerWorkTone::Warn => "hub-dot warn",
+                                        HubWorkerWorkTone::Error => "hub-dot failed",
+                                        HubWorkerWorkTone::Ok => "hub-dot ok",
+                                        HubWorkerWorkTone::Muted => "hub-dot",
+                                    };
+                                    let badge_cls = match item.tone {
+                                        HubWorkerWorkTone::Running => "hub-badge info",
+                                        HubWorkerWorkTone::Warn => "hub-badge warn",
+                                        HubWorkerWorkTone::Error => "hub-badge error",
+                                        HubWorkerWorkTone::Ok => "hub-badge ok",
+                                        HubWorkerWorkTone::Muted => "hub-badge",
+                                    };
+                                    let title_tip = if item.summary.is_empty() {
+                                        item.agent_name.clone()
+                                    } else {
+                                        format!("{}: {}", item.agent_name, item.summary)
+                                    };
+                                    let sid = item.session_id.clone();
+                                    let show_task = item.task_title.as_ref().filter(|t| *t != &item.summary).cloned();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="hub-work-item"
+                                            role="listitem"
+                                            title=title_tip
+                                            on:click=move |_| {
+                                                if let Some(session_id) = sid.clone() {
+                                                    store.update(|s| open_hub_session(s, session_id.clone()));
+                                                    if let Some(transport) = crate::transport::current() {
+                                                        transport.hub_fetch_session_events(session_id, None);
+                                                    }
+                                                } else {
+                                                    store.update(|s| select_hub_tab(s, HubTab::Work));
+                                                    refresh_for_tab(store, HubTab::Work);
+                                                }
+                                            }
+                                        >
+                                            <div class="hub-work-top">
+                                                <span class="hub-work-who">
+                                                    <span class=dot_cls></span>
+                                                    <span class="hub-sub-name">{item.agent_name}</span>
+                                                </span>
+                                                <span class=badge_cls>{item.status_label}</span>
+                                            </div>
+                                            {show_task.map(|task_title| view! {
+                                                <div class="hub-work-task">{task_title}</div>
+                                            })}
+                                            {(!item.summary.is_empty()).then(|| view! {
+                                                <div class="hub-work-summary">{item.summary}</div>
+                                            })}
+                                            {(item.est_cost_usd.is_some() || item.error.is_some()).then(|| view! {
+                                                <div class="hub-work-meta">
+                                                    {item.est_cost_usd.map(|c| view! {
+                                                        <span>{format!("${c:.4}")}</span>
+                                                    })}
+                                                    {item.error.map(|err| view! {
+                                                        <span class="hub-work-error">{err}</span>
+                                                    })}
+                                                </div>
+                                            })}
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_any()
+                    }}
+                </div>
+            }.into_any()
+        }}
     }
 }
 

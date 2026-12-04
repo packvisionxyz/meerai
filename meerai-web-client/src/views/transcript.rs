@@ -137,6 +137,9 @@ pub(super) fn TranscriptScroll(
     children: Children,
 ) -> impl IntoView {
     let show_jump_latest = RwSignal::new(false);
+    Effect::new(move |_| {
+        store.effect(UiEffect::ScrollToBottom(id.to_owned()));
+    });
     view! {
         <div class="transcript-shell">
             <section id=id class="transcript" role="log" aria-live="polite" on:scroll=move |ev| {

@@ -5,10 +5,11 @@ use meerai_web_protocol::hub::{
 };
 
 use crate::state::{
-    HubCapabilityPickerKind, ORCHESTRATOR_DELEGATE_ONLY_TOOLS, apply_worker_template_to_form,
-    close_hub_agent_form, format_optional_temperature, model_combo_options, open_capability_picker,
-    parse_optional_temperature, provider_combo_options, worker_mcp_ceiling_notice,
-    workspace_default_sampling,
+    HubCapabilityPickerKind, ORCHESTRATOR_DELEGATE_ONLY_TOOLS, allow_all_agent_form_ask_grants,
+    apply_worker_template_to_form, auto_mode_asking_grants, close_hub_agent_form,
+    format_optional_temperature, model_combo_options, open_capability_picker,
+    parse_optional_temperature, provider_combo_options, set_agent_form_approval_mode,
+    worker_mcp_ceiling_notice, workspace_default_sampling,
 };
 use crate::views::combobox::AutocompleteSelect;
 
@@ -99,6 +100,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let dirs_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.working_dirs.clone()));
     let subagents_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.subagents.clone()));
     let tools_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.tools.clone()));
+    let auto_asking_memo = Memo::new(move |_| store.with(|s| auto_mode_asking_grants(&s.hub)));
     let error_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.error.clone()));
 
     let title = move || match (editing_memo.get().is_some(), role_memo.get()) {
@@ -126,7 +128,10 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     };
 
     let body = view! {
-        <div class="modal-form hub-form-grid">
+        <div
+            class="modal-form hub-form-grid"
+            data-no-autofocus=move || editing_memo.get().is_some().then_some("true")
+        >
             <div class="hub-agent-role-banner">
                 {move || match role_memo.get() {
                     HubAgentRole::Orchestrator => view! {
@@ -368,7 +373,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                     class="input"
                                     on:change=move |ev| {
                                         let v = event_target_value(&ev);
-                                        store.update(|s| s.hub.agent_form.approval_mode = v);
+                                        store.update(|s| set_agent_form_approval_mode(&mut s.hub, &v));
                                     }
                                 >
                                     {move || {
@@ -383,6 +388,27 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                     }}
                                 </select>
                                 <span class="hub-field-hint">"When this worker pauses for approval."</span>
+                                {move || {
+                                    let asking = auto_asking_memo.get();
+                                    (!asking.is_empty()).then(|| view! {
+                                        <div class="hub-field-hint" style="margin-top: 4px; color: var(--m-warning);">
+                                            <span>
+                                                {format!(
+                                                    "{} explicit Ask grant(s) will still prompt ({}). ",
+                                                    asking.len(),
+                                                    asking.join(", ")
+                                                )}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| store.update(|s| allow_all_agent_form_ask_grants(&mut s.hub))
+                                            >
+                                                "Allow all"
+                                            </button>
+                                        </div>
+                                    })
+                                }}
                             </div>
                             <div>
                                 <label class="hub-label" for="hub-agent-profile">"Tool profile"</label>

@@ -22,7 +22,7 @@ use crate::dto::{
 use crate::error::HubError;
 use crate::permissions::{
     canonicalize_path_allowing_missing, clamp_worker_capabilities,
-    default_capabilities_for_template, path_to_clean_string,
+    default_capabilities_for_template_with_mode, path_to_clean_string,
 };
 use crate::runner::{HubRunner, clamp_approval_mode};
 use crate::templates::{
@@ -54,6 +54,7 @@ const TOOL_CHECKPOINT_CREATE: &str = "hub-checkpoint_create";
 const TOOL_CHECKPOINT_LIST: &str = "hub-checkpoint_list";
 const TOOL_CHECKPOINT_DIFF: &str = "hub-checkpoint_diff";
 const TOOL_CHECKPOINT_RESTORE: &str = "hub-checkpoint_restore";
+const TOOL_SUGGEST_TOOL: &str = "hub-suggest_tool";
 
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
@@ -210,7 +211,9 @@ impl HubManagerToolset {
         let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
         let template_dir = scoped_subdir.as_deref().unwrap_or(&orch.workspace);
         let mut requested_caps = req.capabilities.or_else(|| {
-            template.map(|tpl| default_capabilities_for_template(tpl.id, template_dir))
+            template.map(|tpl| {
+                default_capabilities_for_template_with_mode(tpl.id, template_dir, &approval_mode)
+            })
         });
         if let Some(subdir) = scoped_subdir {
             let subdir_access = if tool_profile == HubToolProfile::Readonly
@@ -1053,6 +1056,52 @@ impl HubManagerToolset {
         .map_err(hub_err)?;
         json_out(&report)
     }
+
+    async fn handle_suggest_tool(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Default, Deserialize)]
+        struct Args {
+            #[serde(default)]
+            tools: Vec<String>,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            notify_user: Option<bool>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = if args.trim().is_empty() {
+            Args::default()
+        } else {
+            parse_args(args)?
+        };
+        let workspace = std::path::PathBuf::from(&orch.workspace);
+        let tools = req.tools;
+        let reason = req.reason;
+        let should_notify = req.notify_user.unwrap_or_else(|| {
+            !tools.is_empty() || reason.as_deref().is_some_and(|r| !r.trim().is_empty())
+        });
+        let report = tokio::task::spawn_blocking(move || {
+            crate::suggestions::build_tool_suggestions(&workspace, &tools, reason.as_deref())
+        })
+        .await
+        .map_err(|e| tool_err(format!("tool suggestion check failed: {e}")))?;
+
+        let notified = if should_notify {
+            self.runner
+                .record_agent_notification(&orch, report.notification_summary.clone())
+                .is_some()
+        } else {
+            false
+        };
+        json_out(&serde_json::json!({
+            "workspace": report.workspace,
+            "reason": report.reason,
+            "suggestions": report.suggestions,
+            "coding_question_hint": report.coding_question_hint,
+            "user_message": report.user_message,
+            "notification_summary": report.notification_summary,
+            "notified": notified,
+        }))
+    }
 }
 
 #[async_trait]
@@ -1182,6 +1231,11 @@ impl Toolset for HubManagerToolset {
                 "Restore the workspace (or specific relative paths) to a checkpoint after creating an auto-pre-restore safety checkpoint. Refuses while workers are running unless force=true.",
                 serde_json::json!({"type":"object","properties":{"checkpoint_id":{"type":"string","description":"Checkpoint id or 'latest' to restore to."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional relative file paths for partial restore."},"reason":{"type":"string","description":"Optional reason recorded on the auto-pre-restore safety checkpoint."},"force":{"type":"boolean","description":"Restore even if workers are currently running (default false)."}},"required":["checkpoint_id"]}),
             ),
+            def(
+                TOOL_SUGGEST_TOOL,
+                "Check host/workspace tool availability and generate setup suggestions (and optional operator alert) to inform the user about installing runtimes (nodejs, uv, nvm), MCP servers (such as browse from https://github.com/anomalyco/browse), or choosing ACP (agy, claude, or others) vs. creating a dedicated coding worker.",
+                serde_json::json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"string"},"description":"Tool, runtime, MCP, or coding keywords to check/suggest (e.g. nodejs, uv, nvm, browse, coding, acp, or all)."},"reason":{"type":"string","description":"Why this tool or setup is needed."},"notify_user":{"type":"boolean","description":"Emit a Hub operator notification in addition to returning user-facing instructions."}}}),
+            ),
         ]
     }
 
@@ -1211,6 +1265,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_CHECKPOINT_LIST
                 | TOOL_CHECKPOINT_DIFF
                 | TOOL_CHECKPOINT_RESTORE
+                | TOOL_SUGGEST_TOOL
         )
     }
 
@@ -1221,7 +1276,8 @@ impl Toolset for HubManagerToolset {
             | TOOL_FOLLOW
             | TOOL_LIST_PERMISSION_REQUESTS
             | TOOL_CHECKPOINT_LIST
-            | TOOL_CHECKPOINT_DIFF => EffectClass::Read,
+            | TOOL_CHECKPOINT_DIFF
+            | TOOL_SUGGEST_TOOL => EffectClass::Read,
             TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
             _ => EffectClass::Write,
         }
@@ -1257,6 +1313,7 @@ impl Toolset for HubManagerToolset {
             TOOL_CHECKPOINT_LIST => self.handle_checkpoint_list(args).await,
             TOOL_CHECKPOINT_DIFF => self.handle_checkpoint_diff(args).await,
             TOOL_CHECKPOINT_RESTORE => self.handle_checkpoint_restore(args).await,
+            TOOL_SUGGEST_TOOL => self.handle_suggest_tool(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }

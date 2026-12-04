@@ -691,14 +691,7 @@ only. Every `hub-*` tool is strictly scoped to the caller orchestrator's own can
 (`hub.max_workers` applies per workspace), and cross-workspace reads or mutations are refused (`403`)
 — with the sole exception of operator-allowlisted `hub-message_orchestrator` links (Q6).
 
-**Starter worker templates.** Creating a workspace seeds five domain-agnostic starter workers (`<ws>-explorer`, `<ws>-planner`, `<ws>-implementer`,
-`<ws>-reviewer`, `<ws>-integrator`): `explorer`, `planner`, and `reviewer` use `readonly` / `plan`,
-while `implementer` and `integrator` (building tools, connectors, workflows, and `.mcp.json`
-integrations for other workers) use `full` / `ask`. The orchestrator can reuse these workers via
-`hub-assign`, tailor their instructions via `hub-agent_update`, or spawn new specialized workers
-directly from any template via `template` on `hub-agent_create` or `hub-assign`. Operators can
-also list templates via `GET /api/hub/worker-templates` and idempotently seed any missing starter
-workers via `POST /api/hub/workspaces/seed-workers`.
+**Starter worker templates.** Creating a workspace creates only the workspace orchestrator so workers are created on demand when the orchestrator needs them. Five domain-agnostic starter templates (`explorer`, `planner`, `implementer`, `reviewer`, `integrator`, plus optional `support` and `content`) are available: `explorer`, `planner`, and `reviewer` use `readonly` / `plan`, while `implementer` and `integrator` (building tools, connectors, workflows, and `.mcp.json` integrations for other workers) use `full` / `ask`. The orchestrator can create or assign workers on demand from any template via `template` on `hub-agent_create` or `hub-assign`, reuse existing workers, or tailor their instructions via `hub-agent_update`. Operators can also list templates via `GET /api/hub/worker-templates` and explicitly seed starter workers via `POST /api/hub/workspaces/seed-workers`.
 
 **Per-worker scoped capabilities and escalation.** Each Hub agent can hold structured
 `capabilities` (`hub_agents.capabilities_json`) across four dimensions: `mcp_servers` (`deny | ask
@@ -738,6 +731,7 @@ operator approval updates both the orchestrator ceiling and the worker capabilit
 | `hub-decide_permission_request` | Decide a worker permission request (`grant`, `deny`, or `ask_user` to escalate to operator) | Same workspace; `grant` refused `403` when requested level exceeds orchestrator ceiling |
 | `hub-stop` | Cancel a worker's active or queued run (`AgentCommand::Cancel`, run moves to `cancelled`) | Only `role = worker` in the orchestrator's workspace |
 | `hub-message_orchestrator` | Send a bounded message (`target_workspace`, `subject`, `message`) to another workspace's active orchestrator | Requires an enabled directed link in `hub_workspace_links` (`403` otherwise); capped at `hub.report_max_chars`; screened via `screen_untrusted_text`; shares `hub.max_chain_depth`; never accesses target files, roster, or workers |
+| `hub-suggest_tool` | Check host/workspace tool availability and build setup suggestions (plus optional operator notification) for runtimes (`nodejs`, `uv`, `nvm`), MCP servers (`browse` from `https://github.com/anomalyco/browse`), or coding choices (ACP `agy`/`claude`/other vs. a dedicated coding worker) | Read-only, same workspace; emits only an informational operator notification when `notify_user` is enabled |
 
 #### Required `meerai-agents` and `meerai-host` changes (localized, minimal)
 

@@ -1932,22 +1932,44 @@ impl HubSupervisor {
         let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) else {
             return;
         };
-        let id = meerai_store::new_hub_thread_key()
-            .map(|raw| format!("notif-{}", &raw[..12.min(raw.len())]))
-            .unwrap_or_else(|_| format!("notif-{}", now_millis()));
         let summary = match &run.error {
             Some(err) => format!("{} ({}): {err}", agent.name, run.state.as_str()),
             None => format!("{} finished ({})", agent.name, run.state.as_str()),
         };
+        self.write_agent_notification(&agent, &run.id, run.state, run.est_cost_usd, summary);
+    }
+
+    pub(crate) fn record_agent_notification(
+        &self,
+        agent: &HubAgent,
+        summary: String,
+    ) -> Option<HubNotificationDto> {
+        if !self.runtime.notifications_enabled {
+            return None;
+        }
+        Some(self.write_agent_notification(agent, "suggestion", HubRunState::Parked, None, summary))
+    }
+
+    fn write_agent_notification(
+        &self,
+        agent: &HubAgent,
+        run_id: &str,
+        state: HubRunState,
+        est_cost_usd: Option<f64>,
+        summary: String,
+    ) -> HubNotificationDto {
+        let id = meerai_store::new_hub_thread_key()
+            .map(|raw| format!("notif-{}", &raw[..12.min(raw.len())]))
+            .unwrap_or_else(|_| format!("notif-{}", now_millis()));
         let created_at_ms = now_millis();
         let notification = HubNotificationDto {
             id: id.clone(),
             workspace: agent.workspace.clone(),
             agent_id: agent.id.clone(),
             agent_name: agent.name.clone(),
-            run_id: run.id.clone(),
-            state: run.state,
-            est_cost_usd: run.est_cost_usd,
+            run_id: run_id.to_string(),
+            state,
+            est_cost_usd,
             summary: summary.clone(),
             created_at_ms,
             acknowledged: false,
@@ -1960,11 +1982,11 @@ impl HubSupervisor {
                 0,
                 WorkspaceNotificationEntry {
                     id,
-                    agent_id: agent.id,
-                    agent_name: agent.name,
-                    run_id: run.id.clone(),
-                    state: WorkspaceNotificationState::from(run.state),
-                    est_cost_usd: run.est_cost_usd,
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    run_id: run_id.to_string(),
+                    state: WorkspaceNotificationState::from(state),
+                    est_cost_usd,
                     summary,
                     created_at_ms,
                     acknowledged: false,
@@ -1977,7 +1999,10 @@ impl HubSupervisor {
             });
             let _ = save_workspace_notifications(ws_path, &file);
         }
-        self.emit_sse(HubSseEvent::NotificationAdded { notification });
+        self.emit_sse(HubSseEvent::NotificationAdded {
+            notification: notification.clone(),
+        });
+        notification
     }
 
     fn maybe_auto_compact(

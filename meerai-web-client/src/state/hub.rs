@@ -3,15 +3,16 @@ use std::collections::{HashMap, HashSet};
 use meerai_web_protocol::hub::{
     BrowseDirectoriesResponse, DirectoryEntryDto, HubAgentCapabilities, HubAgentDto, HubAgentRole,
     HubAgentState, HubCleanupScope, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant,
-    HubNotificationDto, HubNotifyMode, HubPermissionLevel, HubPermissionRequestDto,
-    HubPermissionRequestStatus, HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent,
-    HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
-    HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto,
-    HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse,
-    TriggerCreatedResponse, TrustState, UpdateAgentRequest, WebhookTokenResponse,
-    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceDiscoveryDto, WorkspaceMcpAuthKind,
-    WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto,
-    WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
+    HubNotificationDto, HubNotifyMode, HubParkedReason, HubPermissionLevel,
+    HubPermissionRequestDto, HubPermissionRequestStatus, HubRewindScope, HubRunDto,
+    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubSubagentGrant, HubTaskDto,
+    HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile, HubTriggerDto,
+    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
+    HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
+    TrustState, UpdateAgentRequest, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
+    WorkspaceDiscoveryDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
+    WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect,
+    WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -1325,6 +1326,12 @@ pub fn hub_session_tabs(hub: &HubState) -> Vec<HubSessionTabItem> {
         .session
         .threads
         .iter()
+        .filter(|t| {
+            hub.agents
+                .iter()
+                .find(|a| a.id == t.agent_id)
+                .is_none_or(|a| a.role == HubAgentRole::Orchestrator)
+        })
         .enumerate()
         .map(|(idx, t)| {
             let title = t
@@ -1346,24 +1353,17 @@ pub fn hub_session_tabs(hub: &HubState) -> Vec<HubSessionTabItem> {
 
     if let Some(open_sid) = active_sid
         && !hub.session.threads.iter().any(|t| t.session_id == open_sid)
-    {
-        let title = hub
+        && let Some(orch_name) = hub
             .runs
             .iter()
             .find(|r| r.session_id == open_sid)
-            .and_then(|r| {
-                hub.agents
-                    .iter()
-                    .find(|a| a.id == r.agent_id)
-                    .map(|a| a.name.clone())
-            })
-            .unwrap_or_else(|| {
-                let short: String = open_sid.chars().take(8).collect();
-                format!("Session {short}")
-            });
+            .and_then(|r| hub.agents.iter().find(|a| a.id == r.agent_id))
+            .filter(|a| a.role == HubAgentRole::Orchestrator)
+            .map(|a| a.name.clone())
+    {
         tabs.push(HubSessionTabItem {
             id: Some(open_sid.to_owned()),
-            title,
+            title: orch_name,
             status_class: hub_session_status_class(hub, open_sid),
             active: in_chat && !is_draft,
             is_draft: false,
@@ -3200,6 +3200,104 @@ pub fn worker_mcp_ceiling_notice(state: &HubState) -> Option<String> {
     })
 }
 
+fn is_readonly_form_tool_grant(tool: &str) -> bool {
+    let lower = tool.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "code-read_file"
+            | "code-list_dir"
+            | "code-grep"
+            | "code-glob"
+            | "retrieval-repo_map"
+            | "skill-load"
+            | "question-ask"
+            | "memory-search"
+            | "hub-request_permission"
+    ) || lower.starts_with("lsp-")
+        || lower.starts_with("loop-")
+}
+
+fn is_readonly_form_subagent(agent_type: &str) -> bool {
+    matches!(
+        agent_type.trim().to_ascii_lowercase().as_str(),
+        "explore" | "plan" | "research" | "review"
+    )
+}
+
+pub fn allow_all_agent_form_ask_grants(state: &mut HubState) {
+    for grant in &mut state.agent_form.tools {
+        if grant.permission == HubPermissionLevel::Ask {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+    for grant in &mut state.agent_form.mcp_servers {
+        if grant.permission == HubPermissionLevel::Ask {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+    for grant in &mut state.agent_form.subagents {
+        if grant.permission == HubPermissionLevel::Ask {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+}
+
+pub fn set_agent_form_approval_mode(state: &mut HubState, next_mode: &str) {
+    let was_auto = state.agent_form.approval_mode.eq_ignore_ascii_case("auto");
+    state.agent_form.approval_mode = next_mode.to_owned();
+    if state.agent_form.role != HubAgentRole::Worker {
+        return;
+    }
+    if next_mode.eq_ignore_ascii_case("auto") {
+        allow_all_agent_form_ask_grants(state);
+    } else if was_auto && next_mode.eq_ignore_ascii_case("ask") {
+        for grant in &mut state.agent_form.tools {
+            if grant.permission == HubPermissionLevel::Allow
+                && !is_readonly_form_tool_grant(&grant.tool)
+            {
+                grant.permission = HubPermissionLevel::Ask;
+            }
+        }
+        for grant in &mut state.agent_form.mcp_servers {
+            if grant.permission == HubPermissionLevel::Allow {
+                grant.permission = HubPermissionLevel::Ask;
+            }
+        }
+        for grant in &mut state.agent_form.subagents {
+            if grant.permission == HubPermissionLevel::Allow
+                && !is_readonly_form_subagent(&grant.agent_type)
+            {
+                grant.permission = HubPermissionLevel::Ask;
+            }
+        }
+    }
+}
+
+pub fn auto_mode_asking_grants(state: &HubState) -> Vec<String> {
+    if state.agent_form.role != HubAgentRole::Worker
+        || !state.agent_form.approval_mode.eq_ignore_ascii_case("auto")
+    {
+        return Vec::new();
+    }
+    let mut items = Vec::new();
+    for grant in &state.agent_form.tools {
+        if grant.permission == HubPermissionLevel::Ask {
+            items.push(grant.tool.clone());
+        }
+    }
+    for grant in &state.agent_form.mcp_servers {
+        if grant.permission == HubPermissionLevel::Ask {
+            items.push(format!("mcp:{}", grant.server));
+        }
+    }
+    for grant in &state.agent_form.subagents {
+        if grant.permission == HubPermissionLevel::Ask {
+            items.push(format!("subagent:{}", grant.agent_type));
+        }
+    }
+    items
+}
+
 pub fn toggle_hub_question_option(
     state: &mut AppState,
     request_id: &str,
@@ -3253,6 +3351,285 @@ pub fn hub_task_status_label(status: HubTaskStatus) -> &'static str {
         HubTaskStatus::Done => "Done",
         HubTaskStatus::Cancelled => "Cancelled",
     }
+}
+
+pub fn hub_workspace_pending_requests(hub: &HubState) -> Vec<InboxItemDto> {
+    let Some(ws) = hub.selected_workspace.as_deref() else {
+        return Vec::new();
+    };
+    let mut items: Vec<InboxItemDto> = hub
+        .inbox
+        .iter()
+        .filter(|item| item.workspace == ws)
+        .cloned()
+        .collect();
+    items.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| b.request_id.cmp(&a.request_id))
+    });
+    items
+}
+
+pub fn hub_workspace_permission_requests(hub: &HubState) -> Vec<HubPermissionRequestDto> {
+    let Some(ws) = hub.selected_workspace.as_deref() else {
+        return Vec::new();
+    };
+    hub.permission_requests
+        .iter()
+        .filter(|req| {
+            req.workspace == ws
+                && matches!(
+                    req.status,
+                    HubPermissionRequestStatus::Escalated
+                        | HubPermissionRequestStatus::PendingOrchestrator
+                )
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubWorkerWorkTone {
+    Running,
+    Warn,
+    Error,
+    Ok,
+    Muted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubWorkerWorkItem {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub session_id: Option<String>,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub task_title: Option<String>,
+    pub status_label: &'static str,
+    pub tone: HubWorkerWorkTone,
+    pub summary: String,
+    pub error: Option<String>,
+    pub est_cost_usd: Option<f64>,
+    pub is_active: bool,
+    priority: u8,
+    timestamp_ms: u64,
+}
+
+fn run_work_priority(state: HubRunState) -> u8 {
+    match state {
+        HubRunState::Parked => 0,
+        HubRunState::Running => 1,
+        HubRunState::Queued => 2,
+        HubRunState::Failed | HubRunState::Interrupted => 4,
+        HubRunState::Done | HubRunState::Cancelled => 5,
+    }
+}
+
+fn find_linked_task<'a>(
+    run: &'a HubRunDto,
+    runs_by_id: &HashMap<&'a str, &'a HubRunDto>,
+    tasks_by_id: &HashMap<&'a str, &'a HubTaskDto>,
+    run_to_task: &HashMap<&'a str, &'a HubTaskDto>,
+) -> Option<&'a HubTaskDto> {
+    let mut current = Some(run);
+    let mut visited: HashSet<&str> = HashSet::new();
+    while let Some(node) = current {
+        if let Some(task) = node
+            .task_id
+            .as_deref()
+            .and_then(|tid| tasks_by_id.get(tid).copied())
+            .or_else(|| run_to_task.get(node.id.as_str()).copied())
+        {
+            return Some(task);
+        }
+        if !visited.insert(node.id.as_str()) {
+            break;
+        }
+        current = node
+            .parent_run_id
+            .as_deref()
+            .and_then(|pid| runs_by_id.get(pid).copied());
+    }
+    None
+}
+
+pub fn worker_works_for_workspace(hub: &HubState, workspace: &str) -> Vec<HubWorkerWorkItem> {
+    const MAX_FINISHED_RUNS: usize = 8;
+
+    let workers_by_id: HashMap<&str, &HubAgentDto> = hub
+        .agents
+        .iter()
+        .filter(|a| a.workspace == workspace && a.role == HubAgentRole::Worker)
+        .map(|a| (a.id.as_str(), a))
+        .collect();
+    if workers_by_id.is_empty() {
+        return Vec::new();
+    }
+
+    let tasks_by_id: HashMap<&str, &HubTaskDto> = hub
+        .tasks
+        .iter()
+        .filter(|t| t.workspace == workspace)
+        .map(|t| (t.id.as_str(), t))
+        .collect();
+    let run_to_task: HashMap<&str, &HubTaskDto> = hub
+        .tasks
+        .iter()
+        .filter(|t| t.workspace == workspace)
+        .filter_map(|t| t.active_run_id.as_deref().map(|rid| (rid, t)))
+        .collect();
+
+    let mut worker_runs: Vec<&HubRunDto> = hub
+        .runs
+        .iter()
+        .filter(|r| workers_by_id.contains_key(r.agent_id.as_str()))
+        .collect();
+    let runs_by_id: HashMap<&str, &HubRunDto> =
+        worker_runs.iter().map(|r| (r.id.as_str(), *r)).collect();
+    let mut superseded_run_ids: HashSet<&str> = HashSet::new();
+    for run in &worker_runs {
+        let mut parent = run.parent_run_id.as_deref();
+        while let Some(pid) = parent {
+            if !superseded_run_ids.insert(pid) {
+                break;
+            }
+            parent = runs_by_id.get(pid).and_then(|r| r.parent_run_id.as_deref());
+        }
+    }
+    worker_runs.sort_by(|a, b| {
+        run_work_priority(a.state)
+            .cmp(&run_work_priority(b.state))
+            .then_with(|| b.started_at_ms.cmp(&a.started_at_ms))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+
+    let mut items = Vec::new();
+    let mut covered_task_ids: HashSet<&str> = HashSet::new();
+    let mut seen_agent_sessions: HashSet<(&str, &str)> = HashSet::new();
+    let mut finished_count = 0usize;
+
+    for run in worker_runs {
+        let linked_task = find_linked_task(run, &runs_by_id, &tasks_by_id, &run_to_task);
+        if let Some(task) = linked_task {
+            covered_task_ids.insert(task.id.as_str());
+        }
+        if superseded_run_ids.contains(run.id.as_str()) {
+            continue;
+        }
+        let sid_key = run.session_id.trim();
+        if !sid_key.is_empty() && !seen_agent_sessions.insert((run.agent_id.as_str(), sid_key)) {
+            continue;
+        }
+        let (status_label, tone, priority, is_active) = match run.state {
+            HubRunState::Parked => {
+                let label = match run.parked_reason {
+                    Some(HubParkedReason::Approval) => "parked: approval",
+                    Some(HubParkedReason::Question) => "parked: question",
+                    None => "parked",
+                };
+                (label, HubWorkerWorkTone::Warn, 0, true)
+            }
+            HubRunState::Running => ("running", HubWorkerWorkTone::Running, 1, true),
+            HubRunState::Queued => ("queued", HubWorkerWorkTone::Warn, 2, true),
+            HubRunState::Failed => ("failed", HubWorkerWorkTone::Error, 4, false),
+            HubRunState::Interrupted => ("interrupted", HubWorkerWorkTone::Error, 4, false),
+            HubRunState::Done => ("done", HubWorkerWorkTone::Ok, 5, false),
+            HubRunState::Cancelled => ("cancelled", HubWorkerWorkTone::Muted, 5, false),
+        };
+        if !is_active {
+            if finished_count >= MAX_FINISHED_RUNS {
+                continue;
+            }
+            finished_count += 1;
+        }
+        let Some(agent) = workers_by_id.get(run.agent_id.as_str()) else {
+            continue;
+        };
+        let summary = if !run.prompt.trim().is_empty() {
+            run.prompt.trim().to_owned()
+        } else if let Some(task) = linked_task {
+            if !task.goal.trim().is_empty() {
+                task.goal.trim().to_owned()
+            } else {
+                task.title.clone()
+            }
+        } else {
+            String::new()
+        };
+        items.push(HubWorkerWorkItem {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            session_id: (!sid_key.is_empty()).then(|| run.session_id.clone()),
+            run_id: Some(run.id.clone()),
+            task_id: linked_task.map(|t| t.id.clone()),
+            task_title: linked_task.map(|t| t.title.clone()),
+            status_label,
+            tone,
+            summary,
+            error: run.error.clone(),
+            est_cost_usd: run.est_cost_usd,
+            is_active,
+            priority,
+            timestamp_ms: run.last_event_at_ms.unwrap_or(run.started_at_ms),
+        });
+    }
+
+    for task in &hub.tasks {
+        if task.workspace != workspace
+            || covered_task_ids.contains(task.id.as_str())
+            || matches!(task.status, HubTaskStatus::Done | HubTaskStatus::Cancelled)
+        {
+            continue;
+        }
+        let Some(agent_id) = task.assigned_agent_id.as_deref() else {
+            continue;
+        };
+        let Some(agent) = workers_by_id.get(agent_id) else {
+            continue;
+        };
+        let (status_label, tone, is_active) = match task.status {
+            HubTaskStatus::Blocked => ("blocked", HubWorkerWorkTone::Warn, true),
+            HubTaskStatus::InProgress => ("in progress", HubWorkerWorkTone::Running, true),
+            HubTaskStatus::Open => ("open", HubWorkerWorkTone::Muted, false),
+            HubTaskStatus::Done | HubTaskStatus::Cancelled => continue,
+        };
+        let session_id = task.active_run_id.as_deref().and_then(|rid| {
+            hub.runs
+                .iter()
+                .find(|r| r.id == rid && !r.session_id.trim().is_empty())
+                .map(|r| r.session_id.clone())
+        });
+        let summary = if !task.goal.trim().is_empty() {
+            task.goal.trim().to_owned()
+        } else {
+            task.title.clone()
+        };
+        items.push(HubWorkerWorkItem {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            session_id,
+            run_id: task.active_run_id.clone(),
+            task_id: Some(task.id.clone()),
+            task_title: Some(task.title.clone()),
+            status_label,
+            tone,
+            summary,
+            error: None,
+            est_cost_usd: None,
+            is_active,
+            priority: 3,
+            timestamp_ms: task.updated_at_ms,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms))
+            .then_with(|| a.agent_name.cmp(&b.agent_name))
+    });
+    items
 }
 
 use meerai_web_protocol::hub::HubRunState;
@@ -5278,10 +5655,27 @@ mod tests {
             200,
         ));
         open_hub_session(&mut state, "ses-worker".to_owned());
-        let with_inspected = hub_session_tabs(&state.hub);
-        assert_eq!(with_inspected.len(), 3);
-        assert_eq!(with_inspected[2].id.as_deref(), Some("ses-worker"));
-        assert!(with_inspected[2].active);
+        let with_worker_open = hub_session_tabs(&state.hub);
+        assert_eq!(with_worker_open.len(), 2);
+        assert!(with_worker_open.iter().all(|t| !t.active));
+        assert!(
+            with_worker_open
+                .iter()
+                .all(|t| t.id.as_deref() != Some("ses-worker"))
+        );
+
+        state.hub.runs.push(test_run(
+            "run-o-new",
+            "orch-1",
+            "ses-orch-new",
+            HubRunState::Running,
+            250,
+        ));
+        open_hub_session(&mut state, "ses-orch-new".to_owned());
+        let with_orch_unlisted = hub_session_tabs(&state.hub);
+        assert_eq!(with_orch_unlisted.len(), 3);
+        assert_eq!(with_orch_unlisted[2].id.as_deref(), Some("ses-orch-new"));
+        assert!(with_orch_unlisted[2].active);
     }
 
     #[test]
@@ -5672,5 +6066,266 @@ mod tests {
         state.hub.agents = vec![orch];
         let msg = worker_mcp_ceiling_notice(&state.hub).unwrap();
         assert!(msg.contains("browse: deny"), "got {msg}");
+    }
+
+    #[test]
+    fn workspace_requests_filter_by_selected_workspace_and_open_permission_status() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/a".to_owned());
+        state.hub.inbox = vec![
+            InboxItemDto {
+                kind: meerai_web_protocol::hub::InboxItemKind::Approval,
+                workspace: "/ws/b".to_owned(),
+                agent_id: "w-b".to_owned(),
+                agent_name: "worker-b".to_owned(),
+                session_id: "s-b".to_owned(),
+                run_id: None,
+                request_id: "req-b".to_owned(),
+                created_at_ms: 200,
+                stale: false,
+                interrupted: false,
+                approval_kind: None,
+                preview: None,
+                questions: None,
+            },
+            InboxItemDto {
+                kind: meerai_web_protocol::hub::InboxItemKind::Question,
+                workspace: "/ws/a".to_owned(),
+                agent_id: "w-a".to_owned(),
+                agent_name: "worker-a".to_owned(),
+                session_id: "s-a".to_owned(),
+                run_id: None,
+                request_id: "req-a".to_owned(),
+                created_at_ms: 100,
+                stale: false,
+                interrupted: false,
+                approval_kind: None,
+                preview: None,
+                questions: None,
+            },
+        ];
+        state.hub.permission_requests = vec![
+            HubPermissionRequestDto {
+                id: "p1".to_owned(),
+                workspace: "/ws/a".to_owned(),
+                worker_id: "w-a".to_owned(),
+                worker_name: "worker-a".to_owned(),
+                session_id: Some("s-a".to_owned()),
+                kind: meerai_web_protocol::hub::HubPermissionRequestKind::Tool,
+                target: "code-shell".to_owned(),
+                requested_level: "allow".to_owned(),
+                reason: "run tests".to_owned(),
+                status: HubPermissionRequestStatus::Escalated,
+                decision_note: None,
+                decided_by: None,
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            },
+            HubPermissionRequestDto {
+                id: "p2".to_owned(),
+                workspace: "/ws/a".to_owned(),
+                worker_id: "w-a".to_owned(),
+                worker_name: "worker-a".to_owned(),
+                session_id: None,
+                kind: meerai_web_protocol::hub::HubPermissionRequestKind::Mcp,
+                target: "gh".to_owned(),
+                requested_level: "allow".to_owned(),
+                reason: "already approved".to_owned(),
+                status: HubPermissionRequestStatus::Approved,
+                decision_note: None,
+                decided_by: None,
+                created_at_ms: 20,
+                updated_at_ms: 20,
+            },
+            HubPermissionRequestDto {
+                id: "p3".to_owned(),
+                workspace: "/ws/b".to_owned(),
+                worker_id: "w-b".to_owned(),
+                worker_name: "worker-b".to_owned(),
+                session_id: None,
+                kind: meerai_web_protocol::hub::HubPermissionRequestKind::Tool,
+                target: "code-write_file".to_owned(),
+                requested_level: "ask".to_owned(),
+                reason: "other workspace".to_owned(),
+                status: HubPermissionRequestStatus::PendingOrchestrator,
+                decision_note: None,
+                decided_by: None,
+                created_at_ms: 30,
+                updated_at_ms: 30,
+            },
+        ];
+
+        let pending = hub_workspace_pending_requests(&state.hub);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id, "req-a");
+
+        let perms = hub_workspace_permission_requests(&state.hub);
+        assert_eq!(perms.len(), 1);
+        assert_eq!(perms[0].id, "p1");
+    }
+
+    #[test]
+    fn worker_works_combine_runs_and_unstarted_tasks_without_duplicating_orchestrator() {
+        let mut state = AppState::default();
+        let orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
+        let w1 = test_agent("w1", "/ws/main", HubAgentRole::Worker);
+        let w2 = test_agent("w2", "/ws/main", HubAgentRole::Worker);
+        let other = test_agent("w-other", "/ws/other", HubAgentRole::Worker);
+        state.hub.agents = vec![orch, w1, w2, other];
+
+        let mut orch_run = sample_run("r-orch", 900, HubRunState::Running);
+        orch_run.agent_id = "orch-1".to_owned();
+
+        let mut parked_run = sample_run("r-parked", 500, HubRunState::Parked);
+        parked_run.agent_id = "w1".to_owned();
+        parked_run.task_id = Some("t1".to_owned());
+        parked_run.parked_reason = Some(HubParkedReason::Approval);
+        parked_run.prompt = "Edit config".to_owned();
+
+        let mut running_run = sample_run("r-running", 700, HubRunState::Running);
+        running_run.agent_id = "w2".to_owned();
+        running_run.prompt = "Search files".to_owned();
+
+        let mut other_ws_run = sample_run("r-other", 800, HubRunState::Running);
+        other_ws_run.agent_id = "w-other".to_owned();
+
+        state.hub.runs = vec![orch_run, parked_run, running_run, other_ws_run];
+        state.hub.tasks = vec![
+            HubTaskDto {
+                id: "t1".to_owned(),
+                workspace: "/ws/main".to_owned(),
+                orchestrator_id: "orch-1".to_owned(),
+                title: "Config update".to_owned(),
+                goal: "Update settings".to_owned(),
+                status: HubTaskStatus::InProgress,
+                assigned_agent_id: Some("w1".to_owned()),
+                active_run_id: Some("r-parked".to_owned()),
+                summary: None,
+                created_at_ms: 100,
+                updated_at_ms: 500,
+            },
+            HubTaskDto {
+                id: "t2".to_owned(),
+                workspace: "/ws/main".to_owned(),
+                orchestrator_id: "orch-1".to_owned(),
+                title: "Pending audit".to_owned(),
+                goal: "Audit tests".to_owned(),
+                status: HubTaskStatus::Open,
+                assigned_agent_id: Some("w2".to_owned()),
+                active_run_id: None,
+                summary: None,
+                created_at_ms: 200,
+                updated_at_ms: 200,
+            },
+            HubTaskDto {
+                id: "t3".to_owned(),
+                workspace: "/ws/main".to_owned(),
+                orchestrator_id: "orch-1".to_owned(),
+                title: "Done task".to_owned(),
+                goal: "Already finished".to_owned(),
+                status: HubTaskStatus::Done,
+                assigned_agent_id: Some("w2".to_owned()),
+                active_run_id: None,
+                summary: None,
+                created_at_ms: 50,
+                updated_at_ms: 50,
+            },
+        ];
+
+        let works = worker_works_for_workspace(&state.hub, "/ws/main");
+        assert_eq!(works.len(), 3);
+        assert_eq!(works[0].run_id.as_deref(), Some("r-parked"));
+        assert_eq!(works[0].status_label, "parked: approval");
+        assert_eq!(works[0].task_title.as_deref(), Some("Config update"));
+        assert_eq!(works[1].run_id.as_deref(), Some("r-running"));
+        assert_eq!(works[1].status_label, "running");
+        assert_eq!(works[2].task_id.as_deref(), Some("t2"));
+        assert_eq!(works[2].status_label, "open");
+    }
+
+    #[test]
+    fn switching_worker_form_to_auto_promotes_ask_grants_and_reports_remaining_ask() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.agent_form.role = HubAgentRole::Worker;
+        let caps = default_form_capabilities_for_template("implementer", "/ws/main");
+        state.hub.agent_form.approval_mode = "ask".to_owned();
+        state.hub.agent_form.tools = caps.tools;
+        assert!(auto_mode_asking_grants(&state.hub).is_empty());
+
+        state.hub.agent_form.approval_mode = "auto".to_owned();
+        let remaining = auto_mode_asking_grants(&state.hub);
+        assert!(remaining.contains(&"code-shell".to_owned()));
+
+        set_agent_form_approval_mode(&mut state.hub, "auto");
+        assert!(auto_mode_asking_grants(&state.hub).is_empty());
+        assert_eq!(
+            state
+                .hub
+                .agent_form
+                .tools
+                .iter()
+                .find(|g| g.tool == "code-shell")
+                .map(|g| g.permission),
+            Some(HubPermissionLevel::Allow)
+        );
+
+        set_agent_form_approval_mode(&mut state.hub, "ask");
+        assert_eq!(
+            state
+                .hub
+                .agent_form
+                .tools
+                .iter()
+                .find(|g| g.tool == "code-shell")
+                .map(|g| g.permission),
+            Some(HubPermissionLevel::Ask)
+        );
+        assert_eq!(
+            state
+                .hub
+                .agent_form
+                .tools
+                .iter()
+                .find(|g| g.tool == "code-read_file")
+                .map(|g| g.permission),
+            Some(HubPermissionLevel::Allow)
+        );
+    }
+
+    #[test]
+    fn worker_works_collapses_continued_cancelled_run_into_single_card() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.agents = vec![test_agent("w1", "/ws/main", HubAgentRole::Worker)];
+        state.hub.tasks = vec![HubTaskDto {
+            id: "t1".to_owned(),
+            workspace: "/ws/main".to_owned(),
+            orchestrator_id: "orch-1".to_owned(),
+            title: "[P1-5] Implement Meta Pixel".to_owned(),
+            goal: "Implement Meta Pixel".to_owned(),
+            status: HubTaskStatus::InProgress,
+            assigned_agent_id: Some("w1".to_owned()),
+            active_run_id: Some("r-cancelled".to_owned()),
+            summary: None,
+            created_at_ms: 100,
+            updated_at_ms: 200,
+        }];
+        let mut cancelled = test_run("r-cancelled", "w1", "ses-w1", HubRunState::Cancelled, 200);
+        cancelled.task_id = Some("t1".to_owned());
+        cancelled.error = Some("aborted: User".to_owned());
+        let mut continued = test_run("r-cont", "w1", "ses-w1", HubRunState::Running, 400);
+        continued.parent_run_id = Some("r-cancelled".to_owned());
+        continued.prompt = "continue".to_owned();
+        state.hub.runs = vec![cancelled, continued];
+
+        let works = worker_works_for_workspace(&state.hub, "/ws/main");
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].run_id.as_deref(), Some("r-cont"));
+        assert_eq!(works[0].status_label, "running");
+        assert_eq!(
+            works[0].task_title.as_deref(),
+            Some("[P1-5] Implement Meta Pixel")
+        );
     }
 }

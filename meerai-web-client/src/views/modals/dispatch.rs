@@ -122,8 +122,21 @@ pub fn ModalLayer(store: StoreHandle) -> impl IntoView {
                 let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
                     return;
                 };
-                if let Ok(Some(target)) = doc
-                    .query_selector(".modal input:not([disabled]), .modal textarea:not([disabled])")
+                if let Ok(Some(target)) = doc.query_selector(".modal [autofocus]:not([disabled])")
+                    && let Ok(el) = target.dyn_into::<web_sys::HtmlElement>()
+                {
+                    let _ = el.focus();
+                    return;
+                }
+                let skip_input_autofocus = doc
+                    .query_selector(".modal [data-no-autofocus='true']")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !skip_input_autofocus
+                    && let Ok(Some(target)) = doc.query_selector(
+                        ".modal input:not([disabled]):not(.combo-input), .modal textarea:not([disabled])",
+                    )
                     && let Ok(el) = target.dyn_into::<web_sys::HtmlElement>()
                 {
                     let _ = el.focus();

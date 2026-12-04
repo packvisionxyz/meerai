@@ -334,6 +334,25 @@ pub(super) fn render_permission_request(
                 >
                     "Deny"
                 </button>
+                {req.session_id.clone().filter(|sid| {
+                    !sid.trim().is_empty()
+                        && store.with(|s| s.hub.session.session_id.as_deref() != Some(sid.as_str()))
+                }).map(|sid| view! {
+                    <button
+                        type="button"
+                        class="btn small hub-action-end"
+                        title="Inspect worker thread in Chat"
+                        on:click=move |_| {
+                            let target = sid.clone();
+                            store.update(|s| open_hub_session(s, target.clone()));
+                            if let Some(transport) = crate::transport::current() {
+                                transport.hub_fetch_session_events(target, None);
+                            }
+                        }
+                    >
+                        "Inspect"
+                    </button>
+                })}
             </div>
         </article>
     }
@@ -451,6 +470,27 @@ pub(super) fn render_inbox_item(store: StoreHandle, item: InboxItemDto) -> AnyVi
                         >
                             "Cancel"
                         </button>
+                        {(!sid.trim().is_empty()
+                            && store.with(|s| s.hub.session.session_id.as_deref() != Some(sid.as_str())))
+                        .then(|| {
+                            let sid_inspect = sid.clone();
+                            view! {
+                                <button
+                                    type="button"
+                                    class="btn small hub-action-end"
+                                    title="Inspect thread in Chat"
+                                    on:click=move |_| {
+                                        let target = sid_inspect.clone();
+                                        store.update(|s| open_hub_session(s, target.clone()));
+                                        if let Some(transport) = crate::transport::current() {
+                                            transport.hub_fetch_session_events(target, None);
+                                        }
+                                    }
+                                >
+                                    "Inspect"
+                                </button>
+                            }
+                        })}
                     </div>
                 </article>
             }.into_any()
@@ -589,6 +629,27 @@ pub(super) fn render_inbox_item(store: StoreHandle, item: InboxItemDto) -> AnyVi
                         >
                             "Cancel"
                         </button>
+                        {(!sid.trim().is_empty()
+                            && store.with(|s| s.hub.session.session_id.as_deref() != Some(sid.as_str())))
+                        .then(|| {
+                            let sid_inspect = sid.clone();
+                            view! {
+                                <button
+                                    type="button"
+                                    class="btn small hub-action-end"
+                                    title="Inspect thread in Chat"
+                                    on:click=move |_| {
+                                        let target = sid_inspect.clone();
+                                        store.update(|s| open_hub_session(s, target.clone()));
+                                        if let Some(transport) = crate::transport::current() {
+                                            transport.hub_fetch_session_events(target, None);
+                                        }
+                                    }
+                                >
+                                    "Inspect"
+                                </button>
+                            }
+                        })}
                     </div>
                 </article>
             }
