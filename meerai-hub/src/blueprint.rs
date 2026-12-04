@@ -330,7 +330,8 @@ pub fn import_workspace_blueprint(
     }
 
     let workspace_agents = hub.list_agents(Some(&canonical))?;
-    let existing_triggers = hub.list_triggers_for_workspace(&canonical)?;
+    let existing_webhooks = hub.list_triggers_for_workspace(&canonical)?;
+    let existing_crons = crate::runner::list_workspace_cron_triggers(store, &canonical)?;
     let mut schedules_created = 0usize;
     let now = meerai_core::env::now_millis();
     for sched in blueprint.schedules {
@@ -340,7 +341,7 @@ pub fn import_workspace_blueprint(
                 sched.agent
             )));
         };
-        let exists = existing_triggers.iter().any(|t| {
+        let exists = existing_crons.iter().any(|t| {
             t.agent_id == agent.id
                 && t.kind == HubTriggerKind::Schedule
                 && t.spec == sched.spec.trim()
@@ -355,16 +356,20 @@ pub fn import_workspace_blueprint(
                 .map(ToOwned::to_owned);
             let parsed = ScheduleSpec::parse(&sched.spec).map_err(HubError::BadRequest)?;
             let next_fire_ms = parsed.next_after_in_tz(now, tz.as_deref());
-            hub.create_trigger(&NewHubTrigger {
-                agent_id: agent.id.clone(),
-                kind: HubTriggerKind::Schedule,
-                spec: sched.spec.trim().to_string(),
-                auth_mode: HubWebhookAuthMode::Bearer,
-                prompt: sched.prompt.trim().to_string(),
-                enabled: sched.enabled,
+            let cron_id = meerai_store::new_hub_thread_key()?;
+            crate::runner::upsert_cron_trigger_in_config(
+                store,
+                &canonical,
+                crate::workspace_config::WorkspaceCronConfig {
+                    id: cron_id,
+                    agent: agent.name.clone(),
+                    spec: sched.spec.trim().to_string(),
+                    timezone: tz,
+                    prompt: sched.prompt.trim().to_string(),
+                    enabled: sched.enabled,
+                },
                 next_fire_ms,
-                timezone: tz,
-            })?;
+            )?;
             schedules_created += 1;
         }
     }
@@ -377,7 +382,7 @@ pub fn import_workspace_blueprint(
                 wh.agent
             )));
         };
-        let exists = existing_triggers.iter().any(|t| {
+        let exists = existing_webhooks.iter().any(|t| {
             t.agent_id == agent.id
                 && t.kind == HubTriggerKind::Webhook
                 && t.auth_mode == wh.auth_mode

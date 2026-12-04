@@ -6,7 +6,9 @@ use meerai_agents::{TurnId, screen::screen_untrusted_text};
 use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::settings::{AppSettings, EffortLevel, Temperature, load_user_settings};
 use meerai_core::env::now_millis;
-use meerai_host::{LiveEntry, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus};
+use meerai_host::{
+    LiveEntry, PromptSourceKind, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus,
+};
 use meerai_policy::ApprovalMode;
 use meerai_session::{
     ApprovalDecision, GrantScope, RequestId, SessionEvent, SessionId,
@@ -60,6 +62,12 @@ use crate::threads::open_or_create_thread;
 use crate::webhook::{
     WebhookAuthFailure, compose_webhook_prompt, generate_webhook_token, verify_webhook_auth,
     webhook_vault_key,
+};
+use crate::workspace_config::{
+    CronRuntimeState, WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow,
+    WorkspaceCronConfig, cron_runtime_key, load_cron_runtime_map, load_workspace_config,
+    save_cron_runtime_map, save_workspace_config, trust_workspace_crons_in_store,
+    workspace_config_path,
 };
 use crate::worktree::remove_agent_worktree;
 
@@ -155,11 +163,12 @@ impl HubRunner {
         telegram_api: Arc<dyn TelegramApi>,
     ) -> Result<Arc<Self>, HubError> {
         let (sse_tx, _) = broadcast::channel(SSE_CAPACITY);
-        let supervisor = HubSupervisor::start(
+        let supervisor = HubSupervisor::start_with_data_dir(
             store.clone(),
             Arc::clone(&registry),
             Arc::clone(&opener),
             sse_tx.clone(),
+            data_dir.clone(),
             runtime.clone(),
         );
         supervisor.reconcile_on_startup()?;
@@ -209,6 +218,10 @@ impl HubRunner {
         let _ = runner.telegram.set(bridge);
         runner.spawn_registry_forwarder();
         Ok(runner)
+    }
+
+    pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
     }
 
     pub fn recent_webhook_auth_failures(&self) -> Vec<String> {
@@ -267,6 +280,23 @@ impl HubRunner {
         } else {
             Err(HubError::NotFound(format!("notification {id} not found")))
         }
+    }
+
+    pub fn ack_all_notifications(&self, workspace: Option<&str>) -> usize {
+        self.supervisor.ack_all_notifications(workspace)
+    }
+
+    pub fn dismiss_notification(&self, id: &str) -> Result<(), HubError> {
+        if self.supervisor.dismiss_notification(id) {
+            Ok(())
+        } else {
+            Err(HubError::NotFound(format!("notification {id} not found")))
+        }
+    }
+
+    pub fn clear_notifications(&self, workspace: Option<&str>, only_acknowledged: bool) -> usize {
+        self.supervisor
+            .clear_notifications(workspace, only_acknowledged)
     }
 
     pub fn shutdown(&self) {
@@ -349,6 +379,10 @@ impl HubRunner {
 
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceOverviewDto>, HubError> {
         let hub = self.store.hub();
+        let workspaces = hub.list_workspaces()?;
+        for workspace in workspaces {
+            let _ = sync_workspace_settings_from_config(&self.store, &workspace);
+        }
         let workspaces = hub.list_workspaces()?;
         let hub_workspaces: HashMap<String, meerai_store::HubWorkspace> = hub
             .list_hub_workspaces()?
@@ -531,6 +565,7 @@ impl HubRunner {
             TrustTargetKind::Mcp => {
                 trust_workspace_mcp_in_store(path, &self.store)
                     .map_err(|err| HubError::BadRequest(err.to_string()))?;
+                self.grant_workspace_mcp_to_orchestrator(&canonical)?;
             }
             TrustTargetKind::Hooks => {
                 trust_workspace_hooks_in_store(path, &self.store)
@@ -544,6 +579,10 @@ impl HubRunner {
                 trust_workspace_telegram_in_store(path, &self.store)
                     .map_err(|err| HubError::BadRequest(err.to_string()))?;
                 self.reload_telegram_workspace(&canonical);
+            }
+            TrustTargetKind::Crons => {
+                trust_workspace_crons_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
             }
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
@@ -600,6 +639,11 @@ impl HubRunner {
                 dirs: Vec::new(),
             })?
         };
+        let _ = update_workspace_config_budget(
+            Path::new(&canonical),
+            updated.max_cost_usd,
+            updated.cost_window,
+        );
         self.supervisor.update_active_workspace_budget(
             &canonical,
             updated.max_cost_usd,
@@ -1029,6 +1073,80 @@ impl HubRunner {
             .flatten()
             .map(|ws| ws.dirs)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn grant_workspace_mcp_to_orchestrator(
+        &self,
+        canonical_workspace: &str,
+    ) -> Result<(), HubError> {
+        let Some(orch) = self
+            .store
+            .hub()
+            .active_orchestrator_for_workspace(canonical_workspace)?
+        else {
+            return Ok(());
+        };
+        let (mcp_config, _, _, _) =
+            meerai_mcp::load_workspace_only_config(Path::new(canonical_workspace));
+        let mut caps = orch.capabilities.clone().unwrap_or_default();
+        let mut changed = false;
+        for server in mcp_config.servers.iter().filter(|s| s.enabled) {
+            let already_allowed = caps.mcp_servers.iter().any(|g| {
+                g.server.eq_ignore_ascii_case(&server.name)
+                    && g.permission == meerai_store::HubPermissionLevel::Allow
+            });
+            if !already_allowed {
+                apply_grant_to_capabilities(
+                    &mut caps,
+                    HubPermissionRequestKind::Mcp,
+                    &server.name,
+                    "allow",
+                )
+                .map_err(HubError::BadRequest)?;
+                changed = true;
+            }
+        }
+        if changed {
+            self.update_agent(
+                &orch.id,
+                UpdateAgentRequest {
+                    capabilities: Some(Some(caps)),
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn revoke_workspace_mcp_from_orchestrator(
+        &self,
+        canonical_workspace: &str,
+        server_name: &str,
+    ) -> Result<(), HubError> {
+        let Some(orch) = self
+            .store
+            .hub()
+            .active_orchestrator_for_workspace(canonical_workspace)?
+        else {
+            return Ok(());
+        };
+        let Some(mut caps) = orch.capabilities.clone() else {
+            return Ok(());
+        };
+        let before = caps.mcp_servers.len();
+        caps.mcp_servers
+            .retain(|g| !g.server.eq_ignore_ascii_case(server_name));
+        if caps.mcp_servers.len() != before {
+            let next_caps = (!caps.is_empty()).then_some(caps);
+            self.update_agent(
+                &orch.id,
+                UpdateAgentRequest {
+                    capabilities: Some(next_caps),
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1529,8 +1647,11 @@ impl HubRunner {
             if !self.registry.has_session(&sid) {
                 continue;
             }
-            if close_idle && self.registry.close_if_idle(&sid) {
-                continue;
+            if close_idle {
+                if self.registry.close_if_idle(&sid) {
+                    continue;
+                }
+                self.supervisor.mark_session_policy_dirty(&sid);
             }
             sync_thread_model(
                 self.opener.as_ref(),
@@ -1592,6 +1713,30 @@ impl HubRunner {
         Ok(())
     }
 
+    pub fn delete_run(&self, run_id: &str) -> Result<(), HubError> {
+        let hub = self.store.hub();
+        let Some(run) = hub.get_run(run_id)? else {
+            return Err(HubError::NotFound(format!("run {run_id} not found")));
+        };
+        if !matches!(
+            run.state,
+            HubRunState::Done
+                | HubRunState::Failed
+                | HubRunState::Cancelled
+                | HubRunState::Interrupted
+        ) {
+            return Err(HubError::BadRequest(
+                "cannot clear an active run; stop it first".to_string(),
+            ));
+        }
+        let workspace = hub.get_agent(&run.agent_id)?.map(|agent| agent.workspace);
+        hub.delete_finished_run(run_id)?;
+        if let Some(workspace) = workspace {
+            self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
+        }
+        Ok(())
+    }
+
     pub async fn delete_agent(&self, id: &str) -> Result<(), HubError> {
         let hub = self.store.hub();
         let Some(agent) = hub.get_agent(id)? else {
@@ -1605,6 +1750,7 @@ impl HubRunner {
             let _ = self.registry.close_and_wait_session(&sid).await;
         }
         hub.delete_agent(id)?;
+        let _ = delete_agent_crons_in_config(&self.store, &agent.workspace, &agent.id, &agent.name);
         for thread in &threads {
             let sid = SessionId::from(thread.session_id.as_str());
             let _ = self.opener.delete_session(&sid).await;
@@ -1635,12 +1781,12 @@ impl HubRunner {
         req: CreateTriggerRequest,
     ) -> Result<TriggerCreatedResponse, HubError> {
         let hub = self.store.hub();
-        if hub.get_agent(&req.agent_id)?.is_none() {
+        let Some(agent) = hub.get_agent(&req.agent_id)? else {
             return Err(HubError::NotFound(format!(
                 "agent {} not found",
                 req.agent_id
             )));
-        }
+        };
         let spec_str = req.spec.trim().to_string();
         let prompt = req.prompt.trim().to_string();
         if req.kind == HubTriggerKind::Schedule && prompt.is_empty() {
@@ -1657,65 +1803,72 @@ impl HubRunner {
         if let Some(tz) = timezone.as_deref() {
             parse_timezone(tz).map_err(HubError::BadRequest)?;
         }
-        let next_fire_ms = match req.kind {
-            HubTriggerKind::Schedule => {
-                let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
-                Some(
-                    parsed
-                        .next_after_in_tz(now_millis(), timezone.as_deref())
-                        .ok_or_else(|| {
-                            HubError::BadRequest(
-                                "schedule trigger has no upcoming fire time".to_string(),
-                            )
-                        })?,
-                )
-            }
-            HubTriggerKind::Webhook => None,
-        };
-        let auth_mode = match req.kind {
-            HubTriggerKind::Schedule => HubWebhookAuthMode::Bearer,
-            HubTriggerKind::Webhook => req.auth_mode.unwrap_or(HubWebhookAuthMode::Bearer),
-        };
+        if req.kind == HubTriggerKind::Schedule {
+            let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
+            let next_fire_ms = parsed
+                .next_after_in_tz(now_millis(), timezone.as_deref())
+                .ok_or_else(|| {
+                    HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
+                })?;
+            let cron_id = meerai_store::new_hub_thread_key()?;
+            let trigger = upsert_cron_trigger_in_config(
+                &self.store,
+                &agent.workspace,
+                WorkspaceCronConfig {
+                    id: cron_id,
+                    agent: agent.name,
+                    spec: spec_str,
+                    timezone,
+                    prompt,
+                    enabled: req.enabled,
+                },
+                Some(next_fire_ms),
+            )?;
+            self.emit_sse(HubSseEvent::TriggerUpdated {
+                trigger: trigger.clone(),
+            });
+            return Ok(TriggerCreatedResponse {
+                trigger,
+                webhook_token: None,
+                webhook_url: None,
+            });
+        }
 
+        let auth_mode = req.auth_mode.unwrap_or(HubWebhookAuthMode::Bearer);
         let trigger = hub.create_trigger(&NewHubTrigger {
             agent_id: req.agent_id,
-            kind: req.kind,
+            kind: HubTriggerKind::Webhook,
             spec: spec_str,
             auth_mode,
             prompt,
             enabled: req.enabled,
-            next_fire_ms,
+            next_fire_ms: None,
             timezone,
         })?;
 
-        let (webhook_token, webhook_url) = if trigger.kind == HubTriggerKind::Webhook {
-            let token = match generate_webhook_token() {
-                Ok(token) => token,
-                Err(err) => {
-                    let _ = hub.delete_trigger(&trigger.id);
-                    return Err(err);
-                }
-            };
-            if let Err(err) = self.secrets.write_credential(
-                &webhook_vault_key(&trigger.id),
-                &Credential::Webhook(token.clone()),
-            ) {
+        let token = match generate_webhook_token() {
+            Ok(token) => token,
+            Err(err) => {
                 let _ = hub.delete_trigger(&trigger.id);
-                return Err(HubError::Internal(err));
+                return Err(err);
             }
-            let url = format!("/api/hub/hooks/{}", trigger.id);
-            (Some(token), Some(url))
-        } else {
-            (None, None)
         };
+        if let Err(err) = self.secrets.write_credential(
+            &webhook_vault_key(&trigger.id),
+            &Credential::Webhook(token.clone()),
+        ) {
+            let _ = hub.delete_trigger(&trigger.id);
+            return Err(HubError::Internal(err));
+        }
+        let url = format!("/api/hub/hooks/{}", trigger.id);
 
         self.emit_sse(HubSseEvent::TriggerUpdated {
             trigger: trigger.clone(),
         });
         Ok(TriggerCreatedResponse {
             trigger,
-            webhook_token,
-            webhook_url,
+            webhook_token: Some(token),
+            webhook_url: Some(url),
         })
     }
 
@@ -1763,46 +1916,100 @@ impl HubRunner {
         Ok(())
     }
 
+    pub fn get_trigger_any(&self, id: &str) -> Result<Option<HubTrigger>, HubError> {
+        if let Some(found) = self.store.hub().get_trigger(id)? {
+            return Ok(Some(found));
+        }
+        Ok(find_cron_trigger(&self.store, id)?.map(|(_, trig)| trig))
+    }
+
     pub fn list_triggers(
         &self,
         workspace: Option<&str>,
         agent_id: Option<&str>,
     ) -> Result<Vec<HubTrigger>, HubError> {
         let hub = self.store.hub();
-        match (workspace, agent_id) {
-            (_, Some(aid)) => hub.list_triggers(Some(aid)).map_err(Into::into),
-            (Some(ws), None) => hub.list_triggers_for_workspace(ws).map_err(Into::into),
-            (None, None) => hub.list_triggers(None).map_err(Into::into),
-        }
+        let mut triggers = match (workspace, agent_id) {
+            (_, Some(aid)) => hub.list_triggers(Some(aid))?,
+            (Some(ws), None) => hub.list_triggers_for_workspace(ws)?,
+            (None, None) => hub.list_triggers(None)?,
+        };
+        let crons = match (workspace, agent_id) {
+            (_, Some(aid)) => {
+                if let Some(agent) = hub.get_agent(aid)? {
+                    list_workspace_cron_triggers(&self.store, &agent.workspace)?
+                        .into_iter()
+                        .filter(|t| t.agent_id == aid)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            (Some(ws), None) => list_workspace_cron_triggers(&self.store, ws)?,
+            (None, None) => {
+                let mut all = Vec::new();
+                for ws in hub.list_workspaces()? {
+                    all.extend(list_workspace_cron_triggers(&self.store, &ws)?);
+                }
+                all
+            }
+        };
+        triggers.extend(crons);
+        Ok(triggers)
     }
 
     pub fn set_trigger_enabled(&self, id: &str, enabled: bool) -> Result<HubTrigger, HubError> {
         let hub = self.store.hub();
-        let existing = hub
-            .get_trigger(id)?
-            .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
-        let now = now_millis();
-        let next_fire_ms = if enabled && existing.kind == HubTriggerKind::Schedule {
-            let needs_advance = existing.next_fire_ms.is_none_or(|ts| ts <= now);
-            if needs_advance {
-                let parsed = ScheduleSpec::parse(&existing.spec).map_err(HubError::BadRequest)?;
-                Some(
-                    parsed
-                        .next_after_in_tz(now, existing.timezone.as_deref())
-                        .ok_or_else(|| {
-                            HubError::BadRequest(
-                                "schedule trigger has no upcoming fire time".to_string(),
-                            )
-                        })?,
-                )
+        if let Some(existing) = hub.get_trigger(id)? {
+            let now = now_millis();
+            let next_fire_ms = if enabled && existing.kind == HubTriggerKind::Schedule {
+                let needs_advance = existing.next_fire_ms.is_none_or(|ts| ts <= now);
+                if needs_advance {
+                    let parsed =
+                        ScheduleSpec::parse(&existing.spec).map_err(HubError::BadRequest)?;
+                    Some(
+                        parsed
+                            .next_after_in_tz(now, existing.timezone.as_deref())
+                            .ok_or_else(|| {
+                                HubError::BadRequest(
+                                    "schedule trigger has no upcoming fire time".to_string(),
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                }
             } else {
                 None
-            }
+            };
+            let updated = hub
+                .set_trigger_enabled(id, enabled, next_fire_ms)?
+                .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+            self.emit_sse(HubSseEvent::TriggerUpdated {
+                trigger: updated.clone(),
+            });
+            return Ok(updated);
+        }
+
+        let Some((ws, existing)) = find_cron_trigger(&self.store, id)? else {
+            return Err(HubError::NotFound(format!("trigger {id} not found")));
+        };
+        let now = now_millis();
+        let next_fire_ms = if enabled && existing.next_fire_ms.is_none_or(|ts| ts <= now) {
+            let parsed = ScheduleSpec::parse(&existing.spec).map_err(HubError::BadRequest)?;
+            Some(
+                parsed
+                    .next_after_in_tz(now, existing.timezone.as_deref())
+                    .ok_or_else(|| {
+                        HubError::BadRequest(
+                            "schedule trigger has no upcoming fire time".to_string(),
+                        )
+                    })?,
+            )
         } else {
             None
         };
-        let updated = hub
-            .set_trigger_enabled(id, enabled, next_fire_ms)?
+        let updated = set_cron_enabled_in_config(&self.store, &ws, id, enabled, next_fire_ms)?
             .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
         self.emit_sse(HubSseEvent::TriggerUpdated {
             trigger: updated.clone(),
@@ -1811,14 +2018,20 @@ impl HubRunner {
     }
 
     pub fn delete_trigger(&self, id: &str) -> Result<(), HubError> {
-        if !self.store.hub().delete_trigger(id)? {
-            return Err(HubError::NotFound(format!("trigger {id} not found")));
+        if self.store.hub().delete_trigger(id)? {
+            let _ = self.secrets.delete_credential(&webhook_vault_key(id));
+            self.emit_sse(HubSseEvent::TriggerDeleted {
+                trigger_id: id.to_string(),
+            });
+            return Ok(());
         }
-        let _ = self.secrets.delete_credential(&webhook_vault_key(id));
-        self.emit_sse(HubSseEvent::TriggerDeleted {
-            trigger_id: id.to_string(),
-        });
-        Ok(())
+        if delete_cron_trigger_across_workspaces(&self.store, id)? {
+            self.emit_sse(HubSseEvent::TriggerDeleted {
+                trigger_id: id.to_string(),
+            });
+            return Ok(());
+        }
+        Err(HubError::NotFound(format!("trigger {id} not found")))
     }
 
     pub async fn ingest_webhook(
@@ -2435,10 +2648,19 @@ impl HubRunner {
         let page_limit = limit
             .unwrap_or(self.runtime.live_window_entries)
             .clamp(1, 500);
+        let session_runs: Vec<HubRun> = self
+            .store
+            .hub()
+            .list_runs(None, None, 200)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|run| run.session_id == session_id)
+            .collect();
         let live_detail = self.registry.session_detail(&sid);
         if before.is_none()
-            && let Some(detail) = live_detail.clone()
+            && let Some(mut detail) = live_detail.clone()
         {
+            tag_replayed_hub_entries(&mut detail.entries, &session_runs);
             let total_entries = detail.dropped_entries + detail.entries.len();
             let has_more = detail.dropped_entries > 0;
             let next_before = has_more.then_some(detail.dropped_entries);
@@ -2462,11 +2684,12 @@ impl HubRunner {
             .await
             .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
         let replayed = replay_from_events(&logged);
-        let all_entries: Vec<LiveEntry> = replayed
+        let mut all_entries: Vec<LiveEntry> = replayed
             .into_iter()
             .enumerate()
             .map(|(idx, entry)| replay_entry_to_live(idx, entry))
             .collect();
+        tag_replayed_hub_entries(&mut all_entries, &session_runs);
         let total_entries = all_entries.len();
         let end = before.unwrap_or(total_entries).min(total_entries);
         let start = end.saturating_sub(page_limit);
@@ -2548,6 +2771,18 @@ impl HubRunner {
         };
         self.emit_sse(HubSseEvent::TaskUpdated { task: task.clone() });
         Ok(task)
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<(), HubError> {
+        let hub = self.store.hub();
+        let Some(existing) = hub.get_task(id)? else {
+            return Err(HubError::NotFound(format!("task {id} not found")));
+        };
+        hub.delete_task(id)?;
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: existing.workspace,
+        });
+        Ok(())
     }
 
     pub fn list_workspace_links(&self) -> Result<Vec<HubWorkspaceLink>, HubError> {
@@ -3032,7 +3267,7 @@ impl HubRunner {
         let agents = hub.list_agents(Some(&ws))?;
         let tasks = hub.list_tasks(&ws)?;
         let runs = hub.list_runs(Some(&ws), None, 25)?;
-        let triggers = hub.list_triggers_for_workspace(&ws)?;
+        let triggers = self.list_triggers(Some(&ws), None)?;
         Ok(serde_json::json!({
             "workspace": ws,
             "agents": agents,
@@ -3316,6 +3551,7 @@ fn replay_entry_to_live(idx: usize, entry: ReplayEntry) -> LiveEntry {
             turn_id: None,
             text,
             at_ms,
+            source: None,
         },
         ReplayEntry::Assistant {
             text,
@@ -3357,6 +3593,39 @@ fn replay_entry_to_live(idx: usize, entry: ReplayEntry) -> LiveEntry {
             resolved: q.resolved,
         },
         ReplayEntry::System { text } => LiveEntry::System { id, text },
+    }
+}
+
+fn tag_replayed_hub_entries(entries: &mut [LiveEntry], runs: &[HubRun]) {
+    for entry in entries.iter_mut() {
+        let LiveEntry::User { text, source, .. } = entry else {
+            continue;
+        };
+        if source.is_some() {
+            continue;
+        }
+        let trimmed = text.trim();
+        let matched = runs
+            .iter()
+            .find(|run| run.prompt.trim() == trimmed)
+            .map(|run| match run.origin {
+                HubRunOrigin::Manual => PromptSourceKind::User,
+                HubRunOrigin::Chain => PromptSourceKind::Chain,
+                HubRunOrigin::Schedule => PromptSourceKind::Schedule,
+                HubRunOrigin::Webhook => PromptSourceKind::Webhook,
+            });
+        if let Some(kind) = matched {
+            if kind != PromptSourceKind::User {
+                *source = Some(kind);
+            }
+            continue;
+        }
+        if (trimmed.starts_with("Worker '") && trimmed.contains("transitioned ("))
+            || trimmed.starts_with("stalled: ")
+            || trimmed.starts_with("hub_restarted: ")
+        {
+            *source = Some(PromptSourceKind::Chain);
+        }
     }
 }
 
@@ -3425,6 +3694,299 @@ fn widen_agent_profile_for_operator_grant(
         }
     }
     (profile, mode)
+}
+
+pub(crate) fn list_workspace_cron_triggers(
+    store: &Store,
+    workspace: &str,
+) -> Result<Vec<HubTrigger>, HubError> {
+    let ws_path = Path::new(workspace);
+    let Ok(Some(cfg)) = load_workspace_config(ws_path) else {
+        return Ok(Vec::new());
+    };
+    if cfg.crons.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = store.hub().list_agents(Some(workspace))?;
+    let runtime_map = load_cron_runtime_map(store)?;
+    let mut out = Vec::with_capacity(cfg.crons.len());
+    for cron in cfg.crons {
+        let agent_id = agents
+            .iter()
+            .find(|a| a.id == cron.agent || a.name == cron.agent)
+            .map(|a| a.id.clone())
+            .unwrap_or_else(|| cron.agent.clone());
+        let next_fire_ms = runtime_map
+            .get(&cron_runtime_key(workspace, &cron.id))
+            .and_then(|state| state.next_fire_ms);
+        out.push(HubTrigger {
+            id: cron.id,
+            agent_id,
+            kind: HubTriggerKind::Schedule,
+            spec: cron.spec,
+            timezone: cron.timezone,
+            auth_mode: HubWebhookAuthMode::Bearer,
+            prompt: cron.prompt,
+            enabled: cron.enabled,
+            next_fire_ms,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        });
+    }
+    Ok(out)
+}
+
+fn find_cron_trigger(store: &Store, id: &str) -> Result<Option<(String, HubTrigger)>, HubError> {
+    for ws in store.hub().list_workspaces()? {
+        for trigger in list_workspace_cron_triggers(store, &ws)? {
+            if trigger.id == id {
+                return Ok(Some((ws, trigger)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn upsert_cron_trigger_in_config(
+    store: &Store,
+    workspace: &str,
+    cron: WorkspaceCronConfig,
+    next_fire_ms: Option<u64>,
+) -> Result<HubTrigger, HubError> {
+    let ws_path = Path::new(workspace);
+    let mut cfg = load_workspace_config(ws_path)
+        .map_err(|err| HubError::BadRequest(format!("invalid .meerai/config.jsonc: {err:#}")))?
+        .unwrap_or_default();
+    if let Some(existing) = cfg.crons.iter_mut().find(|c| c.id == cron.id) {
+        *existing = cron.clone();
+    } else {
+        cfg.crons.push(cron.clone());
+    }
+    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
+    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+
+    let mut runtime_map = load_cron_runtime_map(store)?;
+    runtime_map.insert(
+        cron_runtime_key(workspace, &cron.id),
+        CronRuntimeState { next_fire_ms },
+    );
+    save_cron_runtime_map(store, &runtime_map)?;
+
+    let agents = store.hub().list_agents(Some(workspace))?;
+    let agent_id = agents
+        .iter()
+        .find(|a| a.id == cron.agent || a.name == cron.agent)
+        .map(|a| a.id.clone())
+        .unwrap_or(cron.agent);
+    Ok(HubTrigger {
+        id: cron.id,
+        agent_id,
+        kind: HubTriggerKind::Schedule,
+        spec: cron.spec,
+        timezone: cron.timezone,
+        auth_mode: HubWebhookAuthMode::Bearer,
+        prompt: cron.prompt,
+        enabled: cron.enabled,
+        next_fire_ms,
+        created_at_ms: 0,
+        updated_at_ms: now_millis(),
+    })
+}
+
+fn set_cron_enabled_in_config(
+    store: &Store,
+    workspace: &str,
+    cron_id: &str,
+    enabled: bool,
+    next_fire_ms: Option<u64>,
+) -> Result<Option<HubTrigger>, HubError> {
+    let ws_path = Path::new(workspace);
+    let Some(mut cfg) = load_workspace_config(ws_path)
+        .map_err(|err| HubError::BadRequest(format!("invalid .meerai/config.jsonc: {err:#}")))?
+    else {
+        return Ok(None);
+    };
+    let Some(cron) = cfg.crons.iter_mut().find(|c| c.id == cron_id) else {
+        return Ok(None);
+    };
+    cron.enabled = enabled;
+    let updated_cron = cron.clone();
+    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
+    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+
+    let mut runtime_map = load_cron_runtime_map(store)?;
+    let key = cron_runtime_key(workspace, cron_id);
+    let effective_next =
+        next_fire_ms.or_else(|| runtime_map.get(&key).and_then(|s| s.next_fire_ms));
+    runtime_map.insert(
+        key,
+        CronRuntimeState {
+            next_fire_ms: effective_next,
+        },
+    );
+    save_cron_runtime_map(store, &runtime_map)?;
+
+    let agents = store.hub().list_agents(Some(workspace))?;
+    let agent_id = agents
+        .iter()
+        .find(|a| a.id == updated_cron.agent || a.name == updated_cron.agent)
+        .map(|a| a.id.clone())
+        .unwrap_or(updated_cron.agent);
+    Ok(Some(HubTrigger {
+        id: updated_cron.id,
+        agent_id,
+        kind: HubTriggerKind::Schedule,
+        spec: updated_cron.spec,
+        timezone: updated_cron.timezone,
+        auth_mode: HubWebhookAuthMode::Bearer,
+        prompt: updated_cron.prompt,
+        enabled: updated_cron.enabled,
+        next_fire_ms: effective_next,
+        created_at_ms: 0,
+        updated_at_ms: now_millis(),
+    }))
+}
+
+fn delete_cron_trigger_across_workspaces(store: &Store, cron_id: &str) -> Result<bool, HubError> {
+    for ws in store.hub().list_workspaces()? {
+        let ws_path = Path::new(&ws);
+        let Ok(Some(mut cfg)) = load_workspace_config(ws_path) else {
+            continue;
+        };
+        let before = cfg.crons.len();
+        cfg.crons.retain(|c| c.id != cron_id);
+        if cfg.crons.len() != before {
+            save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
+            trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+            let mut runtime_map = load_cron_runtime_map(store)?;
+            if runtime_map
+                .remove(&cron_runtime_key(&ws, cron_id))
+                .is_some()
+            {
+                save_cron_runtime_map(store, &runtime_map)?;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn delete_agent_crons_in_config(
+    store: &Store,
+    workspace: &str,
+    agent_id: &str,
+    agent_name: &str,
+) -> Result<(), HubError> {
+    let ws_path = Path::new(workspace);
+    let Ok(Some(mut cfg)) = load_workspace_config(ws_path) else {
+        return Ok(());
+    };
+    let mut removed_ids = Vec::new();
+    cfg.crons.retain(|c| {
+        if c.agent == agent_id || c.agent == agent_name {
+            removed_ids.push(c.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if removed_ids.is_empty() {
+        return Ok(());
+    }
+    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
+    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    let mut runtime_map = load_cron_runtime_map(store)?;
+    let mut rt_changed = false;
+    for cid in removed_ids {
+        if runtime_map
+            .remove(&cron_runtime_key(workspace, &cid))
+            .is_some()
+        {
+            rt_changed = true;
+        }
+    }
+    if rt_changed {
+        save_cron_runtime_map(store, &runtime_map)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_workspace_settings_from_config(
+    store: &Store,
+    workspace: &str,
+) -> Result<(), HubError> {
+    let ws_path = Path::new(workspace);
+    if !workspace_config_path(ws_path).is_file() {
+        return Ok(());
+    }
+    let Ok(Some(cfg)) = load_workspace_config(ws_path) else {
+        return Ok(());
+    };
+    let hub = store.hub();
+    let Some(existing) = hub.get_workspace_by_path(workspace)? else {
+        return Ok(());
+    };
+    let budget_max = cfg.budget.as_ref().and_then(|b| b.max_cost_usd);
+    let budget_window = cfg
+        .budget
+        .as_ref()
+        .map(|b| HubCostWindow::from(b.cost_window))
+        .unwrap_or(HubCostWindow::Lifetime);
+    let needs_update = existing.orchestrator_provider != cfg.default_provider
+        || existing.orchestrator_model != cfg.default_model
+        || existing.default_effort != cfg.default_effort
+        || existing.default_temperature != cfg.default_temperature
+        || existing.max_cost_usd != budget_max
+        || existing.cost_window != budget_window;
+    if needs_update {
+        hub.update_workspace(
+            &existing.id,
+            &HubWorkspacePatch {
+                orchestrator_provider: Some(cfg.default_provider),
+                orchestrator_model: Some(cfg.default_model),
+                default_effort: Some(cfg.default_effort),
+                default_temperature: Some(cfg.default_temperature),
+                max_cost_usd: Some(budget_max),
+                cost_window: Some(budget_window),
+                ..Default::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn update_workspace_config_budget(
+    ws_path: &Path,
+    max_cost_usd: Option<f64>,
+    cost_window: HubCostWindow,
+) -> Result<(), HubError> {
+    let mut cfg = load_workspace_config(ws_path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    cfg.budget = Some(WorkspaceBudgetConfig {
+        max_cost_usd,
+        cost_window: WorkspaceCostWindow::from(cost_window),
+    });
+    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)
+}
+
+pub(crate) fn update_workspace_config_models(
+    ws_path: &Path,
+    default_provider: Option<String>,
+    default_model: Option<String>,
+    default_effort: Option<String>,
+    default_temperature: Option<f32>,
+) -> Result<(), HubError> {
+    let mut cfg: WorkspaceConfigFile = load_workspace_config(ws_path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    cfg.default_provider = default_provider;
+    cfg.default_model = default_model;
+    cfg.default_effort = default_effort;
+    cfg.default_temperature = default_temperature;
+    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)
 }
 
 #[cfg(test)]

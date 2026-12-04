@@ -60,6 +60,8 @@ pub enum ViewEvent {
         session_id: String,
         entry_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<PromptSourceKindDto>,
     },
     TextDelta {
         session_id: String,

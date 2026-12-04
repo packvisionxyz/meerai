@@ -12,9 +12,9 @@ use meerai_hub::{
 use meerai_policy::ApprovalMode;
 use meerai_session::{SessionId, SessionSummary};
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubMcpGrant, HubPermissionLevel,
-    HubPermissionRequest, HubPermissionRequestStatus, HubSubagentGrant, HubToolGrant,
-    HubToolProfile, Store,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirGrant, HubMcpGrant,
+    HubNotifyMode, HubPermissionLevel, HubPermissionRequest, HubPermissionRequestStatus,
+    HubSubagentGrant, HubToolGrant, HubToolProfile, HubWorkspaceIsolation, Store,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -516,6 +516,214 @@ async fn hub_agent_create_subordinate_subdir_scopes_working_dirs_and_rejects_tra
     assert!(
         traversal_err.contains("403"),
         "expected 403 for .. traversal, got: {traversal_err}"
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn default_auto_orchestrator_preserves_worker_mcp_allow_on_update() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("mcp-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let engine = new_engine(dir.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "mcp-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+
+    let worker = runner
+        .create_agent(meerai_hub::CreateAgentRequest {
+            name: "browser-worker".into(),
+            workspace: ws_canon,
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "auto".into(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                mcp_servers: vec![HubMcpGrant {
+                    server: "browse".into(),
+                    permission: HubPermissionLevel::Allow,
+                }],
+                ..Default::default()
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 1800,
+            max_cost_usd: None,
+            cost_window: None,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        worker
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.mcp_servers.iter().find(|g| g.server == "browse"))
+            .map(|g| g.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    let updated = runner
+        .update_agent(
+            &worker.id,
+            meerai_hub::UpdateAgentRequest {
+                capabilities: Some(Some(HubAgentCapabilities {
+                    mcp_servers: vec![HubMcpGrant {
+                        server: "browse".into(),
+                        permission: HubPermissionLevel::Allow,
+                    }],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        updated
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.mcp_servers.iter().find(|g| g.server == "browse"))
+            .map(|g| g.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn trusting_workspace_mcp_auto_grants_allow_to_orchestrator() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("trust-mcp-ws");
+    std::fs::create_dir_all(ws.join(".meerai")).unwrap();
+    std::fs::write(
+        ws.join(".meerai").join("mcp.json"),
+        r#"{"mcpServers":{"browse":{"command":"echo","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let engine = new_engine(dir.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "trust-mcp-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+
+    let orch_before = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .unwrap();
+    assert!(orch_before.capabilities.is_none());
+
+    let trusted = runner
+        .trust_workspace(&ws_canon, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+    assert_eq!(trusted.discovery.mcp_trust, meerai_hub::TrustState::Trusted);
+
+    let orch_after = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        orch_after
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.mcp_servers.iter().find(|g| g.server == "browse"))
+            .map(|g| g.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    // Adding another server via workspace catalog also adds it to orchestrator as Allow.
+    runner
+        .upsert_workspace_mcp(meerai_hub::UpsertWorkspaceMcpRequest {
+            workspace: ws_canon.clone(),
+            name: "docs".into(),
+            transport: meerai_hub::WorkspaceMcpTransportKind::Http,
+            command: None,
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+            url: Some("https://example.com/mcp".into()),
+            headers: Default::default(),
+            auth_kind: meerai_hub::WorkspaceMcpAuthKind::None,
+            auth_header: None,
+            auth_env_keys: Vec::new(),
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+            oauth_authorization_url: None,
+            oauth_token_url: None,
+            read_only: false,
+            enabled: true,
+            timeout_ms: 30_000,
+        })
+        .await
+        .unwrap();
+
+    let orch_with_docs = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        orch_with_docs
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.mcp_servers.iter().find(|g| g.server == "docs"))
+            .map(|g| g.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    runner
+        .delete_workspace_mcp(meerai_hub::DeleteWorkspaceMcpRequest {
+            workspace: ws_canon.clone(),
+            name: "docs".into(),
+        })
+        .await
+        .unwrap();
+    let orch_after_del = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .unwrap();
+    assert!(
+        orch_after_del
+            .capabilities
+            .as_ref()
+            .is_some_and(|c| !c.mcp_servers.iter().any(|g| g.server == "docs"))
     );
 
     engine.shutdown();

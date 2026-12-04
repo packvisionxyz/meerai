@@ -26,6 +26,7 @@ enum ModalIdentity {
     HubAgentForm,
     HubConfirm,
     HubSessionRecovery(String),
+    HubTrustReview(String),
     SubagentOverlay(String),
     Runs,
     ShellRun(String),
@@ -75,6 +76,9 @@ fn modal_identity(modal: &ActiveModal) -> ModalIdentity {
         ActiveModal::HubConfirm(_) => ModalIdentity::HubConfirm,
         ActiveModal::HubSessionRecovery(modal) => {
             ModalIdentity::HubSessionRecovery(modal.run_id.clone())
+        }
+        ActiveModal::HubTrustReview { workspace } => {
+            ModalIdentity::HubTrustReview(workspace.clone())
         }
         ActiveModal::WorkspacePanel { .. } => ModalIdentity::WorkspacePanel,
         ActiveModal::SubagentOverlay { entry_id, .. } => {
@@ -170,6 +174,7 @@ pub fn ModalLayer(store: StoreHandle) -> impl IntoView {
                 Some(ModalIdentity::HubAgentForm) => view! { <HubAgentModal store=store /> }.into_any(),
                 Some(ModalIdentity::HubConfirm) => view! { <HubConfirmModal store=store /> }.into_any(),
                 Some(ModalIdentity::HubSessionRecovery(_)) => view! { <HubSessionRecoveryModal store=store /> }.into_any(),
+                Some(ModalIdentity::HubTrustReview(_)) => view! { <HubTrustReviewModal store=store /> }.into_any(),
                 Some(ModalIdentity::SubagentOverlay(_)) => view! { <SubagentModal store=store /> }.into_any(),
                 Some(ModalIdentity::Runs) => view! { <RunsModal store=store /> }.into_any(),
                 Some(ModalIdentity::ShellRun(_)) => view! { <ShellRunModal store=store /> }.into_any(),

@@ -10,7 +10,20 @@ use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
     CreateTriggerRequest, HubEngine, HubEngineConfig, HubError, HubRuntimeConfig,
     RegisterWorkspaceRequest, WorkspaceOverviewDto,
+    workspace_config::{
+        CronRuntimeState, cron_runtime_key, load_cron_runtime_map, save_cron_runtime_map,
+    },
 };
+
+fn set_cron_next_fire_ms(store: &Store, workspace: &Path, trigger_id: &str, ms: Option<u64>) {
+    let mut map = load_cron_runtime_map(store).unwrap();
+    let canon = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    let key = cron_runtime_key(&canon.to_string_lossy(), trigger_id);
+    map.insert(key, CronRuntimeState { next_fire_ms: ms });
+    save_cron_runtime_map(store, &map).unwrap();
+}
 use meerai_policy::ApprovalMode;
 use meerai_session::{LoggedEvent, Seq, SessionEvent, SessionId, SessionSummary};
 use meerai_store::{
@@ -385,19 +398,20 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
         let engine = start_engine(dir.path(), false, store.clone(), opener.clone());
 
         let orch = register_ws(&engine, &ws, "orch-a").orchestrator.unwrap();
-        let trigger = store
-            .hub()
-            .create_trigger(&NewHubTrigger {
+        let trigger = engine
+            .runner()
+            .create_trigger(CreateTriggerRequest {
                 agent_id: orch.id.clone(),
                 kind: HubTriggerKind::Schedule,
                 spec: "every 1m".into(),
                 timezone: None,
-                auth_mode: HubWebhookAuthMode::Bearer,
                 prompt: "Catch up once".into(),
                 enabled: true,
-                next_fire_ms: Some(100_000),
+                auth_mode: None,
             })
-            .unwrap();
+            .unwrap()
+            .trigger;
+        set_cron_next_fire_ms(&store, &ws, &trigger.id, Some(100_000));
 
         let now = 400_000;
         let fired = engine.runner().tick_schedules_at(now).await.unwrap();
@@ -412,7 +426,13 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
             .unwrap();
         assert!(second.is_empty());
 
-        let updated = store.hub().get_trigger(&trigger.id).unwrap().unwrap();
+        let updated = engine
+            .runner()
+            .list_triggers(None, Some(&orch.id))
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == trigger.id)
+            .unwrap();
         assert!(
             updated.next_fire_ms.unwrap() > now,
             "next_fire_ms {:?} must advance past {now}",
@@ -428,19 +448,20 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
         let opener1 = Arc::new(FakeOpener::new(store1.clone()));
         let engine1 = start_engine(dir.path(), false, store1.clone(), opener1);
         let orch = register_ws(&engine1, &ws, "orch-b").orchestrator.unwrap();
-        let trigger = store1
-            .hub()
-            .create_trigger(&NewHubTrigger {
+        let trigger = engine1
+            .runner()
+            .create_trigger(CreateTriggerRequest {
                 agent_id: orch.id.clone(),
                 kind: HubTriggerKind::Schedule,
                 spec: "every 1h".into(),
                 timezone: None,
-                auth_mode: HubWebhookAuthMode::Bearer,
                 prompt: "Hourly health check".into(),
                 enabled: true,
-                next_fire_ms: Some(100_000),
+                auth_mode: None,
             })
-            .unwrap();
+            .unwrap()
+            .trigger;
+        set_cron_next_fire_ms(&store1, &ws, &trigger.id, Some(100_000));
         engine1.shutdown();
 
         let store2 = Store::open(&db_path).unwrap();
@@ -475,7 +496,13 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
             .list_runs(None, None, 200)
             .unwrap();
         assert_eq!(runs.len(), 1);
-        let refreshed = store2.hub().get_trigger(&trigger.id).unwrap().unwrap();
+        let refreshed = engine2
+            .runner()
+            .list_triggers(None, Some(&orch.id))
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == trigger.id)
+            .unwrap();
         assert!(refreshed.next_fire_ms.unwrap() > 100_000);
 
         engine2.shutdown();
@@ -504,32 +531,34 @@ async fn ac_3_3_disabled_trigger_and_paused_agent_advance_without_enqueuing_runs
         .set_agent_state(&paused_orch.id, HubAgentState::Paused)
         .unwrap();
 
-    let disabled_trigger = store
-        .hub()
-        .create_trigger(&NewHubTrigger {
+    let disabled_trigger = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
             agent_id: active_orch.id.clone(),
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
-            auth_mode: HubWebhookAuthMode::Bearer,
             prompt: "Should not run (disabled)".into(),
             enabled: false,
-            next_fire_ms: Some(100_000),
+            auth_mode: None,
         })
-        .unwrap();
-    let paused_trigger = store
-        .hub()
-        .create_trigger(&NewHubTrigger {
+        .unwrap()
+        .trigger;
+    set_cron_next_fire_ms(&store, &ws1, &disabled_trigger.id, Some(100_000));
+    let paused_trigger = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
             agent_id: paused_orch.id.clone(),
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
-            auth_mode: HubWebhookAuthMode::Bearer,
             prompt: "Should not run (paused)".into(),
             enabled: true,
-            next_fire_ms: Some(100_000),
+            auth_mode: None,
         })
-        .unwrap();
+        .unwrap()
+        .trigger;
+    set_cron_next_fire_ms(&store, &ws2, &paused_trigger.id, Some(100_000));
 
     let now = 400_000;
     let fired = engine.runner().tick_schedules_at(now).await.unwrap();
@@ -543,16 +572,17 @@ async fn ac_3_3_disabled_trigger_and_paused_agent_advance_without_enqueuing_runs
         .unwrap();
     assert!(runs.is_empty());
 
-    let t1 = store
-        .hub()
-        .get_trigger(&disabled_trigger.id)
+    let listed = engine.runner().list_triggers(None, None).unwrap();
+    let t1 = listed
+        .iter()
+        .find(|t| t.id == disabled_trigger.id)
         .unwrap()
-        .unwrap();
-    let t2 = store
-        .hub()
-        .get_trigger(&paused_trigger.id)
+        .clone();
+    let t2 = listed
+        .iter()
+        .find(|t| t.id == paused_trigger.id)
         .unwrap()
-        .unwrap();
+        .clone();
     assert!(!t1.enabled);
     assert!(t2.enabled);
     assert!(t1.next_fire_ms.unwrap() > now);
@@ -691,19 +721,20 @@ async fn scheduled_first_thread_uses_the_agent_worktree() {
             },
         )
         .unwrap();
-    let trigger = store
-        .hub()
-        .create_trigger(&NewHubTrigger {
+    let trigger = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
-            auth_mode: HubWebhookAuthMode::Bearer,
             prompt: "Branch work".into(),
             enabled: true,
-            next_fire_ms: Some(100_000),
+            auth_mode: None,
         })
-        .unwrap();
+        .unwrap()
+        .trigger;
+    set_cron_next_fire_ms(&store, &ws, &trigger.id, Some(100_000));
 
     let fired = engine.runner().tick_schedules_at(400_000).await.unwrap();
     assert_eq!(fired.len(), 1);
@@ -808,4 +839,59 @@ async fn persisted_queued_run_survives_a_restart_without_a_dead_trigger() {
     ));
 
     engine2.shutdown();
+}
+
+#[tokio::test]
+async fn untrusted_config_jsonc_crons_do_not_fire_until_explicitly_trusted() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-untrusted-cron");
+    std::fs::create_dir_all(ws.join(".meerai")).unwrap();
+    std::fs::write(
+        ws.join(".meerai").join("config.jsonc"),
+        r#"{
+  // Checked-in repo cron must stay untrusted until approved
+  "crons": [
+    {
+      "id": "cron-ext",
+      "agent": "orch-untrusted",
+      "spec": "every 1m",
+      "prompt": "Should wait for trust",
+      "enabled": true
+    }
+  ]
+}"#,
+    )
+    .unwrap();
+
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), false, store.clone(), opener);
+
+    let overview = register_ws(&engine, &ws, "orch-untrusted");
+    assert_eq!(
+        overview.discovery.crons_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+    set_cron_next_fire_ms(&store, &ws, "cron-ext", Some(100_000));
+
+    let before_trust = engine.runner().tick_schedules_at(400_000).await.unwrap();
+    assert!(
+        before_trust.is_empty(),
+        "untrusted config.jsonc crons must not fire before approval"
+    );
+
+    let trusted = engine
+        .runner()
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Crons)
+        .unwrap();
+    assert_eq!(
+        trusted.discovery.crons_trust,
+        meerai_hub::TrustState::Trusted
+    );
+
+    let after_trust = engine.runner().tick_schedules_at(400_000).await.unwrap();
+    assert_eq!(after_trust.len(), 1);
+    assert_eq!(after_trust[0].trigger_id.as_deref(), Some("cron-ext"));
+
+    engine.shutdown();
 }

@@ -71,6 +71,8 @@ Defined in [`meerai-common/src/profile.rs`](../meerai-common/src/profile.rs) and
 
 | Path | Agent Mode Behavior | Hub Mode Behavior |
 | --- | --- | --- |
+| `<workspace>/.meerai/config.jsonc` | Ignored | Primary store for Hub workspace defaults (`default_provider`, `default_model`, `default_effort`, `default_temperature`, `budget`) and scheduled cron definitions (`crons`); scaffolded with `$schema` (`https://meerai.packvision.xyz/schemas/workspace-config.schema.json`) on workspace init without overwriting existing files; pre-existing crons require SHA-256 trust |
+| `<workspace>/.meerai/notifications.jsonc` | Ignored | Per-workspace Hub run notification log managed by Meerai Hub |
 | `<workspace>/.meerai/mcp.json` | Ignored (standalone Agent/TUI uses only `.mcp.json` + global `.mcp.json`) | Primary store for workspace-managed MCP servers edited in Hub Workspace Settings; merged ahead of root `.mcp.json`; auto-trusted on workspace creation and UI edits |
 | `<workspace>/.mcp.json` | Discovered alongside global `.mcp.json`; tighten-only; requires SHA-256 byte-bound trust prompt | Discovered alongside `.meerai/mcp.json` (`.meerai/mcp.json` wins on collisions); requires explicit **Trust workspace MCP** when pre-existing on a registered repo |
 | `<workspace>/.meerai/settings.yml` | Tighten-only project settings (permissions, budgets, `disabled_tools`, `disabled_subagents`); drops `allow`, `providers`, `approval_mode` | Same tighten-only rules, plus Workspace Settings toggles (`Disable`/`Enable` tools & subagents) persist `disabled_tools` and `disabled_subagents` here |
@@ -100,7 +102,7 @@ In Hub workspaces, operators can register additional directories outside `<works
 ### 6.2 MCP trust and secret storage split
 
 1. **Standalone Agent / TUI trust:** Project `.mcp.json` trust binds to the SHA-256 hash of file bytes; editing the file drops trust and prompts again. Headless/non-interactive runs remain untrusted.
-2. **Hub workspace trust:** Hub workspaces auto-trust workspace MCP config only on explicit workspace creation (`create_workspace`) and Workspace Settings edits. Pre-existing `.mcp.json` files on directories registered with an existing path stay `NeedsTrust` until the operator explicitly clicks **Trust workspace MCP**.
+2. **Hub workspace trust:** Hub workspaces auto-trust workspace MCP config on clean workspace creation (`create_workspace`) and Workspace Settings / trigger edits. Pre-existing `.mcp.json` files and `.meerai/config.jsonc` cron schedules on existing directories stay `NeedsTrust` until explicitly reviewed in the **Review workspace trust** modal (`HubTrustReview`) or Workspace settings (**Trust workspace MCP** / **Trust crons**).
 3. **Secrets stay out of JSON files:** Connect-time `${VAR}` / `{env:VAR}` / `${VAR|default}` expansion runs in `meerai-mcp`, and Hub UI-configured MCP credentials (OAuth 2.1 tokens, Bearer tokens, and Env secrets) are encrypted inside Hub's SQLite `vault_secrets` (`kind = 'mcp'`) using `McpAuthResolver` ([`meerai-mcp/src/auth.rs`](../meerai-mcp/src/auth.rs), [`meerai-hub/src/workspace_catalog.rs`](../meerai-hub/src/workspace_catalog.rs)) — never written into `.mcp.json` or `.meerai/mcp.json`.
 
 ### 6.3 Hub governance rules

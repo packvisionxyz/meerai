@@ -1,8 +1,95 @@
-use meerai_web_protocol::hub::{HubRunDto, HubRunState};
+use std::collections::HashMap;
+
+use meerai_web_protocol::hub::{HubAgentDto, HubAgentRole, HubRunDto, HubRunState};
 
 use super::types::*;
 use super::*;
 use crate::text::TextBuffer;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubRunSessionGroup {
+    pub session_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub agent_role: Option<HubAgentRole>,
+    pub total_cost_usd: Option<f64>,
+    pub active_count: usize,
+    pub done_count: usize,
+    pub problem_count: usize,
+    pub latest_started_at_ms: u64,
+    pub runs: Vec<HubRunDto>,
+}
+
+pub fn group_hub_runs_by_session(
+    runs: &[HubRunDto],
+    agents: &[HubAgentDto],
+) -> Vec<HubRunSessionGroup> {
+    let agent_map: HashMap<&str, &HubAgentDto> =
+        agents.iter().map(|a| (a.id.as_str(), a)).collect();
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, HubRunSessionGroup> = HashMap::new();
+
+    for run in runs {
+        let trimmed_sid = run.session_id.trim();
+        let group_key = if trimmed_sid.is_empty() {
+            format!("__no_session_{}", run.id)
+        } else {
+            trimmed_sid.to_owned()
+        };
+        let agent = agent_map.get(run.agent_id.as_str()).copied();
+        let group = groups.entry(group_key.clone()).or_insert_with(|| {
+            order.push(group_key);
+            HubRunSessionGroup {
+                session_id: trimmed_sid.to_owned(),
+                agent_id: run.agent_id.clone(),
+                agent_name: agent
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| run.agent_id.clone()),
+                agent_role: agent.map(|a| a.role),
+                total_cost_usd: None,
+                active_count: 0,
+                done_count: 0,
+                problem_count: 0,
+                latest_started_at_ms: run.started_at_ms,
+                runs: Vec::new(),
+            }
+        });
+        if run.started_at_ms > group.latest_started_at_ms {
+            group.latest_started_at_ms = run.started_at_ms;
+        }
+        if let Some(cost) = run.est_cost_usd {
+            group.total_cost_usd = Some(group.total_cost_usd.unwrap_or(0.0) + cost);
+        }
+        match run.state {
+            HubRunState::Queued | HubRunState::Running | HubRunState::Parked => {
+                group.active_count += 1;
+            }
+            HubRunState::Done => group.done_count += 1,
+            HubRunState::Failed | HubRunState::Cancelled | HubRunState::Interrupted => {
+                group.problem_count += 1;
+            }
+        }
+        group.runs.push(run.clone());
+    }
+
+    let mut out: Vec<HubRunSessionGroup> = order
+        .into_iter()
+        .filter_map(|key| groups.remove(&key))
+        .collect();
+    for group in &mut out {
+        group.runs.sort_by(|a, b| {
+            b.started_at_ms
+                .cmp(&a.started_at_ms)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+    }
+    out.sort_by(|a, b| {
+        b.latest_started_at_ms
+            .cmp(&a.latest_started_at_ms)
+            .then_with(|| a.agent_name.cmp(&b.agent_name))
+    });
+    out
+}
 
 pub fn hub_queued_runs(hub: &HubState, session_id: &str) -> Vec<HubRunDto> {
     let mut queued: Vec<HubRunDto> = hub
@@ -172,5 +259,31 @@ mod tests {
         open_hub_queued_edit(&mut state, "q");
         remove_hub_queued(&mut state, "q");
         assert!(state.hub.run_prompt_form.is_none());
+    }
+
+    #[test]
+    fn group_hub_runs_by_session_merges_same_session_and_tracks_totals() {
+        let r1 = HubRunDto {
+            est_cost_usd: Some(0.6346),
+            ..run("r1", "s1", 10, HubRunState::Done)
+        };
+        let r2 = HubRunDto {
+            est_cost_usd: Some(0.0),
+            error: Some("403 Forbidden".to_owned()),
+            ..run("r2", "s1", 20, HubRunState::Failed)
+        };
+        let r3 = run("r3", "s2", 15, HubRunState::Running);
+
+        let grouped = group_hub_runs_by_session(&[r1, r2, r3], &[]);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].session_id, "s1");
+        assert_eq!(grouped[0].runs.len(), 2);
+        assert_eq!(grouped[0].runs[0].id, "r2");
+        assert_eq!(grouped[0].done_count, 1);
+        assert_eq!(grouped[0].problem_count, 1);
+        assert!((grouped[0].total_cost_usd.unwrap_or(0.0) - 0.6346).abs() < 1e-6);
+
+        assert_eq!(grouped[1].session_id, "s2");
+        assert_eq!(grouped[1].active_count, 1);
     }
 }

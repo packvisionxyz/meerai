@@ -16,18 +16,59 @@ const WORKSPACE_INSTRUCTIONS: &str = "# Workspace instructions\n\n\
 Standing rules for every agent in this workspace. Edit this file to change them.\n";
 
 pub fn scaffold_workspace_config(workspace: &Path) -> Result<bool> {
+    scaffold_workspace_config_with_defaults(workspace, None, None)
+}
+
+pub fn scaffold_workspace_config_with_defaults(
+    workspace: &Path,
+    default_provider: Option<&str>,
+    default_model: Option<&str>,
+) -> Result<bool> {
     let dir = workspace.join(".meerai");
-    let path = dir.join("instructions.md");
-    if path.exists() {
-        return Ok(false);
-    }
     fs::create_dir_all(&dir)
         .with_context(|| format!("create workspace config directory {}", dir.display()))?;
-    match fs::write(&path, WORKSPACE_INSTRUCTIONS) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(err) => Err(err).with_context(|| format!("write {}", path.display())),
+    let mut created_any = false;
+
+    let instructions_path = dir.join("instructions.md");
+    if !instructions_path.exists() {
+        match fs::write(&instructions_path, WORKSPACE_INSTRUCTIONS) {
+            Ok(()) => created_any = true,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("write {}", instructions_path.display()));
+            }
+        }
     }
+
+    let config_path = crate::workspace_config::workspace_config_path(workspace);
+    if !config_path.exists() {
+        let rendered = crate::workspace_config::render_starter_workspace_config(
+            default_provider,
+            default_model,
+        )?;
+        match fs::write(&config_path, rendered) {
+            Ok(()) => created_any = true,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("write {}", config_path.display()));
+            }
+        }
+    }
+
+    let notifications_path =
+        crate::workspace_notifications::workspace_notifications_path(workspace);
+    if !notifications_path.exists() {
+        let rendered = crate::workspace_notifications::render_starter_workspace_notifications()?;
+        match fs::write(&notifications_path, rendered) {
+            Ok(()) => created_any = true,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("write {}", notifications_path.display()));
+            }
+        }
+    }
+
+    Ok(created_any)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +86,8 @@ pub struct WorkspaceDiscovery {
     pub has_agents_md: bool,
     pub has_instructions_md: bool,
     pub has_settings_yml: bool,
+    #[serde(default)]
+    pub has_config_jsonc: bool,
     pub agent_definitions: Vec<String>,
     pub skills: Vec<String>,
     pub mcp_trust: TrustState,
@@ -54,6 +97,8 @@ pub struct WorkspaceDiscovery {
     pub tools_trust: TrustState,
     #[serde(default = "default_absent")]
     pub telegram_trust: TrustState,
+    #[serde(default = "default_absent")]
+    pub crons_trust: TrustState,
     pub warnings: Vec<String>,
 }
 
@@ -107,11 +152,15 @@ pub fn inspect_workspace(
     let meerai_dir = workspace.join(".meerai");
     let has_instructions_md = meerai_dir.join("instructions.md").is_file();
     let has_settings_yml = meerai_dir.join("settings.yml").is_file();
+    let has_config_jsonc = crate::workspace_config::workspace_config_path(workspace).is_file();
 
     let defs = load_definitions(workspace);
     let agent_definitions = defs.agents.iter().map(|a| a.id.clone()).collect();
     let skills = defs.skills.iter().map(|s| s.id.clone()).collect();
-    let warnings = defs.warnings;
+    let mut warnings = defs.warnings;
+    if let Err(err) = crate::workspace_config::load_workspace_config(workspace) {
+        warnings.push(format!("invalid .meerai/config.jsonc: {err:#}"));
+    }
 
     let (_, mcp_hash, _, _) = load_workspace_only_config(workspace);
     let mcp_present = workspace.join(WORKSPACE_MCP_CONFIG_FILE).is_file()
@@ -164,6 +213,7 @@ pub fn inspect_workspace(
 
     let tools_trust = workspace_tools_trust_state(workspace, store);
     let telegram_trust = crate::telegram_config::workspace_telegram_trust_state(workspace, store);
+    let crons_trust = crate::workspace_config::workspace_crons_trust_state(workspace, store);
 
     WorkspaceDiscovery {
         workspace: if workspace_str.is_empty() {
@@ -174,6 +224,7 @@ pub fn inspect_workspace(
         has_agents_md,
         has_instructions_md,
         has_settings_yml,
+        has_config_jsonc,
         agent_definitions,
         skills,
         mcp_trust,
@@ -181,6 +232,7 @@ pub fn inspect_workspace(
         hub_yml_trust,
         tools_trust,
         telegram_trust,
+        crons_trust,
         warnings,
     }
 }

@@ -1574,5 +1574,128 @@ async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
     let r2: serde_json::Value = serde_json::from_str(&b2).unwrap();
     assert_eq!(r1["run_id"], r2["run_id"]);
 
+    // Notification ack, clear_acknowledged, and single dismiss over HTTP.
+    let mut notif_doc = meerai_hub::workspace_notifications::WorkspaceNotificationsFile::default();
+    notif_doc.notifications.push(
+        meerai_hub::workspace_notifications::WorkspaceNotificationEntry {
+            id: "n-http-1".to_owned(),
+            agent_id: worker.id.clone(),
+            agent_name: worker.name.clone(),
+            run_id: "r-http-1".to_owned(),
+            state: meerai_hub::workspace_notifications::WorkspaceNotificationState::Done,
+            est_cost_usd: None,
+            summary: "first".to_owned(),
+            created_at_ms: 100,
+            acknowledged: false,
+        },
+    );
+    notif_doc.notifications.push(
+        meerai_hub::workspace_notifications::WorkspaceNotificationEntry {
+            id: "n-http-2".to_owned(),
+            agent_id: worker.id.clone(),
+            agent_name: worker.name.clone(),
+            run_id: "r-http-2".to_owned(),
+            state: meerai_hub::workspace_notifications::WorkspaceNotificationState::Done,
+            est_cost_usd: None,
+            summary: "second".to_owned(),
+            created_at_ms: 200,
+            acknowledged: false,
+        },
+    );
+    meerai_hub::workspace_notifications::save_workspace_notifications(
+        std::path::Path::new(&created.workspace),
+        &notif_doc,
+    )
+    .unwrap();
+
+    let (s_ack_all, _, b_ack_all) = send_req(
+        addr,
+        "POST",
+        "/api/hub/notifications/ack-all",
+        Some(TEST_SECRET),
+        &[],
+        Some(&serde_json::json!({ "workspace": created.workspace }).to_string()),
+    )
+    .await;
+    assert_eq!(s_ack_all, 200, "ack-all: {b_ack_all}");
+
+    let (s_list_acked, _, b_list_acked) = send_req(
+        addr,
+        "GET",
+        "/api/hub/notifications",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_list_acked, 200);
+    let listed_acked: Vec<meerai_web_protocol::hub::HubNotificationDto> =
+        serde_json::from_str(&b_list_acked).unwrap();
+    assert_eq!(listed_acked.len(), 2);
+    assert_eq!(listed_acked[0].id, "n-http-2");
+    assert_eq!(listed_acked[1].id, "n-http-1");
+    assert!(listed_acked.iter().all(|n| n.acknowledged));
+
+    let (s_ack, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/notifications/n-http-1/ack",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_ack, 200);
+
+    let (s_del_one, _, _) = send_req(
+        addr,
+        "DELETE",
+        "/api/hub/notifications/n-http-1",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_del_one, 200);
+
+    let (s_list, _, b_list) = send_req(
+        addr,
+        "GET",
+        "/api/hub/notifications",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_list, 200);
+    let listed: Vec<meerai_web_protocol::hub::HubNotificationDto> =
+        serde_json::from_str(&b_list).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "n-http-2");
+
+    let (s_del, _, _) = send_req(
+        addr,
+        "DELETE",
+        "/api/hub/notifications/n-http-2",
+        Some(TEST_SECRET),
+        &[],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s_del, 200);
+
+    let (_, _, b_list2) = send_req(
+        addr,
+        "GET",
+        "/api/hub/notifications",
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    let listed2: Vec<meerai_web_protocol::hub::HubNotificationDto> =
+        serde_json::from_str(&b_list2).unwrap();
+    assert!(listed2.is_empty());
+
     server.shutdown().await.expect("shutdown");
 }

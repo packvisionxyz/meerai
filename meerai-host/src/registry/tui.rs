@@ -45,6 +45,7 @@ impl SessionRegistry {
                 },
                 text: display.clone(),
                 at_ms: now_millis(),
+                source: None,
             });
             record.summary.clone()
         };
@@ -54,6 +55,7 @@ impl SessionRegistry {
                 session_id: session_id.clone(),
                 entry_id,
                 text: display,
+                source: None,
             },
         );
         state.push_event(

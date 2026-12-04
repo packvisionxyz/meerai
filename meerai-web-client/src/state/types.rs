@@ -183,6 +183,9 @@ pub enum ActiveModal {
     HubAgentForm,
     HubConfirm(HubConfirmAction),
     HubSessionRecovery(HubSessionRecoveryModal),
+    HubTrustReview {
+        workspace: String,
+    },
     SubagentOverlay {
         entry_id: String,
         name: Option<String>,

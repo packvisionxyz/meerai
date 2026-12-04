@@ -10,6 +10,7 @@ use crate::state::{
 };
 use crate::store::StoreHandle;
 use crate::text::TextBuffer;
+use crate::views::composer_controls::is_submit_key;
 
 #[component]
 pub fn HubTeamView(store: StoreHandle) -> impl IntoView {
@@ -571,10 +572,30 @@ fn agent_overflow_menu(
 }
 
 fn inline_run_form(store: StoreHandle, agent_id: String, agent_name: String) -> AnyView {
-    let val = store.with(|s| match &s.hub.run_prompt_form {
-        Some(HubRunPromptForm::RunNow { prompt, .. }) => prompt.text.clone(),
-        _ => String::new(),
+    let prompt_memo = Memo::new(move |_| {
+        store.with(|s| match &s.hub.run_prompt_form {
+            Some(HubRunPromptForm::RunNow { prompt, .. }) => prompt.text.clone(),
+            _ => String::new(),
+        })
     });
+    let submit = {
+        let agent_id = agent_id.clone();
+        move || {
+            let text = store.with(|s| match &s.hub.run_prompt_form {
+                Some(HubRunPromptForm::RunNow { prompt, .. }) => prompt.text.trim().to_owned(),
+                _ => String::new(),
+            });
+            if text.is_empty() {
+                return;
+            }
+            if let Some(transport) = crate::transport::current() {
+                transport.hub_run_agent(agent_id.clone(), text, true);
+            }
+        }
+    };
+    let submit_enter = submit.clone();
+    let submit_btn = submit;
+
     view! {
         <div class="hub-inline-form">
             <h4>{format!("Run {agent_name}")}</h4>
@@ -582,7 +603,7 @@ fn inline_run_form(store: StoreHandle, agent_id: String, agent_name: String) -> 
                 class="input multiline"
                 rows="3"
                 placeholder="Task prompt for this run..."
-                prop:value=val
+                prop:value=move || prompt_memo.get()
                 on:input=move |ev| {
                     let v = event_target_value(&ev);
                     store.update(|s| {
@@ -591,23 +612,23 @@ fn inline_run_form(store: StoreHandle, agent_id: String, agent_name: String) -> 
                         }
                     });
                 }
+                on:keydown=move |ev| {
+                    if is_submit_key(&ev) {
+                        ev.prevent_default();
+                        submit_enter();
+                    } else if ev.key() == "Escape" {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        store.update(|s| s.hub.run_prompt_form = None);
+                    }
+                }
             ></textarea>
             <div class="hub-form-actions">
                 <button
                     type="button"
                     class="btn small primary"
-                    on:click=move |_| {
-                        let text = store.with(|s| match &s.hub.run_prompt_form {
-                            Some(HubRunPromptForm::RunNow { prompt, .. }) => prompt.text.trim().to_owned(),
-                            _ => String::new(),
-                        });
-                        if text.is_empty() {
-                            return;
-                        }
-                        if let Some(transport) = crate::transport::current() {
-                            transport.hub_run_agent(agent_id.clone(), text, true);
-                        }
-                    }
+                    disabled=move || prompt_memo.get().trim().is_empty()
+                    on:click=move |_| submit_btn()
                 >
                     "Start run"
                 </button>

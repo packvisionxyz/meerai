@@ -119,6 +119,7 @@ pub enum TrustTargetKind {
     Hooks,
     Tools,
     Telegram,
+    Crons,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,6 +186,8 @@ pub struct WorkspaceDiscoveryDto {
     pub has_agents_md: bool,
     pub has_instructions_md: bool,
     pub has_settings_yml: bool,
+    #[serde(default)]
+    pub has_config_jsonc: bool,
     pub agent_definitions: Vec<String>,
     pub skills: Vec<String>,
     pub mcp_trust: TrustState,
@@ -193,6 +196,8 @@ pub struct WorkspaceDiscoveryDto {
     pub tools_trust: TrustState,
     #[serde(default)]
     pub telegram_trust: TrustState,
+    #[serde(default)]
+    pub crons_trust: TrustState,
     pub hub_yml_trust: TrustState,
     pub warnings: Vec<String>,
 }
@@ -915,6 +920,20 @@ pub struct DeleteWorkspaceLinkRequest {
     pub to_workspace: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearNotificationsRequest {
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub only_acknowledged: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AckAllNotificationsRequest {
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubNotificationDto {
     pub id: String,
@@ -1475,18 +1494,53 @@ fn default_telegram_poll_timeout() -> u64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
-    WorkspaceUpdated { workspace: String },
-    WorkspaceRemoved { workspace: String },
-    AgentUpdated { agent: HubAgentDto },
-    AgentDeleted { agent_id: String },
-    RunUpdated { run: HubRunDto },
-    TaskUpdated { task: HubTaskDto },
-    TriggerUpdated { trigger: HubTriggerDto },
-    TriggerDeleted { trigger_id: String },
+    WorkspaceUpdated {
+        workspace: String,
+    },
+    WorkspaceRemoved {
+        workspace: String,
+    },
+    AgentUpdated {
+        agent: HubAgentDto,
+    },
+    AgentDeleted {
+        agent_id: String,
+    },
+    RunUpdated {
+        run: HubRunDto,
+    },
+    TaskUpdated {
+        task: HubTaskDto,
+    },
+    TriggerUpdated {
+        trigger: HubTriggerDto,
+    },
+    TriggerDeleted {
+        trigger_id: String,
+    },
     WorkspaceLinksUpdated,
-    NotificationAdded { notification: HubNotificationDto },
+    NotificationAdded {
+        notification: HubNotificationDto,
+    },
+    NotificationAcked {
+        id: String,
+    },
+    NotificationsAcked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+    },
+    NotificationDismissed {
+        id: String,
+    },
+    NotificationsCleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        only_acknowledged: bool,
+    },
     InboxUpdated,
-    SessionUpdated { session_id: String },
+    SessionUpdated {
+        session_id: String,
+    },
 }
 
 fn default_true() -> bool {

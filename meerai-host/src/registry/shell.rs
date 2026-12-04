@@ -30,6 +30,7 @@ impl SessionRegistry {
             turn_id: None,
             text: format!("!{command}"),
             at_ms: now_millis(),
+            source: None,
         };
         let Some(record) = state.sessions.get_mut(session_id) else {
             return Err(HostError::SessionNotFound(session_id.clone()));

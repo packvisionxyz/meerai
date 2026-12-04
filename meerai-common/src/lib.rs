@@ -1,5 +1,6 @@
 pub mod definitions;
 pub mod hooks;
+pub mod jsonc;
 pub mod packs;
 pub mod profile;
 pub mod providers;

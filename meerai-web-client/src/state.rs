@@ -16,6 +16,7 @@ use meerai_web_protocol::{
 };
 
 mod apply;
+mod combobox;
 mod commands;
 mod completion;
 mod digest;
@@ -32,6 +33,7 @@ mod settings;
 mod types;
 mod views;
 pub use apply::*;
+pub use combobox::*;
 pub use commands::*;
 pub use completion::*;
 pub use digest::*;
@@ -81,6 +83,7 @@ mod tests {
             turn_id: turn.map(str::to_owned),
             text: text.to_owned(),
             at_ms: 1_700_000_000_000,
+            source: None,
         }
     }
 

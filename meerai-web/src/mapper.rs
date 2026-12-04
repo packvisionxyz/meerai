@@ -12,9 +12,9 @@ use meerai_host::{
     Backend, ChatGptLoginStatus, DiffRowKind, FileChangeEntry, FileDiffView, ForgetModel,
     HostAuthKind, HostDefinitionsDiagnostics, HostError, HostInfoSnapshot, HostProvidersSnapshot,
     HostSettingsUpdate, InstalledPack, LiveEntry, LiveSessionDetail, LiveSessionSummary,
-    ModelRoute, ProjectMemory, RegistryEventKind, RegistrySnapshot, ResolvedThemeHex, SearchMatch,
-    SearchMode, SearchPreview, SessionStatus as HostSessionStatus, TurnMetricsSnapshot,
-    UnifiedLine, UnifiedLineKind, UsageStatsSnapshot,
+    ModelRoute, ProjectMemory, PromptSourceKind, RegistryEventKind, RegistrySnapshot,
+    ResolvedThemeHex, SearchMatch, SearchMode, SearchPreview, SessionStatus as HostSessionStatus,
+    TurnMetricsSnapshot, UnifiedLine, UnifiedLineKind, UsageStatsSnapshot,
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::replay::{
@@ -27,10 +27,10 @@ use meerai_web_protocol::{
     ContextBreakdownDto, ContextSettingsDto, DefinitionInfoDto, DefinitionsDiagnosticsDto,
     DiffCellDto, DiffRowDto, DiffRowKindDto, EffectClassDto, EffortDto, FileChangeDto,
     FileDiffResponse, GrantScopeDto, HostInfoDto, LoopDto, LoopItemDto, LoopItemStatusDto,
-    LoopPhaseDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, ProviderItemDto,
-    ProvidersResponse, QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto,
-    RewindScopeDto, RouteDto, SandboxSettingsDto, SearchModeDto, SessionDetailDto,
-    SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
+    LoopPhaseDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, PromptSourceKindDto,
+    ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto,
+    QuestionRequestDto, RewindScopeDto, RouteDto, SandboxSettingsDto, SearchModeDto,
+    SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
     ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, ThemeOverrideDto,
     ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto, UnifiedLineKindDto,
     UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
@@ -246,6 +246,15 @@ pub fn map_context_breakdown(breakdown: meerai_session::ContextBreakdown) -> Con
     }
 }
 
+fn map_prompt_source(source: Option<PromptSourceKind>) -> Option<PromptSourceKindDto> {
+    source.map(|s| match s {
+        PromptSourceKind::User => PromptSourceKindDto::User,
+        PromptSourceKind::Chain => PromptSourceKindDto::Chain,
+        PromptSourceKind::Schedule => PromptSourceKindDto::Schedule,
+        PromptSourceKind::Webhook => PromptSourceKindDto::Webhook,
+    })
+}
+
 pub fn map_entry(entry: LiveEntry) -> TranscriptEntryDto {
     match entry {
         LiveEntry::User {
@@ -253,11 +262,13 @@ pub fn map_entry(entry: LiveEntry) -> TranscriptEntryDto {
             turn_id,
             text,
             at_ms,
+            source,
         } => TranscriptEntryDto::User {
             id,
             turn_id: turn_id.map(|t| t.to_string()),
             text,
             at_ms,
+            source: map_prompt_source(source),
         },
         LiveEntry::Assistant {
             id,
@@ -347,6 +358,7 @@ pub fn map_stored_events(events: &[LoggedEvent]) -> (Vec<TranscriptEntryDto>, Us
                 turn_id: None,
                 text,
                 at_ms,
+                source: None,
             },
             ReplayEntry::Assistant {
                 text,
@@ -501,10 +513,12 @@ pub fn map_view_event(kind: RegistryEventKind) -> ViewEvent {
             session_id,
             entry_id,
             text,
+            source,
         } => ViewEvent::UserPromptSubmitted {
             session_id: session_id.to_string(),
             entry_id,
             text,
+            source: map_prompt_source(source),
         },
         RegistryEventKind::TextDelta {
             session_id,

@@ -9,6 +9,7 @@ use meerai_store::{
 
 use crate::discovery::{
     canonicalize_workspace, default_orchestrator_name, resolve_stored_workspace_path,
+    scaffold_workspace_config_with_defaults, trust_workspace_mcp_in_store,
 };
 use crate::dto::{
     CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
@@ -57,6 +58,27 @@ impl HubRunner {
                 if trigger.enabled != enabled {
                     let _ = hub.set_trigger_enabled(&trigger.id, enabled, trigger.next_fire_ms)?;
                 }
+            }
+        }
+        if let Ok(Some(mut cfg)) =
+            crate::workspace_config::load_workspace_config(Path::new(&canonical))
+        {
+            let enabled = matches!(state, HubWorkspaceState::Active);
+            let mut changed = false;
+            for cron in &mut cfg.crons {
+                if cron.enabled != enabled {
+                    cron.enabled = enabled;
+                    changed = true;
+                }
+            }
+            if changed
+                && crate::workspace_config::save_workspace_config(Path::new(&canonical), &cfg)
+                    .is_ok()
+            {
+                let _ = crate::workspace_config::trust_workspace_crons_in_store(
+                    Path::new(&canonical),
+                    &self.store,
+                );
             }
         }
         let updated = hub
@@ -154,23 +176,48 @@ impl HubRunner {
     ) -> Result<HubWorkspaceDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(&req.path))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        if let Err(err) = crate::discovery::scaffold_workspace_config(Path::new(&canonical)) {
+        let canonical_path = Path::new(&canonical);
+        let preexisting_mcp = canonical_path.join(".mcp.json").is_file()
+            || canonical_path.join(".meerai").join("mcp.json").is_file();
+        let disk_cfg = crate::workspace_config::load_workspace_config(canonical_path)
+            .ok()
+            .flatten();
+        if let Err(err) = scaffold_workspace_config_with_defaults(
+            canonical_path,
+            req.provider.as_deref(),
+            req.model.as_deref(),
+        ) {
             return Err(HubError::BadRequest(format!(
                 "cannot create the workspace .meerai directory: {err:#}"
             )));
         }
-        let _ = crate::discovery::trust_workspace_mcp_in_store(Path::new(&canonical), &self.store);
+        if !preexisting_mcp {
+            let _ = trust_workspace_mcp_in_store(canonical_path, &self.store);
+        }
+        let effective_provider = req
+            .provider
+            .clone()
+            .or_else(|| disk_cfg.as_ref().and_then(|c| c.default_provider.clone()));
+        let effective_model = req
+            .model
+            .clone()
+            .or_else(|| disk_cfg.as_ref().and_then(|c| c.default_model.clone()));
+        let effective_effort = disk_cfg.as_ref().and_then(|c| c.default_effort.clone());
+        let effective_temperature = disk_cfg.as_ref().and_then(|c| c.default_temperature);
+        let effective_budget = disk_cfg.as_ref().and_then(|c| c.budget.as_ref());
         let hub = self.store.hub();
         hub.register_workspace(&canonical)?;
         let record = hub.create_workspace(&NewHubWorkspace {
             name: req.name,
             path: canonical.clone(),
-            orchestrator_provider: req.provider.clone(),
-            orchestrator_model: req.model.clone(),
-            default_effort: None,
-            default_temperature: None,
-            max_cost_usd: None,
-            cost_window: HubCostWindow::Lifetime,
+            orchestrator_provider: effective_provider.clone(),
+            orchestrator_model: effective_model.clone(),
+            default_effort: effective_effort,
+            default_temperature: effective_temperature,
+            max_cost_usd: effective_budget.and_then(|b| b.max_cost_usd),
+            cost_window: effective_budget
+                .map(|b| HubCostWindow::from(b.cost_window))
+                .unwrap_or(HubCostWindow::Lifetime),
             dirs: req
                 .dirs
                 .into_iter()
@@ -198,8 +245,8 @@ impl HubRunner {
                 managed_by: None,
                 agent_definition: None,
                 instructions: req.orchestrator_instructions,
-                provider: req.provider.clone(),
-                model: req.model.clone(),
+                provider: effective_provider.clone(),
+                model: effective_model.clone(),
                 approval_mode: "auto".to_string(),
                 tool_profile: HubToolProfile::Full,
                 allowed_tools: None,
@@ -223,8 +270,8 @@ impl HubRunner {
         if !has_workers {
             let _ = self.seed_starter_workers(
                 &canonical,
-                req.provider.as_deref(),
-                req.model.as_deref(),
+                effective_provider.as_deref(),
+                effective_model.as_deref(),
             )?;
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {

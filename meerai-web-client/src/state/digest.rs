@@ -90,6 +90,7 @@ pub enum TranscriptBlock<'a> {
         turn_id: Option<&'a str>,
         text: &'a str,
         at_ms: u64,
+        source: Option<meerai_web_protocol::PromptSourceKindDto>,
     },
     ActivityDigest {
         digest_id: String,
@@ -135,6 +136,7 @@ pub fn group_transcript_blocks<'a>(entries: &'a [TranscriptEntryDto]) -> Vec<Tra
                 turn_id,
                 text,
                 at_ms,
+                source,
             } => {
                 flush(&mut blocks, &mut folded);
                 turn_num += 1;
@@ -144,6 +146,7 @@ pub fn group_transcript_blocks<'a>(entries: &'a [TranscriptEntryDto]) -> Vec<Tra
                     turn_id: turn_id.as_deref(),
                     text,
                     at_ms: *at_ms,
+                    source: *source,
                 });
             }
             TranscriptEntryDto::Assistant {

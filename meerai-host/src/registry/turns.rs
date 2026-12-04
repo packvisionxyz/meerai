@@ -7,6 +7,16 @@ impl SessionRegistry {
         prompt: String,
         display: Option<String>,
     ) -> Result<(), HostError> {
+        self.submit_prompt_with_source(session_id, prompt, display, None)
+    }
+
+    pub fn submit_prompt_with_source(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        source: Option<PromptSourceKind>,
+    ) -> Result<(), HostError> {
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() {
             return Err(HostError::EmptyPrompt);
@@ -42,6 +52,7 @@ impl SessionRegistry {
                     turn_id: None,
                     text: display.clone(),
                     at_ms: now_millis(),
+                    source,
                 });
                 record.trim_entries(live_window);
                 (record.summary.clone(), record.cmd_tx.clone())
@@ -53,6 +64,7 @@ impl SessionRegistry {
                     session_id: session_id.clone(),
                     entry_id,
                     text: display,
+                    source,
                 },
             );
             state.push_event(
@@ -104,6 +116,7 @@ impl SessionRegistry {
                 turn_id: record.summary.active_turn_id.clone(),
                 text: display.clone(),
                 at_ms: now_millis(),
+                source: None,
             });
             record.trim_entries(live_window);
             let cmd_tx = record.cmd_tx.clone();
@@ -113,6 +126,7 @@ impl SessionRegistry {
                     session_id: session_id.clone(),
                     entry_id,
                     text: display,
+                    source: None,
                 },
             );
             cmd_tx

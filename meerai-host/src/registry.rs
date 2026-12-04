@@ -98,6 +98,15 @@ pub struct TurnMetricsSnapshot {
     pub last_turn_ms: Option<u64>,
     pub tokens_per_sec: Option<f64>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSourceKind {
+    User,
+    Chain,
+    Schedule,
+    Webhook,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum LiveEntry {
@@ -108,6 +117,8 @@ pub enum LiveEntry {
         text: String,
         #[serde(default)]
         at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<PromptSourceKind>,
     },
     Assistant {
         id: String,
@@ -356,6 +367,8 @@ pub enum RegistryEventKind {
         session_id: SessionId,
         entry_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<PromptSourceKind>,
     },
     TextDelta {
         session_id: SessionId,
@@ -1013,6 +1026,7 @@ fn replay_entry_to_live(
             turn_id: turn_iter.next().flatten(),
             text,
             at_ms,
+            source: None,
         },
         ReplayEntry::Assistant {
             text,
@@ -1240,6 +1254,7 @@ mod tests {
                 turn_id: None,
                 text: "prior question".to_string(),
                 at_ms: 0,
+                source: None,
             }]
         );
         let SubscribeResult::Replay {
@@ -1371,11 +1386,13 @@ mod tests {
                     turn_id,
                     text,
                     at_ms: _,
+                    source,
                 } => LiveEntry::User {
                     id,
                     turn_id,
                     text,
                     at_ms: 0,
+                    source,
                 },
                 LiveEntry::Assistant {
                     id,
@@ -1399,12 +1416,14 @@ mod tests {
                     turn_id: None,
                     text: "prior question".to_string(),
                     at_ms: 0,
+                    source: None,
                 },
                 LiveEntry::User {
                     id: "entry-2".to_string(),
                     turn_id: Some(turn_id),
                     text: "fix bug\nmore details".to_string(),
                     at_ms: 0,
+                    source: None,
                 },
                 LiveEntry::Assistant {
                     id: "item-r1".to_string(),

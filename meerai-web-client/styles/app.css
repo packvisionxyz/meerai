@@ -2561,6 +2561,16 @@ select.input option {
   font-weight: 600;
 }
 
+.turn-author.auto {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised-2);
+  border: 1px solid var(--m-border-subtle);
+  color: var(--m-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .turn-num {
   padding: 0 5px;
   border-radius: 4px;
@@ -5241,15 +5251,16 @@ h6.md-h {
 }
 
 .settings-provider-actions {
-  display: grid;
-  grid-template-columns: repeat(2, 84px);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex: 0 0 auto;
-  align-items: center;
 }
 
 .settings-provider-actions .btn {
-  width: 100%;
+  min-width: 84px;
   justify-content: center;
   white-space: nowrap;
 }
@@ -6260,6 +6271,25 @@ h6.md-h {
   margin: 0;
 }
 
+.hub-trust-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.hub-confirm-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--m-border);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
 .hub-perm-section {
   display: flex;
   flex-direction: column;
@@ -6299,6 +6329,40 @@ h6.md-h {
 .hub-orch-card {
   border-color: var(--m-accent);
   background: var(--raised);
+}
+
+.hub-worker-card {
+  min-width: 0;
+}
+
+.hub-form-full {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hub-template-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hub-confirm-summary {
+  margin: 0;
+  color: var(--m-text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.hub-confirm-target {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--m-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .hub-badge.role-orch {
@@ -6365,7 +6429,8 @@ h6.md-h {
   color: var(--m-muted);
 }
 
-.hub-form-two {
+.hub-form-two,
+.hub-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -6494,6 +6559,9 @@ h6.md-h {
 }
 
 .hub-settings-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   padding: 16px 18px;
   gap: 14px;
   border: 1px solid var(--line);
@@ -6696,7 +6764,17 @@ h6.md-h {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg);
-  overflow: hidden;
+  overflow: visible;
+}
+
+.hub-settings-list > :first-child {
+  border-top-left-radius: 7px;
+  border-top-right-radius: 7px;
+}
+
+.hub-settings-list > :last-child {
+  border-bottom-left-radius: 7px;
+  border-bottom-right-radius: 7px;
 }
 
 .hub-settings-list.scrollable {
@@ -6745,13 +6823,43 @@ h6.md-h {
   overflow-wrap: anywhere;
 }
 
+.hub-catalog-row.hub-agent-model-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.hub-agent-model-controls {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(190px, 1.5fr) minmax(130px, 0.9fr) 92px;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.hub-agent-model-controls .input {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+.hub-agent-model-controls select.input {
+  padding-right: 32px;
+  background-position: right 10px center;
+  background-size: 13px 13px;
+}
+
 .hub-row-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .hub-row-actions select.input {
@@ -6803,16 +6911,273 @@ h6.md-h {
   font-size: 12.5px;
 }
 
+/* Searchable Autocomplete Combobox */
+
+.combo-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.combo-wrap.open {
+  z-index: 60;
+}
+
+.model-scope-bar > .combo-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.combo-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.combo-input {
+  padding-right: 28px;
+  text-overflow: ellipsis;
+}
+
+.combo-wrap.clearable .combo-input {
+  padding-right: 48px;
+}
+
+.hub-agent-model-controls .combo-input {
+  min-height: 30px;
+  padding: 4px 26px 4px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+.hub-agent-model-controls .combo-wrap.clearable .combo-input {
+  padding-right: 44px;
+}
+
+.combo-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.combo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--m-muted);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+.combo-btn:hover:not(:disabled) {
+  background: var(--raised-2);
+  color: var(--m-text);
+}
+
+.combo-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.combo-wrap.open .combo-toggle svg {
+  transform: rotate(180deg);
+}
+
+.combo-toggle svg {
+  transition: transform 120ms var(--ease-out);
+}
+
+.combo-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 80;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(460px, calc(100vw - 32px));
+  max-height: 260px;
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.combo-menu.combo-menu-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.combo-menu.combo-menu-right {
+  left: auto;
+  right: 0;
+}
+
+.combo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--m-text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms var(--ease-out), border-color 110ms var(--ease-out);
+}
+
+.combo-option.reset .combo-option-label {
+  color: var(--m-muted);
+}
+
+.combo-option:hover,
+.combo-option.active {
+  background: var(--accent-soft);
+}
+
+.combo-option.selected {
+  border-color: var(--accent-line);
+}
+
+.combo-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.combo-option-label {
+  font-weight: 520;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.combo-option-meta {
+  color: var(--m-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.combo-option-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.combo-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
+.combo-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--m-accent);
+}
+
+.combo-empty {
+  padding: 9px 10px;
+  color: var(--m-muted);
+  font-size: 12.5px;
+}
+
+/* Session-grouped Hub Runs */
+
+.hub-session-runs-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hub-session-runs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-session-runs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.hub-session-runs-actions,
+.hub-session-run-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.hub-session-runs-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.hub-session-run-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hub-session-run-row:last-child {
+  border-bottom: 0;
+}
+
+.hub-session-run-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 @media (max-width: 720px) {
   .hub-form-two,
+  .hub-grid-2,
   .hub-form-three,
-  .hub-kv-grid {
+  .hub-kv-grid,
+  .hub-agent-model-controls {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .hub-settings-card-head,
   .hub-catalog-row,
-  .hub-danger-row {
+  .hub-danger-row,
+  .hub-session-runs-head,
+  .hub-session-run-top {
     flex-direction: column;
     align-items: flex-start;
   }

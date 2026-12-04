@@ -97,7 +97,11 @@ impl OrchestratorCeiling {
             return match_mcp_permission(&caps.mcp_servers, server)
                 .unwrap_or(HubPermissionLevel::Deny);
         }
-        HubPermissionLevel::Ask
+        if self.approval_mode.eq_ignore_ascii_case("auto") {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        }
     }
 
     pub fn dir_ceiling(&self, path: &str) -> HubDirAccess {
@@ -653,7 +657,11 @@ fn tool_ceiling_for_profile_and_mode(
         if ro || !spec.allow_mcp {
             return HubPermissionLevel::Deny;
         }
-        return HubPermissionLevel::Ask;
+        return if is_auto {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        };
     }
     if matches!(
         lower.as_str(),
@@ -1088,5 +1096,44 @@ mod tests {
             "read",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn auto_orchestrator_without_explicit_mcp_list_allows_worker_mcp_allow() {
+        let orch = sample_orch("auto", HubToolProfile::Full);
+        let requested = HubAgentCapabilities {
+            mcp_servers: vec![HubMcpGrant {
+                server: "browse".into(),
+                permission: HubPermissionLevel::Allow,
+            }],
+            ..Default::default()
+        };
+
+        for profile in [
+            HubToolProfile::Full,
+            HubToolProfile::Content,
+            HubToolProfile::Support,
+        ] {
+            let clamped = clamp_worker_capabilities(&requested, &orch, &[], profile, "ask");
+            assert_eq!(
+                clamped.mcp_servers[0].permission,
+                HubPermissionLevel::Allow,
+                "expected Allow for {profile:?}"
+            );
+        }
+
+        let readonly_clamped =
+            clamp_worker_capabilities(&requested, &orch, &[], HubToolProfile::Readonly, "auto");
+        assert_eq!(
+            readonly_clamped.mcp_servers[0].permission,
+            HubPermissionLevel::Deny
+        );
+
+        let plan_clamped =
+            clamp_worker_capabilities(&requested, &orch, &[], HubToolProfile::Full, "plan");
+        assert_eq!(
+            plan_clamped.mcp_servers[0].permission,
+            HubPermissionLevel::Deny
+        );
     }
 }

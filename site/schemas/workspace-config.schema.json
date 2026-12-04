@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkspaceConfigFile",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "default": "https://meerai.packvision.xyz/schemas/workspace-config.schema.json"
+    },
+    "default_provider": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "default_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "default_effort": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "default_temperature": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "float"
+    },
+    "budget": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/WorkspaceBudgetConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "crons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/WorkspaceCronConfig"
+      },
+      "default": []
+    }
+  },
+  "definitions": {
+    "WorkspaceBudgetConfig": {
+      "type": "object",
+      "properties": {
+        "max_cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "cost_window": {
+          "default": "lifetime",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WorkspaceCostWindow"
+            }
+          ]
+        }
+      }
+    },
+    "WorkspaceCostWindow": {
+      "type": "string",
+      "enum": [
+        "lifetime",
+        "daily",
+        "monthly"
+      ]
+    },
+    "WorkspaceCronConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "spec",
+        "prompt"
+      ]
+    }
+  }
+}

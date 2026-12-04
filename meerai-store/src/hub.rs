@@ -152,20 +152,6 @@ impl HubCostWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HubNotificationRecord {
-    pub id: String,
-    pub workspace: String,
-    pub agent_id: String,
-    pub agent_name: String,
-    pub run_id: String,
-    pub state: HubRunState,
-    pub est_cost_usd: Option<f64>,
-    pub summary: String,
-    pub created_at_ms: u64,
-    pub acknowledged: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubAgent {
     pub id: String,
     pub name: String,
@@ -271,12 +257,6 @@ pub struct NewHubTrigger {
     pub enabled: bool,
     pub next_fire_ms: Option<u64>,
     pub timezone: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClaimedScheduleTrigger {
-    pub trigger: HubTrigger,
-    pub run: Option<HubRun>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,10 +433,6 @@ impl HubRepo {
             tx.execute(
                 "DELETE FROM hub_workspace_links
                  WHERE from_workspace = ?1 OR to_workspace = ?1",
-                [&workspace],
-            )?;
-            tx.execute(
-                "DELETE FROM hub_notifications WHERE workspace = ?1",
                 [&workspace],
             )?;
             tx.execute(
@@ -796,7 +772,6 @@ impl HubRepo {
                 "DELETE FROM hub_telegram_items WHERE permission_request_id IN (SELECT id FROM hub_permission_requests WHERE worker_id = ?1)",
                 [id],
             )?;
-            tx.execute("DELETE FROM hub_notifications WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_triggers WHERE agent_id = ?1", [id])?;
             tx.execute("DELETE FROM hub_tasks WHERE orchestrator_id = ?1", [id])?;
@@ -997,6 +972,26 @@ impl HubRepo {
             )?;
             tx.execute("DELETE FROM hub_runs WHERE session_id = ?1", [&sid])?;
             Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&sid])? > 0)
+        })
+    }
+
+    pub fn delete_finished_run(&self, run_id: &str) -> Result<bool> {
+        let rid = normalize_nonempty(run_id, "run id")?;
+        let Some(run) = self.get_run(&rid)? else {
+            return Ok(false);
+        };
+        if !matches!(
+            run.state,
+            HubRunState::Done
+                | HubRunState::Failed
+                | HubRunState::Cancelled
+                | HubRunState::Interrupted
+        ) {
+            bail!("cannot clear an active run");
+        }
+        self.store.immediate(|tx| {
+            tx.execute("DELETE FROM hub_webhook_dedup WHERE run_id = ?1", [&rid])?;
+            Ok(tx.execute("DELETE FROM hub_runs WHERE id = ?1", [&rid])? > 0)
         })
     }
 
@@ -1460,89 +1455,6 @@ impl HubRepo {
         })
     }
 
-    pub fn list_due_schedule_triggers(&self, now_ms: u64) -> Result<Vec<HubTrigger>> {
-        let now = i64::try_from(now_ms)?;
-        self.store.read(|conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {TRIGGER_COLUMNS} FROM hub_triggers
-                 WHERE kind = 'schedule' AND next_fire_ms IS NOT NULL AND next_fire_ms <= ?1
-                 ORDER BY next_fire_ms ASC, id"
-            ))?;
-            let rows = stmt.query_map([now], trigger_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(Into::into)
-        })
-    }
-
-    pub fn claim_schedule_trigger(
-        &self,
-        trigger_id: &str,
-        expected_next_fire_ms: u64,
-        new_next_fire_ms: u64,
-        session_id: Option<&str>,
-    ) -> Result<Option<ClaimedScheduleTrigger>> {
-        let now_u64 = now_millis();
-        let now = i64::try_from(now_u64)?;
-        let expected = i64::try_from(expected_next_fire_ms)?;
-        let new_next = i64::try_from(new_next_fire_ms)?;
-
-        self.store.immediate(|tx| {
-            let row_opt: Option<(HubTrigger, String)> = tx
-                .query_row(
-                    &format!(
-                        "SELECT {TRIGGER_PREFIXED_COLUMNS}, a.state
-                         FROM hub_triggers t
-                         JOIN hub_agents a ON a.id = t.agent_id
-                         WHERE t.id = ?1 AND t.kind = 'schedule' AND t.next_fire_ms = ?2"
-                    ),
-                    params![trigger_id, expected],
-                    |row| Ok((trigger_row(row)?, row.get(11)?)),
-                )
-                .optional()?;
-            let Some((mut trigger, agent_state_raw)) = row_opt else {
-                return Ok(None);
-            };
-            let updated = tx.execute(
-                "UPDATE hub_triggers
-                 SET next_fire_ms = ?2, updated_at_ms = ?3
-                 WHERE id = ?1 AND next_fire_ms = ?4",
-                params![trigger_id, new_next, now, expected],
-            )?;
-            if updated == 0 {
-                return Ok(None);
-            }
-            trigger.next_fire_ms = Some(new_next_fire_ms);
-            trigger.updated_at_ms = now_u64;
-            let run =
-                if trigger.enabled
-                    && HubAgentState::parse(&agent_state_raw)? == HubAgentState::Active
-                {
-                    let session_id =
-                        session_id.context("active schedule requires a prepared session")?;
-                    let id = new_id()?;
-                    let inserted = tx.execute(
-                    "INSERT INTO hub_runs (id, agent_id, trigger_id, session_id, prompt, origin,
-                                           state, started_at_ms, last_event_at_ms)
-                     SELECT ?1, agent_id, ?2, id, ?3, 'schedule', 'queued', ?4, ?4
-                     FROM sessions WHERE id = ?5 AND agent_id = ?6",
-                    params![id, trigger.id, trigger.prompt, now, session_id, trigger.agent_id],
-                )?;
-                    ensure!(
-                        inserted == 1,
-                        "scheduled session is not owned by the trigger's agent"
-                    );
-                    Some(tx.query_row(
-                        &format!("SELECT {RUN_COLUMNS} FROM hub_runs WHERE id = ?1"),
-                        [&id],
-                        run_row,
-                    )?)
-                } else {
-                    None
-                };
-            Ok(Some(ClaimedScheduleTrigger { trigger, run }))
-        })
-    }
-
     pub fn create_task(&self, draft: &NewHubTask) -> Result<HubTask> {
         let workspace = normalize_workspace(&draft.workspace)?;
         let title = normalize_nonempty(&draft.title, "task title")?;
@@ -1651,6 +1563,12 @@ impl HubRepo {
         self.get_task(id)
     }
 
+    pub fn delete_task(&self, id: &str) -> Result<bool> {
+        let id = normalize_nonempty(id, "task id")?;
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM hub_tasks WHERE id = ?1", [id])? > 0))
+    }
+
     pub fn set_workspace_link(
         &self,
         from_workspace: &str,
@@ -1727,87 +1645,6 @@ impl HubRepo {
                 params![from_workspace, to_workspace],
             )?;
             Ok(removed > 0)
-        })
-    }
-
-    pub fn insert_notification(
-        &self,
-        record: &HubNotificationRecord,
-        max_keep: usize,
-    ) -> Result<()> {
-        let workspace = normalize_workspace(&record.workspace)?;
-        let ts = i64::try_from(record.created_at_ms)?;
-        let keep = i64::try_from(max_keep.max(1))?;
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO hub_notifications (
-                    id, workspace, agent_id, agent_name, run_id, state,
-                    est_cost_usd, summary, created_at_ms, acknowledged
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    record.id,
-                    workspace,
-                    record.agent_id,
-                    record.agent_name,
-                    record.run_id,
-                    record.state.as_str(),
-                    record.est_cost_usd,
-                    record.summary,
-                    ts,
-                    i64::from(record.acknowledged),
-                ],
-            )?;
-            tx.execute(
-                "DELETE FROM hub_notifications
-                 WHERE id NOT IN (
-                     SELECT id FROM hub_notifications
-                     ORDER BY created_at_ms DESC, id DESC
-                     LIMIT ?1
-                 )",
-                [keep],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn list_notifications(&self, limit: usize) -> Result<Vec<HubNotificationRecord>> {
-        let limit = i64::try_from(limit.max(1))?;
-        self.store.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, workspace, agent_id, agent_name, run_id, state,
-                        est_cost_usd, summary, created_at_ms, acknowledged
-                 FROM hub_notifications
-                 ORDER BY created_at_ms DESC, id DESC
-                 LIMIT ?1",
-            )?;
-            let rows = stmt.query_map([limit], |row| {
-                let state_raw: String = row.get(5)?;
-                Ok(HubNotificationRecord {
-                    id: row.get(0)?,
-                    workspace: row.get(1)?,
-                    agent_id: row.get(2)?,
-                    agent_name: row.get(3)?,
-                    run_id: row.get(4)?,
-                    state: HubRunState::parse(&state_raw).map_err(|err| sql_conv_error(5, err))?,
-                    est_cost_usd: row.get(6)?,
-                    summary: row.get(7)?,
-                    created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
-                    acknowledged: row.get::<_, i64>(9)? != 0,
-                })
-            })?;
-            let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            items.reverse();
-            Ok(items)
-        })
-    }
-
-    pub fn ack_notification(&self, id: &str) -> Result<bool> {
-        self.store.immediate(|tx| {
-            let updated = tx.execute(
-                "UPDATE hub_notifications SET acknowledged = 1 WHERE id = ?1",
-                [id],
-            )?;
-            Ok(updated > 0)
         })
     }
 

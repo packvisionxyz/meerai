@@ -17,7 +17,10 @@ pub fn build_orchestrator_runtime_context(
     let agents = hub.list_agents(Some(workspace))?;
     let tasks = hub.list_tasks(workspace)?;
     let runs = hub.list_runs(Some(workspace), None, 25)?;
-    let triggers = hub.list_triggers_for_workspace(workspace)?;
+    let mut triggers = hub.list_triggers_for_workspace(workspace)?;
+    if let Ok(crons) = crate::runner::list_workspace_cron_triggers(store, workspace) {
+        triggers.extend(crons);
+    }
     let stall_ms = stall_warn_secs.saturating_mul(1_000);
 
     let mut out = String::new();
@@ -150,8 +153,32 @@ pub fn build_orchestrator_runtime_context(
         }
     }
 
+    append_checkpoints_section(&mut out, workspace, None);
     let _ = write!(out, "</hub_runtime_context>");
     Ok(out)
+}
+
+pub(crate) fn append_checkpoints_section(
+    out: &mut String,
+    workspace: &str,
+    data_dir: Option<&std::path::Path>,
+) {
+    let Ok(list) =
+        crate::checkpoints::list_checkpoints(std::path::Path::new(workspace), data_dir, 3)
+    else {
+        return;
+    };
+    if list.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "[Checkpoints]");
+    for cp in list {
+        let _ = writeln!(
+            out,
+            "- id={} label={:?} tracked={} changed={} at_ms={} by={}",
+            cp.id, cp.label, cp.files_tracked, cp.files_changed, cp.created_at_ms, cp.created_by
+        );
+    }
 }
 
 pub fn count_uncompacted_turns(events: &[LoggedEvent]) -> usize {

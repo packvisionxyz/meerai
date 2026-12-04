@@ -1030,6 +1030,27 @@ async fn dispatch_hub_post(
         };
     }
 
+    if path == "/api/hub/notifications/clear" {
+        let body: proto::ClearNotificationsRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let removed = runner.clear_notifications(body.workspace.as_deref(), body.only_acknowledged);
+        return json_response(StatusCode::OK, &serde_json::json!({ "cleared": removed }));
+    }
+
+    if path == "/api/hub/notifications/ack-all" {
+        let body: proto::AckAllNotificationsRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let acked = runner.ack_all_notifications(body.workspace.as_deref());
+        return json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "acknowledged": acked }),
+        );
+    }
+
     if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "/ack") {
         return match runner.ack_notification(notif_id) {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "acknowledged": true })),
@@ -1079,8 +1100,26 @@ async fn generate_orchestrator_instructions(
 
 async fn dispatch_hub_delete(mount: &Arc<HubMount>, path: &str) -> Response<RespBody> {
     let runner = mount.engine.runner();
+    if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "") {
+        return match runner.dismiss_notification(notif_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
     if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "") {
         return match runner.delete_thread(session_id).await {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "") {
+        return match runner.delete_run(run_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(task_id) = extract_hub_segment(path, "/api/hub/tasks/", "") {
+        return match runner.delete_task(task_id) {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
             Err(err) => hub_err_response(err),
         };
@@ -1111,6 +1150,8 @@ fn check_worker_session_guard(
             || path.starts_with("/api/hub/permission-requests/")
             || path.starts_with("/api/hub/providers")
             || path == "/api/hub/vault/reset"
+            || (*method == Method::DELETE
+                && (path.starts_with("/api/hub/runs/") || path.starts_with("/api/hub/tasks/")))
     } else {
         false
     };

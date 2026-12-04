@@ -40,7 +40,7 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Explorer worker for this workspace.
@@ -55,7 +55,7 @@ You are a domain-agnostic Explorer worker for this workspace.
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Planner worker for this workspace.
@@ -70,7 +70,7 @@ You are a domain-agnostic Planner worker for this workspace.
         tool_profile: HubToolProfile::Full,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Implementer worker for this workspace.
@@ -86,7 +86,7 @@ You are a domain-agnostic Implementer worker for this workspace.
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Reviewer worker for this workspace.
@@ -101,7 +101,7 @@ You are a domain-agnostic Reviewer worker for this workspace.
         tool_profile: HubToolProfile::Full,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Integrator worker for this workspace.
@@ -118,7 +118,7 @@ You are a domain-agnostic Integrator worker for this workspace.
         tool_profile: HubToolProfile::Support,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: false,
         instructions: "\
 You are a domain-agnostic Support worker for this workspace.
@@ -133,7 +133,7 @@ You are a domain-agnostic Support worker for this workspace.
         tool_profile: HubToolProfile::Content,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
+        notify_manager: HubNotifyMode::OnException,
         seed_on_create: false,
         instructions: "\
 You are a domain-agnostic Content worker for this workspace.

@@ -1759,3 +1759,273 @@ async fn reconcile_skips_auto_wakeup_and_queued_resume_when_orchestrator_run_int
 
     engine2.shutdown();
 }
+
+#[tokio::test]
+async fn cancelled_run_skips_chain_wakeup_tags_prompt_source_and_clears_jsonc_notifications() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-5-cancel-notifs");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+    let orch = register_ws(&engine, &ws, "orch-c").orchestrator.unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "support-w",
+        "ask",
+        HubToolProfile::Full,
+        HubNotifyMode::Always,
+        None,
+    );
+
+    let w_run = trigger_manual_run(&engine, &worker.id, "do support task").await;
+    let w_hw = wait_for_worker(&opener, &w_run.session_id).await;
+    assert!(matches!(
+        next_cmd(&w_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    // Park for approval twice on the same run -> orchestrator receives only one parked wakeup.
+    w_hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                request_id: RequestId::from_raw("req-dup-1"),
+                turn_id: TurnId::from("t-park-1"),
+                kind: ApprovalKind::ToolCall,
+                effect: None,
+                preview: ApprovalPreview {
+                    title: "Run ls".into(),
+                    detail: "ls".into(),
+                },
+            },
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    w_hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                request_id: RequestId::from_raw("req-dup-2"),
+                turn_id: TurnId::from("t-park-1"),
+                kind: ApprovalKind::ToolCall,
+                effect: None,
+                preview: ApprovalPreview {
+                    title: "Run pwd".into(),
+                    detail: "pwd".into(),
+                },
+            },
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let parked_chains: Vec<_> = store
+        .hub()
+        .list_runs(Some(&orch.workspace), Some(&orch.id), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.origin == HubRunOrigin::Chain)
+        .collect();
+    assert_eq!(
+        parked_chains.len(),
+        1,
+        "repeated same-reason parked events must emit only one wakeup"
+    );
+
+    let chain_events = engine
+        .runner()
+        .session_events(&parked_chains[0].session_id, None, None)
+        .await
+        .unwrap();
+    assert!(chain_events.entries.iter().any(|entry| matches!(
+        entry,
+        meerai_host::LiveEntry::User {
+            source: Some(meerai_host::PromptSourceKind::Chain),
+            ..
+        }
+    )));
+
+    // Cancel the worker run via stop_run -> must NOT emit another chain wakeup to the orchestrator.
+    engine.runner().stop_run(&w_run.id).unwrap();
+    assert!(matches!(next_cmd(&w_hw).await, AgentCommand::Cancel));
+    w_hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-cancel"),
+            reason: TurnEndReason::Aborted {
+                cause: AbortCause::Cancelled,
+            },
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &w_run.id, HubRunState::Cancelled).await;
+
+    // Drain and finish the orchestrator chain wakeup so it releases the workspace write lock.
+    let orch_hw = wait_for_worker(&opener, &parked_chains[0].session_id).await;
+    assert!(matches!(
+        next_cmd(&orch_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+    orch_hw
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-orch-parked"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &parked_chains[0].id, HubRunState::Done).await;
+
+    let post_cancel_chains: Vec<_> = store
+        .hub()
+        .list_runs(Some(&orch.workspace), Some(&orch.id), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.origin == HubRunOrigin::Chain)
+        .collect();
+    assert_eq!(
+        post_cancel_chains.len(),
+        1,
+        "stopping a run must not send a cancellation chain wakeup to the orchestrator"
+    );
+
+    // Finish a manual run -> notification persists in .meerai/notifications.jsonc, ack + clear_acknowledged removes it.
+    let w_done = trigger_manual_run(&engine, &worker.id, "finish support task").await;
+    assert_eq!(w_done.session_id, w_run.session_id);
+    assert!(matches!(
+        next_cmd(&w_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+    w_hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-done"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let notifs = engine.runner().list_notifications();
+    assert_eq!(notifs.len(), 2);
+    assert!(notifs[0].created_at_ms >= notifs[1].created_at_ms);
+    let notif_path = ws.join(".meerai/notifications.jsonc");
+    assert!(notif_path.is_file());
+    assert!(
+        std::fs::read_to_string(&notif_path)
+            .unwrap()
+            .contains(&notifs[0].id)
+    );
+
+    // Dismissing all alerts (`ack_all_notifications`) marks them acknowledged while retaining them in storage.
+    let acked_count = engine.runner().ack_all_notifications(Some(&orch.workspace));
+    assert_eq!(acked_count, 2);
+    let after_ack_all = engine.runner().list_notifications();
+    assert_eq!(after_ack_all.len(), 2);
+    assert!(after_ack_all.iter().all(|n| n.acknowledged));
+
+    let removed = engine
+        .runner()
+        .clear_notifications(Some(&orch.workspace), true);
+    assert_eq!(removed, 2);
+    assert!(engine.runner().list_notifications().is_empty());
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn update_agent_while_parked_rebuilds_session_on_next_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-5-dirty-policy");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+    let _orch = register_ws(&engine, &ws, "orch-p").orchestrator.unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "support-dirty",
+        "ask",
+        HubToolProfile::Support,
+        HubNotifyMode::Never,
+        None,
+    );
+
+    let first_run = trigger_manual_run(&engine, &worker.id, "first check").await;
+    let first_hw = wait_for_worker(&opener, &first_run.session_id).await;
+    assert!(matches!(
+        next_cmd(&first_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    // Park the session and update the worker's approval_mode / permissions while it is parked.
+    first_hw
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                request_id: RequestId::from_raw("req-dirty-1"),
+                turn_id: TurnId::from("t-dirty-1"),
+                kind: ApprovalKind::ToolCall,
+                effect: None,
+                preview: ApprovalPreview {
+                    title: "web-fetch".into(),
+                    detail: "https://example.com".into(),
+                },
+            },
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &first_run.id, HubRunState::Parked).await;
+
+    engine
+        .runner()
+        .update_agent(
+            &worker.id,
+            meerai_hub::UpdateAgentRequest {
+                approval_mode: Some("auto".into()),
+                permissions_yaml: Some(Some(
+                    "- action: web-fetch\n  resource: \"*\"\n  effect: deny".into(),
+                )),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Stop the parked run so the session returns to idle while marked policy-dirty.
+    engine.runner().stop_run(&first_run.id).unwrap();
+    let cmds = [next_cmd(&first_hw).await, next_cmd(&first_hw).await];
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, AgentCommand::SetPermissionMode(ApprovalMode::Auto)))
+    );
+    assert!(cmds.iter().any(|c| matches!(c, AgentCommand::Cancel)));
+    first_hw
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-dirty-1"),
+            reason: TurnEndReason::Aborted {
+                cause: AbortCause::Cancelled,
+            },
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &first_run.id, HubRunState::Cancelled).await;
+
+    // Starting the next run must close and reopen the session so open_session rebuilds its PolicyEngine.
+    let second_run = trigger_manual_run(&engine, &worker.id, "second check").await;
+    assert_eq!(second_run.session_id, first_run.session_id);
+    let reopened_hw = wait_for_worker(&opener, &second_run.session_id).await;
+    assert!(matches!(
+        next_cmd(&reopened_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    engine.shutdown();
+}

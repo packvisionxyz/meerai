@@ -50,6 +50,10 @@ const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
 const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
 const TOOL_STOP: &str = "hub-stop";
 const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
+const TOOL_CHECKPOINT_CREATE: &str = "hub-checkpoint_create";
+const TOOL_CHECKPOINT_LIST: &str = "hub-checkpoint_list";
+const TOOL_CHECKPOINT_DIFF: &str = "hub-checkpoint_diff";
+const TOOL_CHECKPOINT_RESTORE: &str = "hub-checkpoint_restore";
 
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
@@ -439,10 +443,8 @@ impl HubManagerToolset {
         if let Some(tid) = req.trigger_id {
             let existing = self
                 .runner
-                .store()
-                .hub()
-                .get_trigger(&tid)
-                .map_err(|e| tool_err(e.to_string()))?
+                .get_trigger_any(&tid)
+                .map_err(hub_err)?
                 .ok_or_else(|| tool_err(format!("trigger {tid} not found")))?;
             if existing.kind != HubTriggerKind::Schedule {
                 return Err(tool_err(
@@ -480,10 +482,8 @@ impl HubManagerToolset {
         let req: Args = parse_args(args)?;
         let existing = self
             .runner
-            .store()
-            .hub()
-            .get_trigger(&req.trigger_id)
-            .map_err(|e| tool_err(e.to_string()))?
+            .get_trigger_any(&req.trigger_id)
+            .map_err(hub_err)?
             .ok_or_else(|| tool_err(format!("trigger {} not found", req.trigger_id)))?;
         if existing.kind != HubTriggerKind::Schedule {
             return Err(tool_err(
@@ -922,6 +922,137 @@ impl HubManagerToolset {
             .map_err(hub_err)?;
         json_out(&run)
     }
+
+    async fn handle_checkpoint_create(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            label: String,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let workspace = std::path::PathBuf::from(&orch.workspace);
+        let data_dir = self.runner.data_dir().map(std::path::Path::to_path_buf);
+        let actor = orch.name.clone();
+        let summary = tokio::task::spawn_blocking(move || {
+            crate::checkpoints::create_checkpoint(
+                &workspace,
+                data_dir.as_deref(),
+                crate::checkpoints::CheckpointCreateRequest {
+                    label: req.label,
+                    created_by: actor,
+                    reason: req.reason,
+                },
+            )
+        })
+        .await
+        .map_err(|e| tool_err(format!("checkpoint create task failed: {e}")))?
+        .map_err(hub_err)?;
+        json_out(&summary)
+    }
+
+    async fn handle_checkpoint_list(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            limit: Option<usize>,
+        }
+        let orch = self.load_orchestrator()?;
+        let limit = if args.trim().is_empty() {
+            20
+        } else {
+            parse_args::<Args>(args)?.limit.unwrap_or(20)
+        };
+        let workspace = std::path::PathBuf::from(&orch.workspace);
+        let data_dir = self.runner.data_dir().map(std::path::Path::to_path_buf);
+        let list = tokio::task::spawn_blocking(move || {
+            crate::checkpoints::list_checkpoints(&workspace, data_dir.as_deref(), limit)
+        })
+        .await
+        .map_err(|e| tool_err(format!("checkpoint list task failed: {e}")))?
+        .map_err(hub_err)?;
+        json_out(&list)
+    }
+
+    async fn handle_checkpoint_diff(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            from: String,
+            #[serde(default)]
+            to: Option<String>,
+            #[serde(default)]
+            include_patch: Option<bool>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let workspace = std::path::PathBuf::from(&orch.workspace);
+        let data_dir = self.runner.data_dir().map(std::path::Path::to_path_buf);
+        let diff = tokio::task::spawn_blocking(move || {
+            crate::checkpoints::diff_checkpoint(
+                &workspace,
+                data_dir.as_deref(),
+                &req.from,
+                req.to.as_deref(),
+                req.include_patch.unwrap_or(false),
+            )
+        })
+        .await
+        .map_err(|e| tool_err(format!("checkpoint diff task failed: {e}")))?
+        .map_err(hub_err)?;
+        json_out(&diff)
+    }
+
+    async fn handle_checkpoint_restore(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            checkpoint_id: String,
+            #[serde(default)]
+            paths: Option<Vec<String>>,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            force: Option<bool>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        if req.force != Some(true) {
+            let runs = self
+                .runner
+                .store()
+                .hub()
+                .list_runs(Some(&orch.workspace), None, 200)
+                .map_err(|e| tool_err(e.to_string()))?;
+            let active_workers: Vec<String> = runs
+                .into_iter()
+                .filter(|r| r.agent_id != orch.id && r.state == meerai_store::HubRunState::Running)
+                .map(|r| format!("{} ({})", r.agent_id, r.id))
+                .collect();
+            if !active_workers.is_empty() {
+                return Err(tool_err(format!(
+                    "cannot restore checkpoint while worker runs are running: {}. Stop active workers first or set force=true.",
+                    active_workers.join(", ")
+                )));
+            }
+        }
+        let workspace = std::path::PathBuf::from(&orch.workspace);
+        let data_dir = self.runner.data_dir().map(std::path::Path::to_path_buf);
+        let actor = orch.name.clone();
+        let report = tokio::task::spawn_blocking(move || {
+            crate::checkpoints::restore_checkpoint(
+                &workspace,
+                data_dir.as_deref(),
+                &req.checkpoint_id,
+                req.paths.as_deref(),
+                &actor,
+                req.reason.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| tool_err(format!("checkpoint restore task failed: {e}")))?
+        .map_err(hub_err)?;
+        json_out(&report)
+    }
 }
 
 #[async_trait]
@@ -1031,6 +1162,26 @@ impl Toolset for HubManagerToolset {
                 "Send a bounded message to another workspace orchestrator over an enabled link.",
                 serde_json::json!({"type":"object","properties":{"target_workspace":{"type":"string"},"subject":{"type":"string"},"message":{"type":"string"}},"required":["target_workspace","message"]}),
             ),
+            def(
+                TOOL_CHECKPOINT_CREATE,
+                "Create a git-backed workspace checkpoint in the isolated shadow repository without altering project .git history, branches, or index.",
+                serde_json::json!({"type":"object","properties":{"label":{"type":"string","description":"Short milestone label for this checkpoint."},"reason":{"type":"string","description":"Optional context for why this checkpoint was created."}},"required":["label"]}),
+            ),
+            def(
+                TOOL_CHECKPOINT_LIST,
+                "List recent git-backed workspace checkpoints in reverse chronological order.",
+                serde_json::json!({"type":"object","properties":{"limit":{"type":"integer","description":"Maximum checkpoints to return (default 20, max 200)."}}}),
+            ),
+            def(
+                TOOL_CHECKPOINT_DIFF,
+                "Diff a workspace checkpoint against another checkpoint or the live working_tree.",
+                serde_json::json!({"type":"object","properties":{"from":{"type":"string","description":"Source checkpoint id or 'latest'."},"to":{"type":"string","description":"Target checkpoint id, 'latest', or 'working_tree' (default)."},"include_patch":{"type":"boolean","description":"Include unified patch text capped at 24 KiB (default false)."}},"required":["from"]}),
+            ),
+            def(
+                TOOL_CHECKPOINT_RESTORE,
+                "Restore the workspace (or specific relative paths) to a checkpoint after creating an auto-pre-restore safety checkpoint. Refuses while workers are running unless force=true.",
+                serde_json::json!({"type":"object","properties":{"checkpoint_id":{"type":"string","description":"Checkpoint id or 'latest' to restore to."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional relative file paths for partial restore."},"reason":{"type":"string","description":"Optional reason recorded on the auto-pre-restore safety checkpoint."},"force":{"type":"boolean","description":"Restore even if workers are currently running (default false)."}},"required":["checkpoint_id"]}),
+            ),
         ]
     }
 
@@ -1056,14 +1207,21 @@ impl Toolset for HubManagerToolset {
                 | TOOL_DECIDE_PERMISSION_REQUEST
                 | TOOL_STOP
                 | TOOL_MESSAGE_ORCHESTRATOR
+                | TOOL_CHECKPOINT_CREATE
+                | TOOL_CHECKPOINT_LIST
+                | TOOL_CHECKPOINT_DIFF
+                | TOOL_CHECKPOINT_RESTORE
         )
     }
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
         match fn_name {
-            TOOL_TASK_LIST | TOOL_OBSERVE | TOOL_FOLLOW | TOOL_LIST_PERMISSION_REQUESTS => {
-                EffectClass::Read
-            }
+            TOOL_TASK_LIST
+            | TOOL_OBSERVE
+            | TOOL_FOLLOW
+            | TOOL_LIST_PERMISSION_REQUESTS
+            | TOOL_CHECKPOINT_LIST
+            | TOOL_CHECKPOINT_DIFF => EffectClass::Read,
             TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
             _ => EffectClass::Write,
         }
@@ -1095,6 +1253,10 @@ impl Toolset for HubManagerToolset {
             TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
             TOOL_STOP => self.handle_stop(args).await,
             TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
+            TOOL_CHECKPOINT_CREATE => self.handle_checkpoint_create(args).await,
+            TOOL_CHECKPOINT_LIST => self.handle_checkpoint_list(args).await,
+            TOOL_CHECKPOINT_DIFF => self.handle_checkpoint_diff(args).await,
+            TOOL_CHECKPOINT_RESTORE => self.handle_checkpoint_restore(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }

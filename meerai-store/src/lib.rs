@@ -15,11 +15,11 @@ mod workspace;
 pub use config::ConfigRepo;
 pub use db::Store;
 pub use hub::{
-    ClaimedScheduleTrigger, HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
-    HubNotificationRecord, HubNotifyMode, HubParkedReason, HubRepo, HubRun, HubRunOrigin,
-    HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubThreadSummary, HubToolProfile,
-    HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink,
-    NewHubAgent, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
+    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+    HubParkedReason, HubRepo, HubRun, HubRunOrigin, HubRunState, HubTask, HubTaskPatch,
+    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubRun,
+    NewHubTask, NewHubTrigger, new_hub_thread_key,
 };
 pub use hub_permissions::{
     HubAgentCapabilities, HubDirAccess, HubDirGrant, HubMcpGrant, HubPermissionLevel,

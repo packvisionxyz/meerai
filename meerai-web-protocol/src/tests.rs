@@ -54,6 +54,7 @@ fn transcript_entry_round_trip() {
             turn_id: Some("turn-1".to_owned()),
             text: "hello".to_owned(),
             at_ms: 1_700_000_000_000,
+            source: None,
         },
         TranscriptEntryDto::Assistant {
             id: "a1".to_owned(),
@@ -156,6 +157,7 @@ fn snapshot_response_round_trip() {
                 turn_id: None,
                 text: "ping".to_owned(),
                 at_ms: 0,
+                source: None,
             }],
             streaming_item_id: Some("item-2".to_owned()),
             streaming_text: "pong".to_owned(),
@@ -213,6 +215,7 @@ fn view_event_round_trip() {
             session_id: "sess-1".to_owned(),
             entry_id: "u1".to_owned(),
             text: "hi".to_owned(),
+            source: None,
         },
         ViewEvent::TextDelta {
             session_id: "sess-1".to_owned(),

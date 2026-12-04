@@ -1,22 +1,39 @@
 use leptos::prelude::*;
 use meerai_web_protocol::hub::{
-    CreateTriggerRequest, HubAgentDto, HubTriggerKind, HubWebhookAuthMode,
+    CreateTriggerRequest, HubAgentDto, HubTriggerKind, HubWebhookAuthMode, TrustState,
+    TrustTargetKind, TrustWorkspaceRequest,
 };
 
-use crate::state::{HubConfirmAction, open_hub_confirm, open_new_trigger_form};
+use crate::state::{
+    HubConfirmAction, open_hub_confirm, open_hub_trust_review, open_new_trigger_form,
+};
 use crate::store::{StoreHandle, copy_text};
 
 #[component]
 pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
     let trig_memo = Memo::new(move |_| {
         store.with(|s| {
+            let crons_untrusted = s
+                .hub
+                .selected_workspace
+                .as_ref()
+                .and_then(|ws| s.hub.workspaces.iter().find(|w| &w.workspace == ws))
+                .is_some_and(|w| matches!(w.discovery.crons_trust, TrustState::NeedsTrust));
             (
                 s.hub.selected_workspace.clone(),
                 s.hub.triggers.clone(),
                 s.hub.agents.clone(),
                 s.hub.trigger_form.open,
                 s.hub.latest_webhook_secret.clone(),
+                crons_untrusted,
             )
+        })
+    });
+
+    let has_ws_agents_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let ws = s.hub.selected_workspace.as_deref().unwrap_or("");
+            !ws.is_empty() && s.hub.agents.iter().any(|a| a.workspace == ws)
         })
     });
 
@@ -30,6 +47,14 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                 <button
                     type="button"
                     class="btn primary small"
+                    disabled=move || !has_ws_agents_memo.get()
+                    title=move || {
+                        if has_ws_agents_memo.get() {
+                            "Create a cron schedule or webhook trigger"
+                        } else {
+                            "Create an orchestrator or worker in the Team tab first"
+                        }
+                    }
                     on:click=move |_| store.update(|s| {
                         let ws = s.hub.selected_workspace.as_deref().unwrap_or("");
                         let first_agent = s
@@ -39,7 +64,9 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                             .find(|a| a.workspace == ws)
                             .map(|a| a.id.clone())
                             .unwrap_or_default();
-                        open_new_trigger_form(s, first_agent);
+                        if !first_agent.is_empty() {
+                            open_new_trigger_form(s, first_agent);
+                        }
                     })
                 >
                     "+ New trigger"
@@ -47,10 +74,12 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
             </div>
 
             {move || {
-                let (ws, triggers, agents, form_open, secret_banner) = trig_memo.get();
+                let (ws, triggers, agents, form_open, secret_banner, crons_untrusted) = trig_memo.get();
                 let Some(workspace) = ws else {
                     return view! { <div class="hub-empty">"Select a workspace first."</div> }.into_any();
                 };
+                let trust_ws = workspace.clone();
+                let review_ws = workspace.clone();
                 let ws_agents: Vec<_> = agents.into_iter().filter(|a| a.workspace == workspace).collect();
                 let ws_triggers: Vec<_> = triggers
                     .into_iter()
@@ -59,6 +88,44 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
 
                 view! {
                     <>
+                        {crons_untrusted.then(|| {
+                            view! {
+                                <div class="hub-entry warn">
+                                    <div>
+                                        <strong>"Scheduled crons need trust"</strong>
+                                        <div class="hub-muted">
+                                            "Cron schedules in .meerai/config.jsonc are paused until this repository's cron config is trusted."
+                                        </div>
+                                    </div>
+                                    <div class="hub-form-actions">
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: trust_ws.clone(),
+                                                        kind: TrustTargetKind::Crons,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust crons"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn small"
+                                            on:click=move |_| {
+                                                let target = review_ws.clone();
+                                                store.update(move |s| open_hub_trust_review(s, target));
+                                            }
+                                        >
+                                            "Review trust"
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        })}
                         {secret_banner.map(|banner| {
                             let tok_copy = banner.token.clone();
                             let url_copy = banner.url.clone();
@@ -117,10 +184,13 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                         .map(|a| a.name.clone())
                                         .unwrap_or_else(|| tr.agent_id.clone());
                                     let is_webhook = tr.kind == HubTriggerKind::Webhook;
+                                    let tid_copy = tr.id.clone();
                                     let tid_toggle = tr.id.clone();
                                     let tid_rot = tr.id.clone();
                                     let tid_rev = tr.id.clone();
                                     let tid_del = tr.id.clone();
+                                    let webhook_path = format!("/api/hub/hooks/{}", tr.id);
+                                    let webhook_path_copy = webhook_path.clone();
                                     let enabled = tr.enabled;
                                     let kind_label = if is_webhook { "webhook" } else { "schedule" };
                                     let del_label = format!("{agent_name} · {kind_label} ({})", tr.spec);
@@ -140,6 +210,12 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                                 <code>{tr.spec}</code>
                                             </div>
                                             <p class="hub-card-desc">{tr.prompt}</p>
+                                            {is_webhook.then(|| view! {
+                                                <div class="hub-catalog-row-meta">
+                                                    <span>"Endpoint:"</span>
+                                                    <code>{format!("POST {webhook_path}")}</code>
+                                                </div>
+                                            })}
                                             <div class="hub-card-actions">
                                                 <button
                                                     type="button"
@@ -154,6 +230,17 @@ pub fn HubTriggersView(store: StoreHandle) -> impl IntoView {
                                                 </button>
                                                 {is_webhook.then(|| view! {
                                                     <>
+                                                        <button
+                                                            type="button"
+                                                            class="btn small"
+                                                            data-trigger-id=tid_copy
+                                                            on:click=move |_| {
+                                                                copy_text(webhook_path_copy.clone());
+                                                                store.update(|s| s.hub.notice = Some("Copied webhook path".to_owned()));
+                                                            }
+                                                        >
+                                                            "Copy URL"
+                                                        </button>
                                                         <button
                                                             type="button"
                                                             class="btn small"
@@ -324,10 +411,20 @@ fn HubNewTriggerForm(store: StoreHandle, ws_agents: Vec<HubAgentDto>) -> impl In
                 <button
                     type="button"
                     class="btn small primary"
+                    disabled=move || {
+                        agent_memo.get().trim().is_empty()
+                            || spec_memo.get().trim().is_empty()
+                            || prompt_memo.get().trim().is_empty()
+                    }
                     on:click=move |_| {
                         let form = store.with(|s| s.hub.trigger_form.clone());
-                        if form.agent_id.is_empty() || form.prompt.text.trim().is_empty() {
-                            store.update(|s| s.hub.error = Some("Agent and prompt are required".to_owned()));
+                        if form.agent_id.is_empty()
+                            || form.spec.text.trim().is_empty()
+                            || form.prompt.text.trim().is_empty()
+                        {
+                            store.update(|s| {
+                                s.hub.error = Some("Agent, spec, and prompt are required".to_owned());
+                            });
                             return;
                         }
                         let auth = (form.kind == HubTriggerKind::Webhook).then_some(form.auth_mode);
@@ -338,7 +435,7 @@ fn HubNewTriggerForm(store: StoreHandle, ws_agents: Vec<HubAgentDto>) -> impl In
                             transport.hub_create_trigger(CreateTriggerRequest {
                                 agent_id: form.agent_id,
                                 kind: form.kind,
-                                spec: form.spec.text,
+                                spec: form.spec.text.trim().to_owned(),
                                 timezone: tz,
                                 prompt: form.prompt.text,
                                 enabled: form.enabled,

@@ -797,3 +797,92 @@ async fn cleanup_workspace_removes_finished_runs_and_idle_sessions_only() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn create_workspace_scaffolds_starter_files_once_and_preserves_existing_untrusted_configs() {
+    let dir = TempDir::new().unwrap();
+    let (engine, _, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+
+    let clean_ws = dir.path().join("clean-ws");
+    fs::create_dir_all(&clean_ws).unwrap();
+    let created_clean = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "clean-ws".to_string(),
+            path: clean_ws.to_string_lossy().to_string(),
+            provider: Some("anthropic".to_string()),
+            model: Some("claude-sonnet-4".to_string()),
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    assert!(clean_ws.join(".meerai/config.jsonc").is_file());
+    assert!(clean_ws.join(".meerai/notifications.jsonc").is_file());
+    assert!(clean_ws.join(".meerai/instructions.md").is_file());
+    let clean_ws_info = runner
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == created_clean.workspace)
+        .unwrap();
+    assert!(clean_ws_info.discovery.has_config_jsonc);
+    assert_eq!(
+        clean_ws_info.discovery.crons_trust,
+        meerai_hub::TrustState::Absent
+    );
+    let raw_cfg = fs::read_to_string(clean_ws.join(".meerai/config.jsonc")).unwrap();
+    assert!(raw_cfg.contains("https://meerai.packvision.xyz/schemas/workspace-config.schema.json"));
+    assert!(raw_cfg.contains("anthropic"));
+
+    let existing_ws = dir.path().join("existing-repo-ws");
+    fs::create_dir_all(existing_ws.join(".meerai")).unwrap();
+    fs::write(
+        existing_ws.join(".mcp.json"),
+        r#"{"mcpServers":{"repo":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    let custom_cfg = r#"{
+  // keep user comment intact
+  "crons": [
+    {
+      "id": "repo-cron",
+      "agent": "existing-orch",
+      "spec": "every 10m",
+      "prompt": "do repo check",
+      "enabled": true
+    }
+  ]
+}"#;
+    fs::write(existing_ws.join(".meerai/config.jsonc"), custom_cfg).unwrap();
+
+    let created_existing = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "existing-orch".to_string(),
+            path: existing_ws.to_string_lossy().to_string(),
+            provider: None,
+            model: None,
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(existing_ws.join(".meerai/config.jsonc")).unwrap(),
+        custom_cfg
+    );
+    let existing_ws_info = runner
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == created_existing.workspace)
+        .unwrap();
+    assert_eq!(
+        existing_ws_info.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+    assert_eq!(
+        existing_ws_info.discovery.crons_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+
+    engine.shutdown();
+}

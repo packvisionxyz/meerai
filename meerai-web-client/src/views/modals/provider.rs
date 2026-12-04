@@ -1,6 +1,7 @@
 use super::super::provider_fields as fields;
 use super::*;
-use crate::state::model_scope;
+use crate::state::{model_scope, provider_combo_options};
+use crate::views::combobox::AutocompleteSelect;
 
 #[component]
 pub(super) fn ProviderSelectModal(store: StoreHandle) -> impl IntoView {
@@ -695,68 +696,80 @@ pub(super) fn ModelInputModal(store: StoreHandle) -> impl IntoView {
                         <div class="banner notice">"External ACP sessions manage their own model. Switch to a native session to change models."</div>
                     }.into_any();
                 }
+                let scope_prov_sig = Signal::derive(move || {
+                    scope_memo.get().0.unwrap_or_default()
+                });
+                let scope_prov_opts = Signal::derive(move || {
+                    store.with(|s| {
+                        let (provider_id, _, active_pair, _) = scope_memo.get();
+                        let catalog = match &s.modal {
+                            Some(ActiveModal::ModelInput {
+                                scope: ModelScope::Hub,
+                                ..
+                            }) => s.hub.providers.as_ref(),
+                            _ => s.providers.as_ref(),
+                        };
+                        let active = active_pair
+                            .as_ref()
+                            .map(|(p, _)| p.as_str())
+                            .or(provider_id.as_deref());
+                        provider_combo_options(catalog, active, Some("All providers"))
+                    })
+                });
                 view! {
                     <>
                         {move || {
-                            let (provider_scope, providers, active_pair, return_to) = scope_memo.get();
-                            let scope_val = provider_scope.clone().unwrap_or_default();
-                            let scope_provider = provider_scope
-                                .as_deref()
-                                .and_then(|id| providers.iter().find(|p| p.id == id).cloned());
-                            let config_btn_label = match &scope_provider {
-                                Some(p) if p.configured => "Manage provider",
-                                Some(_) => "Connect provider",
-                                None => "Providers…",
-                            };
-                            view! {
-                                <>
-                                    {active_pair.map(|(p, m)| view! {
-                                        <div class="hint">{format!("Current session model: {p}/{m}")}</div>
-                                    })}
-                                    <div class="model-scope-bar">
-                                        <select
-                                            class="input model-scope-select"
-                                            aria-label="Filter by provider"
-                                            on:change=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                let next = (!val.is_empty()).then_some(val);
-                                                store.update(|s| {
-                                                    if let Some(ActiveModal::ModelInput { provider_id, selected, .. }) = &mut s.modal {
-                                                        *provider_id = next;
-                                                        *selected = 0;
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            <option value="" prop:selected=scope_val.is_empty()>"All providers"</option>
-                                            {providers.iter().map(|p| {
-                                                let pid = p.id.clone();
-                                                let label = format!("{} ({})", p.display_name, p.status_badge);
-                                                let is_selected = scope_val == pid;
-                                                view! {
-                                                    <option value=pid prop:selected=is_selected>{label}</option>
-                                                }
-                                            }).collect::<Vec<_>>()}
-                                        </select>
-                                        <button
-                                            class="btn"
-                                            on:click=move |_| {
-                                                if let Some(provider) = scope_provider.clone() {
-                                                    let next_return = if return_to == ProviderModalReturn::SettingsConnections {
-                                                        ProviderModalReturn::SettingsConnections
-                                                    } else {
-                                                        ProviderModalReturn::ProviderSelect
-                                                    };
-                                                    store.update(|s| activate_provider_from_modal(s, provider, next_return));
-                                                } else {
-                                                    store.update(open_provider_select);
-                                                }
-                                            }
-                                        >{config_btn_label}</button>
-                                    </div>
-                                </>
-                            }
+                            let (_, _, active_pair, _) = scope_memo.get();
+                            active_pair.map(|(p, m)| view! {
+                                <div class="hint">{format!("Current session model: {p}/{m}")}</div>
+                            })
                         }}
+                        <div class="model-scope-bar">
+                            <AutocompleteSelect
+                                class="model-scope-select"
+                                aria_label="Filter by provider"
+                                value=scope_prov_sig
+                                options=scope_prov_opts
+                                allow_custom=false
+                                on_select=Callback::new(move |val: String| {
+                                    let next = (!val.is_empty()).then_some(val);
+                                    store.update(|s| {
+                                        if let Some(ActiveModal::ModelInput { provider_id, selected, .. }) = &mut s.modal {
+                                            *provider_id = next;
+                                            *selected = 0;
+                                        }
+                                    });
+                                })
+                            />
+                            {move || {
+                                let (provider_scope, providers, _, return_to) = scope_memo.get();
+                                let scope_provider = provider_scope
+                                    .as_deref()
+                                    .and_then(|id| providers.iter().find(|p| p.id == id).cloned());
+                                let config_btn_label = match &scope_provider {
+                                    Some(p) if p.configured => "Manage provider",
+                                    Some(_) => "Connect provider",
+                                    None => "Providers…",
+                                };
+                                view! {
+                                    <button
+                                        class="btn"
+                                        on:click=move |_| {
+                                            if let Some(provider) = scope_provider.clone() {
+                                                let next_return = if return_to == ProviderModalReturn::SettingsConnections {
+                                                    ProviderModalReturn::SettingsConnections
+                                                } else {
+                                                    ProviderModalReturn::ProviderSelect
+                                                };
+                                                store.update(|s| activate_provider_from_modal(s, provider, next_return));
+                                            } else {
+                                                store.update(open_provider_select);
+                                            }
+                                        }
+                                    >{config_btn_label}</button>
+                                }
+                            }}
+                        </div>
                         <input
                             class="input"
                             placeholder="Filter models or type custom model ID (e.g. anthropic/claude-sonnet-4-5)"

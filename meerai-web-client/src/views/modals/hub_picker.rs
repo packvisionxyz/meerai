@@ -1,8 +1,8 @@
 use super::*;
 use meerai_web_protocol::hub::{
     HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant, HubPermissionLevel,
-    HubSubagentGrant, HubToolGrant, WorkspaceCatalogDto, WorkspaceMcpAuthStatus,
-    WorkspaceToolCategory,
+    HubSubagentGrant, HubToolGrant, TrustState, TrustTargetKind, TrustWorkspaceRequest,
+    WorkspaceCatalogDto, WorkspaceMcpAuthStatus, WorkspaceToolCategory,
 };
 
 use crate::state::{
@@ -16,12 +16,21 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
     let picker_memo = Memo::new(move |_| {
         store.with(|s| {
             let picker = s.hub.agent_form.picker.clone();
+            let ws = s.hub.selected_workspace.clone().unwrap_or_default();
+            let mcp_trust = s
+                .hub
+                .workspaces
+                .iter()
+                .find(|w| w.workspace == ws)
+                .map(|w| w.discovery.mcp_trust)
+                .unwrap_or(TrustState::Absent);
             (
                 picker.as_ref().map(|p| p.kind),
                 picker.map(|p| p.query.text).unwrap_or_default(),
                 s.hub.workspace_catalog.clone(),
                 s.hub.workspace_catalog_loading,
-                s.hub.selected_workspace.clone().unwrap_or_default(),
+                ws,
+                mcp_trust,
                 s.hub.agent_form.mcp_servers.clone(),
                 s.hub.agent_form.subagents.clone(),
                 s.hub.agent_form.tools.clone(),
@@ -37,6 +46,7 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
             catalog,
             loading,
             ws_path,
+            mcp_trust,
             sel_mcps,
             sel_subagents,
             sel_tools,
@@ -46,6 +56,7 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
             return view! { <span></span> }.into_any();
         };
         let ws_refresh = ws_path.clone();
+        let ws_trust = ws_path.clone();
         let subtitle = match kind {
             HubCapabilityPickerKind::ExternalDir => {
                 "Directories outside the root workspace where workers store data or temporary scripts. Never scanned for discovery."
@@ -109,6 +120,25 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
                             </button>
                         </div>
 
+                        {(kind == HubCapabilityPickerKind::Mcp && mcp_trust == TrustState::NeedsTrust && !ws_trust.is_empty()).then(|| view! {
+                            <div class="hub-banner error">
+                                <span>"Workspace MCP config is untrusted. Click Trust MCP to enable runs and allow orchestrator access."</span>
+                                <button
+                                    type="button"
+                                    class="btn small primary"
+                                    on:click=move |_| {
+                                        if let Some(t) = crate::transport::current() {
+                                            t.hub_trust_workspace(TrustWorkspaceRequest {
+                                                workspace: ws_trust.clone(),
+                                                kind: TrustTargetKind::Mcp,
+                                            });
+                                        }
+                                    }
+                                >
+                                    "Trust MCP"
+                                </button>
+                            </div>
+                        })}
                         {match catalog {
                             None if loading => view! {
                                 <div class="hub-empty">"Scanning current workspace..."</div>

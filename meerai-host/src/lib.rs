@@ -23,8 +23,9 @@ pub use meerai_store::{
 };
 pub use registry::{
     ChatGptLoginStatus, HostError, LiveEntry, LiveSessionDetail, LiveSessionSummary, LiveShellRun,
-    ModelSampling, RegistryEvent, RegistryEventKind, RegistrySnapshot, SessionLifecycleEvent,
-    SessionRegistry, SessionStatus, SubscribeResult, TurnMetricsSnapshot, UsageStatsSnapshot,
+    ModelSampling, PromptSourceKind, RegistryEvent, RegistryEventKind, RegistrySnapshot,
+    SessionLifecycleEvent, SessionRegistry, SessionStatus, SubscribeResult, TurnMetricsSnapshot,
+    UsageStatsSnapshot,
 };
 pub use search::{
     MatchRank, SearchMatch, SearchMode, SearchPreview, build_search_preview,

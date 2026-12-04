@@ -5,15 +5,15 @@ use std::time::{Duration, Instant};
 
 use meerai_agents::TurnEndReason;
 use meerai_core::env::now_millis;
-use meerai_host::{SessionLifecycleEvent, SessionOpener, SessionRegistry};
+use meerai_host::{PromptSourceKind, SessionLifecycleEvent, SessionOpener, SessionRegistry};
 use meerai_session::{
     ApprovalDecision, ContentBlock, GrantScope, InputSource, QuestionAnswer, RequestId,
     SessionEvent, SessionId,
 };
 use meerai_store::{
     HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess, HubDirPermission,
-    HubNotificationRecord, HubNotifyMode, HubParkedReason, HubPermissionLevel, HubRun,
-    HubRunOrigin, HubRunState, HubWorkspaceIsolation, NewHubRun, Store,
+    HubNotifyMode, HubParkedReason, HubPermissionLevel, HubRun, HubRunOrigin, HubRunState,
+    HubWorkspaceIsolation, NewHubRun, Store,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -27,10 +27,13 @@ use crate::permissions::{canonicalize_path_allowing_missing, match_tool_permissi
 use crate::profile::{ToolProfileSpec, allowed_tools_can_write_workspace};
 use crate::runner::sync_thread_model;
 use crate::threads::open_or_create_latest_thread;
+use crate::workspace_notifications::{
+    WorkspaceNotificationEntry, WorkspaceNotificationState, load_workspace_notifications,
+    save_workspace_notifications,
+};
 
 const DEFAULT_MAX_TURN_SECS: u64 = 0;
 const STALL_TICK_SECS: u64 = 15;
-const MAX_NOTIFICATIONS: usize = 256;
 
 #[derive(Clone, Debug)]
 struct QueuedRun {
@@ -72,6 +75,7 @@ struct ActiveRunState {
     active_permit: Option<OwnedSemaphorePermit>,
     write_guard: Option<WriteLockGuard>,
     parked: bool,
+    notified_parked_reason: Option<HubParkedReason>,
     pending_input: Option<ParkedInput>,
     budget_exceeded: Option<String>,
     deadline_exceeded: bool,
@@ -125,6 +129,7 @@ fn try_acquire_write_lock(
 struct SupervisorState {
     queue: VecDeque<QueuedRun>,
     active: HashMap<SessionId, ActiveRunState>,
+    policy_dirty_sessions: HashSet<SessionId>,
 }
 
 impl SupervisorState {
@@ -141,6 +146,7 @@ pub struct HubSupervisor {
     registry: Arc<SessionRegistry>,
     opener: Arc<dyn SessionOpener>,
     sse_tx: broadcast::Sender<HubSseEvent>,
+    data_dir: Option<PathBuf>,
     runtime: HubRuntimeConfig,
     active_semaphore: Arc<Semaphore>,
     dispatch_notify: Arc<Notify>,
@@ -149,6 +155,7 @@ pub struct HubSupervisor {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stalled_notified: Mutex<HashSet<String>>,
+    notif_lock: Mutex<()>,
 }
 
 impl HubSupervisor {
@@ -159,6 +166,17 @@ impl HubSupervisor {
         sse_tx: broadcast::Sender<HubSseEvent>,
         runtime: HubRuntimeConfig,
     ) -> Arc<Self> {
+        Self::start_with_data_dir(store, registry, opener, sse_tx, None, runtime)
+    }
+
+    pub fn start_with_data_dir(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        sse_tx: broadcast::Sender<HubSseEvent>,
+        data_dir: Option<PathBuf>,
+        runtime: HubRuntimeConfig,
+    ) -> Arc<Self> {
         registry.set_live_window(Some(runtime.live_window_entries.max(1)));
         let lifecycle_rx = registry.subscribe_lifecycle();
         let supervisor = Arc::new(Self {
@@ -166,6 +184,7 @@ impl HubSupervisor {
             registry,
             opener,
             sse_tx,
+            data_dir,
             active_semaphore: Arc::new(Semaphore::new(runtime.max_concurrent_runs.max(1))),
             dispatch_notify: Arc::new(Notify::new()),
             runtime: runtime.clone(),
@@ -174,6 +193,7 @@ impl HubSupervisor {
             tasks: Mutex::new(Vec::new()),
             wakeup_locks: Mutex::new(HashMap::new()),
             stalled_notified: Mutex::new(HashSet::new()),
+            notif_lock: Mutex::new(()),
         });
         let lifecycle_handle = supervisor.spawn_lifecycle_loop(lifecycle_rx);
         let dispatcher_handle = supervisor.spawn_dispatcher_loop();
@@ -290,6 +310,19 @@ impl HubSupervisor {
             })
             .max_by_key(|candidate| candidate.started_at_ms)
             .is_some_and(|latest| Self::is_broken_run_state(latest.state))
+    }
+
+    pub(crate) fn mark_session_policy_dirty(&self, session_id: &SessionId) {
+        if let Ok(mut state) = self.state.lock() {
+            state.policy_dirty_sessions.insert(session_id.clone());
+        }
+    }
+
+    fn take_session_policy_dirty(&self, session_id: &SessionId) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .is_some_and(|mut state| state.policy_dirty_sessions.remove(session_id))
     }
 
     pub fn enqueue_run(
@@ -715,6 +748,9 @@ impl HubSupervisor {
         permit: OwnedSemaphorePermit,
         write_guard: Option<WriteLockGuard>,
     ) {
+        if self.take_session_policy_dirty(&queued.session_id) {
+            let _ = self.registry.close_if_idle(&queued.session_id);
+        }
         if !self.registry.has_session(&queued.session_id) {
             match self
                 .opener
@@ -745,13 +781,37 @@ impl HubSupervisor {
         }
 
         if agent.role == HubAgentRole::Orchestrator
-            && let Ok(brief) = build_orchestrator_runtime_context(
+            && let Ok(mut brief) = build_orchestrator_runtime_context(
                 &self.store,
                 &agent.workspace,
                 self.runtime.stall_warn_secs,
                 now_millis(),
             )
         {
+            if let Some(data_dir) = self.data_dir.clone() {
+                let ws = agent.workspace.clone();
+                if crate::checkpoints::checkpoint_repo_dir(Some(&data_dir), Path::new(&ws))
+                    .join("HEAD")
+                    .exists()
+                    && let Ok(section) = tokio::task::spawn_blocking(move || {
+                        let mut section = String::new();
+                        crate::context::append_checkpoints_section(
+                            &mut section,
+                            &ws,
+                            Some(&data_dir),
+                        );
+                        section
+                    })
+                    .await
+                    && !section.is_empty()
+                {
+                    if let Some(idx) = brief.rfind("</hub_runtime_context>") {
+                        brief.insert_str(idx, &section);
+                    } else {
+                        brief.push_str(&section);
+                    }
+                }
+            }
             let _ = self
                 .opener
                 .append_session_event(
@@ -827,6 +887,7 @@ impl HubSupervisor {
                     active_permit: Some(permit),
                     write_guard,
                     parked: false,
+                    notified_parked_reason: None,
                     pending_input: None,
                     budget_exceeded: None,
                     deadline_exceeded: false,
@@ -844,10 +905,18 @@ impl HubSupervisor {
             self.emit_sse(HubSseEvent::RunUpdated { run: running });
         }
 
-        if let Err(err) = self
-            .registry
-            .submit_prompt(&queued.session_id, queued.prompt, None)
-        {
+        let prompt_source = match queued.origin {
+            HubRunOrigin::Manual => PromptSourceKind::User,
+            HubRunOrigin::Chain => PromptSourceKind::Chain,
+            HubRunOrigin::Schedule => PromptSourceKind::Schedule,
+            HubRunOrigin::Webhook => PromptSourceKind::Webhook,
+        };
+        if let Err(err) = self.registry.submit_prompt_with_source(
+            &queued.session_id,
+            queued.prompt,
+            None,
+            Some(prompt_source),
+        ) {
             if let Ok(mut state) = self.state.lock()
                 && let Some(mut active) = state.active.remove(&queued.session_id)
                 && let Some(handle) = active.deadline_task.take()
@@ -979,7 +1048,7 @@ impl HubSupervisor {
         reason: HubParkedReason,
         question_summary: Option<String>,
     ) {
-        let (run_id, agent_id, chain_depth) = {
+        let notify = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
@@ -1004,21 +1073,29 @@ impl HubSupervisor {
             ) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: updated });
             }
-            (
-                active.run_id.clone(),
-                active.agent_id.clone(),
-                active.chain_depth,
-            )
+            let should_notify = active.notified_parked_reason != Some(reason);
+            if should_notify {
+                active.notified_parked_reason = Some(reason);
+                Some((
+                    active.run_id.clone(),
+                    active.agent_id.clone(),
+                    active.chain_depth,
+                ))
+            } else {
+                None
+            }
         };
-        let detail = question_summary
-            .unwrap_or_else(|| format!("waiting for operator input ({})", reason.as_str()));
-        self.maybe_notify_manager(
-            agent_id,
-            run_id,
-            chain_depth.saturating_add(1),
-            WorkerTransition::Parked,
-            detail,
-        );
+        if let Some((run_id, agent_id, chain_depth)) = notify {
+            let detail = question_summary
+                .unwrap_or_else(|| format!("waiting for operator input ({})", reason.as_str()));
+            self.maybe_notify_manager(
+                agent_id,
+                run_id,
+                chain_depth.saturating_add(1),
+                WorkerTransition::Parked,
+                detail,
+            );
+        }
         self.emit_sse(HubSseEvent::InboxUpdated);
         self.dispatch_notify.notify_one();
     }
@@ -1316,17 +1393,20 @@ impl HubSupervisor {
             }
         }
         let transition = match final_state {
-            HubRunState::Done => WorkerTransition::Done,
-            _ => WorkerTransition::Failed,
+            HubRunState::Done => Some(WorkerTransition::Done),
+            HubRunState::Cancelled => None,
+            _ => Some(WorkerTransition::Failed),
         };
-        let detail = error.unwrap_or_else(|| format!("finished ({})", final_state.as_str()));
-        self.maybe_notify_manager(
-            active.agent_id.clone(),
-            active.run_id.clone(),
-            active.chain_depth.saturating_add(1),
-            transition,
-            detail,
-        );
+        if let Some(transition) = transition {
+            let detail = error.unwrap_or_else(|| format!("finished ({})", final_state.as_str()));
+            self.maybe_notify_manager(
+                active.agent_id.clone(),
+                active.run_id.clone(),
+                active.chain_depth.saturating_add(1),
+                transition,
+                detail,
+            );
+        }
         if final_state == HubRunState::Done {
             self.maybe_auto_compact(
                 active.agent_id,
@@ -1709,28 +1789,140 @@ impl HubSupervisor {
     }
 
     pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
-        self.store
-            .hub()
-            .list_notifications(MAX_NOTIFICATIONS)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|rec| HubNotificationDto {
-                id: rec.id,
-                workspace: rec.workspace,
-                agent_id: rec.agent_id,
-                agent_name: rec.agent_name,
-                run_id: rec.run_id,
-                state: rec.state,
-                est_cost_usd: rec.est_cost_usd,
-                summary: rec.summary,
-                created_at_ms: rec.created_at_ms,
-                acknowledged: rec.acknowledged,
-            })
-            .collect()
+        let _guard = self.notif_lock.lock();
+        let Ok(workspaces) = self.store.hub().list_workspaces() else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        for ws in workspaces {
+            if let Ok(file) = load_workspace_notifications(Path::new(&ws)) {
+                for entry in file.notifications {
+                    all.push(entry.into_dto(&ws));
+                }
+            }
+        }
+        all.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        all
     }
 
     pub fn ack_notification(&self, id: &str) -> bool {
-        self.store.hub().ack_notification(id).unwrap_or(false)
+        let _guard = self.notif_lock.lock();
+        let Ok(workspaces) = self.store.hub().list_workspaces() else {
+            return false;
+        };
+        for ws in workspaces {
+            let ws_path = Path::new(&ws);
+            let Ok(mut file) = load_workspace_notifications(ws_path) else {
+                continue;
+            };
+            if let Some(entry) = file.notifications.iter_mut().find(|n| n.id == id) {
+                entry.acknowledged = true;
+                if save_workspace_notifications(ws_path, &file).is_ok() {
+                    self.emit_sse(HubSseEvent::NotificationAcked { id: id.to_string() });
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn ack_all_notifications(&self, workspace: Option<&str>) -> usize {
+        let _guard = self.notif_lock.lock();
+        let Ok(workspaces) = self.store.hub().list_workspaces() else {
+            return 0;
+        };
+        let target_ws = workspace.map(canonicalize_path_allowing_missing);
+        let mut acked = 0usize;
+        for ws in workspaces {
+            if let Some(target) = &target_ws
+                && canonicalize_path_allowing_missing(&ws) != *target
+            {
+                continue;
+            }
+            let ws_path = Path::new(&ws);
+            let Ok(mut file) = load_workspace_notifications(ws_path) else {
+                continue;
+            };
+            let mut ws_changed = 0usize;
+            for entry in &mut file.notifications {
+                if !entry.acknowledged {
+                    entry.acknowledged = true;
+                    ws_changed += 1;
+                }
+            }
+            if ws_changed > 0 && save_workspace_notifications(ws_path, &file).is_ok() {
+                acked += ws_changed;
+            }
+        }
+        if acked > 0 {
+            self.emit_sse(HubSseEvent::NotificationsAcked {
+                workspace: workspace.map(str::to_string),
+            });
+        }
+        acked
+    }
+
+    pub fn dismiss_notification(&self, id: &str) -> bool {
+        let _guard = self.notif_lock.lock();
+        let Ok(workspaces) = self.store.hub().list_workspaces() else {
+            return false;
+        };
+        for ws in workspaces {
+            let ws_path = Path::new(&ws);
+            let Ok(mut file) = load_workspace_notifications(ws_path) else {
+                continue;
+            };
+            let before = file.notifications.len();
+            file.notifications.retain(|n| n.id != id);
+            if file.notifications.len() != before
+                && save_workspace_notifications(ws_path, &file).is_ok()
+            {
+                self.emit_sse(HubSseEvent::NotificationDismissed { id: id.to_string() });
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn clear_notifications(&self, workspace: Option<&str>, only_acknowledged: bool) -> usize {
+        let _guard = self.notif_lock.lock();
+        let Ok(workspaces) = self.store.hub().list_workspaces() else {
+            return 0;
+        };
+        let target_ws = workspace.map(canonicalize_path_allowing_missing);
+        let mut removed = 0usize;
+        for ws in workspaces {
+            if let Some(target) = &target_ws
+                && canonicalize_path_allowing_missing(&ws) != *target
+            {
+                continue;
+            }
+            let ws_path = Path::new(&ws);
+            let Ok(mut file) = load_workspace_notifications(ws_path) else {
+                continue;
+            };
+            let before = file.notifications.len();
+            if only_acknowledged {
+                file.notifications.retain(|n| !n.acknowledged);
+            } else {
+                file.notifications.clear();
+            }
+            let diff = before.saturating_sub(file.notifications.len());
+            if diff > 0 && save_workspace_notifications(ws_path, &file).is_ok() {
+                removed += diff;
+            }
+        }
+        if removed > 0 {
+            self.emit_sse(HubSseEvent::NotificationsCleared {
+                workspace: workspace.map(str::to_string),
+                only_acknowledged,
+            });
+        }
+        removed
     }
 
     fn record_notification(&self, run: &HubRun) {
@@ -1760,21 +1952,31 @@ impl HubSupervisor {
             created_at_ms,
             acknowledged: false,
         };
-        let _ = self.store.hub().insert_notification(
-            &HubNotificationRecord {
-                id,
-                workspace: agent.workspace,
-                agent_id: agent.id,
-                agent_name: agent.name,
-                run_id: run.id.clone(),
-                state: run.state,
-                est_cost_usd: run.est_cost_usd,
-                summary,
-                created_at_ms,
-                acknowledged: false,
-            },
-            MAX_NOTIFICATIONS,
-        );
+        {
+            let _guard = self.notif_lock.lock();
+            let ws_path = Path::new(&agent.workspace);
+            let mut file = load_workspace_notifications(ws_path).unwrap_or_default();
+            file.notifications.insert(
+                0,
+                WorkspaceNotificationEntry {
+                    id,
+                    agent_id: agent.id,
+                    agent_name: agent.name,
+                    run_id: run.id.clone(),
+                    state: WorkspaceNotificationState::from(run.state),
+                    est_cost_usd: run.est_cost_usd,
+                    summary,
+                    created_at_ms,
+                    acknowledged: false,
+                },
+            );
+            file.notifications.sort_by(|a, b| {
+                b.created_at_ms
+                    .cmp(&a.created_at_ms)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            let _ = save_workspace_notifications(ws_path, &file);
+        }
         self.emit_sse(HubSseEvent::NotificationAdded { notification });
     }
 

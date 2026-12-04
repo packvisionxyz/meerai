@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "initialize SQLite store schema", include_str!("v1.sql")),
@@ -40,6 +40,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "migrate SQLite store schema to v8",
         include_str!("v8.sql"),
     ),
+    (
+        9,
+        "migrate SQLite store schema to v9",
+        include_str!("v9.sql"),
+    ),
 ];
 
 pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
@@ -51,19 +56,40 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
         bail!("unsupported SQLite store schema version {current} (expected {VERSION})");
     }
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let pending = version(&tx)?;
-    let known = pending == 0 || MIGRATIONS.iter().any(|(target, _, _)| *target == pending);
-    if pending > VERSION || !known {
-        bail!("unsupported SQLite store schema version {pending} (expected {VERSION})");
+    let fk_was_on: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    if fk_was_on != 0 {
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     }
-    for (target, context, sql) in MIGRATIONS {
-        if *target > pending {
-            tx.execute_batch(sql).context(*context)?;
+    let migrate_result = (|| -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pending = version(&tx)?;
+        let known = pending == 0 || MIGRATIONS.iter().any(|(target, _, _)| *target == pending);
+        if pending > VERSION || !known {
+            bail!("unsupported SQLite store schema version {pending} (expected {VERSION})");
+        }
+        for (target, context, sql) in MIGRATIONS {
+            if *target > pending {
+                tx.execute_batch(sql).context(*context)?;
+            }
+        }
+        record_version(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if fk_was_on != 0 {
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    }
+    migrate_result?;
+    if fk_was_on != 0 {
+        let fk_violation = conn.query_row("PRAGMA foreign_key_check", [], |row| {
+            let table: String = row.get(0)?;
+            let rowid: i64 = row.get(1)?;
+            Ok((table, rowid))
+        });
+        if let Ok((table, rowid)) = fk_violation {
+            bail!("SQLite foreign key check failed after migration in {table} row {rowid}");
         }
     }
-    record_version(&tx)?;
-    tx.commit()?;
     Ok(())
 }
 

@@ -1,16 +1,15 @@
-use std::collections::HashSet;
-
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::{ApprovalModeDto, AuthKindDto, BackendKind, EffortDto, ProviderItemDto};
 
 use crate::state::{
     ActiveModal, HubSettingsSection, ProviderModalReturn, SettingsFormState, SettingsSection,
-    activate_provider_from_modal, filtered_providers_sorted, open_model_input,
-    open_provider_model_select, provider_for_model,
+    activate_provider_from_modal, context_model_spec_options, filtered_providers_sorted,
+    open_model_input, open_provider_model_select, provider_for_model,
 };
 use crate::store::StoreHandle;
 use crate::theme::is_valid_color;
+use crate::views::combobox::AutocompleteSelect;
 use crate::views::mode_label;
 
 #[component]
@@ -731,42 +730,10 @@ fn context_body(store: StoreHandle) -> AnyView {
         Some(ActiveModal::Settings(form)) => form.clone(),
         _ => SettingsFormState::from_host(&s.host_info),
     });
-    let model_specs = store.with(|s| {
-        let Some(resp) = s.providers.as_ref() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for model in &resp.models {
-            let adapter = resp
-                .providers
-                .iter()
-                .find(|p| p.id == model.provider)
-                .map(|p| p.adapter.as_str())
-                .unwrap_or(model.provider.as_str());
-            let spec = format!("{adapter}::{}", model.id);
-            if seen.insert(spec.clone()) {
-                out.push(spec);
-            }
-        }
-        for (provider_id, recent) in &resp.recent_models {
-            let adapter = resp
-                .providers
-                .iter()
-                .find(|p| p.id == *provider_id)
-                .map(|p| p.adapter.as_str())
-                .unwrap_or(provider_id.as_str());
-            for model_id in recent {
-                let spec = format!("{adapter}::{model_id}");
-                if seen.insert(spec.clone()) {
-                    out.push(spec);
-                }
-            }
-        }
-        out
-    });
+    let model_spec_options =
+        Signal::derive(move || store.with(|s| context_model_spec_options(s.providers.as_ref())));
 
-    let render_input = |key: &'static str, datalist: Option<&'static str>| {
+    let render_input = |key: &'static str| {
         let value = form.field_text(key).to_owned();
         let (label, help, placeholder) = context_field_meta(key);
         view! {
@@ -777,7 +744,6 @@ fn context_body(store: StoreHandle) -> AnyView {
                 </div>
                 <input
                     class="input"
-                    list=datalist
                     placeholder=placeholder
                     prop:value=value
                     on:input=move |ev| {
@@ -792,6 +758,44 @@ fn context_body(store: StoreHandle) -> AnyView {
                     }
                 />
             </label>
+        }
+        .into_any()
+    };
+
+    let render_model_combo = |key: &'static str| {
+        let (label, help, placeholder) = context_field_meta(key);
+        let value_sig = Signal::derive(move || {
+            store.with(|s| match &s.modal {
+                Some(ActiveModal::Settings(form)) => form.field_text(key).to_owned(),
+                _ => String::new(),
+            })
+        });
+        let update_field = move |next: String| {
+            store.update(|s| {
+                if let Some(ActiveModal::Settings(form)) = &mut s.modal
+                    && let Some(field) = form.inputs.get_mut(key)
+                {
+                    field.replace_text(next);
+                }
+            });
+        };
+        view! {
+            <div class="settings-row settings-field">
+                <div class="settings-field-label">
+                    <span>{label}</span>
+                    {(!help.is_empty()).then(|| view! { <span class="settings-field-help">{help}</span> })}
+                </div>
+                <AutocompleteSelect
+                    aria_label=label
+                    value=value_sig
+                    options=model_spec_options
+                    placeholder=Signal::derive(move || placeholder.to_owned())
+                    allow_custom=true
+                    commit_custom_on_blur=true
+                    on_select=Callback::new(update_field)
+                    on_input_custom=Callback::new(update_field)
+                />
+            </div>
         }
         .into_any()
     };
@@ -881,9 +885,6 @@ fn context_body(store: StoreHandle) -> AnyView {
         <div class="settings-section">
             <h3>"Context & Limits"</h3>
             <p class="hint">"Saved to the user settings database on the host. Leave numeric fields blank to use defaults."</p>
-            <datalist id="context-model-specs">
-                {model_specs.into_iter().map(|spec| view! { <option value=spec></option> }).collect::<Vec<_>>()}
-            </datalist>
 
             <div class="settings-group-title">"Models & Sampling"</div>
             <div class="settings-list">
@@ -898,27 +899,27 @@ fn context_body(store: StoreHandle) -> AnyView {
                 });
                 render_effort(effort, allowed)
             }
-                {render_input("temperature", None)}
-                {render_input("recovery_model", Some("context-model-specs"))}
-                {render_input("summarizer_model", Some("context-model-specs"))}
+                {render_input("temperature")}
+                {render_model_combo("recovery_model")}
+                {render_model_combo("summarizer_model")}
             </div>
 
             <div class="settings-group-title">"Context & Compaction"</div>
             <div class="settings-list">
-                {render_input("context_window", None)}
-                {render_input("high_watermark_pct", None)}
-                {render_input("spill_max_inline", None)}
-                {render_input("verbatim_window_turns", None)}
+                {render_input("context_window")}
+                {render_input("high_watermark_pct")}
+                {render_input("spill_max_inline")}
+                {render_input("verbatim_window_turns")}
                 {render_toggle("reasoning_pruning", form.reasoning_pruning)}
                 {render_toggle("prompt_caching", form.prompt_caching)}
             </div>
 
             <div class="settings-group-title">"Execution Limits & Verification"</div>
             <div class="settings-list">
-                {render_input("max_steps_per_turn", None)}
-                {render_input("tool_timeout_ms", None)}
-                {render_input("max_session_tokens", None)}
-                {render_input("max_turn_secs", None)}
+                {render_input("max_steps_per_turn")}
+                {render_input("tool_timeout_ms")}
+                {render_input("max_session_tokens")}
+                {render_input("max_turn_secs")}
                 {render_toggle("post_edit_diagnostics", form.post_edit_diagnostics)}
                 {render_toggle("rollback_on_verify_failure", form.rollback_on_verify_failure)}
             </div>

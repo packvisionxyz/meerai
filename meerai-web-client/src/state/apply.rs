@@ -233,6 +233,7 @@ pub fn apply_view_event(state: &mut AppState, event: ViewEvent) -> EventEffect {
             session_id,
             entry_id,
             text,
+            source,
         } => {
             let tab = state.session_tabs.entry(session_id.clone()).or_default();
             tab.pending_submit = None;
@@ -242,6 +243,7 @@ pub fn apply_view_event(state: &mut AppState, event: ViewEvent) -> EventEffect {
                     turn_id: None,
                     text,
                     at_ms: crate::state::now_ms(),
+                    source,
                 });
                 tab.entries_version = tab.entries_version.wrapping_add(1);
             }

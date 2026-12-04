@@ -3,27 +3,28 @@ use std::rc::Rc;
 
 use leptos::prelude::WithUntracked;
 use meerai_web_protocol::hub::{
-    AmendRunRequest, AnswerQuestionRequest, BrowseDirectoriesResponse, CleanupWorkspaceRequest,
-    CleanupWorkspaceResponse, ClearWorkspaceMcpAuthRequest, ClearWorkspaceTelegramTokenRequest,
-    CompactSessionRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
-    CopyProvidersFromAgentResponse, CreateAgentRequest, CreateTriggerRequest,
-    CreateWorkspaceRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, EditQueuedRunRequest, GenerateInstructionsRequest,
-    GenerateInstructionsResponse, HubAgentDto, HubAgentThreadsResponse, HubCleanupScope,
-    HubNotificationDto, HubPermissionRequestDto, HubRunDto, HubRunState, HubSessionEventsResponse,
-    HubSseEvent, HubStatusDto, HubTaskDto, HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto,
-    ImportBlueprintRequest, InboxItemDto, RewindSessionRequest, RunNowRequest, RunStartedResponse,
-    SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
-    SeedStarterWorkersResponse, SetHubSessionModeRequest, SetHubSessionModelRequest,
-    StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse, SubmitPromptRequest,
-    TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, ToggleTriggerRequest,
-    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    TriggerCreatedResponse, TrustWorkspaceRequest, UpdateAgentRequest,
-    UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    AckAllNotificationsRequest, AmendRunRequest, AnswerQuestionRequest, BrowseDirectoriesResponse,
+    CleanupWorkspaceRequest, CleanupWorkspaceResponse, ClearNotificationsRequest,
+    ClearWorkspaceMcpAuthRequest, ClearWorkspaceTelegramTokenRequest, CompactSessionRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CopyProvidersFromAgentResponse,
+    CreateAgentRequest, CreateTriggerRequest, CreateWorkspaceRequest, DecideApprovalRequest,
+    DecidePermissionRequest, DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, EditQueuedRunRequest,
+    GenerateInstructionsRequest, GenerateInstructionsResponse, HubAgentDto,
+    HubAgentThreadsResponse, HubCleanupScope, HubNotificationDto, HubPermissionRequestDto,
+    HubRunDto, HubRunState, HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubTaskDto,
+    HubTriggerDto, HubWorkspaceDto, HubWorkspaceLinkDto, ImportBlueprintRequest, InboxItemDto,
+    RewindSessionRequest, RunNowRequest, RunStartedResponse, SaveWorkspaceMcpCredentialsRequest,
+    SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
+    SetHubSessionModeRequest, SetHubSessionModelRequest, StartWorkspaceMcpAuthRequest,
+    StartWorkspaceMcpAuthResponse, SubmitPromptRequest, TestWorkspaceTelegramRequest,
+    TestWorkspaceTelegramResponse, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TriggerCreatedResponse,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpsertTaskRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLifecycleRequest,
+    WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -37,9 +38,10 @@ use web_sys::{ErrorEvent, EventSource, MessageEvent};
 use crate::state::{
     ActiveModal, HubSseAction, apply_dir_browser_error, apply_dir_listing, apply_hub_agent_threads,
     apply_hub_agents, apply_hub_inbox, apply_hub_links, apply_hub_notification_acked,
-    apply_hub_notifications, apply_hub_permission_requests, apply_hub_providers, apply_hub_runs,
-    apply_hub_session_events, apply_hub_sse_event, apply_hub_status, apply_hub_tasks,
-    apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token,
+    apply_hub_notification_dismissed, apply_hub_notifications, apply_hub_notifications_acked,
+    apply_hub_notifications_cleared, apply_hub_permission_requests, apply_hub_providers,
+    apply_hub_runs, apply_hub_session_events, apply_hub_sse_event, apply_hub_status,
+    apply_hub_tasks, apply_hub_trigger_created, apply_hub_triggers, apply_hub_webhook_token,
     apply_hub_worker_templates, apply_hub_workspaces, apply_mcp_oauth_started,
     apply_workspace_catalog, close_hub_agent_form, selected_orchestrator_id,
 };
@@ -966,6 +968,39 @@ pub(super) fn delete_thread(handle: StoreHandle, session_id: String) {
     });
 }
 
+pub(super) fn delete_run(handle: StoreHandle, run_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/runs/{run_id}");
+        match session_request("DELETE", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.runs.retain(|r| r.id != run_id);
+                    state.hub.notice = Some("Cleared run".to_owned());
+                });
+                fetch_workspaces(handle);
+                refresh_workspace_scoped(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn delete_task(handle: StoreHandle, task_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/tasks/{task_id}");
+        match session_request("DELETE", &path, None).await {
+            Ok(_) => {
+                handle.update(|state| {
+                    state.hub.tasks.retain(|t| t.id != task_id);
+                    state.hub.notice = Some("Deleted task".to_owned());
+                });
+                refresh_workspace_scoped(handle);
+            }
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
 pub(super) fn delete_trigger(handle: StoreHandle, trigger_id: String) {
     spawn_local(async move {
         let ws = selected_workspace(handle);
@@ -1181,6 +1216,51 @@ pub(super) fn ack_notification(handle: StoreHandle, notif_id: String) {
     });
 }
 
+pub(super) fn ack_all_notifications(handle: StoreHandle, workspace: Option<String>) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&AckAllNotificationsRequest {
+            workspace: workspace.clone(),
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/notifications/ack-all", Some(&payload)).await {
+            Ok(_) => handle.update(|state| {
+                apply_hub_notifications_acked(state, workspace.as_deref());
+            }),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn dismiss_notification(handle: StoreHandle, notif_id: String) {
+    spawn_local(async move {
+        let path = format!("/api/hub/notifications/{notif_id}");
+        match session_request("DELETE", &path, None).await {
+            Ok(_) => handle.update(|state| apply_hub_notification_dismissed(state, &notif_id)),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
+pub(super) fn clear_notifications(
+    handle: StoreHandle,
+    workspace: Option<String>,
+    only_acknowledged: bool,
+) {
+    spawn_local(async move {
+        let payload = serde_json::to_string(&ClearNotificationsRequest {
+            workspace: workspace.clone(),
+            only_acknowledged,
+        })
+        .unwrap_or_else(|_| "{}".to_owned());
+        match session_request("POST", "/api/hub/notifications/clear", Some(&payload)).await {
+            Ok(_) => handle.update(|state| {
+                apply_hub_notifications_cleared(state, workspace.as_deref(), only_acknowledged);
+            }),
+            Err(err) => set_hub_error(handle, err),
+        }
+    });
+}
+
 pub(super) fn fetch_providers(handle: StoreHandle) {
     spawn_local(async move {
         match session_request("GET", "/api/hub/providers", None).await {
@@ -1369,7 +1449,10 @@ pub(super) fn fetch_workspace_catalog(handle: StoreHandle, workspace: String) {
         );
         match session_request("GET", &path, None).await {
             Ok(body) => match serde_json::from_str::<WorkspaceCatalogDto>(&body) {
-                Ok(catalog) => handle.update(|state| apply_workspace_catalog(state, catalog)),
+                Ok(catalog) => {
+                    handle.update(|state| apply_workspace_catalog(state, catalog));
+                    fetch_workspaces(handle);
+                }
                 Err(err) => {
                     handle.update(|state| state.hub.workspace_catalog_loading = false);
                     set_hub_error(handle, format!("Invalid workspace catalog: {err}"));

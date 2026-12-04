@@ -6,11 +6,11 @@ use meerai_web_protocol::hub::{
 
 use crate::state::{
     HubCapabilityPickerKind, ORCHESTRATOR_DELEGATE_ONLY_TOOLS, apply_worker_template_to_form,
-    close_hub_agent_form, format_optional_temperature, open_capability_picker,
-    parse_optional_temperature, workspace_default_sampling,
+    close_hub_agent_form, format_optional_temperature, model_combo_options, open_capability_picker,
+    parse_optional_temperature, provider_combo_options, worker_mcp_ceiling_notice,
+    workspace_default_sampling,
 };
-
-const CUSTOM_MODEL_SENTINEL: &str = "__custom__";
+use crate::views::combobox::AutocompleteSelect;
 
 #[component]
 pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
@@ -19,14 +19,58 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let role_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.role));
     let workspace_memo =
         Memo::new(move |_| store.with(|s| s.hub.selected_workspace.clone().unwrap_or_default()));
-    let providers_memo = Memo::new(move |_| store.with(|s| s.hub.providers.clone()));
     let templates_memo = Memo::new(move |_| store.with(|s| s.hub.worker_templates.clone()));
     let selected_template_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.selected_template.clone()));
     let provider_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.provider.clone().unwrap_or_default()));
     let model_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.model.text.clone()));
-    let custom_model_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.custom_model_mode));
+    let ws_provider_memo = Memo::new(move |_| {
+        store.with(|s| {
+            let ws = s.hub.selected_workspace.as_deref().unwrap_or_default();
+            s.hub
+                .workspace_catalog
+                .as_ref()
+                .filter(|c| c.workspace == ws)
+                .and_then(|c| c.default_provider.clone())
+                .or_else(|| {
+                    s.hub
+                        .workspaces
+                        .iter()
+                        .find(|w| w.workspace == ws)
+                        .and_then(|w| w.default_provider.clone())
+                })
+                .or_else(|| {
+                    s.hub
+                        .providers
+                        .as_ref()
+                        .and_then(|p| p.default_provider.clone())
+                })
+        })
+    });
+    let provider_options_sig = Signal::derive(move || {
+        store.with(|s| {
+            provider_combo_options(
+                s.hub.providers.as_ref(),
+                s.hub.agent_form.provider.as_deref(),
+                Some("Inherit workspace default"),
+            )
+        })
+    });
+    let model_options_sig = Signal::derive(move || {
+        store.with(|s| {
+            let sel_prov = provider_memo.get();
+            let ws_prov = ws_provider_memo.get();
+            let effective = (!sel_prov.is_empty())
+                .then_some(sel_prov.as_str())
+                .or(ws_prov.as_deref());
+            model_combo_options(
+                s.hub.providers.as_ref(),
+                effective,
+                Some("Use provider default"),
+            )
+        })
+    });
     let effort_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.effort.clone().unwrap_or_default()));
     let temp_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.temperature.text.clone()));
@@ -51,6 +95,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let instructions_memo =
         Memo::new(move |_| store.with(|s| s.hub.agent_form.instructions.text.clone()));
     let mcp_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.mcp_servers.clone()));
+    let mcp_ceiling_memo = Memo::new(move |_| store.with(|s| worker_mcp_ceiling_notice(&s.hub)));
     let dirs_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.working_dirs.clone()));
     let subagents_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.subagents.clone()));
     let tools_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.tools.clone()));
@@ -152,13 +197,15 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                 </div>
                 <div>
                     <label class="hub-label" for="hub-agent-provider">"Provider"</label>
-                    <select
+                    <AutocompleteSelect
                         id="hub-agent-provider"
-                        class="input"
-                        on:change=move |ev| {
-                            let v = event_target_value(&ev);
+                        aria_label="Provider"
+                        value=Signal::derive(move || provider_memo.get())
+                        options=provider_options_sig
+                        allow_custom=false
+                        on_select=Callback::new(move |v: String| {
                             store.update(|s| {
-                                let next_prov = (!v.is_empty()).then_some(v.clone());
+                                let next_prov = (!v.is_empty()).then_some(v);
                                 let current_model = s.hub.agent_form.model.text.trim().to_owned();
                                 let keep_model = match (&next_prov, &s.hub.providers) {
                                     (Some(pid), Some(providers)) if !current_model.is_empty() => {
@@ -175,121 +222,36 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                                     s.hub.agent_form.custom_model_mode = false;
                                 }
                             });
-                        }
-                    >
-                        {move || {
-                            let prov_list = providers_memo
-                                .get()
-                                .map(|p| p.providers)
-                                .unwrap_or_default();
-                            let sel_prov = provider_memo.get();
-                            view! {
-                                <>
-                                    <option value="" prop:selected=sel_prov.is_empty()>
-                                        "Inherit workspace default"
-                                    </option>
-                                    {prov_list.into_iter().map(|p| {
-                                        let pid = p.id.clone();
-                                        let sel = sel_prov == pid;
-                                        view! {
-                                            <option value=pid prop:selected=sel>
-                                                {format!("{} ({})", p.display_name, p.status_badge)}
-                                            </option>
-                                        }
-                                    }).collect_view()}
-                                </>
-                            }
-                        }}
-                    </select>
+                        })
+                    />
                 </div>
             </div>
 
             <div>
                 <label class="hub-label" for="hub-agent-model-select">"Model"</label>
-                <select
+                <AutocompleteSelect
                     id="hub-agent-model-select"
-                    class="input"
-                    on:change=move |ev| {
-                        let v = event_target_value(&ev);
+                    aria_label="Model"
+                    value=Signal::derive(move || model_memo.get())
+                    options=model_options_sig
+                    allow_custom=true
+                    commit_custom_on_blur=true
+                    on_select=Callback::new(move |v: String| {
                         store.update(|s| {
-                            if v == CUSTOM_MODEL_SENTINEL {
-                                s.hub.agent_form.custom_model_mode = true;
-                            } else {
-                                s.hub.agent_form.custom_model_mode = false;
-                                s.hub.agent_form.model.replace_text(v);
-                            }
+                            let trimmed = v.trim().to_owned();
+                            let sel_prov = s.hub.agent_form.provider.as_deref().unwrap_or_default();
+                            let known_hit = !trimmed.is_empty()
+                                && s.hub.providers.as_ref().is_some_and(|p| {
+                                    p.models.iter().any(|m| {
+                                        (sel_prov.is_empty() || m.provider == sel_prov)
+                                            && m.id == trimmed
+                                    })
+                                });
+                            s.hub.agent_form.custom_model_mode = !trimmed.is_empty() && !known_hit;
+                            s.hub.agent_form.model.replace_text(trimmed);
                         });
-                    }
-                >
-                    {move || {
-                        let sel_prov = provider_memo.get();
-                        let sel_model = model_memo.get();
-                        let custom_mode = custom_model_memo.get();
-                        let model_list = providers_memo
-                            .get()
-                            .map(|p| {
-                                p.models
-                                    .into_iter()
-                                    .filter(|m| sel_prov.is_empty() || m.provider == sel_prov)
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        let known_hit = !sel_model.is_empty()
-                            && model_list.iter().any(|m| m.id == sel_model);
-                        let is_custom = custom_mode || (!sel_model.is_empty() && !known_hit);
-                        view! {
-                            <>
-                                <option value="" prop:selected=!is_custom && sel_model.is_empty()>
-                                    "Use provider default"
-                                </option>
-                                {model_list.into_iter().map(|m| {
-                                    let mid = m.id.clone();
-                                    let sel = !is_custom && sel_model == mid;
-                                    view! {
-                                        <option value=mid.clone() prop:selected=sel>
-                                            {format!("{} ({})", m.display_name, mid)}
-                                        </option>
-                                    }
-                                }).collect_view()}
-                                <option value=CUSTOM_MODEL_SENTINEL prop:selected=is_custom>
-                                    "Custom model ID..."
-                                </option>
-                            </>
-                        }
-                    }}
-                </select>
-                {move || {
-                    let sel_prov = provider_memo.get();
-                    let sel_model = model_memo.get();
-                    let custom_mode = custom_model_memo.get();
-                    let known_hit = !sel_model.is_empty()
-                        && providers_memo
-                            .get()
-                            .is_some_and(|p| p.models.iter().any(|m| {
-                                (sel_prov.is_empty() || m.provider == sel_prov) && m.id == sel_model
-                            }));
-                    (custom_mode || (!sel_model.is_empty() && !known_hit)).then(|| view! {
-                        <div class="hub-custom-model-box">
-                            <input
-                                id="hub-agent-model-custom"
-                                type="text"
-                                class="input"
-                                placeholder="e.g. provider/model-id"
-                                prop:value=move || model_memo.get()
-                                on:input=move |ev| {
-                                    let v = event_target_value(&ev);
-                                    store.update(|s| {
-                                        s.hub.agent_form.custom_model_mode = true;
-                                        s.hub.agent_form.model.replace_text(v);
-                                    });
-                                }
-                            />
-                            <span class="hub-field-hint">
-                                "Enter any model ID supported by the selected provider that is not listed above."
-                            </span>
-                        </div>
                     })
-                }}
+                />
             </div>
 
             <div class="hub-grid-2">
@@ -557,6 +519,9 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                             }
                         }).collect_view().into_any()
                     }}
+                    {move || mcp_ceiling_memo.get().map(|msg| view! {
+                        <span class="hub-field-hint">{msg}</span>
+                    })}
                 </div>
 
                 <div class="hub-perm-group">
@@ -600,6 +565,9 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                             }
                         }).collect_view().into_any()
                     }}
+                    {move || mcp_ceiling_memo.get().map(|msg| view! {
+                        <span class="hub-field-hint">{msg}</span>
+                    })}
                 </div>
 
                 <div class="hub-perm-group">
@@ -643,6 +611,9 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                             }
                         }).collect_view().into_any()
                     }}
+                    {move || mcp_ceiling_memo.get().map(|msg| view! {
+                        <span class="hub-field-hint">{msg}</span>
+                    })}
                 </div>
 
                 {move || (role_memo.get() == HubAgentRole::Worker).then(|| view! {

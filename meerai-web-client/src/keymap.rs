@@ -1052,6 +1052,7 @@ fn is_select_target(ev: &web_sys::KeyboardEvent) -> bool {
         return false;
     };
     element.tag_name().eq_ignore_ascii_case("select")
+        || element.get_attribute("role").as_deref() == Some("combobox")
 }
 
 fn textarea_at_boundary(ev: &web_sys::KeyboardEvent, start: bool) -> bool {

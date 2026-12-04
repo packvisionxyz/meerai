@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 8),
+            ("user_version", 9),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "8");
+        assert_eq!(version, "9");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -87,7 +87,6 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
         "hub_telegram_state",
         "hub_webhook_dedup",
         "hub_escalated_questions",
-        "hub_notifications",
         "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
@@ -95,7 +94,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
         "hub_triggers",
         "hub_agents",
     ] {
-        conn.execute(&format!("DROP TABLE {table}"), [])?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
     conn.execute("DROP TABLE hub_workspace_dirs", [])?;
     conn.execute("DROP TABLE hub_workspaces", [])?;
@@ -116,7 +115,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -137,7 +136,6 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
         "hub_telegram_state",
         "hub_webhook_dedup",
         "hub_escalated_questions",
-        "hub_notifications",
         "hub_permission_requests",
         "hub_workspace_links",
         "hub_runs",
@@ -145,7 +143,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
         "hub_triggers",
         "hub_agents",
     ] {
-        conn.execute(&format!("DROP TABLE {table}"), [])?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
     conn.execute("DROP TABLE hub_workspace_dirs", [])?;
     conn.execute("DROP TABLE hub_workspaces", [])?;
@@ -165,7 +163,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -185,12 +183,11 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
         "hub_telegram_state",
         "hub_webhook_dedup",
         "hub_escalated_questions",
-        "hub_notifications",
         "hub_permission_requests",
         "hub_workspace_dirs",
         "hub_workspaces",
     ] {
-        conn.execute(&format!("DROP TABLE {table}"), [])?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
     conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
@@ -208,7 +205,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -658,100 +655,93 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
 }
 
 #[test]
-fn hub_claims_schedule_triggers_atomically_and_skips_disabled_or_paused() -> Result<()> {
+fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
-        HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
+        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubTriggerKind,
+        HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
     };
 
     let dir = TempDir::new()?;
-    let store = Store::open(dir.path().join("sched.db"))?;
-    let hub = store.hub();
+    let path = dir.path().join("v8_to_v9.db");
+    {
+        let store = Store::open(&path)?;
+        let hub = store.hub();
+        let agent = hub.create_agent(&NewHubAgent {
+            name: "cron-bot".into(),
+            workspace: "/tmp/biz-s".into(),
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Readonly,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: meerai_store::HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })?;
+        hub.create_trigger(&NewHubTrigger {
+            agent_id: agent.id.clone(),
+            kind: HubTriggerKind::Schedule,
+            spec: "every 1m".into(),
+            auth_mode: HubWebhookAuthMode::Bearer,
+            prompt: "Old schedule".into(),
+            enabled: true,
+            next_fire_ms: Some(1_000),
+            timezone: None,
+        })?;
+        let hook = hub.create_trigger(&NewHubTrigger {
+            agent_id: agent.id,
+            kind: HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            auth_mode: HubWebhookAuthMode::Bearer,
+            prompt: "Keep webhook".into(),
+            enabled: true,
+            next_fire_ms: None,
+            timezone: None,
+        })?;
+        drop(store);
 
-    let agent = hub.create_agent(&NewHubAgent {
-        name: "cron-bot".into(),
-        workspace: "/tmp/biz-s".into(),
-        role: HubAgentRole::Worker,
-        state: HubAgentState::Active,
-        managed_by: None,
-        agent_definition: None,
-        instructions: None,
-        provider: None,
-        model: None,
-        approval_mode: "ask".into(),
-        tool_profile: HubToolProfile::Readonly,
-        allowed_tools: None,
-        permissions_yaml: None,
-        capabilities: None,
-        workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::Always,
-        run_deadline_secs: 300,
-        max_cost_usd: None,
-        cost_window: meerai_store::HubCostWindow::Lifetime,
-        max_concurrency: None,
-        effort: None,
-        temperature: None,
-    })?;
-
-    let trig = hub.create_trigger(&NewHubTrigger {
-        agent_id: agent.id.clone(),
-        kind: HubTriggerKind::Schedule,
-        spec: "every 1m".into(),
-        auth_mode: HubWebhookAuthMode::Bearer,
-        prompt: "Check CI".into(),
-        enabled: true,
-        next_fire_ms: Some(1_000),
-        timezone: None,
-    })?;
-    store.immediate(|tx| {
-        tx.execute(
-            "INSERT INTO sessions (id, project_root, cwd, agent_id, created_at_ms, updated_at_ms)
-             VALUES ('sched-ses', ?1, ?1, ?2, 1, 1)",
-            rusqlite::params![agent.workspace, agent.id],
+        // Simulate a v8 database with hub_notifications table before opening at head (v9).
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS hub_notifications (
+                id TEXT PRIMARY KEY NOT NULL,
+                workspace TEXT NOT NULL
+            );
+            INSERT INTO hub_notifications (id, workspace) VALUES ('old-n', '/tmp/biz-s');",
         )?;
-        Ok(())
-    })?;
+        conn.pragma_update(None, "user_version", 8)?;
+        conn.execute(
+            "UPDATE meta SET value = '8' WHERE key = 'schema_version'",
+            [],
+        )?;
+        drop(conn);
 
-    assert_eq!(hub.list_due_schedule_triggers(999)?.len(), 0);
-    assert_eq!(hub.list_due_schedule_triggers(1_000)?.len(), 1);
-
-    let first = hub
-        .claim_schedule_trigger(&trig.id, 1_000, 61_000, Some("sched-ses"))?
-        .expect("first claim succeeds");
-    let first_run = first.run.clone().expect("an active agent queues one run");
-    assert_eq!(first_run.state, HubRunState::Queued);
-    assert_eq!(first_run.origin, HubRunOrigin::Schedule);
-    assert_eq!(first_run.trigger_id.as_deref(), Some(trig.id.as_str()));
-    assert_eq!(first_run.session_id, "sched-ses");
-    assert_eq!(first_run.prompt, "Check CI");
-    assert_eq!(first.trigger.next_fire_ms, Some(61_000));
-
-    assert!(
-        hub.claim_schedule_trigger(&trig.id, 1_000, 61_000, Some("sched-ses"))?
-            .is_none()
-    );
-
-    hub.set_agent_state(&agent.id, HubAgentState::Paused)?;
-    let second = hub
-        .claim_schedule_trigger(&trig.id, 61_000, 121_000, None)?
-        .expect("paused agent claim still advances");
-    assert!(second.run.is_none(), "a paused agent must not queue a run");
-    assert_eq!(second.trigger.next_fire_ms, Some(121_000));
-
-    hub.set_agent_state(&agent.id, HubAgentState::Active)?;
-    hub.set_trigger_enabled(&trig.id, false, None)?;
-    let third = hub
-        .claim_schedule_trigger(&trig.id, 121_000, 181_000, None)?
-        .expect("disabled trigger claim still advances");
-    assert!(
-        third.run.is_none(),
-        "a disabled trigger must not queue a run"
-    );
-    assert_eq!(third.trigger.next_fire_ms, Some(181_000));
-
-    assert_eq!(hub.list_triggers_for_workspace("/tmp/biz-s")?.len(), 1);
-    assert!(hub.delete_trigger(&trig.id)?);
-    assert!(hub.get_trigger(&trig.id)?.is_none());
+        let migrated = Store::open(&path)?;
+        let has_notif_table: i64 = migrated.read(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'hub_notifications'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })?;
+        assert_eq!(has_notif_table, 0);
+        let remaining_triggers = migrated.hub().list_triggers(None)?;
+        assert_eq!(remaining_triggers.len(), 1);
+        assert_eq!(remaining_triggers[0].id, hook.id);
+    }
     Ok(())
 }
 
@@ -1026,10 +1016,9 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
         "hub_telegram_state",
         "hub_webhook_dedup",
         "hub_escalated_questions",
-        "hub_notifications",
         "hub_permission_requests",
     ] {
-        conn.execute(&format!("DROP TABLE {table}"), [])?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
     conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
@@ -1064,7 +1053,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1264,9 +1253,8 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
         "hub_telegram_state",
         "hub_webhook_dedup",
         "hub_escalated_questions",
-        "hub_notifications",
     ] {
-        conn.execute(&format!("DROP TABLE {table}"), [])?;
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
     }
     conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
     conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
@@ -1297,9 +1285,9 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
 #[test]
 fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotificationRecord, HubNotifyMode,
-        HubRunState, HubTelegramItemKind, HubTelegramItemStatus, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent, NewHubTelegramItem, NewHubWorkspace, UsageEntry,
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubTelegramItemKind,
+        HubTelegramItemStatus, HubToolProfile, HubWorkspaceIsolation, NewHubAgent,
+        NewHubTelegramItem, NewHubWorkspace, UsageEntry,
     };
 
     let dir = TempDir::new()?;
@@ -1385,25 +1373,6 @@ fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result
     let agent_lifetime = store.usage().cost_by_agent_since(&agent.id, None)?;
     assert!((agent_lifetime - 2.25).abs() < 1e-9);
 
-    hub.insert_notification(
-        &HubNotificationRecord {
-            id: "n1".to_string(),
-            workspace: "/tmp/biz-v8".to_string(),
-            agent_id: agent.id.clone(),
-            agent_name: agent.name.clone(),
-            run_id: "r1".to_string(),
-            state: HubRunState::Done,
-            est_cost_usd: Some(0.1),
-            summary: "done".to_string(),
-            created_at_ms: 10,
-            acknowledged: false,
-        },
-        10,
-    )?;
-    assert_eq!(hub.list_notifications(10)?.len(), 1);
-    assert!(hub.ack_notification("n1")?);
-    assert!(hub.list_notifications(10)?[0].acknowledged);
-
     hub.mark_question_escalated("s-v8", "q1", "/tmp/biz-v8")?;
     assert!(hub.is_question_escalated("s-v8", "q1")?);
     hub.clear_question_escalation("s-v8", "q1")?;
@@ -1464,30 +1433,6 @@ fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result
         Some(jan1)
     );
 
-    // list_notifications(limit) returns newest `limit` rows in chronological order.
-    for (idx, ts) in [(2, 20), (3, 30), (4, 40)] {
-        hub.insert_notification(
-            &HubNotificationRecord {
-                id: format!("n{idx}"),
-                workspace: "/tmp/biz-v8".to_string(),
-                agent_id: agent.id.clone(),
-                agent_name: agent.name.clone(),
-                run_id: format!("run-{idx}"),
-                state: HubRunState::Done,
-                est_cost_usd: Some(0.1),
-                summary: format!("done-{idx}"),
-                created_at_ms: ts,
-                acknowledged: false,
-            },
-            10,
-        )?;
-    }
-    let latest_two = hub.list_notifications(2)?;
-    assert_eq!(
-        latest_two.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
-        vec!["n3", "n4"]
-    );
-
     // Trailing-slash workspace normalization in cost_by_workspace_since.
     assert!(
         (store
@@ -1539,7 +1484,188 @@ fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result
         message_id: None,
     })?;
     assert!(hub.delete_agent(&agent.id)?);
-    assert!(hub.list_notifications(10)?.is_empty());
     assert!(hub.get_telegram_item("permitem01")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubWorkspace,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("v9.db"))?;
+    let hub = store.hub();
+
+    hub.create_workspace(&NewHubWorkspace {
+        name: "biz-v9".to_string(),
+        path: "/tmp/biz-v9".to_string(),
+        orchestrator_provider: None,
+        orchestrator_model: None,
+        default_effort: None,
+        default_temperature: None,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        dirs: Vec::new(),
+    })?;
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".to_string(),
+        workspace: "/tmp/biz-v9".to_string(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "auto".to_string(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('s-v9', '/tmp/biz-v9', '/tmp/biz-v9', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("s-v9", &agent.id, None)?;
+    let run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: Some("cron-from-config-jsonc".to_string()),
+        task_id: None,
+        parent_run_id: None,
+        session_id: "s-v9".to_string(),
+        prompt: "scheduled sweep".to_string(),
+        origin: HubRunOrigin::Schedule,
+        state: HubRunState::Queued,
+    })?;
+    assert_eq!(run.trigger_id.as_deref(), Some("cron-from-config-jsonc"));
+    Ok(())
+}
+
+#[test]
+fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubTaskStatus,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubTask, NewHubWorkspace,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("hub-clear.db"))?;
+    let hub = store.hub();
+
+    hub.create_workspace(&NewHubWorkspace {
+        name: "ws".to_string(),
+        path: "/tmp/ws".to_string(),
+        orchestrator_provider: None,
+        orchestrator_model: None,
+        default_effort: None,
+        default_temperature: None,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        dirs: Vec::new(),
+    })?;
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".to_string(),
+        workspace: "/tmp/ws".to_string(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "auto".to_string(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::OnException,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('sess-1', '/tmp/ws', '/tmp/ws', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    hub.attach_session_to_agent("sess-1", &agent.id, None)?;
+
+    let task = hub.create_task(&NewHubTask {
+        workspace: "/tmp/ws".to_string(),
+        orchestrator_id: agent.id.clone(),
+        title: "Verify provider".to_string(),
+        goal: "Check errors".to_string(),
+        status: HubTaskStatus::Open,
+        assigned_agent_id: Some(agent.id.clone()),
+        active_run_id: None,
+        summary: None,
+    })?;
+
+    let done_run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: Some(task.id.clone()),
+        parent_run_id: None,
+        session_id: "sess-1".to_string(),
+        prompt: "first turn".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+    let failed_run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: Some(task.id.clone()),
+        parent_run_id: None,
+        session_id: "sess-1".to_string(),
+        prompt: "retry turn".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Failed,
+    })?;
+    let active_run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        session_id: "sess-1".to_string(),
+        prompt: "active".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Running,
+    })?;
+
+    assert!(hub.delete_finished_run(&active_run.id).is_err());
+    assert!(hub.delete_finished_run(&failed_run.id)?);
+    assert!(hub.get_run(&failed_run.id)?.is_none());
+    assert!(hub.get_run(&done_run.id)?.is_some());
+    assert_eq!(
+        hub.session_owner("sess-1")?.as_deref(),
+        Some(agent.id.as_str())
+    );
+
+    assert!(hub.delete_task(&task.id)?);
+    assert!(hub.get_task(&task.id)?.is_none());
+    assert!(hub.get_run(&done_run.id)?.is_some());
     Ok(())
 }

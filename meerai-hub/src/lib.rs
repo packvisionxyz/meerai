@@ -1,4 +1,5 @@
 pub mod blueprint;
+pub mod checkpoints;
 pub mod context;
 pub mod discovery;
 pub mod dto;
@@ -19,7 +20,14 @@ pub mod webhook;
 pub mod worker_tools;
 pub mod workspace;
 pub mod workspace_catalog;
+pub mod workspace_config;
+pub mod workspace_notifications;
 pub mod worktree;
+
+pub use checkpoints::{
+    CheckpointCreateRequest, CheckpointDiff, CheckpointDiffEntry, CheckpointDiffKind,
+    CheckpointRestoreReport, CheckpointSummary,
+};
 
 pub use blueprint::import_workspace_blueprint;
 pub use context::{
@@ -27,18 +35,19 @@ pub use context::{
 };
 pub use discovery::{
     TrustState, WorkspaceDiscovery, canonicalize_workspace, inspect_workspace,
-    scaffold_workspace_config, trust_workspace_hooks, trust_workspace_hooks_in_store,
-    trust_workspace_mcp, trust_workspace_mcp_in_store, trust_workspace_tools_in_store,
-    workspace_tools_is_trusted,
+    scaffold_workspace_config, scaffold_workspace_config_with_defaults, trust_workspace_hooks,
+    trust_workspace_hooks_in_store, trust_workspace_mcp, trust_workspace_mcp_in_store,
+    trust_workspace_tools_in_store, workspace_tools_is_trusted,
 };
 pub use dto::{
-    AgentActionResponse, AgentThreadsResponse, AmendRunRequest, AnswerQuestionRequest,
-    ApiErrorBody, BlueprintImportResponse, CompactSessionRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, EditQueuedRunRequest, HealthResponse, HubNotificationDto,
-    HubRuntimeConfig, HubSseEvent, ImportBlueprintRequest, InboxActionResponse, InboxItemDto,
-    InboxItemKind, PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest,
-    RunNowRequest, RunStartedResponse, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
+    AckAllNotificationsRequest, AgentActionResponse, AgentThreadsResponse, AmendRunRequest,
+    AnswerQuestionRequest, ApiErrorBody, BlueprintImportResponse, ClearNotificationsRequest,
+    CompactSessionRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
+    EditQueuedRunRequest, HealthResponse, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
+    ImportBlueprintRequest, InboxActionResponse, InboxItemDto, InboxItemKind,
+    PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest,
+    RunStartedResponse, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
     SessionEventsResponse, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
     TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
     WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
@@ -91,4 +100,13 @@ pub use templates::{
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};
 pub use worker_tools::{HubWorkerToolset, TOOL_REQUEST_PERMISSION};
+pub use workspace_config::{
+    WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow, WorkspaceCronConfig,
+    load_workspace_config, save_workspace_config, trust_workspace_crons_in_store,
+    workspace_config_path, workspace_crons_is_trusted, workspace_crons_trust_state,
+};
+pub use workspace_notifications::{
+    WorkspaceNotificationEntry, WorkspaceNotificationState, WorkspaceNotificationsFile,
+    load_workspace_notifications, save_workspace_notifications, workspace_notifications_path,
+};
 pub use worktree::{ensure_agent_worktree, remove_agent_worktree};

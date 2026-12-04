@@ -8,10 +8,10 @@ use meerai_web_protocol::hub::{
     HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
     HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto,
     HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse,
-    TriggerCreatedResponse, UpdateAgentRequest, WebhookTokenResponse, WorkerTemplateDto,
-    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
-    WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect,
-    WorkspaceToolItemDto,
+    TriggerCreatedResponse, TrustState, UpdateAgentRequest, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceDiscoveryDto, WorkspaceMcpAuthKind,
+    WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto,
+    WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -867,6 +867,7 @@ pub struct HubState {
     pub confirm: Option<HubConfirmAction>,
     pub prompted_recovery_runs: HashSet<String>,
     pub prompted_resume_workspaces: HashSet<String>,
+    pub prompted_trust_workspaces: HashSet<String>,
     pub link_form: HubLinkForm,
     pub provider_form: HubProviderForm,
     pub dir_browser: Option<HubDirBrowserState>,
@@ -964,6 +965,7 @@ impl Default for HubState {
             confirm: None,
             prompted_recovery_runs: HashSet::new(),
             prompted_resume_workspaces: HashSet::new(),
+            prompted_trust_workspaces: HashSet::new(),
             link_form: HubLinkForm::default(),
             provider_form: HubProviderForm::default(),
             dir_browser: None,
@@ -1054,6 +1056,7 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
     state.hub.session.temperature = None;
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
     state.hub.link_form.from_workspace = workspace;
+    maybe_open_hub_trust_review(state);
 }
 
 pub fn select_hub_tab(state: &mut AppState, tab: HubTab) {
@@ -1500,6 +1503,54 @@ pub fn reopen_hub_session_recovery(state: &mut AppState) {
 pub fn close_hub_session_recovery(state: &mut AppState) {
     if matches!(state.modal, Some(ActiveModal::HubSessionRecovery(_))) {
         state.modal = None;
+    }
+}
+
+pub fn discovery_has_untrusted_items(d: &WorkspaceDiscoveryDto) -> bool {
+    matches!(d.crons_trust, TrustState::NeedsTrust)
+        || matches!(d.mcp_trust, TrustState::NeedsTrust)
+        || matches!(d.hooks_trust, TrustState::NeedsTrust)
+        || matches!(d.tools_trust, TrustState::NeedsTrust)
+        || matches!(d.telegram_trust, TrustState::NeedsTrust)
+        || matches!(d.hub_yml_trust, TrustState::NeedsTrust)
+}
+
+pub fn open_hub_trust_review(state: &mut AppState, workspace: String) {
+    state
+        .hub
+        .prompted_trust_workspaces
+        .insert(workspace.clone());
+    state.modal = Some(ActiveModal::HubTrustReview { workspace });
+}
+
+pub fn close_hub_trust_review(state: &mut AppState) {
+    if matches!(state.modal, Some(ActiveModal::HubTrustReview { .. })) {
+        state.modal = None;
+        maybe_open_hub_session_recovery(state);
+    }
+}
+
+pub fn maybe_open_hub_trust_review(state: &mut AppState) {
+    if state.app_mode != AppMode::Hub || state.modal.is_some() {
+        return;
+    }
+    let Some(selected) = state.hub.selected_workspace.as_deref() else {
+        return;
+    };
+    let Some(ws) = state
+        .hub
+        .workspaces
+        .iter()
+        .find(|w| w.workspace == selected)
+        .cloned()
+    else {
+        return;
+    };
+    if state.hub.prompted_trust_workspaces.contains(&ws.workspace) {
+        return;
+    }
+    if discovery_has_untrusted_items(&ws.discovery) {
+        open_hub_trust_review(state, ws.workspace);
     }
 }
 
@@ -2016,6 +2067,7 @@ pub fn apply_hub_workspaces(state: &mut AppState, workspaces: Vec<WorkspaceOverv
     state.hub.bootstrapped = true;
     sync_hub_session_controls(state);
     state.hub.session.version = state.hub.session.version.wrapping_add(1);
+    maybe_open_hub_trust_review(state);
     maybe_open_hub_session_recovery(state);
 }
 
@@ -2079,7 +2131,7 @@ pub fn apply_hub_links(state: &mut AppState, links: Vec<HubWorkspaceLinkDto>) {
 }
 
 pub fn apply_hub_notifications(state: &mut AppState, mut list: Vec<HubNotificationDto>) {
-    list.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
+    sort_notifications_newest_first(&mut list);
     state.hub.notifications = list;
 }
 
@@ -2092,6 +2144,36 @@ pub fn apply_hub_notification_acked(state: &mut AppState, notif_id: &str) {
     {
         item.acknowledged = true;
     }
+}
+
+pub fn apply_hub_notifications_acked(state: &mut AppState, workspace: Option<&str>) {
+    for item in &mut state.hub.notifications {
+        if workspace.is_none_or(|ws| item.workspace == ws) {
+            item.acknowledged = true;
+        }
+    }
+}
+
+pub fn apply_hub_notification_dismissed(state: &mut AppState, notif_id: &str) {
+    state.hub.notifications.retain(|n| n.id != notif_id);
+}
+
+pub fn apply_hub_notifications_cleared(
+    state: &mut AppState,
+    workspace: Option<&str>,
+    only_acknowledged: bool,
+) {
+    state.hub.notifications.retain(|n| {
+        let in_scope = workspace.is_none_or(|ws| n.workspace == ws);
+        if !in_scope {
+            return true;
+        }
+        if only_acknowledged {
+            !n.acknowledged
+        } else {
+            false
+        }
+    });
 }
 
 pub fn apply_hub_providers(state: &mut AppState, providers: ProvidersResponse) {
@@ -2275,6 +2357,25 @@ pub fn apply_hub_sse_event(state: &mut AppState, event: HubSseEvent) -> HubSseAc
         HubSseEvent::WorkspaceLinksUpdated => HubSseAction::RefreshLinks,
         HubSseEvent::NotificationAdded { notification } => {
             upsert_notification(&mut state.hub.notifications, notification);
+            HubSseAction::None
+        }
+        HubSseEvent::NotificationAcked { id } => {
+            apply_hub_notification_acked(state, &id);
+            HubSseAction::None
+        }
+        HubSseEvent::NotificationsAcked { workspace } => {
+            apply_hub_notifications_acked(state, workspace.as_deref());
+            HubSseAction::None
+        }
+        HubSseEvent::NotificationDismissed { id } => {
+            apply_hub_notification_dismissed(state, &id);
+            HubSseAction::None
+        }
+        HubSseEvent::NotificationsCleared {
+            workspace,
+            only_acknowledged,
+        } => {
+            apply_hub_notifications_cleared(state, workspace.as_deref(), only_acknowledged);
             HubSseAction::None
         }
         HubSseEvent::InboxUpdated => HubSseAction::RefreshInbox,
@@ -3019,6 +3120,86 @@ pub fn selected_orchestrator_id(state: &HubState) -> Option<String> {
         .or_else(|| from_workspaces(true))
 }
 
+fn perm_rank(level: HubPermissionLevel) -> u8 {
+    match level {
+        HubPermissionLevel::Deny => 0,
+        HubPermissionLevel::Ask => 1,
+        HubPermissionLevel::Allow => 2,
+    }
+}
+
+fn match_orch_mcp_ceiling(grants: &[HubMcpGrant], server: &str) -> HubPermissionLevel {
+    if let Some(exact) = grants
+        .iter()
+        .rev()
+        .find(|g| g.server.eq_ignore_ascii_case(server))
+    {
+        return exact.permission;
+    }
+    grants
+        .iter()
+        .rev()
+        .find(|g| g.server == "*")
+        .map_or(HubPermissionLevel::Deny, |g| g.permission)
+}
+
+pub fn worker_mcp_ceiling_notice(state: &HubState) -> Option<String> {
+    if state.agent_form.role != HubAgentRole::Worker {
+        return None;
+    }
+    if state.agent_form.approval_mode.eq_ignore_ascii_case("plan")
+        || state.agent_form.tool_profile == HubToolProfile::Readonly
+    {
+        return Some(
+            "MCP servers clamp to Deny while Approval mode is Plan or Tool profile is Read-only."
+                .to_owned(),
+        );
+    }
+    let orch_id = selected_orchestrator_id(state)?;
+    let ws = state.selected_workspace.as_deref()?;
+    let orch = state.agents.iter().find(|a| a.id == orch_id).or_else(|| {
+        state
+            .workspaces
+            .iter()
+            .find(|w| w.workspace == ws)
+            .and_then(|w| w.orchestrator.as_ref())
+    })?;
+    if orch.tool_profile == HubToolProfile::Readonly {
+        return Some(
+            "Orchestrator tool profile is Read-only: all worker MCP servers clamp to Deny."
+                .to_owned(),
+        );
+    }
+    let orch_mcps = orch
+        .capabilities
+        .as_ref()
+        .map(|c| c.mcp_servers.as_slice())
+        .unwrap_or(&[]);
+    if orch_mcps.is_empty() {
+        return None;
+    }
+    let capped: Vec<String> = state
+        .agent_form
+        .mcp_servers
+        .iter()
+        .filter_map(|grant| {
+            let server = grant.server.trim();
+            if server.is_empty() {
+                return None;
+            }
+            let ceiling = match_orch_mcp_ceiling(orch_mcps, server);
+            (perm_rank(grant.permission) > perm_rank(ceiling))
+                .then(|| format!("{server}: {}", ceiling.as_str()))
+        })
+        .collect();
+    (!capped.is_empty()).then(|| {
+        format!(
+            "Capped by orchestrator ceiling ({}). Raise it in Configure orchestrator.",
+            capped.join(", ")
+        )
+    })
+}
+
 pub fn toggle_hub_question_option(
     state: &mut AppState,
     request_id: &str,
@@ -3109,12 +3290,21 @@ fn upsert_trigger(list: &mut Vec<HubTriggerDto>, item: HubTriggerDto) {
     }
 }
 
+fn sort_notifications_newest_first(list: &mut [HubNotificationDto]) {
+    list.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+}
+
 fn upsert_notification(list: &mut Vec<HubNotificationDto>, item: HubNotificationDto) {
     if let Some(existing) = list.iter_mut().find(|n| n.id == item.id) {
         *existing = item;
     } else {
         list.insert(0, item);
     }
+    sort_notifications_newest_first(list);
 }
 
 #[cfg(test)]
@@ -3215,8 +3405,10 @@ mod tests {
                 has_agents_md: true,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -4541,8 +4733,10 @@ mod tests {
                     has_agents_md: false,
                     has_instructions_md: false,
                     has_settings_yml: false,
+                    has_config_jsonc: false,
                     agent_definitions: Vec::new(),
                     skills: Vec::new(),
+                    crons_trust: TrustState::Absent,
                     mcp_trust: TrustState::Absent,
                     hooks_trust: TrustState::Absent,
                     tools_trust: TrustState::Absent,
@@ -4842,8 +5036,10 @@ mod tests {
                 has_agents_md: false,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -4903,8 +5099,10 @@ mod tests {
                 has_agents_md: false,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -4968,8 +5166,10 @@ mod tests {
                 has_agents_md: false,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -5104,8 +5304,10 @@ mod tests {
                 has_agents_md: false,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -5162,8 +5364,10 @@ mod tests {
                 has_agents_md: false,
                 has_instructions_md: false,
                 has_settings_yml: false,
+                has_config_jsonc: false,
                 agent_definitions: Vec::new(),
                 skills: Vec::new(),
+                crons_trust: TrustState::Absent,
                 mcp_trust: TrustState::Absent,
                 hooks_trust: TrustState::Absent,
                 tools_trust: TrustState::Absent,
@@ -5279,5 +5483,194 @@ mod tests {
         assert!(state.hub.settings.budget_form.max_cost_usd.text.is_empty());
         assert!(!state.hub.settings.telegram_form.enabled);
         assert!(state.hub.settings.telegram_form.chat_id.text.is_empty());
+    }
+
+    #[test]
+    fn trust_review_opens_once_per_workspace_and_notifications_dismiss_cleanly() {
+        use meerai_web_protocol::hub::{HubNotificationDto, HubRunState};
+
+        let mut state = AppState {
+            app_mode: AppMode::Hub,
+            ..AppState::default()
+        };
+        apply_hub_workspaces(
+            &mut state,
+            vec![WorkspaceOverviewDto {
+                workspace: "/ws/existing".to_owned(),
+                default_provider: None,
+                default_model: None,
+                default_effort: None,
+                default_temperature: None,
+                orchestrator: None,
+                worker_count: 0,
+                running_runs: 0,
+                failed_runs: 0,
+                discovery: WorkspaceDiscoveryDto {
+                    workspace: "/ws/existing".to_owned(),
+                    has_agents_md: false,
+                    has_instructions_md: false,
+                    has_settings_yml: false,
+                    has_config_jsonc: true,
+                    agent_definitions: Vec::new(),
+                    skills: Vec::new(),
+                    crons_trust: TrustState::NeedsTrust,
+                    mcp_trust: TrustState::Absent,
+                    hooks_trust: TrustState::Absent,
+                    tools_trust: TrustState::Absent,
+                    telegram_trust: TrustState::Absent,
+                    hub_yml_trust: TrustState::Absent,
+                    warnings: Vec::new(),
+                },
+            }],
+        );
+        assert!(matches!(
+            state.modal,
+            Some(ActiveModal::HubTrustReview { ref workspace }) if workspace == "/ws/existing"
+        ));
+
+        close_hub_trust_review(&mut state);
+        assert!(state.modal.is_none());
+
+        // Refreshing workspaces must not re-open the dialog once reviewed.
+        let cached_workspaces = state.hub.workspaces.clone();
+        apply_hub_workspaces(&mut state, cached_workspaces);
+        assert!(state.modal.is_none());
+
+        apply_hub_notifications(
+            &mut state,
+            vec![
+                HubNotificationDto {
+                    id: "n-1".to_owned(),
+                    workspace: "/ws/existing".to_owned(),
+                    agent_id: "ag-1".to_owned(),
+                    agent_name: "worker".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    state: HubRunState::Done,
+                    est_cost_usd: None,
+                    summary: "done".to_owned(),
+                    created_at_ms: 100,
+                    acknowledged: false,
+                },
+                HubNotificationDto {
+                    id: "n-2".to_owned(),
+                    workspace: "/ws/existing".to_owned(),
+                    agent_id: "ag-1".to_owned(),
+                    agent_name: "worker".to_owned(),
+                    run_id: "run-2".to_owned(),
+                    state: HubRunState::Done,
+                    est_cost_usd: None,
+                    summary: "done 2".to_owned(),
+                    created_at_ms: 200,
+                    acknowledged: false,
+                },
+            ],
+        );
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::NotificationAcked {
+                id: "n-1".to_owned(),
+            },
+        );
+        assert!(
+            state
+                .hub
+                .notifications
+                .iter()
+                .find(|n| n.id == "n-1")
+                .unwrap()
+                .acknowledged
+        );
+        assert_eq!(state.hub.notifications[0].id, "n-2");
+        assert_eq!(state.hub.notifications[1].id, "n-1");
+
+        // Adding an older notification keeps newest-to-oldest order.
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::NotificationAdded {
+                notification: HubNotificationDto {
+                    id: "n-0".to_owned(),
+                    workspace: "/ws/existing".to_owned(),
+                    agent_id: "ag-1".to_owned(),
+                    agent_name: "worker".to_owned(),
+                    run_id: "run-0".to_owned(),
+                    state: HubRunState::Done,
+                    est_cost_usd: None,
+                    summary: "oldest".to_owned(),
+                    created_at_ms: 50,
+                    acknowledged: false,
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .hub
+                .notifications
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["n-2", "n-1", "n-0"]
+        );
+
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::NotificationsAcked {
+                workspace: Some("/ws/existing".to_owned()),
+            },
+        );
+        assert_eq!(state.hub.notifications.len(), 3);
+        assert!(state.hub.notifications.iter().all(|n| n.acknowledged));
+
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::NotificationDismissed {
+                id: "n-0".to_owned(),
+            },
+        );
+        assert_eq!(state.hub.notifications.len(), 2);
+
+        apply_hub_sse_event(
+            &mut state,
+            HubSseEvent::NotificationsCleared {
+                workspace: Some("/ws/existing".to_owned()),
+                only_acknowledged: true,
+            },
+        );
+        assert!(state.hub.notifications.is_empty());
+    }
+
+    #[test]
+    fn worker_mcp_ceiling_notice_explains_clamping_conditions() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        let mut orch = test_agent("orch-1", "/ws/main", HubAgentRole::Orchestrator);
+        state.hub.agents = vec![orch.clone()];
+        state.hub.agent_form.role = HubAgentRole::Worker;
+        state.hub.agent_form.approval_mode = "auto".to_owned();
+        state.hub.agent_form.tool_profile = HubToolProfile::Full;
+        state.hub.agent_form.mcp_servers = vec![HubMcpGrant {
+            server: "browse".to_owned(),
+            permission: HubPermissionLevel::Allow,
+        }];
+
+        assert!(worker_mcp_ceiling_notice(&state.hub).is_none());
+
+        state.hub.agent_form.tool_profile = HubToolProfile::Readonly;
+        assert!(
+            worker_mcp_ceiling_notice(&state.hub)
+                .unwrap()
+                .contains("Plan or Tool profile is Read-only")
+        );
+
+        state.hub.agent_form.tool_profile = HubToolProfile::Full;
+        orch.capabilities = Some(HubAgentCapabilities {
+            mcp_servers: vec![HubMcpGrant {
+                server: "github".to_owned(),
+                permission: HubPermissionLevel::Ask,
+            }],
+            ..Default::default()
+        });
+        state.hub.agents = vec![orch];
+        let msg = worker_mcp_ceiling_notice(&state.hub).unwrap();
+        assert!(msg.contains("browse: deny"), "got {msg}");
     }
 }

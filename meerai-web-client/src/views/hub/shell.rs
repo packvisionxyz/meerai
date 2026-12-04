@@ -3,9 +3,9 @@ use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::HubRunState;
 
 use crate::state::{
-    HubTab, hub_badge_count, latest_broken_orchestrator_run, open_new_workspace_form,
-    reopen_hub_session_recovery, select_hub_tab, select_hub_workspace,
-    start_new_hub_orchestrator_session,
+    HubTab, discovery_has_untrusted_items, hub_badge_count, latest_broken_orchestrator_run,
+    open_hub_trust_review, open_new_workspace_form, reopen_hub_session_recovery, select_hub_tab,
+    select_hub_workspace, start_new_hub_orchestrator_session,
 };
 use crate::store::StoreHandle;
 
@@ -46,6 +46,30 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                     }).collect_view()}
                     <div class="hub-tabs-spacer"></div>
                     {move || {
+                        let untrusted_ws = store.with(|s| {
+                            let sel = s.hub.selected_workspace.as_deref()?;
+                            s.hub
+                                .workspaces
+                                .iter()
+                                .find(|w| w.workspace == sel)
+                                .filter(|w| discovery_has_untrusted_items(&w.discovery))
+                                .map(|w| w.workspace.clone())
+                        });
+                        untrusted_ws.map(|ws| view! {
+                            <button
+                                type="button"
+                                class="hub-recovery-pill"
+                                title="Review and trust workspace MCP, tools, hooks, crons, or Telegram configs"
+                                on:click=move |_| {
+                                    let target = ws.clone();
+                                    store.update(move |s| open_hub_trust_review(s, target));
+                                }
+                            >
+                                "Review trust"
+                            </button>
+                        })
+                    }}
+                    {move || {
                         let recovery = store.with(|s| latest_broken_orchestrator_run(&s.hub));
                         recovery.map(|run| {
                             let tip = format!(
@@ -85,15 +109,36 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                     {move || store.with(|s| s.hub.notifications_open).then(|| {
                         let (rows, recovery) = store.with(|s| {
                             (
-                                s.hub.notifications.clone(),
+                                s.hub
+                                    .notifications
+                                    .iter()
+                                    .filter(|n| !n.acknowledged)
+                                    .cloned()
+                                    .collect::<Vec<_>>(),
                                 latest_broken_orchestrator_run(&s.hub),
                             )
                         });
+                        let has_rows = !rows.is_empty();
                         view! {
                             <aside class="hub-notif-panel" aria-label="Notifications">
                                 <div class="hub-notif-head">
                                     <h3>"Alerts"</h3>
-                                    <button type="button" class="btn small" on:click=move |_| store.update(|s| s.hub.notifications_open = false)>"Close"</button>
+                                    <div class="hub-row-actions">
+                                        {has_rows.then(|| view! {
+                                            <button
+                                                type="button"
+                                                class="btn small"
+                                                on:click=move |_| {
+                                                    if let Some(transport) = crate::transport::current() {
+                                                        transport.hub_ack_all_notifications(None);
+                                                    }
+                                                }
+                                            >
+                                                "Dismiss all"
+                                            </button>
+                                        })}
+                                        <button type="button" class="btn small" on:click=move |_| store.update(|s| s.hub.notifications_open = false)>"Close"</button>
+                                    </div>
                                 </div>
                                 {recovery.clone().map(|run| view! {
                                     <div class="hub-notif-row hub-notif-recovery">
@@ -126,7 +171,7 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                                 })}
                                 {(rows.is_empty() && recovery.is_none()).then(|| view! { <p class="hub-muted">"No alerts or notifications."</p> })}
                                 {rows.into_iter().map(|item| {
-                                    let ack_id = item.id.clone();
+                                    let dismiss_id = item.id.clone();
                                     view! {
                                         <div class="hub-notif-row">
                                             <div class="hub-notif-top">
@@ -134,11 +179,13 @@ pub fn HubWorkspace(store: StoreHandle) -> impl IntoView {
                                                 <span class="hub-notif-state">{run_state_label(item.state)}</span>
                                             </div>
                                             <div class="hub-notif-summary">{item.summary}</div>
-                                            <button type="button" class="btn small" on:click=move |_| {
-                                                if let Some(transport) = crate::transport::current() {
-                                                    transport.hub_ack_notification(ack_id.clone());
-                                                }
-                                            }>"Acknowledge"</button>
+                                            <div class="hub-row-actions">
+                                                <button type="button" class="btn small" on:click=move |_| {
+                                                    if let Some(transport) = crate::transport::current() {
+                                                        transport.hub_ack_notification(dismiss_id.clone());
+                                                    }
+                                                }>"Dismiss"</button>
+                                            </div>
                                         </div>
                                     }
                                 }).collect_view()}
@@ -293,6 +340,9 @@ fn WorkspaceRail(store: StoreHandle) -> impl IntoView {
                                 >
                                     <div class="hub-ws-row">
                                         <span class="hub-ws-title">{short}</span>
+                                        {discovery_has_untrusted_items(&ws.discovery).then(|| view! {
+                                            <span class="hub-badge warn" title="Workspace has untrusted configs (MCP, tools, hooks, crons, or Telegram)">"Needs trust"</span>
+                                        })}
                                         {(ws.running_runs > 0).then(|| view! {
                                             <span class="hub-dot running" title="Runs in progress"></span>
                                         })}

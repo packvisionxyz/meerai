@@ -1,5 +1,6 @@
 mod app;
 pub(crate) mod appearance;
+pub(crate) mod combobox;
 mod composer;
 pub(crate) mod composer_controls;
 mod header;

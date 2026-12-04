@@ -200,6 +200,7 @@ pub enum TrustTargetKind {
     Hooks,
     Tools,
     Telegram,
+    Crons,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -612,6 +613,20 @@ pub struct BlueprintImportResponse {
     pub webhooks_created: usize,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ClearNotificationsRequest {
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub only_acknowledged: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AckAllNotificationsRequest {
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HubNotificationDto {
     pub id: String,
@@ -630,18 +645,53 @@ pub struct HubNotificationDto {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
-    WorkspaceUpdated { workspace: String },
-    WorkspaceRemoved { workspace: String },
-    AgentUpdated { agent: HubAgent },
-    AgentDeleted { agent_id: String },
-    RunUpdated { run: HubRun },
-    TaskUpdated { task: HubTask },
-    TriggerUpdated { trigger: HubTrigger },
-    TriggerDeleted { trigger_id: String },
+    WorkspaceUpdated {
+        workspace: String,
+    },
+    WorkspaceRemoved {
+        workspace: String,
+    },
+    AgentUpdated {
+        agent: HubAgent,
+    },
+    AgentDeleted {
+        agent_id: String,
+    },
+    RunUpdated {
+        run: HubRun,
+    },
+    TaskUpdated {
+        task: HubTask,
+    },
+    TriggerUpdated {
+        trigger: HubTrigger,
+    },
+    TriggerDeleted {
+        trigger_id: String,
+    },
     WorkspaceLinksUpdated,
-    NotificationAdded { notification: HubNotificationDto },
+    NotificationAdded {
+        notification: HubNotificationDto,
+    },
+    NotificationAcked {
+        id: String,
+    },
+    NotificationsAcked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+    },
+    NotificationDismissed {
+        id: String,
+    },
+    NotificationsCleared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        only_acknowledged: bool,
+    },
     InboxUpdated,
-    SessionUpdated { session_id: String },
+    SessionUpdated {
+        session_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -107,6 +107,7 @@ mod tests {
                     turn_id: Some("turn-1".to_owned()),
                     text: "hi".to_owned(),
                     at_ms: 0,
+                    source: None,
                 }],
                 streaming_item_id: Some("a1".to_owned()),
                 streaming_text: "hel".to_owned(),
@@ -425,6 +426,7 @@ mod tests {
                 turn_id: Some("t1".to_owned()),
                 text: "loaded".to_owned(),
                 at_ms: 0,
+                source: None,
             }],
             streaming_item_id: None,
             streaming_text: String::new(),
@@ -749,6 +751,7 @@ mod tests {
                 session_id: "s-send".to_owned(),
                 entry_id: "u-send".to_owned(),
                 text: "pending hello".to_owned(),
+                source: None,
             },
         );
         assert!(send_state.active_tab().unwrap().pending_submit.is_none());

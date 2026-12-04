@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use meerai_web_protocol::{SessionStatus, TranscriptEntryDto, UnifiedLineKindDto};
+use meerai_web_protocol::{
+    PromptSourceKindDto, SessionStatus, TranscriptEntryDto, UnifiedLineKindDto,
+};
 
 use crate::markdown::render_markdown;
 use crate::state::{
@@ -21,8 +23,9 @@ pub(crate) fn render_hub_transcript(store: StoreHandle, entries: &[TranscriptEnt
                 turn_id,
                 text,
                 at_ms,
+                source,
                 ..
-            } => render_hub_user(store, turn_num, turn_id, text, at_ms),
+            } => render_hub_user(store, turn_num, turn_id, text, at_ms, source),
             TranscriptBlock::ActivityDigest { digest_id, items } => {
                 render_digest(store, scope, None, digest_id, items)
             }
@@ -59,6 +62,7 @@ fn render_hub_user(
     turn_id: Option<&str>,
     text: &str,
     at_ms: u64,
+    source: Option<PromptSourceKindDto>,
 ) -> AnyView {
     let host = store.with(|s| s.host_info.clone());
     let body: Vec<AnyView> = mention_segments(text, &host)
@@ -75,6 +79,12 @@ fn render_hub_user(
             None => view! { <span>{segment.text}</span> }.into_any(),
         })
         .collect();
+    let (author_label, author_class) = match source {
+        Some(PromptSourceKindDto::Chain) => ("Auto · Chain wakeup", "turn-author auto"),
+        Some(PromptSourceKindDto::Schedule) => ("Auto · Schedule", "turn-author auto"),
+        Some(PromptSourceKindDto::Webhook) => ("Auto · Webhook", "turn-author auto"),
+        None | Some(PromptSourceKindDto::User) => ("You", "turn-author"),
+    };
     let clock = crate::state::format_clock(at_ms);
     let rewind_session = store.with(|s| s.hub.session.session_id.clone());
     let turn_rewind = turn_id.map(str::to_owned);
@@ -82,7 +92,7 @@ fn render_hub_user(
         <article class="turn">
             <div class="turn-head">
                 <div class="turn-author-group">
-                    <span class="turn-author">"You"</span>
+                    <span class=author_class>{author_label}</span>
                     <span class="turn-num">{format!("#{turn_num}")}</span>
                     {(!clock.is_empty()).then(|| view! {
                         <time class="msg-time" datetime=format!("{at_ms}")>{clock.clone()}</time>
@@ -352,6 +362,7 @@ fn render_block(
             turn_id,
             text,
             at_ms,
+            ..
         } => {
             let anchor = format!("turn-{id}");
             let clock = crate::state::format_clock(at_ms);

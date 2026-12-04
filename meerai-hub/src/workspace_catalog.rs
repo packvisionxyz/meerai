@@ -156,6 +156,7 @@ impl HubRunner {
     ) -> Result<WorkspaceCatalogDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = crate::runner::sync_workspace_settings_from_config(&self.store, &canonical);
         let ws_path = Path::new(&canonical);
 
         let project_settings = load_project_settings(ws_path)
@@ -622,6 +623,9 @@ impl HubRunner {
         upsert_workspace_server(ws_path, &server)
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        if req.enabled {
+            self.grant_workspace_mcp_to_orchestrator(&canonical)?;
+        }
         self.opener.invalidate_mcp(ws_path).await;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -639,6 +643,9 @@ impl HubRunner {
         set_workspace_server_enabled(ws_path, req.name.trim(), req.enabled)
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        if req.enabled {
+            self.grant_workspace_mcp_to_orchestrator(&canonical)?;
+        }
         self.opener.invalidate_mcp(ws_path).await;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -665,6 +672,7 @@ impl HubRunner {
             .secrets
             .delete_credential(&mcp_vault_key(&canonical, name));
         let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+        self.revoke_workspace_mcp_from_orchestrator(&canonical, name)?;
         self.opener.invalidate_mcp(ws_path).await;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
@@ -1184,6 +1192,13 @@ impl HubRunner {
             }
         }
 
+        let _ = crate::runner::update_workspace_config_models(
+            Path::new(&canonical),
+            default_provider,
+            default_model,
+            default_effort,
+            default_temperature,
+        );
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });

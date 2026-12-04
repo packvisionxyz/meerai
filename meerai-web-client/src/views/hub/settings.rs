@@ -1,10 +1,10 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::{
-    HubCleanupScope, TrustState, TrustTargetKind, TrustWorkspaceRequest,
+    HubAgentState, HubCleanupScope, TrustState, TrustTargetKind, TrustWorkspaceRequest,
 };
 
-use crate::state::{HubConfirmAction, open_hub_confirm};
+use crate::state::{HubConfirmAction, open_hub_confirm, open_hub_trust_review};
 use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
@@ -57,14 +57,27 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 .as_ref()
                 .and_then(|ws| s.hub.workspaces.iter().find(|w| &w.workspace == ws))
                 .cloned();
-            (s.hub.selected_workspace.clone(), overview)
+            let ws_agents: Vec<_> = s
+                .hub
+                .selected_workspace
+                .as_deref()
+                .map(|ws| {
+                    s.hub
+                        .agents
+                        .iter()
+                        .filter(|a| a.workspace == ws)
+                        .map(|a| a.state)
+                        .collect()
+                })
+                .unwrap_or_default();
+            (s.hub.selected_workspace.clone(), overview, ws_agents)
         })
     });
 
     view! {
         <div class="hub-settings-detail">
             {move || {
-                let (selected, overview) = state_memo.get();
+                let (selected, overview, agent_states) = state_memo.get();
                 let Some(ws) = overview else {
                     return view! {
                         <div class="hub-empty">
@@ -74,14 +87,17 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 };
                 let path = ws.workspace.clone();
                 let bp_path = path.clone();
+                let crons_path = path.clone();
                 let mcp_path = path.clone();
                 let hooks_path = path.clone();
                 let tools_path = path.clone();
                 let tg_path = path.clone();
+                let review_path = path.clone();
                 let cleanup_sessions_path = path.clone();
                 let cleanup_runs_path = path.clone();
                 let reset_path = path.clone();
                 let remove_path = path.clone();
+                let needs_crons = matches!(ws.discovery.crons_trust, TrustState::NeedsTrust);
                 let needs_mcp = matches!(ws.discovery.mcp_trust, TrustState::NeedsTrust);
                 let mcp_trusted = matches!(ws.discovery.mcp_trust, TrustState::Trusted);
                 let needs_hooks = matches!(ws.discovery.hooks_trust, TrustState::NeedsTrust);
@@ -94,6 +110,7 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                 let file_summary = [
                     d.has_agents_md.then_some("AGENTS.md"),
                     d.has_instructions_md.then_some("instructions.md"),
+                    d.has_config_jsonc.then_some("config.jsonc"),
                     d.has_settings_yml.then_some("settings.yml"),
                 ]
                 .into_iter()
@@ -122,6 +139,21 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     <div class="hub-settings-card-title">
                                         <h4>{short_name(&path)}</h4>
                                         <span class="hub-badge">{worker_label(ws.worker_count)}</span>
+                                        {(!agent_states.is_empty()).then(|| {
+                                            let active_agents = agent_states
+                                                .iter()
+                                                .filter(|st| **st == HubAgentState::Active)
+                                                .count();
+                                            let paused_agents = agent_states.len() - active_agents;
+                                            let (cls, text) = if paused_agents == 0 {
+                                                ("hub-badge ok", "Active".to_owned())
+                                            } else if active_agents == 0 {
+                                                ("hub-badge warn", "Paused".to_owned())
+                                            } else {
+                                                ("hub-badge warn", format!("{active_agents} active · {paused_agents} paused"))
+                                            };
+                                            view! { <span class=cls>{text}</span> }
+                                        })}
                                         {needs_mcp.then(|| view! { <span class="hub-badge warn">"MCP needs trust"</span> })}
                                         {mcp_trusted.then(|| view! { <span class="hub-badge ok">"MCP trusted"</span> })}
                                     </div>
@@ -166,6 +198,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
 
                             <div class="hub-settings-toolbar">
                                 <div class="hub-picker-title-row">
+                                    <span class={trust_badge_class(d.crons_trust)}>
+                                        {format!("Crons: {}", trust_label(d.crons_trust))}
+                                    </span>
                                     <span class={trust_badge_class(d.mcp_trust)}>
                                         {format!("MCP: {}", trust_label(d.mcp_trust))}
                                     </span>
@@ -183,6 +218,32 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                     </span>
                                 </div>
                                 <div class="hub-settings-card-actions">
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| {
+                                            let target = review_path.clone();
+                                            store.update(move |s| open_hub_trust_review(s, target));
+                                        }
+                                    >
+                                        "Review trust"
+                                    </button>
+                                    {needs_crons.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn small primary"
+                                            on:click=move |_| {
+                                                if let Some(transport) = crate::transport::current() {
+                                                    transport.hub_trust_workspace(TrustWorkspaceRequest {
+                                                        workspace: crons_path.clone(),
+                                                        kind: TrustTargetKind::Crons,
+                                                    });
+                                                }
+                                            }
+                                        >
+                                            "Trust crons"
+                                        </button>
+                                    })}
                                     {needs_mcp.then(|| view! {
                                         <button
                                             type="button"
@@ -262,9 +323,9 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                                 </div>
                             </div>
 
-                            {(needs_mcp || needs_hooks || needs_tools || needs_telegram || needs_bp).then(|| view! {
+                            {(needs_crons || needs_mcp || needs_hooks || needs_tools || needs_telegram || needs_bp).then(|| view! {
                                 <p class="hub-field-hint">
-                                    "Pre-existing project MCP configs, hooks, custom tools, Telegram configs, and blueprints require explicit trust and bind to SHA-256 bytes."
+                                    "Pre-existing project crons, MCP configs, hooks, custom tools, Telegram configs, and blueprints require explicit trust and bind to SHA-256 bytes."
                                 </p>
                             })}
 

@@ -1,19 +1,27 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use meerai_core::env::now_millis;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_session::SessionId;
-use meerai_store::{ClaimedScheduleTrigger, HubAgentState, HubRun, HubTrigger, Store};
+use meerai_store::{
+    HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger, HubTriggerKind,
+    HubWebhookAuthMode, NewHubRun, Store,
+};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use crate::discovery::TrustState;
 use crate::dto::HubSseEvent;
 use crate::error::HubError;
 use crate::schedule::ScheduleSpec;
 use crate::supervisor::HubSupervisor;
 use crate::threads::open_or_create_thread;
+use crate::workspace_config::{
+    CronRuntimeState, cron_runtime_key, load_cron_runtime_map, load_workspace_config,
+    save_cron_runtime_map, workspace_crons_trust_state,
+};
 
 const SCHEDULER_TICK_SECS: u64 = 1;
 const SCHEDULE_RUN_MAX_TURN_SECS: u64 = 0;
@@ -82,78 +90,133 @@ impl HubScheduler {
 
     pub async fn tick_at(&self, now_ms: u64) -> Result<Vec<HubRun>, HubError> {
         let hub = self.store.hub();
-        let due = hub.list_due_schedule_triggers(now_ms)?;
+        let workspaces = hub.list_workspaces()?;
+        let mut runtime_map = load_cron_runtime_map(&self.store)?;
+        let mut runtime_dirty = false;
         let mut dispatched = Vec::new();
         let mut first_error: Option<HubError> = None;
 
-        for trigger in due {
-            let Some(expected_due_ms) = trigger.next_fire_ms else {
+        for workspace in workspaces {
+            let ws_path = Path::new(&workspace);
+            let Ok(Some(cfg)) = load_workspace_config(ws_path) else {
                 continue;
             };
-            let Ok(spec) = ScheduleSpec::parse(&trigger.spec) else {
-                continue;
-            };
-            let Some(new_next_ms) = spec.next_after_in_tz(now_ms, trigger.timezone.as_deref())
-            else {
-                continue;
-            };
-            let Some(agent) = hub.get_agent(&trigger.agent_id)? else {
-                self.claim(&trigger, expected_due_ms, new_next_ms, None)?;
-                continue;
-            };
-            if !trigger.enabled || agent.state != HubAgentState::Active {
-                self.claim(&trigger, expected_due_ms, new_next_ms, None)?;
+            if cfg.crons.is_empty() {
                 continue;
             }
+            if workspace_crons_trust_state(ws_path, Some(&self.store)) != TrustState::Trusted {
+                continue;
+            }
+            let agents = hub.list_agents(Some(&workspace))?;
 
-            let session_id = match self.open_thread(&agent).await {
-                Ok(session_id) => session_id,
-                Err(err) => {
-                    if first_error.is_none() {
-                        first_error = Some(err);
-                    }
+            for cron in cfg.crons {
+                let Ok(spec) = ScheduleSpec::parse(&cron.spec) else {
+                    continue;
+                };
+                let rt_key = cron_runtime_key(&workspace, &cron.id);
+                let Some(expected_due_ms) = runtime_map
+                    .get(&rt_key)
+                    .and_then(|state| state.next_fire_ms)
+                else {
+                    let initial_next = spec.next_after_in_tz(now_ms, cron.timezone.as_deref());
+                    runtime_map.insert(
+                        rt_key,
+                        CronRuntimeState {
+                            next_fire_ms: initial_next,
+                        },
+                    );
+                    runtime_dirty = true;
+                    continue;
+                };
+                if expected_due_ms > now_ms {
                     continue;
                 }
-            };
-            let Some(claimed) = self.claim(
-                &trigger,
-                expected_due_ms,
-                new_next_ms,
-                Some(session_id.as_str()),
-            )?
-            else {
-                continue;
-            };
-            if let Some(run) = claimed.run {
+                let Some(new_next_ms) = spec.next_after_in_tz(now_ms, cron.timezone.as_deref())
+                else {
+                    continue;
+                };
+                runtime_map.insert(
+                    rt_key,
+                    CronRuntimeState {
+                        next_fire_ms: Some(new_next_ms),
+                    },
+                );
+                runtime_dirty = true;
+
+                let agent = agents
+                    .iter()
+                    .find(|a| a.id == cron.agent || a.name == cron.agent)
+                    .cloned();
+                let Some(agent) = agent else {
+                    continue;
+                };
+                if !cron.enabled || agent.state != HubAgentState::Active {
+                    let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
+                        trigger: HubTrigger {
+                            id: cron.id,
+                            agent_id: agent.id,
+                            kind: HubTriggerKind::Schedule,
+                            spec: cron.spec,
+                            timezone: cron.timezone,
+                            auth_mode: HubWebhookAuthMode::Bearer,
+                            prompt: cron.prompt,
+                            enabled: cron.enabled,
+                            next_fire_ms: Some(new_next_ms),
+                            created_at_ms: 0,
+                            updated_at_ms: now_ms,
+                        },
+                    });
+                    continue;
+                }
+
+                let session_id = match self.open_thread(&agent).await {
+                    Ok(session_id) => session_id,
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                        continue;
+                    }
+                };
+                let _ = save_cron_runtime_map(&self.store, &runtime_map);
+                runtime_dirty = false;
+                let run = hub.create_run(&NewHubRun {
+                    agent_id: agent.id.clone(),
+                    trigger_id: Some(cron.id.clone()),
+                    task_id: None,
+                    parent_run_id: None,
+                    session_id: session_id.to_string(),
+                    prompt: cron.prompt.clone(),
+                    origin: HubRunOrigin::Schedule,
+                    state: HubRunState::Queued,
+                })?;
+                let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
+                    trigger: HubTrigger {
+                        id: cron.id,
+                        agent_id: agent.id,
+                        kind: HubTriggerKind::Schedule,
+                        spec: cron.spec,
+                        timezone: cron.timezone,
+                        auth_mode: HubWebhookAuthMode::Bearer,
+                        prompt: cron.prompt,
+                        enabled: cron.enabled,
+                        next_fire_ms: Some(new_next_ms),
+                        created_at_ms: 0,
+                        updated_at_ms: now_ms,
+                    },
+                });
                 dispatched.push(self.supervisor.adopt_persisted_run(run)?);
             }
+        }
+
+        if runtime_dirty {
+            save_cron_runtime_map(&self.store, &runtime_map)?;
         }
 
         match first_error {
             Some(err) => Err(err),
             None => Ok(dispatched),
         }
-    }
-
-    fn claim(
-        &self,
-        trigger: &HubTrigger,
-        expected_due_ms: u64,
-        new_next_ms: u64,
-        session_id: Option<&str>,
-    ) -> Result<Option<ClaimedScheduleTrigger>, HubError> {
-        let claimed = self.store.hub().claim_schedule_trigger(
-            &trigger.id,
-            expected_due_ms,
-            new_next_ms,
-            session_id,
-        )?;
-        if let Some(claimed) = &claimed {
-            let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
-                trigger: claimed.trigger.clone(),
-            });
-        }
-        Ok(claimed)
     }
 
     async fn open_thread(&self, agent: &meerai_store::HubAgent) -> Result<SessionId, HubError> {

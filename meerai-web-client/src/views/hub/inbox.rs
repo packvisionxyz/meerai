@@ -137,12 +137,43 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                             }).collect_view().into_any()
                         }}
 
-                        <h4>{format!("Notifications ({})", notifications.len())}</h4>
+                        <div class="hub-section-head">
+                            <h4>{format!("Notifications ({})", notifications.len())}</h4>
+                            <div class="hub-row-actions">
+                                {notifications.iter().any(|n| n.acknowledged).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| {
+                                            if let Some(transport) = crate::transport::current() {
+                                                transport.hub_clear_notifications(None, true);
+                                            }
+                                        }
+                                    >
+                                        "Clear acknowledged"
+                                    </button>
+                                })}
+                                {(!notifications.is_empty()).then(|| view! {
+                                    <button
+                                        type="button"
+                                        class="btn small"
+                                        on:click=move |_| {
+                                            if let Some(transport) = crate::transport::current() {
+                                                transport.hub_clear_notifications(None, false);
+                                            }
+                                        }
+                                    >
+                                        "Clear all"
+                                    </button>
+                                })}
+                            </div>
+                        </div>
                         {if notifications.is_empty() {
                             view! { <div class="hub-empty">"No notifications."</div> }.into_any()
                         } else {
                             notifications.into_iter().map(|n| {
                                 let nid = n.id.clone();
+                                let delete_id = n.id.clone();
                                 let acked = n.acknowledged;
                                 view! {
                                     <article class="hub-card">
@@ -155,8 +186,8 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                                             <span class="hub-muted">{n.workspace}</span>
                                         </div>
                                         <p class="hub-card-desc">{n.summary}</p>
-                                        {(!acked).then(|| view! {
-                                            <div class="hub-card-actions">
+                                        <div class="hub-card-actions">
+                                            {(!acked).then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="btn small"
@@ -168,8 +199,19 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                                                 >
                                                     "Acknowledge"
                                                 </button>
-                                            </div>
-                                        })}
+                                            })}
+                                            <button
+                                                type="button"
+                                                class="btn small danger"
+                                                on:click=move |_| {
+                                                    if let Some(transport) = crate::transport::current() {
+                                                        transport.hub_dismiss_notification(delete_id.clone());
+                                                    }
+                                                }
+                                            >
+                                                "Delete"
+                                            </button>
+                                        </div>
                                     </article>
                                 }
                             }).collect_view().into_any()

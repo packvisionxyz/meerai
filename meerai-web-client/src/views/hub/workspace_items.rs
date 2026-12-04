@@ -6,8 +6,9 @@ use meerai_web_protocol::hub::{
     WorkspaceToolCategory, WorkspaceToolEffect,
 };
 
-use crate::state::parse_command_args;
+use crate::state::{model_combo_options, parse_command_args};
 use crate::store::StoreHandle;
+use crate::views::combobox::AutocompleteSelect;
 
 #[component]
 pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
@@ -16,7 +17,7 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
             (
                 s.hub.selected_workspace.clone().unwrap_or_default(),
                 s.hub.workspace_catalog.clone(),
-                s.hub.settings.subagent_form.clone(),
+                s.hub.settings.subagent_form.open,
             )
         })
     });
@@ -41,123 +42,24 @@ pub fn HubWorkspaceSubagentsCard(store: StoreHandle) -> impl IntoView {
                 <div class="hub-settings-card-actions">
                     <button
                         type="button"
-                        class=move || if sub_memo.get().2.open { "btn small" } else { "btn small primary" }
+                        class=move || if sub_memo.get().2 { "btn small" } else { "btn small primary" }
                         on:click=move |_| store.update(|s| {
                             let open = !s.hub.settings.subagent_form.open;
                             s.hub.settings.subagent_form = Default::default();
                             s.hub.settings.subagent_form.open = open;
                         })
                     >
-                        {move || if sub_memo.get().2.open { "Close" } else { "+ Add subagent" }}
+                        {move || if sub_memo.get().2 { "Close" } else { "+ Add subagent" }}
                     </button>
                 </div>
             </div>
 
             {move || {
-                let (ws, catalog, form) = sub_memo.get();
+                let (ws, catalog, form_open) = sub_memo.get();
                 let ws_submit = ws.clone();
                 view! {
                     <>
-                        {form.open.then(|| view! {
-                            <div class="hub-inline-form">
-                                {form.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
-                                <div class="hub-form-three">
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Subagent ID"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="e.g. security-auditor"
-                                            disabled=form.editing_existing
-                                            prop:value=form.id.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.subagent_form.id.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Description"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="What it handles..."
-                                            prop:value=form.description.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.subagent_form.description.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Optional model override"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="Optional model ID"
-                                            prop:value=form.model.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.subagent_form.model.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                </div>
-                                <div class="hub-field">
-                                    <label class="hub-label">"System prompt"</label>
-                                    <textarea
-                                        class="input hub-textarea"
-                                        rows="3"
-                                        placeholder="Instructions for this workspace subagent..."
-                                        prop:value=form.instructions.text.clone()
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            store.update(|s| s.hub.settings.subagent_form.instructions.replace_text(v));
-                                        }
-                                    ></textarea>
-                                </div>
-                                <div class="hub-inline-form-foot">
-                                    <div class="hub-inline-form-foot-actions">
-                                        <button
-                                            type="button"
-                                            class="btn small"
-                                            on:click=move |_| store.update(|s| s.hub.settings.subagent_form.open = false)
-                                        >
-                                            "Cancel"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn small primary"
-                                            disabled=form.busy
-                                            on:click=move |_| {
-                                                let f = store.with(|s| s.hub.settings.subagent_form.clone());
-                                                let id = f.id.text.trim().to_owned();
-                                                let prompt = f.instructions.text.trim().to_owned();
-                                                if id.is_empty() || prompt.is_empty() {
-                                                    store.update(|s| {
-                                                        s.hub.settings.subagent_form.error =
-                                                            Some("Subagent ID and prompt are required.".to_owned());
-                                                    });
-                                                    return;
-                                                }
-                                                if let Some(t) = crate::transport::current() {
-                                                    t.hub_upsert_workspace_subagent(UpsertWorkspaceSubagentRequest {
-                                                        workspace: ws_submit.clone(),
-                                                        id,
-                                                        description: (!f.description.text.trim().is_empty()).then(|| f.description.text.trim().to_owned()),
-                                                        model: (!f.model.text.trim().is_empty()).then(|| f.model.text.trim().to_owned()),
-                                                        prompt,
-                                                        enabled: true,
-                                                    });
-                                                }
-                                            }
-                                        >
-                                            "Save subagent"
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        })}
+                        {form_open.then(|| subagent_form_view(store, ws_submit))}
                         {match catalog {
                             Some(cat) if !cat.subagents.is_empty() => view! {
                                 <div class="hub-settings-list">
@@ -255,7 +157,7 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
             (
                 s.hub.selected_workspace.clone().unwrap_or_default(),
                 s.hub.workspace_catalog.clone(),
-                s.hub.settings.tool_form.clone(),
+                s.hub.settings.tool_form.open,
             )
         })
     });
@@ -280,162 +182,24 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                 <div class="hub-settings-card-actions">
                     <button
                         type="button"
-                        class=move || if tools_memo.get().2.open { "btn small" } else { "btn small primary" }
+                        class=move || if tools_memo.get().2 { "btn small" } else { "btn small primary" }
                         on:click=move |_| store.update(|s| {
                             let open = !s.hub.settings.tool_form.open;
                             s.hub.settings.tool_form = Default::default();
                             s.hub.settings.tool_form.open = open;
                         })
                     >
-                        {move || if tools_memo.get().2.open { "Close" } else { "+ Add custom tool" }}
+                        {move || if tools_memo.get().2 { "Close" } else { "+ Add custom tool" }}
                     </button>
                 </div>
             </div>
 
             {move || {
-                let (ws, catalog, form) = tools_memo.get();
+                let (ws, catalog, form_open) = tools_memo.get();
                 let ws_submit = ws.clone();
                 view! {
                     <>
-                        {form.open.then(|| view! {
-                            <div class="hub-inline-form">
-                                {form.error.clone().map(|err| view! { <div class="hub-banner error">{err}</div> })}
-                                <div class="hub-form-three">
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Tool ID"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="e.g. run-tests"
-                                            disabled=form.editing_existing
-                                            prop:value=form.id.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.tool_form.id.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Effect class"</label>
-                                        <select
-                                            class="input"
-                                            on:change=move |ev| {
-                                                let effect = match event_target_value(&ev).as_str() {
-                                                    "read" => WorkspaceToolEffect::Read,
-                                                    "write" => WorkspaceToolEffect::Write,
-                                                    "external" => WorkspaceToolEffect::External,
-                                                    _ => WorkspaceToolEffect::Execute,
-                                                };
-                                                store.update(|s| s.hub.settings.tool_form.effect = effect);
-                                            }
-                                        >
-                                            <option value="read" prop:selected=form.effect == WorkspaceToolEffect::Read>"Read-only"</option>
-                                            <option value="write" prop:selected=form.effect == WorkspaceToolEffect::Write>"Local write"</option>
-                                            <option value="execute" prop:selected=form.effect == WorkspaceToolEffect::Execute>"Execute command"</option>
-                                            <option value="external" prop:selected=form.effect == WorkspaceToolEffect::External>"External / network"</option>
-                                        </select>
-                                    </div>
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Timeout (seconds)"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="60"
-                                            prop:value=form.timeout_secs.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.tool_form.timeout_secs.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                </div>
-                                <div class="hub-field">
-                                    <label class="hub-label">"Description"</label>
-                                    <input
-                                        type="text"
-                                        class="input"
-                                        placeholder="Runs the workspace test suite..."
-                                        prop:value=form.description.text.clone()
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            store.update(|s| s.hub.settings.tool_form.description.replace_text(v));
-                                        }
-                                    />
-                                </div>
-                                <div class="hub-form-two">
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Command / script"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="cargo"
-                                            prop:value=form.command.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.tool_form.command.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                    <div class="hub-field">
-                                        <label class="hub-label">"Arguments"</label>
-                                        <input
-                                            type="text"
-                                            class="input"
-                                            placeholder="test --workspace"
-                                            prop:value=form.args.text.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                store.update(|s| s.hub.settings.tool_form.args.replace_text(v));
-                                            }
-                                        />
-                                    </div>
-                                </div>
-                                <div class="hub-inline-form-foot">
-                                    <div class="hub-inline-form-foot-actions">
-                                        <button
-                                            type="button"
-                                            class="btn small"
-                                            on:click=move |_| store.update(|s| s.hub.settings.tool_form.open = false)
-                                        >
-                                            "Cancel"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="btn small primary"
-                                            disabled=form.busy
-                                            on:click=move |_| {
-                                                let f = store.with(|s| s.hub.settings.tool_form.clone());
-                                                let id = f.id.text.trim().to_owned();
-                                                let description = f.description.text.trim().to_owned();
-                                                let command = f.command.text.trim().to_owned();
-                                                if id.is_empty() || description.is_empty() || command.is_empty() {
-                                                    store.update(|s| {
-                                                        s.hub.settings.tool_form.error =
-                                                            Some("Tool ID, description, and command are required.".to_owned());
-                                                    });
-                                                    return;
-                                                }
-                                                let timeout_secs = f.timeout_secs.text.trim().parse::<u64>().unwrap_or(60).max(1);
-                                                if let Some(t) = crate::transport::current() {
-                                                    t.hub_upsert_workspace_tool(UpsertWorkspaceToolRequest {
-                                                        workspace: ws_submit.clone(),
-                                                        id,
-                                                        description,
-                                                        command,
-                                                        args: parse_command_args(&f.args.text),
-                                                        effect: f.effect,
-                                                        timeout_ms: timeout_secs.saturating_mul(1000),
-                                                        enabled: true,
-                                                    });
-                                                }
-                                            }
-                                        >
-                                            "Save custom tool"
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        })}
+                        {form_open.then(|| tool_form_view(store, ws_submit))}
                         {match catalog {
                             Some(cat) if !cat.tools.is_empty() => view! {
                                 <div class="hub-settings-list scrollable">
@@ -711,6 +475,282 @@ pub fn HubWorkspaceExternalDirsCard(store: StoreHandle) -> impl IntoView {
                     </>
                 }
             }}
+        </div>
+    }
+}
+
+fn subagent_form_view(store: StoreHandle, ws_submit: String) -> impl IntoView {
+    let editing_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.editing_existing));
+    let id_memo = Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.id.text.clone()));
+    let desc_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.description.text.clone()));
+    let model_sig =
+        Signal::derive(move || store.with(|s| s.hub.settings.subagent_form.model.text.clone()));
+    let model_opts = Signal::derive(move || {
+        store.with(|s| {
+            model_combo_options(s.hub.providers.as_ref(), None, Some("Inherit agent model"))
+        })
+    });
+    let instr_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.instructions.text.clone()));
+    let busy_memo = Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.busy));
+    let error_memo = Memo::new(move |_| store.with(|s| s.hub.settings.subagent_form.error.clone()));
+
+    view! {
+        <div class="hub-inline-form">
+            {move || error_memo.get().map(|err| view! { <div class="hub-banner error">{err}</div> })}
+            <div class="hub-form-three">
+                <div class="hub-field">
+                    <label class="hub-label">"Subagent ID"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="e.g. security-auditor"
+                        disabled=move || editing_memo.get()
+                        prop:value=move || id_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.subagent_form.id.replace_text(v));
+                        }
+                    />
+                </div>
+                <div class="hub-field">
+                    <label class="hub-label">"Description"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="What it handles..."
+                        prop:value=move || desc_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.subagent_form.description.replace_text(v));
+                        }
+                    />
+                </div>
+                <div class="hub-field">
+                    <label class="hub-label">"Optional model override"</label>
+                    <AutocompleteSelect
+                        aria_label="Optional model override"
+                        value=model_sig
+                        options=model_opts
+                        allow_custom=true
+                        commit_custom_on_blur=true
+                        on_select=Callback::new(move |val: String| {
+                            store.update(|s| s.hub.settings.subagent_form.model.replace_text(val));
+                        })
+                    />
+                </div>
+            </div>
+            <div class="hub-field">
+                <label class="hub-label">"System prompt"</label>
+                <textarea
+                    class="input hub-textarea"
+                    rows="3"
+                    placeholder="Instructions for this workspace subagent..."
+                    prop:value=move || instr_memo.get()
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        store.update(|s| s.hub.settings.subagent_form.instructions.replace_text(v));
+                    }
+                ></textarea>
+            </div>
+            <div class="hub-inline-form-foot">
+                <div class="hub-inline-form-foot-actions">
+                    <button
+                        type="button"
+                        class="btn small"
+                        on:click=move |_| store.update(|s| s.hub.settings.subagent_form.open = false)
+                    >
+                        "Cancel"
+                    </button>
+                    <button
+                        type="button"
+                        class="btn small primary"
+                        disabled=move || busy_memo.get()
+                        on:click=move |_| {
+                            let f = store.with(|s| s.hub.settings.subagent_form.clone());
+                            let id = f.id.text.trim().to_owned();
+                            let prompt = f.instructions.text.trim().to_owned();
+                            if id.is_empty() || prompt.is_empty() {
+                                store.update(|s| {
+                                    s.hub.settings.subagent_form.error =
+                                        Some("Subagent ID and prompt are required.".to_owned());
+                                });
+                                return;
+                            }
+                            if let Some(t) = crate::transport::current() {
+                                t.hub_upsert_workspace_subagent(UpsertWorkspaceSubagentRequest {
+                                    workspace: ws_submit.clone(),
+                                    id,
+                                    description: (!f.description.text.trim().is_empty()).then(|| f.description.text.trim().to_owned()),
+                                    model: (!f.model.text.trim().is_empty()).then(|| f.model.text.trim().to_owned()),
+                                    prompt,
+                                    enabled: true,
+                                });
+                            }
+                        }
+                    >
+                        "Save subagent"
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+fn tool_form_view(store: StoreHandle, ws_submit: String) -> impl IntoView {
+    let editing_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.editing_existing));
+    let id_memo = Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.id.text.clone()));
+    let effect_memo = Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.effect));
+    let timeout_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.timeout_secs.text.clone()));
+    let desc_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.description.text.clone()));
+    let cmd_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.command.text.clone()));
+    let args_memo = Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.args.text.clone()));
+    let busy_memo = Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.busy));
+    let error_memo = Memo::new(move |_| store.with(|s| s.hub.settings.tool_form.error.clone()));
+
+    view! {
+        <div class="hub-inline-form">
+            {move || error_memo.get().map(|err| view! { <div class="hub-banner error">{err}</div> })}
+            <div class="hub-form-three">
+                <div class="hub-field">
+                    <label class="hub-label">"Tool ID"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="e.g. run-tests"
+                        disabled=move || editing_memo.get()
+                        prop:value=move || id_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.tool_form.id.replace_text(v));
+                        }
+                    />
+                </div>
+                <div class="hub-field">
+                    <label class="hub-label">"Effect class"</label>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let effect = match event_target_value(&ev).as_str() {
+                                "read" => WorkspaceToolEffect::Read,
+                                "write" => WorkspaceToolEffect::Write,
+                                "external" => WorkspaceToolEffect::External,
+                                _ => WorkspaceToolEffect::Execute,
+                            };
+                            store.update(|s| s.hub.settings.tool_form.effect = effect);
+                        }
+                    >
+                        <option value="read" prop:selected=move || effect_memo.get() == WorkspaceToolEffect::Read>"Read-only"</option>
+                        <option value="write" prop:selected=move || effect_memo.get() == WorkspaceToolEffect::Write>"Local write"</option>
+                        <option value="execute" prop:selected=move || effect_memo.get() == WorkspaceToolEffect::Execute>"Execute command"</option>
+                        <option value="external" prop:selected=move || effect_memo.get() == WorkspaceToolEffect::External>"External / network"</option>
+                    </select>
+                </div>
+                <div class="hub-field">
+                    <label class="hub-label">"Timeout (seconds)"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="60"
+                        prop:value=move || timeout_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.tool_form.timeout_secs.replace_text(v));
+                        }
+                    />
+                </div>
+            </div>
+            <div class="hub-field">
+                <label class="hub-label">"Description"</label>
+                <input
+                    type="text"
+                    class="input"
+                    placeholder="Runs the workspace test suite..."
+                    prop:value=move || desc_memo.get()
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        store.update(|s| s.hub.settings.tool_form.description.replace_text(v));
+                    }
+                />
+            </div>
+            <div class="hub-form-two">
+                <div class="hub-field">
+                    <label class="hub-label">"Command / script"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="cargo"
+                        prop:value=move || cmd_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.tool_form.command.replace_text(v));
+                        }
+                    />
+                </div>
+                <div class="hub-field">
+                    <label class="hub-label">"Arguments"</label>
+                    <input
+                        type="text"
+                        class="input"
+                        placeholder="test --workspace"
+                        prop:value=move || args_memo.get()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            store.update(|s| s.hub.settings.tool_form.args.replace_text(v));
+                        }
+                    />
+                </div>
+            </div>
+            <div class="hub-inline-form-foot">
+                <div class="hub-inline-form-foot-actions">
+                    <button
+                        type="button"
+                        class="btn small"
+                        on:click=move |_| store.update(|s| s.hub.settings.tool_form.open = false)
+                    >
+                        "Cancel"
+                    </button>
+                    <button
+                        type="button"
+                        class="btn small primary"
+                        disabled=move || busy_memo.get()
+                        on:click=move |_| {
+                            let f = store.with(|s| s.hub.settings.tool_form.clone());
+                            let id = f.id.text.trim().to_owned();
+                            let description = f.description.text.trim().to_owned();
+                            let command = f.command.text.trim().to_owned();
+                            if id.is_empty() || description.is_empty() || command.is_empty() {
+                                store.update(|s| {
+                                    s.hub.settings.tool_form.error =
+                                        Some("Tool ID, description, and command are required.".to_owned());
+                                });
+                                return;
+                            }
+                            let timeout_secs = f.timeout_secs.text.trim().parse::<u64>().unwrap_or(60).max(1);
+                            if let Some(t) = crate::transport::current() {
+                                t.hub_upsert_workspace_tool(UpsertWorkspaceToolRequest {
+                                    workspace: ws_submit.clone(),
+                                    id,
+                                    description,
+                                    command,
+                                    args: parse_command_args(&f.args.text),
+                                    effect: f.effect,
+                                    timeout_ms: timeout_secs.saturating_mul(1000),
+                                    enabled: true,
+                                });
+                            }
+                        }
+                    >
+                        "Save custom tool"
+                    </button>
+                </div>
+            </div>
         </div>
     }
 }

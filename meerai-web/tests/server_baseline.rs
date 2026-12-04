@@ -882,11 +882,13 @@ async fn ac1_end_to_end_stream_replay_resync_and_snapshot() {
                     turn_id,
                     text,
                     at_ms: _,
+                    source,
                 } => TranscriptEntryDto::User {
                     id,
                     turn_id,
                     text,
                     at_ms: 0,
+                    source,
                 },
                 TranscriptEntryDto::Assistant {
                     id,
@@ -911,6 +913,7 @@ async fn ac1_end_to_end_stream_replay_resync_and_snapshot() {
                 turn_id: Some("turn-1".to_string()),
                 text: "explain meerai".to_string(),
                 at_ms: 0,
+                source: None,
             },
             TranscriptEntryDto::Assistant {
                 id: "item-1".to_string(),

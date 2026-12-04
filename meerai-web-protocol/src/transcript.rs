@@ -103,6 +103,15 @@ pub struct TurnMetricsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_per_sec: Option<f64>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSourceKindDto {
+    User,
+    Chain,
+    Schedule,
+    Webhook,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     rename_all = "camelCase",
@@ -118,6 +127,8 @@ pub enum TranscriptEntryDto {
         text: String,
         #[serde(default)]
         at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<PromptSourceKindDto>,
     },
     Assistant {
         id: String,

@@ -714,6 +714,20 @@ impl TransportClient {
         let _ = session_id;
     }
 
+    pub fn hub_delete_run(&self, run_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_run(self.inner.handle, run_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = run_id;
+    }
+
+    pub fn hub_delete_task(&self, task_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_task(self.inner.handle, task_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = task_id;
+    }
+
     pub fn hub_fetch_triggers(&self, workspace: Option<String>) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::fetch_triggers(self.inner.handle, workspace);
@@ -830,6 +844,27 @@ impl TransportClient {
         hub_wasm::ack_notification(self.inner.handle, notif_id);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = notif_id;
+    }
+
+    pub fn hub_ack_all_notifications(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::ack_all_notifications(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_dismiss_notification(&self, notif_id: String) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::dismiss_notification(self.inner.handle, notif_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = notif_id;
+    }
+
+    pub fn hub_clear_notifications(&self, workspace: Option<String>, only_acknowledged: bool) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::clear_notifications(self.inner.handle, workspace, only_acknowledged);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (workspace, only_acknowledged);
     }
 
     pub fn hub_fetch_providers(&self) {
