@@ -3,23 +3,29 @@ use serde::{Deserialize, Serialize};
 use crate::host::McpServerInfoDto;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum SearchModeDto {
     Files,
     Content,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceStageRequest {
     pub path: String,
     pub stage: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFilesResponse {
     pub files: Vec<String>,
+    #[serde(default)]
+    pub dirs: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSearchMatchDto {
     pub path: String,
@@ -31,6 +37,7 @@ pub struct WorkspaceSearchMatchDto {
     pub snippet: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSearchResponse {
     pub mode: SearchModeDto,
@@ -38,6 +45,7 @@ pub struct WorkspaceSearchResponse {
     pub matches: Vec<WorkspaceSearchMatchDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePreviewLineDto {
     pub line_no: usize,
@@ -45,6 +53,7 @@ pub struct WorkspacePreviewLineDto {
     pub highlighted: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePreviewResponse {
     pub title: String,
@@ -52,11 +61,13 @@ pub struct WorkspacePreviewResponse {
     pub scroll: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HostActionRequest {
     pub command: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HostActionResponse {
     pub text: String,
@@ -66,6 +77,7 @@ pub struct HostActionResponse {
     pub mcp_servers: Option<Vec<McpServerInfoDto>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct BlobResponse {
     pub content: String,

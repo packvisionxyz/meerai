@@ -260,6 +260,15 @@ pub struct NewHubTrigger {
     pub timezone: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HubTriggerPatch {
+    pub agent_id: Option<String>,
+    pub spec: Option<String>,
+    pub timezone: Option<Option<String>>,
+    pub prompt: Option<String>,
+    pub next_fire_ms: Option<Option<u64>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubTask {
     pub id: String,
@@ -1444,6 +1453,51 @@ impl HubRepo {
                     updated_at_ms = ?4
                  WHERE id = ?1",
                 params![id, i64::from(enabled), next_fire, now],
+            )
+            .map_err(Into::into)
+        })?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.get_trigger(id)
+    }
+
+    pub fn update_trigger(&self, id: &str, patch: &HubTriggerPatch) -> Result<Option<HubTrigger>> {
+        let Some(existing) = self.get_trigger(id)? else {
+            return Ok(None);
+        };
+        let agent_id = patch
+            .agent_id
+            .as_deref()
+            .unwrap_or(&existing.agent_id)
+            .to_string();
+        let spec = patch.spec.as_deref().unwrap_or(&existing.spec).to_string();
+        let timezone = match &patch.timezone {
+            Some(opt) => opt.clone(),
+            None => existing.timezone.clone(),
+        };
+        let prompt = patch
+            .prompt
+            .as_deref()
+            .unwrap_or(&existing.prompt)
+            .to_string();
+        let next_fire_ms = match patch.next_fire_ms {
+            Some(opt) => opt,
+            None => existing.next_fire_ms,
+        };
+        let next_fire_sql = next_fire_ms.map(i64::try_from).transpose()?;
+        let now = i64::try_from(now_millis())?;
+        let updated = self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_triggers SET
+                    agent_id = ?2,
+                    spec = ?3,
+                    timezone = ?4,
+                    prompt = ?5,
+                    next_fire_ms = ?6,
+                    updated_at_ms = ?7
+                 WHERE id = ?1",
+                params![id, agent_id, spec, timezone, prompt, next_fire_sql, now],
             )
             .map_err(Into::into)
         })?;

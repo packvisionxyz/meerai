@@ -58,8 +58,8 @@
 | `meerai-hub/` | Pure-Rust UI-agnostic long-running Hub engine (`HubEngine`, `HubRunner`, scheduler with IANA timezones, rolling `lifetime`/`daily`/`monthly` agent + workspace spend budgets, directory-scoped parallel `shared_lock` write locking, workspace-scoped `.meerai/config.jsonc` crons/defaults & `.meerai/notifications.jsonc` with `site/schemas/` JSON Schemas, escalations/webhook idempotency, automated `PromptSourceKind` tagging without `Cancelled`/duplicate-`Parked` wakeup spam, per-worker scoped capabilities clamped to orchestrator ceilings, worker permission & env (`hub-env_get` / `hub-env_set` / `hub-env_list` / `hub-decide_env_request`, `HubParkedReason::Env`) request & escalation workflows, on-demand worker creation from domain-agnostic starter templates, `hub-suggest_tool` setup/runtime/MCP/ACP suggestion helper, multi-LLM worker assignment, `auto`-locked orchestrator approval mode with optional non-blocking `Delegate only` coordination preset, workspace catalog discovery from `.meerai/{config.jsonc,mcp.json,agents/*.md,tools/*.yml,telegram.yml,settings.yml}`, SHA-256 trust for pre-existing `.meerai/config.jsonc` crons/`.mcp.json`/`.meerai/tools`/`.meerai/telegram.yml`, SQLite `vault_secrets` MCP + Telegram (`kind = 'telegram'`) + workspace env (`kind = 'env'`) credentials, outbound-only `HubTelegramBridge` long-poller; no HTTP/UI assets) |
 | `meerai-engine/` | Shared host/runtime composition (`SessionHost`, `EngineAcpSpawner`, `boot_profile_runtime`, `boot_hub_runtime`) powering both `meerai tui` and `meerai web` with isolated `RuntimeProfile::{Agent, Hub}` state, including sandboxed `.meerai/tools/*.yml` custom workspace tool execution (`ExecutionWorld`, exposed to `support`/`content` only when SHA-256 trusted and explicitly capability-granted) and explicit Agent-to-Hub provider key import |
 | `meerai-web-protocol/` | Serde-only Wasm-safe wire DTOs (`SnapshotResponse`, `ViewEvent`, `HostInfoDto`, `ProvidersResponse`, `SettingsSnapshotDto`, `ApiError`, and `hub::*`) |
-| `meerai-web/` | Single-instance (`web.lock`) loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, parity REST/SSE routes, unconditional `/api/hub/` mount, embedded Wasm bundle serving) |
-| `meerai-web-client/` | Leptos 0.8 CSR Wasm browser client ([browser-ui.md](../../docs/browser-ui.md)): Agent mode (DOM transcript, Markdown, Sessions rail, Inspector, modals) and native Hub mode (`/hub`, Chat with Agent-parity rows, fixed `auto` orchestrator badge, in-thread approvals, and right-side Pending/Permission/Env requests panel, notification overlay, collapsible workspace rail with stats and `Worker works` list, collapsible workspace inspector, TopBar parity with Agent mode, three-step `+ Workspace` wizard with separate Step 3 orchestrator model override and external dirs for worker storage/temp scripts, workspace lifecycle, Team view separating Orchestrator (`Auto` fixed) from Workers with rolling `cost_window`, unified Model selector modal + workspace-only capability picker dialog including Env vars and per-agent Network sandbox override, Triggers with optional IANA `timezone`, Workspace Settings for default models, Workspace Spend Budget, Network Sandbox (`HubWorkspaceNetworkCard`), Environment & Secrets (`HubWorkspaceEnvCard`), MCP + SQLite MCP auth, Telegram Bot Bridge + vault token + trust, subagents, custom `.meerai/tools/*.yml` scripts + tools trust, and external dirs, Tasks, Runs, Ops, Directory, isolated Hub Providers), built via `scripts/build-web.py` |
+| `meerai-web/` | Single-instance (`web.lock`) loopback HTTP/SSE server (`hyper` + `subtle` Basic auth, `Host`/`Origin`/JSON checks, parity REST/SSE routes, unconditional `/api/hub/` mount, embedded React bundle serving), browser favicons (`assets/`), and the React 19 + TypeScript + Tailwind v4 + shadcn/ui application in `meerai-web/app/` (migrating Agent & Hub UI parity plus Hub Flow board per [browser-ui-react-plan.md](../../docs/browser-ui-react-plan.md)), built via `scripts/build-web.py` |
+| `meerai-web-core/` | Rust `wasm-bindgen` `cdylib` + `rlib` shared by `meerai-web/app`: `comrak` Markdown AST-to-JSON tree (`render_markdown_tree`), `code.rs` syntax highlighter (`highlight_tokens`) plus path links (`path_command`), and `meerai-commands` listing/parsing/completion |
 | `meerai-web-bindgen/` | Internal build helper binary wrapping `wasm-bindgen-cli-support` for `scripts/build-web.py` |
 | `meerai-tui/` | Modal TUI library (`ratatui` + `crossterm`) split into `ui/` panels and `app/` modules, transcript replay, tabs, collapsible digests, sidebar `AGENTS`/`MCP`/`DIAGNOSE`/`File Changes`, statusline `mcp <connected>/<total>`, per-turn clock times, turn-anchor rail, diff/search, re-exporting `meerai-host` seams (no `meerai-hub`, `meerai-tools`, `meerai-providers`, or `meerai-web` dependency) |
 | `meerai-syntax/` | Tree-sitter highlighting for Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, and JSON plus a lexical fallback; `highlight_block` returns per-line `Token`s; depends only on grammar crates |
@@ -103,6 +103,16 @@
   piped into a bounded 200-line tail (`stderr::StderrTail`) and appended to a connect
   failure, so launcher output never reaches the alternate screen. Trust is per project and
   bound to the file's SHA-256. Only `meerai-cli` depends on it; `meerai-tui` must not.
+
+The browser Agent composer shows session model, provider, effort, and approval mode.
+The Agent inspector exposes runtime diagnostics through the round **Diagnose** icon button
+at the bottom right of the transcript, or `/diagnose`, using the existing usage and context
+fields. The inspector has four sections: `Session` (session id plus agent, skill, and hook
+counts), `Diagnose`, `File changes`, and `MCP servers`. Agent and Hub `Chat` share one `Composer` component, so the autocomplete popup,
+queue strip, and keyboard handling stay identical. The left rail lists saved sessions only;
+open tabs live in the top bar, and the rail footer reveals the workspace folder through
+`GET /api/workspace/reveal`.
+See [Browser UI](../../docs/browser-ui.md#25-react--meerai-web-core-client).
 
 ## 3. Commands
 
@@ -413,6 +423,16 @@ Notes:
     convenience; `with_allow_private_networks` is for tests only. Search is
     keyless DuckDuckGo and best-effort, so a provider block is reported, not
     retried.
+42. **Browser type scale:** the thread has one ladder. Body text is `text-sm`
+    (`0.875rem`) for the markdown reply, the user bubble, and the composer
+    textarea. Trace lines — tool calls, reasoning, the activity digest, and
+    subagent rows — are `text-md` (`0.8125rem`), and markdown nested in a trace
+    body drops to `0.8125rem` to match. Headers, timestamps, badges, and row
+    actions are `text-xs`; section labels and hints are `text-2xs`; `text-3xs`
+    is only for uppercase group labels. Markdown internals use `em`, not `rem`,
+    so a heading or table scales with its container. Do not add a size outside
+    the ladder. The composer textarea is `text-base` below `sm` because iOS
+    Safari zooms a focused field under 16px.
 
 ## 5. Patterns
 
@@ -442,7 +462,7 @@ Canonical implementations live in [`patterns.md`](patterns.md). Summary:
 | Rewind | capture before write tools, `Rewind { turn_id, scope }`, `/rewind [turn]` menu, one `RewindApplied` event | `meerai-session/src/snapshot.rs`, `meerai-agents/src/multi_turn_agent/tools.rs`, `meerai-tui/src/app/modals.rs` |
 | Conversation reset | `/reset` appends one `ConversationReset { replaced }`; shadows to just before the newest `SystemMessage`, so the prompt survives | `meerai-session/src/session/rewind.rs`, `meerai-session/src/projection.rs` |
 | TUI overlay | `ActiveModal` variant + `handle_agent_event` queue + key handler | `meerai-tui/src/app.rs` (`ActiveModal::Approval`) |
-| Markdown | `comrak` AST walker; the TUI emits width-aware `MarkdownLine`s with a hang prefix, the browser emits Leptos views | `meerai-tui/src/markdown.rs`, `meerai-web-client/src/markdown.rs` |
+| Markdown | `comrak` AST walker; the TUI emits width-aware `MarkdownLine`s with a hang prefix, `meerai-web-core` emits a JSON AST walked into JSX by React | `meerai-tui/src/markdown.rs`, `meerai-web-core/src/markdown.rs` |
 | ACP bridge | `connect_with` spawns `AcpAgent`, handshake/`session/load`, typed `AcpEvent`, `AcpWorker` to `AgentCommand`/`AgentEvent`, permission oneshot replies, cancel | `meerai-acp/src/{client,events,worker}.rs`, `meerai-cli/src/{acp_cmd,main,headless}.rs`, `meerai-tui/src/{lib,app,ui}` |
 | MCP integration | `build_setup` merges user + trusted project `.mcp.json`; an untrusted project file lists its servers as `needs trust` instead of dropping them silently; a first interactive run prompts once and stores the content hash; `McpRegistry` connects configured servers once and shares an `Arc` with subagents, recording each failed connect so it reports `failed` with its error; `McpToolset` emits `mcp__<server>__<tool>` on `PermissionAction::Mcp` with a `<server>/<tool>` resource and gates indexed tools behind that server's own `mcp__<server>__load_tool_schema`; `/mcp`, `/mcp trust`, `/mcp untrust`, `/mcp reload` | `meerai-mcp/src/{config,merge,client,toolset,registry,setup}.rs`, `meerai-cli/src/main.rs` (`prompt_project_mcp_trust`, `mcp_registry`, `mcp_snapshot`), `meerai-host/src/{actions,session}.rs` |
 
@@ -461,7 +481,7 @@ Canonical implementations live in [`patterns.md`](patterns.md). Summary:
 
 | Touched | Required gate |
 | :--- | :--- |
-| `meerai-commands` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-commands -p meerai-tui -p meerai-web-client` |
+| `meerai-commands` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-commands -p meerai-tui -p meerai-web-core` |
 | `meerai-input` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-input` |
 | `meerai-core` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-core` |
 | `meerai-macros` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-macros` |
@@ -474,8 +494,8 @@ Canonical implementations live in [`patterns.md`](patterns.md). Summary:
 | `meerai-tui` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-tui` |
 | `meerai-host` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-host` |
 | `meerai-web-protocol` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-web-protocol` |
-| `meerai-web` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-web` |
-| `meerai-web-client` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-web-client`, `cargo check -p meerai-web-client --target wasm32-unknown-unknown`, `python3 scripts/build-web.py` |
+| `meerai-web` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-web`, `pnpm --dir meerai-web/app typecheck`, `pnpm --dir meerai-web/app test`, `pnpm --dir meerai-web/app build` |
+| `meerai-web-core` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-web-core`, `cargo check -p meerai-web-core --target wasm32-unknown-unknown`, `python3 scripts/build-web.py` |
 | `meerai-syntax` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-syntax` |
 | `meerai-acp` | `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test -p meerai-acp`; live `cargo test -p meerai-acp --test live_agy -- --ignored` and `--test live_worker -- --ignored` |
 | Repo-wide | `cargo fmt --all -- --check && cargo clippy --workspace --all-targets && cargo test --workspace` (or `make verify`) |
@@ -516,7 +536,7 @@ body.
 - `docs/tui-design.md` — modal TUI behavior: layout, modes, keybindings, overlays, rendering
   invariants, dialog width caps, and planned UX.
 - `docs/browser-ui.md` — local browser companion (`meerai web`): `web.lock`,
-  `SessionLock`, host design, parity API, the implemented Leptos DOM client, build, and
+  `SessionLock`, host design, parity API, the React + `meerai-web-core` browser client, build, and
   security rules.
 - `docs/acp.md` — ACP protocol reference, the implemented `agy` client and `acp-run`, trust
   boundary, planned presets and M14.
@@ -621,9 +641,8 @@ Detail in [`infra.md`](infra.md). Summary:
   `Session::reset_conversation`. The shadow range starts at `Seq(0)` and ends just before the
   newest `SystemMessage`, so the live system prompt survives and the next request carries no
   earlier turns. Nothing is deleted. `/clear` is view-only in both clients.
-- Command parity: `meerai_commands::COMMANDS` is the single table. Two tests read the client
-  dispatch source (`meerai-tui/src/completion.rs`, `meerai-web-client/src/state.rs`) and fail when
-  a command declared for a client has no `match` arm there. Aliases (`/ctx`, `/routes`,
+- Command parity: `meerai_commands::COMMANDS` is the single table used by `meerai-tui` and `meerai-web-core`.
+  The TUI test checks every TUI-declared command has a `match` arm in `meerai-tui/src/completion.rs`. Aliases (`/ctx`, `/routes`,
   `/subagents`, `/find`, `/tv`, `/q`) are declared rows, not hidden arms.
 - Questions are not approvals. `question-ask` is read-classified, runs before the rest of the
   batch, uses `QuestionAsked`/`AnswerQuestion`, records no grant, and is not registered for
@@ -755,9 +774,9 @@ Detail in [`infra.md`](infra.md). Summary:
   through `UpdateSettingsRequest.forget_model`.
 - Terminal-first UX with modal interaction (`Normal` / `Insert` input modes, `ActiveModal`
   overlays, `/` slash commands, multi-instance `meerai tui`, no `/serve`) paired with the
-  single-instance (`web.lock`) Leptos Wasm browser companion (`web` feature, `meerai web`); see
+  single-instance (`web.lock`) React + Wasm browser companion (`web` feature, `meerai web`); see
   [browser-ui.md](../../docs/browser-ui.md). Desktop GUIs and actor frameworks remain out of scope.
-- The agent hub is an integrated mode of `meerai web` and `meerai-web-client`. `meerai-hub` is a
+- The agent hub is an integrated mode of `meerai web` (`meerai-web/app`). `meerai-hub` is a
   pure-Rust UI-agnostic engine mounted by `meerai-web` under `/api/hub/` on the web port via
   `meerai-engine` (with `ServeAuth` gating all routes except trigger-secret webhooks at
   `/api/hub/hooks/{id}`). `meerai tui` and `meerai web` are the two top-level UI commands; there
@@ -766,21 +785,14 @@ Detail in [`infra.md`](infra.md). Summary:
   `MEERAI_HUB_VAULT_PASSPHRASE`), and stores; `meerai auth [--hub]` and `meerai config [--hub]`
   manage them separately, and Hub workers support per-worker `provider` + `model` overrides
   ([hub.md](../../docs/hub.md) §4.7–§4.8). `meerai-tui` keeps zero hub code and zero `meerai-hub`
-  dependency. All Hub UI views live natively in `meerai-web-client` (`styles/app.css`).
+  dependency. All Hub UI views live inside `meerai-web/app` (`src/index.css`).
 - Hub configuration lives in the `Settings` tab of the Hub workspace, not a separate dialog. Section
-  cards select `Workspace`, `Orchestrator`, `Providers & models`, and `Appearance`; selection is
-  `HubState::settings_section`, so the rail `Add` button and the top-bar gear both land in the same
-  place. Shared: the browser color-scheme selector in `views/appearance.rs` (`AppearanceSection`),
-  used by both Agent settings and Hub settings, because the color scheme is a browser-local
-  preference. Distinguished: Hub providers, models, vault, and orchestrator stay behind
-  `/api/hub/providers` and `/api/hub/agents/{id}/update` and never read Agent provider state; host
+  cards select `Workspace`, `Orchestrator`, `Providers & models`, and `Appearance`; selection keeps
+  Hub providers, models, vault, and orchestrator behind `/api/hub/providers` and `/api/hub/agents/{id}/update` and never reads Agent provider state; host
   theme tokens, context limits, retention, sandbox, and permissions stay Agent-only because
   `HubSettings` has no field for them. The Hub composer matches Agent mode through
-  `POST /api/hub/sessions/{id}/{cancel|model|mode}` and shares `views/composer_controls.rs`
-  (`tool`/`stop`/`submit`/`hints`, `is_submit_key`) and `views/transcript.rs` `TranscriptScroll`, so
-  only queueing and dispatch stay mode-specific. In-thread approvals and questions reuse the Ops
-  tab's `render_inbox_item` and the shared `views/question_option.rs` row; the provider forms share
-  `views/provider_fields.rs` while each profile keeps its own credential state and endpoints.
+  `POST /api/hub/sessions/{id}/{cancel|model|mode}` and shares transcript and composer UI components, so
+  only queueing and dispatch stay mode-specific. Each profile keeps its own credential state and endpoints.
   `register_workspace` stays create-only: an
   existing orchestrator's provider/model is changed through the `Team` card or the `Orchestrator`
   settings section.
@@ -789,8 +801,7 @@ Detail in [`infra.md`](infra.md). Summary:
   must not be rejected by the media-type gate. Origin and Host checks still apply to every
   state-changing method. Do not call the old body-agnostic wrapper from a request path.
 - The Hub composer carries no maintenance chrome. `/compact`, `/cancel`, `/mode`, `/model`, `/rewind`,
-  `/new`, `/delete`, and `/help` are slash commands parsed by `dispatch_hub_command` in
-  `meerai-web-client/src/state/hub.rs`, so the header keeps only the agent name, status, and thread
+  `/new`, `/delete`, and `/help` are slash commands handled in Hub mode, so the header keeps only the agent name, status, and thread
   switcher. An unknown command sets `hub.error` and never reaches `hub_submit_prompt`. `/new` sets
   `RunNowRequest.new_thread`, which the runner satisfies through
   `HubRunner::run_new_thread` → `meerai_store::new_hub_thread_key`, so a fresh thread is a distinct

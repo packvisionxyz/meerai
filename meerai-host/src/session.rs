@@ -324,6 +324,9 @@ pub struct ResolvedSkillApplication {
 #[async_trait]
 pub trait SessionOpener: Send + Sync {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>>;
+    async fn session_lock_holder(&self, _id: &SessionId) -> Option<String> {
+        None
+    }
     async fn open_session(&self, id: &SessionId) -> Result<OpenedSession>;
     async fn create_session(&self) -> Result<OpenedSession>;
     async fn create_session_at(&self, _cwd: &Path) -> Result<OpenedSession> {

@@ -2,6 +2,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum UnifiedLineKindDto {
     FileHeader,
@@ -11,12 +12,14 @@ pub enum UnifiedLineKindDto {
     Removed,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedLineDto {
     pub kind: UnifiedLineKindDto,
     pub text: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -31,6 +34,7 @@ pub enum DiffRowKindDto {
     Removed,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DiffCellDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +42,7 @@ pub struct DiffCellDto {
     pub text: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DiffRowDto {
     pub kind: DiffRowKindDto,
@@ -47,6 +52,7 @@ pub struct DiffRowDto {
     pub right: Option<DiffCellDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiffResponse {
     pub path: String,
@@ -56,6 +62,7 @@ pub struct FileDiffResponse {
     pub rows: Vec<DiffRowDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeDto {
     pub status: String,
@@ -66,6 +73,7 @@ pub struct FileChangeDto {
     pub unstaged: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +90,7 @@ pub struct UsageDto {
     pub est_cost_usd: Option<f64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TurnMetricsDto {
     #[serde(default)]
@@ -104,6 +113,7 @@ pub struct TurnMetricsDto {
     pub tokens_per_sec: Option<f64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSourceKindDto {
     User,
@@ -113,6 +123,7 @@ pub enum PromptSourceKindDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -190,6 +201,7 @@ pub enum TranscriptEntryDto {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ShellRunDto {
     pub id: String,
@@ -197,6 +209,7 @@ pub struct ShellRunDto {
     pub started_at_ms: u64,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownDto {
     #[serde(default)]

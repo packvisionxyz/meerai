@@ -1,0 +1,1075 @@
+import {
+  Add01Icon,
+  BotIcon,
+  Cancel01Icon,
+  ChevronUpIcon,
+} from "@hugeicons/core-free-icons"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+
+import type {
+  ApprovalModeDto,
+  EffortDto,
+  HubAgentDto,
+  HubEnvRequestDto,
+  HubPermissionRequestDto,
+  HubRunDto,
+  HubThreadSummaryDto,
+  InboxItemDto,
+  PromptAttachmentDto,
+  WorkspaceOverviewDto,
+} from "@/protocol/generated"
+import type { HubSessionViewState } from "@/state/hub-reducer.ts"
+import type { SessionTabState } from "@/state/transcript-reducer.ts"
+
+import { ComposerControls } from "@/components/composer-controls.tsx"
+import { Composer } from "@/components/composer.tsx"
+import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
+import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
+import { StatusBadge } from "@/components/status-badge.tsx"
+import { TranscriptScroll } from "@/components/transcript-scroll.tsx"
+import { Button } from "@/components/ui/button.tsx"
+import { Input } from "@/components/ui/input.tsx"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select.tsx"
+import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
+import { collectPromptAttachments } from "@/lib/mentions.ts"
+import { cn } from "@/lib/utils.ts"
+import { useHubStore } from "@/state/hub-store.ts"
+import * as hubApi from "@/transport/hub-api.ts"
+
+const MODE_ORDER: ReadonlyArray<ApprovalModeDto> = ["ask", "auto", "plan"]
+
+function asApprovalMode(
+  raw: string | null | undefined,
+  fallback: ApprovalModeDto,
+): ApprovalModeDto {
+  if (raw === "ask" || raw === "auto" || raw === "plan") return raw
+  return fallback
+}
+
+function asEffort(raw: string | null | undefined): EffortDto | null {
+  if (
+    raw === "low" ||
+    raw === "medium" ||
+    raw === "high" ||
+    raw === "extrahigh" ||
+    raw === "max"
+  ) {
+    return raw
+  }
+  return null
+}
+
+export interface HubChatViewProps {
+  workspace: string
+  workspaceOverview?: WorkspaceOverviewDto | null
+  agents: ReadonlyArray<HubAgentDto>
+  runs: ReadonlyArray<HubRunDto>
+  inbox: ReadonlyArray<InboxItemDto>
+  permissionRequests: ReadonlyArray<HubPermissionRequestDto>
+  envRequests: ReadonlyArray<HubEnvRequestDto>
+  onOpenRecovery: (item: InboxItemDto) => void
+  onRefreshInbox: () => void
+}
+
+function toTranscriptTab(
+  view: HubSessionViewState | null,
+): SessionTabState | null {
+  if (!view) return null
+  return {
+    entries: view.entries,
+    entriesVersion: view.entriesVersion,
+    hydrated: true,
+    streamingItemId:
+      view.streamingText || view.streamingReasoning ? "hub-stream" : null,
+    streamingText: view.streamingText,
+    streamingReasoning: view.streamingReasoning,
+    pendingApprovals: [],
+    pendingQuestions: [],
+    usage: {},
+    metrics: {
+      turnCount: 0,
+      toolCalls: 0,
+      sessionPromptTokens: 0,
+      sessionCompletionTokens: 0,
+      sessionTotalTokens: 0,
+      sessionCachedTokens: 0,
+      sessionCacheCreationTokens: 0,
+    },
+    context: null,
+    loopState: null,
+    expandedDigests: view.expandedDigests,
+    expandedTools: view.expandedTools,
+    expandedReasoning: view.expandedReasoning,
+    expandedErrors: view.expandedErrors,
+    expandedSubagents: view.expandedSubagents,
+    unread: false,
+  }
+}
+
+export function HubChatView({
+  workspace,
+  workspaceOverview,
+  agents,
+  runs,
+  inbox,
+  permissionRequests,
+  envRequests,
+  onOpenRecovery,
+  onRefreshInbox,
+}: HubChatViewProps) {
+  const hub = useHubStore((s) => s.hub)
+  const dispatchHub = useHubStore((s) => s.dispatch)
+
+  const [selectedAgentId, setSelectedAgentId] = useState("")
+  const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null)
+  const [editingQueueRun, setEditingQueueRun] = useState<HubRunDto | null>(null)
+  const [editingQueuePrompt, setEditingQueuePrompt] = useState("")
+  const [envSecretInputs, setEnvSecretInputs] = useState<
+    Record<string, string>
+  >({})
+  const [submitting, setSubmitting] = useState(false)
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [dirBrowserOpen, setDirBrowserOpen] = useState(false)
+
+  const wsAgents = useMemo(
+    () =>
+      agents
+        .filter((a) => a.workspace === workspace)
+        .sort((a, b) =>
+          a.role === b.role
+            ? a.name.localeCompare(b.name)
+            : a.role === "orchestrator"
+              ? -1
+              : 1,
+        ),
+    [agents, workspace],
+  )
+
+  useEffect(() => {
+    const valid = wsAgents.some((a) => a.id === selectedAgentId)
+    if (!valid && wsAgents[0]) {
+      setSelectedAgentId(wsAgents[0].id)
+    }
+  }, [wsAgents, selectedAgentId])
+
+  useEffect(() => {
+    if (!selectedAgentId) return
+    void hubApi
+      .fetchAgentThreads(selectedAgentId)
+      .then((res) => {
+        dispatchHub({
+          type: "setAgentThreads",
+          agentId: selectedAgentId,
+          threads: res.threads,
+        })
+        if (!hub.activeChatSessionId && res.threads[0]) {
+          dispatchHub({
+            type: "openChatSession",
+            sessionId: res.threads[0].session_id,
+          })
+        }
+      })
+      .catch(() => {})
+  }, [selectedAgentId, dispatchHub])
+
+  const activeSessionId = hub.activeChatSessionId
+  const activeView = activeSessionId
+    ? (hub.sessionViews[activeSessionId] ?? null)
+    : null
+  const activeThreads: ReadonlyArray<HubThreadSummaryDto> = selectedAgentId
+    ? (hub.threadsByAgent[selectedAgentId] ?? [])
+    : []
+  const selectedAgent = wsAgents.find((a) => a.id === selectedAgentId) ?? null
+  const isOrchestrator = selectedAgent?.role === "orchestrator"
+
+  const effectiveProvider =
+    activeView?.provider ??
+    selectedAgent?.provider ??
+    workspaceOverview?.default_provider ??
+    null
+  const effectiveModel =
+    activeView?.model ??
+    selectedAgent?.model ??
+    workspaceOverview?.default_model ??
+    null
+  const effectiveTemperature =
+    activeView?.temperature ??
+    selectedAgent?.temperature ??
+    workspaceOverview?.default_temperature ??
+    null
+  const effectiveEffort =
+    activeView?.effort ??
+    asEffort(selectedAgent?.effort) ??
+    asEffort(workspaceOverview?.default_effort)
+  const effectiveMode: ApprovalModeDto = isOrchestrator
+    ? "auto"
+    : (activeView?.approvalMode ??
+      asApprovalMode(selectedAgent?.approval_mode, "ask"))
+
+  const ensureHubProviders = useCallback(async () => {
+    if (hub.hubProviders) return hub.hubProviders
+    const providers = await hubApi.fetchHubProviders()
+    dispatchHub({ type: "setHubProviders", providers })
+    return providers
+  }, [hub.hubProviders, dispatchHub])
+
+  const loadHubProviders = useCallback(async () => {
+    const providers = await hubApi.fetchHubProviders()
+    dispatchHub({ type: "setHubProviders", providers })
+    return providers
+  }, [dispatchHub])
+
+  useEffect(() => {
+    void ensureHubProviders().catch(() => {})
+  }, [ensureHubProviders])
+
+  useEffect(() => {
+    if (!workspace) return
+    void hubApi
+      .fetchHubWorkspaceFiles(workspace)
+      .then((res) =>
+        dispatchHub({
+          type: "setWorkspaceFiles",
+          workspace,
+          files: res.files,
+          dirs: res.dirs ?? [],
+        }),
+      )
+      .catch(() => {})
+  }, [workspace, dispatchHub])
+
+  const handleSelectModel = async (provider: string, model: string) => {
+    if (!activeSessionId) return
+    dispatchHub({
+      type: "patchSessionConfig",
+      sessionId: activeSessionId,
+      patch: { provider, model },
+    })
+    try {
+      await hubApi.setHubSessionModel(activeSessionId, { provider, model })
+    } catch (err) {
+      dispatchHub({
+        type: "setError",
+        message: err instanceof Error ? err.message : "Failed to switch model",
+      })
+    }
+  }
+
+  const handleChangeTemperature = async (temperature: number | null) => {
+    if (!activeSessionId) return
+    dispatchHub({
+      type: "patchSessionConfig",
+      sessionId: activeSessionId,
+      patch: { temperature },
+    })
+    try {
+      await hubApi.setHubSessionSampling(activeSessionId, { temperature })
+    } catch (err) {
+      dispatchHub({
+        type: "setError",
+        message:
+          err instanceof Error ? err.message : "Failed to update temperature",
+      })
+    }
+  }
+
+  const handleChangeEffort = async (effort: EffortDto | null) => {
+    if (!activeSessionId) return
+    dispatchHub({
+      type: "patchSessionConfig",
+      sessionId: activeSessionId,
+      patch: { effort },
+    })
+    try {
+      await hubApi.setHubSessionSampling(activeSessionId, { effort })
+    } catch (err) {
+      dispatchHub({
+        type: "setError",
+        message: err instanceof Error ? err.message : "Failed to update effort",
+      })
+    }
+  }
+
+  const handleCycleMode = async () => {
+    if (!activeSessionId || isOrchestrator) return
+    const idx = MODE_ORDER.indexOf(effectiveMode)
+    const nextMode = MODE_ORDER[(idx + 1) % MODE_ORDER.length]
+    dispatchHub({
+      type: "patchSessionConfig",
+      sessionId: activeSessionId,
+      patch: { approvalMode: nextMode },
+    })
+    try {
+      await hubApi.setHubSessionMode(activeSessionId, { mode: nextMode })
+    } catch (err) {
+      dispatchHub({
+        type: "setError",
+        message:
+          err instanceof Error ? err.message : "Failed to update approval mode",
+      })
+    }
+  }
+
+  useEffect(() => {
+    if (!activeSessionId) return
+    void hubApi
+      .fetchHubSessionEvents(activeSessionId, null, 100)
+      .then((response) => {
+        dispatchHub({ type: "applySessionEvents", response, mode: "replace" })
+      })
+      .catch(() => {})
+  }, [activeSessionId, dispatchHub])
+
+  const queuedRuns = useMemo(
+    () =>
+      runs.filter(
+        (r) =>
+          r.state === "queued" &&
+          (!activeSessionId || r.session_id === activeSessionId),
+      ),
+    [runs, activeSessionId],
+  )
+
+  const pendingPermissions = useMemo(
+    () =>
+      permissionRequests.filter(
+        (p) =>
+          p.workspace === workspace &&
+          (p.status === "pending_orchestrator" || p.status === "escalated"),
+      ),
+    [permissionRequests, workspace],
+  )
+  const pendingEnvs = useMemo(
+    () =>
+      envRequests.filter(
+        (e) =>
+          e.workspace === workspace &&
+          (e.status === "pending_orchestrator" ||
+            e.status === "pending_user" ||
+            e.status === "escalated"),
+      ),
+    [envRequests, workspace],
+  )
+  const wsInbox = useMemo(
+    () => inbox.filter((i) => i.workspace === workspace),
+    [inbox, workspace],
+  )
+  const requestCount =
+    wsInbox.length + pendingPermissions.length + pendingEnvs.length
+
+  const draftKey =
+    activeSessionId ?? (selectedAgentId ? `__agent__:${selectedAgentId}` : null)
+  const draft = draftKey ? (hub.draftsBySession[draftKey] ?? "") : ""
+  const attachments: ReadonlyArray<PromptAttachmentDto> = draftKey
+    ? (hub.attachmentsBySession[draftKey] ?? [])
+    : []
+  const wsFiles = hub.workspaceFilesByWorkspace[workspace] ?? {
+    files: [],
+    dirs: [],
+  }
+  const wsDirs = useMemo(() => {
+    const ext =
+      hub.catalogByWorkspace[workspace]?.external_dirs.map((d) => d.path) ?? []
+    if (ext.length === 0) return wsFiles.dirs
+    return Array.from(new Set([...wsFiles.dirs, ...ext]))
+  }, [hub.catalogByWorkspace, workspace, wsFiles.dirs])
+
+  const isBusy = Boolean(
+    activeView?.status === "running" ||
+    activeView?.status === "waitingApproval" ||
+    activeView?.status === "waitingQuestion" ||
+    (activeSessionId &&
+      runs.some(
+        (r) => r.session_id === activeSessionId && r.state === "running",
+      )),
+  )
+
+  const handleLoadEarlier = () => {
+    if (
+      !activeSessionId ||
+      !activeView?.hasMore ||
+      activeView.nextBefore == null
+    )
+      return
+    void hubApi
+      .fetchHubSessionEvents(activeSessionId, activeView.nextBefore, 50)
+      .then((response) =>
+        dispatchHub({ type: "applySessionEvents", response, mode: "prepend" }),
+      )
+      .catch((err) =>
+        dispatchHub({
+          type: "setError",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to load earlier events",
+        }),
+      )
+  }
+
+  const handleSubmit = async (text: string) => {
+    const trimmed = text.trim()
+    const mergedAttachments = collectPromptAttachments(
+      trimmed,
+      wsFiles.files,
+      wsDirs,
+      attachments,
+    )
+    if ((!trimmed && mergedAttachments.length === 0) || submitting) return
+    setSubmitting(true)
+    const prevDraft = draft
+    const prevAttachments = [...attachments]
+    if (draftKey) {
+      dispatchHub({ type: "setDraft", sessionId: draftKey, text: "" })
+      dispatchHub({ type: "clearAttachments", sessionId: draftKey })
+    }
+    try {
+      if (activeSessionId) {
+        await hubApi.submitHubSessionPrompt(
+          activeSessionId,
+          trimmed,
+          mergedAttachments,
+        )
+        const resp = await hubApi.fetchHubSessionEvents(
+          activeSessionId,
+          null,
+          100,
+        )
+        dispatchHub({
+          type: "applySessionEvents",
+          response: resp,
+          mode: "replace",
+        })
+      } else if (selectedAgentId) {
+        const started = await hubApi.runHubAgent(selectedAgentId, {
+          prompt: trimmed,
+          new_thread: true,
+          ...(mergedAttachments.length > 0
+            ? { attachments: mergedAttachments }
+            : {}),
+        })
+        dispatchHub({ type: "openChatSession", sessionId: started.session_id })
+        const threads = await hubApi.fetchAgentThreads(selectedAgentId)
+        dispatchHub({
+          type: "setAgentThreads",
+          agentId: selectedAgentId,
+          threads: threads.threads,
+        })
+      }
+    } catch (err) {
+      if (draftKey) {
+        dispatchHub({ type: "setDraft", sessionId: draftKey, text: prevDraft })
+        if (prevAttachments.length > 0) {
+          dispatchHub({
+            type: "setAttachments",
+            sessionId: draftKey,
+            attachments: prevAttachments,
+          })
+        }
+      }
+      dispatchHub({
+        type: "setError",
+        message:
+          err instanceof Error ? err.message : "Failed to send Hub prompt",
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleStartNewThread = async () => {
+    if (!selectedAgentId) return
+    try {
+      const started = await hubApi.runHubAgent(selectedAgentId, {
+        prompt: "Start a fresh session thread and summarize readiness.",
+        new_thread: true,
+      })
+      dispatchHub({ type: "openChatSession", sessionId: started.session_id })
+      const threads = await hubApi.fetchAgentThreads(selectedAgentId)
+      dispatchHub({
+        type: "setAgentThreads",
+        agentId: selectedAgentId,
+        threads: threads.threads,
+      })
+    } catch (err) {
+      dispatchHub({
+        type: "setError",
+        message: err instanceof Error ? err.message : "Failed to create thread",
+      })
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="border-border bg-background/95 border-b backdrop-blur-sm">
+          <div className="flex items-center justify-center gap-2 px-3 pt-2 pb-1.5 sm:px-5">
+            <HugeiconsIcon
+              icon={BotIcon}
+              strokeWidth={2}
+              className="text-muted-foreground size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <Select
+              value={selectedAgentId}
+              onValueChange={(v) => {
+                if (v) setSelectedAgentId(v)
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="Select Hub agent"
+                className="max-w-80 min-w-50 rounded-full"
+              >
+                <SelectValue>
+                  {selectedAgent
+                    ? `${selectedAgent.name} (${selectedAgent.role})`
+                    : "Select agent"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                {wsAgents.map((a) => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.name} ({a.role})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {selectedAgent && selectedAgent.state !== "active" && (
+              <StatusBadge tone="warning" className="capitalize">
+                {selectedAgent.state}
+              </StatusBadge>
+            )}
+          </div>
+
+          <div className="mx-auto flex w-full max-w-[var(--thread-max)] items-center gap-1.5 overflow-x-auto px-3 pb-2 text-xs sm:px-5">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              {activeThreads.map((t) => {
+                const active = t.session_id === activeSessionId
+                return (
+                  <div
+                    key={t.session_id}
+                    className={cn(
+                      "group flex max-w-48 shrink-0 items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 transition-colors",
+                      active
+                        ? "border-border bg-surface-active text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:bg-surface-hover border-transparent",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatchHub({
+                          type: "openChatSession",
+                          sessionId: t.session_id,
+                        })
+                      }
+                      className="truncate text-left font-medium"
+                    >
+                      {t.title || t.session_id.slice(0, 8)}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete thread ${t.session_id}`}
+                      onClick={() => setDeleteThreadId(t.session_id)}
+                      className="text-faint hover:text-destructive rounded-full p-0.5 opacity-100 transition-opacity group-hover:opacity-100 [@media(hover:hover)]:opacity-0"
+                    >
+                      <HugeiconsIcon
+                        icon={Cancel01Icon}
+                        strokeWidth={2}
+                        className="size-3"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                )
+              })}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={!selectedAgentId}
+                onClick={() => void handleStartNewThread()}
+              >
+                <HugeiconsIcon
+                  icon={Add01Icon}
+                  strokeWidth={2}
+                  className="size-3"
+                  aria-hidden="true"
+                />
+                <span>Thread</span>
+              </Button>
+            </div>
+
+            {activeSessionId && activeView && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground shrink-0"
+                onClick={() =>
+                  void hubApi.compactHubSession(activeSessionId, {
+                    focus: null,
+                  })
+                }
+              >
+                Compact
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {activeView?.hasMore && (
+          <div className="flex justify-center pt-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={handleLoadEarlier}
+              className="bg-card shadow-2xs"
+            >
+              <HugeiconsIcon
+                icon={ChevronUpIcon}
+                strokeWidth={2}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              <span>Load earlier messages</span>
+            </Button>
+          </div>
+        )}
+
+        <TranscriptScroll
+          sessionId={activeSessionId}
+          tab={toTranscriptTab(activeView)}
+          connection={hub.connection}
+          onToggleExpand={(sid, target, id) =>
+            dispatchHub({
+              type: "toggleSessionExpand",
+              sessionId: sid,
+              target,
+              id,
+            })
+          }
+          onCopy={(text) => {
+            if (typeof navigator !== "undefined" && navigator.clipboard) {
+              void navigator.clipboard.writeText(text).catch(() => {})
+            }
+          }}
+        />
+
+        {editingQueueRun && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!editingQueuePrompt.trim()) return
+              void hubApi
+                .editQueuedHubRun(editingQueueRun.id, {
+                  prompt: editingQueuePrompt.trim(),
+                })
+                .then(() => setEditingQueueRun(null))
+            }}
+            className="mx-auto mb-1.5 flex w-full max-w-[var(--thread-max)] gap-2 px-3 text-xs sm:px-5"
+          >
+            <Input
+              aria-label="Edit queued prompt"
+              value={editingQueuePrompt}
+              onChange={(e) => setEditingQueuePrompt(e.target.value)}
+            />
+            <Button type="submit" size="sm">
+              Save
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setEditingQueueRun(null)}
+            >
+              Cancel
+            </Button>
+          </form>
+        )}
+
+        <Composer
+          draft={draft}
+          onDraftChange={(text) => {
+            if (draftKey)
+              dispatchHub({
+                type: "setDraft",
+                sessionId: draftKey,
+                text,
+              })
+          }}
+          attachments={attachments}
+          onAddAttachment={(attachment) => {
+            if (draftKey)
+              dispatchHub({
+                type: "addAttachment",
+                sessionId: draftKey,
+                attachment,
+              })
+          }}
+          onRemoveAttachment={(attachment) => {
+            if (draftKey)
+              dispatchHub({
+                type: "removeAttachment",
+                sessionId: draftKey,
+                attachment,
+              })
+          }}
+          onBrowseDirectory={() => setDirBrowserOpen(true)}
+          mentions={{
+            agents: [],
+            skills: [],
+            files: wsFiles.files,
+            dirs: wsDirs,
+          }}
+          onSubmit={(text) => void handleSubmit(text)}
+          onStop={
+            activeSessionId
+              ? () => void hubApi.cancelHubSession(activeSessionId)
+              : undefined
+          }
+          isBusy={isBusy}
+          isSubmitting={submitting}
+          canSubmit={
+            Boolean(selectedAgentId) &&
+            !submitting &&
+            (draft.trim().length > 0 || attachments.length > 0)
+          }
+          disabled={!selectedAgentId}
+          placeholder={
+            activeSessionId
+              ? "Send prompt to selected Hub session thread…"
+              : "Send prompt to start a thread with this Hub agent…"
+          }
+          queue={queuedRuns.map((r) => ({ id: r.id, label: r.prompt }))}
+          onSteerQueued={(idx) => {
+            const target = queuedRuns[idx]
+            if (target) void hubApi.steerQueuedHubRun(target.id)
+          }}
+          onEditQueued={(idx) => {
+            const target = queuedRuns[idx]
+            if (target) {
+              setEditingQueueRun(target)
+              setEditingQueuePrompt(target.prompt)
+            }
+          }}
+          onRemoveQueued={(idx) => {
+            const target = queuedRuns[idx]
+            if (target) void hubApi.stopHubRun(target.id)
+          }}
+          inputId="hub-composer-input"
+          tools={
+            selectedAgent ? (
+              <ComposerControls
+                model={effectiveModel}
+                provider={effectiveProvider}
+                temperature={effectiveTemperature}
+                effort={effectiveEffort}
+                approvalMode={effectiveMode}
+                onOpenModelPicker={() => setModelPickerOpen(true)}
+                modelDisabled={!activeSessionId}
+                modelTitle={`Switch model: ${effectiveModel || "Not set"}`}
+                onOpenProvider={() =>
+                  dispatchHub({
+                    type: "openModal",
+                    modal: {
+                      kind: "providers",
+                      providerId: effectiveProvider ?? undefined,
+                    },
+                  })
+                }
+                onChangeTemperature={(temperature) =>
+                  void handleChangeTemperature(temperature)
+                }
+                onChangeEffort={(effort) => void handleChangeEffort(effort)}
+                samplingDisabled={!activeSessionId}
+                onCycleMode={() => void handleCycleMode()}
+                modeLocked={Boolean(isOrchestrator)}
+                modeDisabled={!activeSessionId}
+              />
+            ) : null
+          }
+          hint={
+            <span className="hidden sm:inline">
+              Enter to send · Shift+Enter newline · @ mentions
+            </span>
+          }
+        />
+      </div>
+
+      {hub.requestsPanelOpen && (
+        <aside
+          aria-label="Inline Hub requests"
+          className="border-border bg-sidebar hidden w-[var(--rail-w)] shrink-0 flex-col border-l text-xs lg:flex"
+        >
+          <div className="border-border/60 flex items-center justify-between border-b px-3.5 py-3">
+            <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
+              Requests
+            </span>
+            <StatusBadge tone={requestCount > 0 ? "warning" : "secondary"}>
+              {requestCount}
+            </StatusBadge>
+          </div>
+          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+            {requestCount === 0 && (
+              <EmptyPanel
+                className="p-4"
+                title="No pending requests"
+                description="Approvals, questions, and env requests appear here."
+              />
+            )}
+            {wsInbox.map((item) => (
+              <div
+                key={`${item.session_id}:${item.request_id}`}
+                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-foreground font-medium">
+                    {item.agent_name}
+                  </span>
+                  <StatusBadge tone="warning">{item.kind}</StatusBadge>
+                </div>
+                {item.preview && (
+                  <p className="text-muted-foreground text-2xs line-clamp-2">
+                    {item.preview.title}
+                  </p>
+                )}
+                {item.stale || item.interrupted ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenRecovery(item)}
+                  >
+                    Recover
+                  </Button>
+                ) : item.kind === "approval" ? (
+                  <div className="flex gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() =>
+                        void hubApi
+                          .decideHubApproval(item.session_id, item.request_id, {
+                            decision: { type: "accept" },
+                            scope: "turn",
+                            rerun: false,
+                            prompt: null,
+                          })
+                          .then(onRefreshInbox)
+                      }
+                    >
+                      Accept
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="destructive"
+                      onClick={() =>
+                        void hubApi
+                          .decideHubApproval(item.session_id, item.request_id, {
+                            decision: { type: "decline" },
+                            scope: null,
+                            rerun: false,
+                            prompt: null,
+                          })
+                          .then(onRefreshInbox)
+                      }
+                    >
+                      Decline
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenRecovery(item)}
+                  >
+                    Answer
+                  </Button>
+                )}
+              </div>
+            ))}
+
+            {pendingPermissions.map((req) => (
+              <div
+                key={req.id}
+                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-medium">{req.worker_name}</span>
+                  <StatusBadge tone="warning">{req.kind}</StatusBadge>
+                </div>
+                <div className="text-faint text-2xs font-mono">
+                  {req.target} ({req.requested_level})
+                </div>
+                <p className="text-muted-foreground text-2xs">{req.reason}</p>
+                <div className="flex gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    onClick={() =>
+                      void hubApi
+                        .decidePermissionRequest(req.id, {
+                          approve: true,
+                          resume_worker: true,
+                        })
+                        .then(onRefreshInbox)
+                    }
+                  >
+                    Approve
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive"
+                    onClick={() =>
+                      void hubApi
+                        .decidePermissionRequest(req.id, {
+                          approve: false,
+                          resume_worker: false,
+                        })
+                        .then(onRefreshInbox)
+                    }
+                  >
+                    Deny
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {pendingEnvs.map((req) => (
+              <div
+                key={req.id}
+                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-medium">{req.worker_name}</span>
+                  <StatusBadge tone="info">{req.key}</StatusBadge>
+                </div>
+                <p className="text-muted-foreground text-2xs">{req.reason}</p>
+                <div className="flex gap-1.5">
+                  <Input
+                    type={req.is_secret ? "password" : "text"}
+                    aria-label={`Value for ${req.key}`}
+                    value={envSecretInputs[req.id] ?? ""}
+                    onChange={(e) =>
+                      setEnvSecretInputs((prev) => ({
+                        ...prev,
+                        [req.id]: e.target.value,
+                      }))
+                    }
+                    placeholder="Value…"
+                    className="h-7 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={!(envSecretInputs[req.id] ?? "").trim()}
+                    onClick={() => {
+                      const val = (envSecretInputs[req.id] ?? "").trim()
+                      if (!val) return
+                      setEnvSecretInputs((prev) => {
+                        const copy = { ...prev }
+                        delete copy[req.id]
+                        return copy
+                      })
+                      void hubApi
+                        .provideEnvRequest(req.id, {
+                          value: val,
+                          is_secret: req.is_secret,
+                          grant_to_worker: true,
+                        })
+                        .then(onRefreshInbox)
+                    }}
+                  >
+                    Set
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      <SharedModelPickerDialog
+        open={modelPickerOpen}
+        target={
+          activeSessionId
+            ? {
+                provider: effectiveProvider,
+                model: effectiveModel,
+                effort: effectiveEffort,
+                temperature: effectiveTemperature,
+              }
+            : null
+        }
+        providersData={hub.hubProviders}
+        onLoadProviders={loadHubProviders}
+        onSelectModel={handleSelectModel}
+        onChangeEffort={handleChangeEffort}
+        onChangeTemperature={handleChangeTemperature}
+        onOpenProviders={(providerId) =>
+          dispatchHub({
+            type: "openModal",
+            modal: { kind: "providers", providerId },
+          })
+        }
+        onClose={() => setModelPickerOpen(false)}
+      />
+
+      <DirBrowserDialog
+        open={dirBrowserOpen}
+        initialPath={workspace}
+        title="Attach directory"
+        onSelect={(path) => {
+          if (draftKey) {
+            dispatchHub({
+              type: "addAttachment",
+              sessionId: draftKey,
+              attachment: { path, kind: "dir" },
+            })
+          }
+        }}
+        onClose={() => setDirBrowserOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteThreadId !== null}
+        title="Delete Hub thread?"
+        description="Remove this thread session from the Hub workspace."
+        confirmLabel="Delete"
+        destructive
+        onCancel={() => setDeleteThreadId(null)}
+        onConfirm={() => {
+          if (!deleteThreadId) return
+          const target = deleteThreadId
+          setDeleteThreadId(null)
+          void hubApi.deleteHubSession(target).then(() => {
+            dispatchHub({ type: "closeChatSession", sessionId: target })
+            if (selectedAgentId) {
+              void hubApi.fetchAgentThreads(selectedAgentId).then((res) =>
+                dispatchHub({
+                  type: "setAgentThreads",
+                  agentId: selectedAgentId,
+                  threads: res.threads,
+                }),
+              )
+            }
+          })
+        }}
+      />
+    </div>
+  )
+}

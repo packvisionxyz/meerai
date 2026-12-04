@@ -117,8 +117,16 @@ pub fn discover_workspace_files(workspace: &dyn WorkspaceQuery) -> Vec<String> {
     workspace.list_files()
 }
 
+pub fn discover_workspace_dirs(workspace: &dyn WorkspaceQuery) -> Vec<String> {
+    workspace.list_dirs()
+}
+
 pub fn local_workspace_files(workspace_root: &Path) -> Vec<String> {
     LocalWorkspace::new(workspace_root).list_files()
+}
+
+pub fn local_workspace_dirs(workspace_root: &Path) -> Vec<String> {
+    LocalWorkspace::new(workspace_root).list_dirs()
 }
 
 pub fn search_files(files: &[String], query: &str) -> Vec<SearchMatch> {

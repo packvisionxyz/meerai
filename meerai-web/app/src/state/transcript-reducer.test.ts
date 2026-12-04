@@ -1,0 +1,169 @@
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { describe, expect, it } from "vitest"
+
+import type { SnapshotResponse, ViewEvent } from "@/protocol/generated"
+
+import {
+  activitySummary,
+  groupTranscriptBlocks,
+  summarizeToolArgs,
+} from "./digest.ts"
+import {
+  activeSessionOf,
+  activeTabOf,
+  createInitialAgentState,
+  reduceAgentState,
+  windowTitle,
+} from "./transcript-reducer.ts"
+
+interface FixtureFile {
+  initialSnapshot: SnapshotResponse
+  frames: Array<{ id: number; event: ViewEvent }>
+  resyncEvent: ViewEvent
+  resyncSnapshot: SnapshotResponse
+}
+
+const fixturePath = fileURLToPath(
+  new URL("../../fixtures/transcript.json", import.meta.url),
+)
+const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as FixtureFile
+
+describe("transcriptReducer golden parity", () => {
+  it("replays snapshot + frames matching settled transcript and isolates other sessions", () => {
+    const initial = fixture.initialSnapshot
+    const settledDetail = fixture.resyncSnapshot.activeSession!
+    const finalEntry = settledDetail.entries[settledDetail.entries.length - 1]
+    expect(finalEntry.type).toBe("assistant")
+    if (finalEntry.type !== "assistant") throw new Error("expected assistant")
+
+    expect(initial.activeSession!.entries).toHaveLength(2)
+    expect(
+      finalEntry.data.text.startsWith(initial.activeSession!.streamingText),
+    ).toBe(true)
+    expect(finalEntry.data.text).not.toBe(initial.activeSession!.streamingText)
+
+    let state = createInitialAgentState()
+    const cursor = initial.eventId
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: initial,
+    }).state
+    expect(state.lastEventId).toBe(cursor)
+    expect(state.connection).toBe("connected")
+
+    let lastId = cursor
+    fixture.frames.forEach((frame, index) => {
+      expect(frame.id).toBeGreaterThan(lastId)
+      lastId = frame.id
+      state = reduceAgentState(state, {
+        type: "applyViewEvent",
+        event: frame.event,
+        eventId: frame.id,
+      }).state
+      const tab = activeTabOf(state)!
+      if (index === 0 || index === 1) {
+        expect(tab.streamingText).toBe(finalEntry.data.text)
+        expect(tab.entries).toEqual(settledDetail.entries.slice(0, 2))
+      } else {
+        expect(tab.streamingItemId).toBeNull()
+        expect(tab.streamingText).toBe("")
+        expect(tab.entries).toEqual(settledDetail.entries)
+      }
+    })
+
+    expect(activeSessionOf(state)?.status).toBe("idle")
+    expect(state.sessionTabs["other-session"]?.streamingText).toBe(
+      "Do not show this in the selected transcript.",
+    )
+    expect(state.sessionTabs["other-session"]?.unread).toBe(true)
+  })
+
+  it("transitions to resyncing on resyncRequired and replaces partial reply on snapshot", () => {
+    let state = createInitialAgentState()
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: fixture.initialSnapshot,
+    }).state
+
+    const resyncRes = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: fixture.resyncEvent,
+    })
+    state = resyncRes.state
+    expect(state.connection).toBe("resyncing")
+    expect(resyncRes.effects).toContainEqual({ type: "resyncSnapshot" })
+
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: fixture.resyncSnapshot,
+    }).state
+    expect(state.connection).toBe("connected")
+    expect(state.lastEventId).toBe(fixture.resyncSnapshot.eventId)
+    const tab = activeTabOf(state)!
+    expect(tab.entries).toEqual(fixture.resyncSnapshot.activeSession!.entries)
+    expect(tab.streamingItemId).toBeNull()
+    expect(tab.streamingText).toBe("")
+  })
+
+  it("preserves tool and digest expand state while streaming deltas arrive", () => {
+    let state = createInitialAgentState()
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: fixture.initialSnapshot,
+    }).state
+
+    state = reduceAgentState(state, {
+      type: "toggleExpand",
+      sessionId: "pilot-session",
+      target: "digest",
+      id: "digest-sample-tool",
+    }).state
+    state = reduceAgentState(state, {
+      type: "toggleExpand",
+      sessionId: "pilot-session",
+      target: "tool",
+      id: "sample-tool",
+    }).state
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: fixture.frames[0].event,
+      eventId: fixture.frames[0].id,
+    }).state
+
+    const tab = activeTabOf(state)!
+    expect(tab.expandedDigests["digest-sample-tool"]).toBe(true)
+    expect(tab.expandedTools["sample-tool"]).toBe(true)
+  })
+
+  it("formats window title and groups transcript activity digests", () => {
+    let state = createInitialAgentState()
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: fixture.initialSnapshot,
+    }).state
+    expect(windowTitle(state)).toBe("M | Synthetic transcript [Running]")
+
+    const blocks = groupTranscriptBlocks(
+      fixture.resyncSnapshot.activeSession!.entries,
+    )
+    expect(blocks.map((b) => b.type)).toEqual([
+      "user",
+      "activityDigest",
+      "assistant",
+    ])
+    expect(summarizeToolArgs("code-read_file", '{"path":"src/main.rs"}')).toBe(
+      "src/main.rs",
+    )
+    expect(
+      activitySummary(
+        [
+          ["code-read_file", false],
+          ["code-shell", true],
+        ],
+        2,
+      ),
+    ).toBe("Running 1 · 1 read · 2 thoughts")
+  })
+})

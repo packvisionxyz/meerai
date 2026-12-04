@@ -1,5 +1,18 @@
 use super::*;
 
+fn map_prompt_attachments(items: Vec<PromptAttachmentDto>) -> Vec<PromptAttachment> {
+    items
+        .into_iter()
+        .map(|item| PromptAttachment {
+            path: item.path,
+            kind: match item.kind {
+                PromptAttachmentKindDto::File => PromptAttachmentKind::File,
+                PromptAttachmentKindDto::Dir => PromptAttachmentKind::Dir,
+            },
+        })
+        .collect()
+}
+
 pub(super) async fn handle_submit_prompt(
     state: &AppState,
     raw_id: &str,
@@ -13,10 +26,13 @@ pub(super) async fn handle_submit_prompt(
         Ok(req) => req,
         Err(resp) => return resp,
     };
-    match state
-        .registry
-        .submit_prompt(&session_id, prompt_req.prompt, prompt_req.display)
-    {
+    let attachments = map_prompt_attachments(prompt_req.attachments);
+    match state.registry.submit_prompt_with_attachments(
+        &session_id,
+        prompt_req.prompt,
+        prompt_req.display,
+        attachments,
+    ) {
         Ok(()) => json_response(
             StatusCode::OK,
             &SubmitPromptResponse {
@@ -40,10 +56,13 @@ pub(super) async fn handle_steer_prompt(
         Ok(req) => req,
         Err(resp) => return resp,
     };
-    match state
-        .registry
-        .steer_prompt(&session_id, prompt_req.prompt, prompt_req.display)
-    {
+    let attachments = map_prompt_attachments(prompt_req.attachments);
+    match state.registry.steer_prompt_with_attachments(
+        &session_id,
+        prompt_req.prompt,
+        prompt_req.display,
+        attachments,
+    ) {
         Ok(()) => json_response(
             StatusCode::OK,
             &SubmitPromptResponse {

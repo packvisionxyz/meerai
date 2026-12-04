@@ -81,7 +81,8 @@ composer, and a one-row statusline.
   that reports no cache details shows `n/a`. The block does not show a
   cumulative cache ratio: the percentage is always the last request, and a
   fork or a resumed stored session shows `n/a` until a new request reports
-  usage.
+  usage. The browser shows the same diagnostic categories under **Diagnose**
+  in the thread header or through `/diagnose`. It uses a dash for unavailable values.
 - File Changes is shown by default. A click on its header, or the
   `[hide]`/`[show]` action, collapses it to three rows (header only). The
   collapsed header keeps the changed-file count. Hiding either panel gives

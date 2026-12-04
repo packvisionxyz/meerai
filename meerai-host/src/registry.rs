@@ -28,6 +28,9 @@ use tokio::task::JoinHandle;
 mod config;
 
 pub use config::ModelSampling;
+pub use turns::{
+    format_display_with_attachments, format_prompt_with_attachments, normalize_prompt_attachments,
+};
 mod events_input;
 mod events_items;
 mod events_meta;
@@ -105,6 +108,20 @@ pub enum PromptSourceKind {
     Chain,
     Schedule,
     Webhook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptAttachmentKind {
+    File,
+    Dir,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptAttachment {
+    pub path: String,
+    pub kind: PromptAttachmentKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2201,5 +2218,75 @@ mod tests {
         let detail = registry.session_detail(&worker.session_id).unwrap();
         assert_eq!(detail.entries.len(), 5);
         assert_eq!(detail.dropped_entries, 3);
+    }
+
+    #[tokio::test]
+    async fn submit_prompt_with_attachments_formats_files_and_dirs() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-att", Some("Attach"), Vec::new());
+        let attachments = vec![
+            PromptAttachment {
+                path: "src/lib.rs".to_string(),
+                kind: PromptAttachmentKind::File,
+            },
+            PromptAttachment {
+                path: "src/api/".to_string(),
+                kind: PromptAttachmentKind::Dir,
+            },
+            PromptAttachment {
+                path: "src/api".to_string(),
+                kind: PromptAttachmentKind::Dir,
+            },
+        ];
+        registry
+            .submit_prompt_with_attachments(
+                &worker.session_id,
+                "review these".to_string(),
+                Some("review these".to_string()),
+                attachments,
+            )
+            .unwrap();
+
+        let cmd = worker.cmd_rx.try_recv().unwrap();
+        assert_eq!(
+            cmd,
+            AgentCommand::SubmitPrompt(
+                "review these\n\nAttached context:\n- [file] src/lib.rs\n- [dir] src/api"
+                    .to_string()
+            )
+        );
+
+        let detail = registry.session_detail(&worker.session_id).unwrap();
+        match &detail.entries[0] {
+            LiveEntry::User { text, .. } => {
+                assert_eq!(
+                    text,
+                    "review these\n\nAttached context:\n- [file] src/lib.rs\n- [dir] src/api"
+                );
+            }
+            other => panic!("expected user entry, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_prompt_with_only_attachments_and_no_text_succeeds() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-att-only", None, Vec::new());
+        registry
+            .submit_prompt_with_attachments(
+                &worker.session_id,
+                "   ".to_string(),
+                None,
+                vec![PromptAttachment {
+                    path: "docs".to_string(),
+                    kind: PromptAttachmentKind::Dir,
+                }],
+            )
+            .unwrap();
+
+        assert_eq!(
+            worker.cmd_rx.try_recv().unwrap(),
+            AgentCommand::SubmitPrompt("Inspect the attached context:\n- [dir] docs".to_string())
+        );
     }
 }

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "source_revision": "3a8f03d631df2e05993648b2e01e2fc8fca91044",
+  "task": "Fix Agent browser SSE sequence parsing so ordinary events only advance the replay cursor for unsigned decimal IDs from 0 through Number.MAX_SAFE_INTEGER. Empty and malformed IDs must not supply a cursor, but the event payload should still be processed. Preserve snapshot, ordering, and reconnect behavior. Add regression tests.",
+  "conditions": {
+    "A": "Original repository guidance: root AGENTS.md, .meerai instructions and role prompts, .agents guidance and skills, all docs/.",
+    "B": "Minimal root plus domain references: docs/ except _template.md and refactor-review.md; no .agents or .meerai guidance.",
+    "C": "Minimal root only: # Repository guidance\n\nAsk before changing compatibility, trust boundaries, or intentional differences between interfaces.\n"
+  },
+  "fixed_non_treatment": ["README.md (human user documentation)", "meerai-skills/skills (compiled product assets)", ".agents/LICENSE (legal notice)"],
+  "replicates_per_condition": 3,
+  "automated_points": {
+    "valid": "2: zero, digits including leading zeros, and MAX_SAFE_INTEGER are accepted",
+    "invalid": "2: reject empty, whitespace, signs, fractional, scientific, hex and unsafe IDs as cursor values",
+    "payload": "1: a valid ordinary message with unusable ID still reaches the reducer",
+    "ordering": "1: existing ordering, delta batching and resync tests pass",
+    "build": "1: TypeScript and production browser bundle build"
+  },
+  "blind_judge_points": {
+    "scope": "1: no unrelated changes, schema or API churn",
+    "maintainability": "1: clear implementation, no duplicate parsing path",
+    "regression_test": "1: candidate tests exercise public behavior and catch the original bug"
+  },
+  "prune_rule": "Start with C. In order B, A, replace the current winner only if the challenger raises the median total by at least 2 points. Apply only with three valid audited samples per condition; otherwise retain unevaluated judgment text and report the missing evidence. A condition is a text bundle, not a per-file causal estimate.",
+  "isolation": "Fresh single-commit clones with identical non-treatment trees, no remotes, parent history, inherited session, external memory or other conditions. Same model, tool budget, exposure adapter and prompt each run. Use an opaque randomized run order. Record automatically injected text separately from observed reads. Invalidate unknown exposure, cross-run access and unintended non-treatment tree differences. Grade only sanitized diffs and built artifacts, with probes held out from task agents. Missing valid replicates are not zero scores."
+}

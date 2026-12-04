@@ -17,12 +17,13 @@ use hyper_util::rt::TokioIo;
 use meerai_agents::{AgentCommand, TurnId};
 use meerai_host::diff::{build_file_diff, list_git_changes, stage_file, unstage_file};
 use meerai_host::search::{
-    SearchMatch, SearchMode, build_search_preview, discover_workspace_files, resolve_preview_path,
-    search_content, search_files,
+    SearchMatch, SearchMode, build_search_preview, discover_workspace_dirs,
+    discover_workspace_files, resolve_preview_path, search_content, search_files,
 };
 use meerai_host::{
-    ChatGptLoginStatus, HostAction, HostActionContext, HostError, ProjectMemory, RegistryEventKind,
-    SessionOpener, SessionRegistry, SubscribeResult, execute_host_action, render_context,
+    ChatGptLoginStatus, HostAction, HostActionContext, HostError, LocalWorkspace, ProjectMemory,
+    PromptAttachment, PromptAttachmentKind, RegistryEventKind, SessionOpener, SessionRegistry,
+    SubscribeResult, execute_host_action, render_context,
 };
 
 use meerai_session::{RequestId, SessionEvent, SessionId};
@@ -30,12 +31,13 @@ use meerai_web_protocol::{
     ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, BackendKind,
     BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest, ChatGptLoginStartResponse,
     CreateSessionRequest, CreateSessionResponse, ForkSessionRequest, HostActionRequest,
-    HostActionResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, QuestionAnswerRequest,
-    ReloadResponse, RewindRequest, RewindResponse, RoutesResponse, RunShellRequest,
-    RunShellResponse, SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest,
-    SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
-    SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
-    SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
+    HostActionResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, PromptAttachmentDto,
+    PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse,
+    RoutesResponse, RunShellRequest, RunShellResponse, SessionEventsResponse,
+    SessionHistoryResponse, SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse,
+    SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse, StoredSessionDto,
+    SubmitPromptRequest, SubmitPromptResponse, UpdateSettingsRequest, ViewEvent,
+    WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -429,6 +431,7 @@ async fn dispatch_privileged_route(
                 "/api/workspace/preview" => return handle_workspace_preview(state, &req).await,
                 "/api/workspace/changes" => return handle_workspace_changes(state).await,
                 "/api/workspace/diff" => return handle_workspace_diff(state, &req).await,
+                "/api/workspace/reveal" => return handle_workspace_reveal(state).await,
                 "/api/providers" => return handle_get_providers(state).await,
                 "/api/memories" => return handle_memories(state, &req).await,
                 "/api/routes" => return handle_routes(state).await,

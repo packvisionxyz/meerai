@@ -146,7 +146,12 @@ pub fn context_breakdown(
                     }
                 }
             }
-            SessionEvent::AssistantMessage { content, usage, .. } => {
+            SessionEvent::AssistantMessage {
+                content,
+                tool_calls,
+                usage,
+                ..
+            } => {
                 for block in content {
                     match block {
                         ContentBlock::Text(text) => {
@@ -156,6 +161,10 @@ pub fn context_breakdown(
                             breakdown.reasoning_tokens += estimate_tokens(text)
                         }
                     }
+                }
+                for call in tool_calls {
+                    breakdown.assistant_tokens +=
+                        estimate_tokens(&call.name) + estimate_tokens(&call.args);
                 }
                 if let Some(cached) = usage.cached_tokens.filter(|tokens| *tokens >= 0) {
                     breakdown.last_prompt_cached_tokens = Some(cached as u64);
@@ -306,7 +315,10 @@ mod tests {
             breakdown.user_messages_tokens,
             estimate_tokens("hello world")
         );
-        assert_eq!(breakdown.assistant_tokens, estimate_tokens("answer"));
+        assert_eq!(
+            breakdown.assistant_tokens,
+            estimate_tokens("answer") + estimate_tokens("code-read_file") + estimate_tokens("{}")
+        );
         assert_eq!(breakdown.reasoning_tokens, estimate_tokens("thinking"));
         assert_eq!(
             breakdown.tool_results_tokens,

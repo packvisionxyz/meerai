@@ -1872,3 +1872,276 @@ async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
 
     server.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn phase_3b_trigger_update_board_and_blueprint_routes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ws_a = dir.path().join("ws_a");
+    let ws_b = dir.path().join("ws_b");
+    std::fs::create_dir_all(&ws_a).expect("mkdir a");
+    std::fs::create_dir_all(&ws_b).expect("mkdir b");
+
+    let (server, hub_engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+    let hub_engine = hub_engine.expect("hub engine");
+    let runner = hub_engine.runner();
+
+    let create_ws_a = serde_json::json!({
+        "name": "ws-a",
+        "path": ws_a.to_string_lossy(),
+        "provider": null,
+        "model": null,
+        "dirs": [],
+        "orchestrator_instructions": "Coordinate A"
+    })
+    .to_string();
+    let (s_ws_a, _, b_ws_a) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/create",
+        Some(TEST_SECRET),
+        &[],
+        Some(&create_ws_a),
+    )
+    .await;
+    assert_eq!(s_ws_a, 201, "create ws_a: {b_ws_a}");
+    let ws_a_dto: meerai_hub::HubWorkspaceDto = serde_json::from_str(&b_ws_a).unwrap();
+    let orch_a = runner
+        .store()
+        .hub()
+        .active_orchestrator_for_workspace(&ws_a_dto.workspace)
+        .unwrap()
+        .expect("orchestrator");
+
+    let create_ws_b = serde_json::json!({
+        "name": "ws-b",
+        "path": ws_b.to_string_lossy(),
+        "provider": null,
+        "model": null,
+        "dirs": [],
+        "orchestrator_instructions": null
+    })
+    .to_string();
+    let (s_ws_b, _, b_ws_b) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/create",
+        Some(TEST_SECRET),
+        &[],
+        Some(&create_ws_b),
+    )
+    .await;
+    assert_eq!(s_ws_b, 201, "create ws_b: {b_ws_b}");
+    let ws_b_dto: meerai_hub::HubWorkspaceDto = serde_json::from_str(&b_ws_b).unwrap();
+    let orch_b = runner
+        .store()
+        .hub()
+        .active_orchestrator_for_workspace(&ws_b_dto.workspace)
+        .unwrap()
+        .expect("orch b");
+
+    let create_worker = serde_json::json!({
+        "name": "worker-a",
+        "workspace": ws_a_dto.workspace,
+        "role": "worker",
+        "agent_definition": null,
+        "instructions": "Work on A",
+        "provider": null,
+        "model": null,
+        "approval_mode": "ask",
+        "tool_profile": "content",
+        "allowed_tools": null,
+        "permissions_yaml": null,
+        "capabilities": null,
+        "workspace_isolation": "shared_lock",
+        "notify_manager": "on_exception",
+        "run_deadline_secs": 600,
+        "max_cost_usd": null,
+        "cost_window": "daily",
+        "max_concurrency": null,
+        "effort": null,
+        "temperature": null
+    })
+    .to_string();
+    let (s_worker, _, b_worker) = send_req(
+        addr,
+        "POST",
+        "/api/hub/agents",
+        Some(TEST_SECRET),
+        &[],
+        Some(&create_worker),
+    )
+    .await;
+    assert_eq!(s_worker, 201, "create worker: {b_worker}");
+    let worker_a: meerai_web_protocol::hub::HubAgentDto = serde_json::from_str(&b_worker).unwrap();
+
+    let create_trig = serde_json::json!({
+        "agent_id": orch_a.id,
+        "kind": "webhook",
+        "spec": "webhook",
+        "timezone": null,
+        "prompt": "hook trigger",
+        "enabled": true,
+        "auth_mode": "bearer"
+    })
+    .to_string();
+    let (s_trig, _, b_trig) = send_req(
+        addr,
+        "POST",
+        "/api/hub/triggers",
+        Some(TEST_SECRET),
+        &[],
+        Some(&create_trig),
+    )
+    .await;
+    assert_eq!(s_trig, 201, "create webhook trigger: {b_trig}");
+    let created_trig: meerai_web_protocol::hub::TriggerCreatedResponse =
+        serde_json::from_str(&b_trig).unwrap();
+
+    let cross_update = serde_json::json!({ "agent_id": orch_b.id }).to_string();
+    let (s_cross, _, _) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/triggers/{}/update", created_trig.trigger.id),
+        Some(TEST_SECRET),
+        &[],
+        Some(&cross_update),
+    )
+    .await;
+    assert_eq!(s_cross, 403);
+
+    let same_update = serde_json::json!({
+        "agent_id": worker_a.id,
+        "prompt": "updated webhook prompt"
+    })
+    .to_string();
+    let (s_upd, _, b_upd) = send_req(
+        addr,
+        "POST",
+        &format!("/api/hub/triggers/{}/update", created_trig.trigger.id),
+        Some(TEST_SECRET),
+        &[],
+        Some(&same_update),
+    )
+    .await;
+    assert_eq!(s_upd, 200, "update trigger: {b_upd}");
+    let updated_trig: meerai_web_protocol::hub::HubTriggerDto =
+        serde_json::from_str(&b_upd).unwrap();
+    assert_eq!(updated_trig.agent_id, worker_a.id);
+    assert_eq!(updated_trig.prompt, "updated webhook prompt");
+
+    let ws_q = &ws_a_dto.workspace;
+    let (s_board_get, _, b_board_get) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/workspaces/board?workspace={ws_q}"),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_board_get, 200, "get board: {b_board_get}");
+    let board_initial: meerai_web_protocol::hub::WorkspaceBoardResponse =
+        serde_json::from_str(&b_board_get).unwrap();
+    assert_eq!(board_initial.sha256, None);
+
+    let save_board = serde_json::json!({
+        "workspace": ws_a_dto.workspace,
+        "board": {
+            "version": 1,
+            "nodes": { "chat": { "x": 40.0, "y": 80.0 } },
+            "collapsed_lanes": [],
+            "groups": [],
+            "notes": [{ "id": "n1", "text": "Hello board", "x": 120.0, "y": 60.0, "w": 200.0, "h": 90.0, "color": "info" }]
+        },
+        "base_sha256": null
+    })
+    .to_string();
+    let (s_board_save, _, b_board_save) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/board",
+        Some(TEST_SECRET),
+        &[],
+        Some(&save_board),
+    )
+    .await;
+    assert_eq!(s_board_save, 200, "save board: {b_board_save}");
+    let saved_board: meerai_web_protocol::hub::WorkspaceBoardResponse =
+        serde_json::from_str(&b_board_save).unwrap();
+    assert!(saved_board.sha256.is_some());
+
+    let (s_board_conflict, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/board",
+        Some(TEST_SECRET),
+        &[],
+        Some(&save_board),
+    )
+    .await;
+    assert_eq!(s_board_conflict, 409);
+
+    let (s_bp_get, _, b_bp_get) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/workspaces/blueprint?workspace={ws_q}"),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_bp_get, 200, "preview blueprint: {b_bp_get}");
+    let bp_preview: meerai_web_protocol::hub::WorkspaceBlueprintResponse =
+        serde_json::from_str(&b_bp_get).unwrap();
+    assert!(bp_preview.yaml.contains("worker-a"));
+
+    let bp_export = serde_json::json!({
+        "workspace": ws_a_dto.workspace,
+        "base_sha256": bp_preview.existing_sha256
+    })
+    .to_string();
+    let (s_bp_exp, _, b_bp_exp) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/blueprint/export",
+        Some(TEST_SECRET),
+        &[],
+        Some(&bp_export),
+    )
+    .await;
+    assert_eq!(s_bp_exp, 200, "export blueprint: {b_bp_exp}");
+    let exported: meerai_web_protocol::hub::ExportBlueprintResponse =
+        serde_json::from_str(&b_bp_exp).unwrap();
+    assert!(!exported.sha256.is_empty());
+
+    let (s_bp_conflict, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/blueprint/export",
+        Some(TEST_SECRET),
+        &[],
+        Some(&bp_export),
+    )
+    .await;
+    assert_eq!(s_bp_conflict, 409);
+
+    std::fs::create_dir_all(ws_a.join("src")).unwrap();
+    std::fs::write(ws_a.join("src/lib.rs"), "pub fn ok() {}").unwrap();
+    let (s_ws_files, _, b_ws_files) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/workspaces/files?workspace={ws_q}"),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_ws_files, 200, "hub workspace files: {b_ws_files}");
+    let ws_files: meerai_web_protocol::WorkspaceFilesResponse =
+        serde_json::from_str(&b_ws_files).unwrap();
+    assert!(ws_files.files.contains(&"src/lib.rs".to_string()));
+    assert!(ws_files.dirs.contains(&"src".to_string()));
+
+    server.shutdown().await.expect("shutdown");
+}

@@ -6,7 +6,7 @@ Compares interactive Agent mode (`RuntimeProfile::Agent`) and autonomous Hub mod
 | --- | --- |
 | **Status** | Verified against the tree on 2026-12-03 |
 | **Audience** | Contributors, operators, security reviewers, and browser/TUI users |
-| **Scope** | `meerai-common/src/profile.rs`, `meerai-engine/src/{runtime,hub,host,host/opener,toolsets,custom_tools}.rs`, `meerai-mcp/src/{setup,workspace_config,auth}.rs`, `meerai-hub/src/{runner,workspace,workspace_catalog,blueprint,discovery,profile}.rs`, `meerai-web/src/server/hub.rs`, `meerai-web-client/src/views/hub/` |
+| **Scope** | `meerai-common/src/profile.rs`, `meerai-engine/src/{runtime,hub,host,host/opener,toolsets,custom_tools}.rs`, `meerai-mcp/src/{setup,workspace_config,auth}.rs`, `meerai-hub/src/{runner,workspace,workspace_catalog,blueprint,discovery,profile}.rs`, `meerai-web/src/server/hub.rs`, `meerai-web/app/` |
 | **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [threat-model.md](threat-model.md) · [harness-internals.md](harness-internals.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
@@ -82,7 +82,8 @@ Defined in [`meerai-common/src/profile.rs`](../meerai-common/src/profile.rs) and
 | `<workspace>/.meerai/tools/*.yml` | Ignored (Hub-only) | Loaded and managed from Hub Workspace Settings via [`meerai-common/src/workspace_tools.rs`](../meerai-common/src/workspace_tools.rs); runs inside `ExecutionWorld` (`CustomWorkspaceToolset` in [`meerai-engine/src/custom_tools.rs`](../meerai-engine/src/custom_tools.rs)) as `PermissionAction::Shell` / `EffectClass::Execute` (disabled in `plan` & `readonly`) |
 | `<workspace>/.meerai/skills/**` | Loaded with user/pack/fallback skills for `skill-load` | Loaded workspace-only (with `.agents/skills`, `.claude/skills`) for `skill-load` |
 | `<workspace>/.meerai/hooks.json` | Loaded only when trusted by project path or `MEERAI_TRUST_PROJECT_HOOKS` | **Never auto-trusted**; requires explicit operator trust action in Hub Workspace Settings |
-| `<workspace>/.meerai/hub.yml` | Ignored | Team blueprint (`orchestrator` + `workers`); **never auto-imported** on startup, requires explicit import in Hub Workspace Settings |
+| `<workspace>/.meerai/hub.yml` | Ignored | Team blueprint (`orchestrator` + `workers`); **never auto-imported** on startup, requires explicit import in Hub Workspace Settings; operator export clamps `auto` worker mode to `ask` and writes no secrets or trust flags |
+| `<workspace>/.meerai/board.json` | Ignored | UI-only spatial layout, sticky notes, and groups for Hub Flow Board (`base_sha256` optimistic lock); grants zero runtime capabilities or trust |
 
 ### 5.2 External Working Directories (Outside Workspace Root)
 

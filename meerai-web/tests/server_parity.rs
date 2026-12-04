@@ -1040,6 +1040,30 @@ async fn parity_routes_cover_session_turns_approvals_workspace_providers_oauth_a
     .unwrap();
     assert!(wf.files.contains(&"main.rs".to_string()));
 
+    let (att_rx, _att_tx) = opener.worker("ses-stored-1");
+    {
+        let mut rx = att_rx.lock().await;
+        while rx.try_recv().is_ok() {}
+    }
+    let att_res = req(
+        server.addr,
+        "POST",
+        "/api/sessions/ses-stored-1/prompt",
+        auth_ref,
+        Some(
+            br#"{"prompt":"inspect","attachments":[{"path":"main.rs","kind":"file"},{"path":"src","kind":"dir"}]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(att_res.status, 200);
+    let sent = att_rx.lock().await.try_recv().unwrap();
+    assert_eq!(
+        sent,
+        AgentCommand::SubmitPrompt(
+            "inspect\n\nAttached context:\n- [file] main.rs\n- [dir] src".to_string()
+        )
+    );
+
     let ws_res: WorkspaceSearchResponse = serde_json::from_slice(
         &req(
             server.addr,
@@ -1091,6 +1115,13 @@ async fn parity_routes_cover_session_turns_approvals_workspace_providers_oauth_a
     )
     .unwrap();
     assert_eq!(diff_ok.additions, 1);
+
+    let reveal = req(server.addr, "GET", "/api/workspace/reveal", auth_ref, None).await;
+    assert_eq!(reveal.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&reveal.body).unwrap()["ok"],
+        serde_json::Value::Bool(true)
+    );
 
     // Providers, API key (never echoed), base-url, credential removal, OAuth start + cancel
     let prov: ProvidersResponse = serde_json::from_slice(

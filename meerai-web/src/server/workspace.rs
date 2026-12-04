@@ -4,13 +4,21 @@ pub(super) async fn handle_workspace_files(state: &AppState) -> Response<RespBod
     let Some(ws) = state.opener.workspace_query() else {
         return json_response(
             StatusCode::OK,
-            &WorkspaceFilesResponse { files: Vec::new() },
+            &WorkspaceFilesResponse {
+                files: Vec::new(),
+                dirs: Vec::new(),
+            },
         );
     };
-    let files = tokio::task::spawn_blocking(move || discover_workspace_files(ws.as_ref()))
-        .await
-        .unwrap_or_default();
-    json_response(StatusCode::OK, &WorkspaceFilesResponse { files })
+    let (files, dirs) = tokio::task::spawn_blocking(move || {
+        (
+            discover_workspace_files(ws.as_ref()),
+            discover_workspace_dirs(ws.as_ref()),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    json_response(StatusCode::OK, &WorkspaceFilesResponse { files, dirs })
 }
 pub(super) async fn handle_workspace_search(
     state: &AppState,
@@ -249,6 +257,24 @@ pub(super) async fn handle_host_action(
             };
             json_response(StatusCode::OK, &HostActionResponse { text, mcp_servers })
         }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_workspace_reveal(state: &AppState) -> Response<RespBody> {
+    let Some(root) = state.opener.workspace_root() else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "workspace root unavailable",
+        );
+    };
+    match meerai_host::reveal_in_file_manager(&root) {
+        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
         Err(err) => json_error(
             StatusCode::BAD_REQUEST,
             ApiErrorCode::BadRequest,

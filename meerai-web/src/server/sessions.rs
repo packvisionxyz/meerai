@@ -131,10 +131,16 @@ pub(super) async fn handle_sessions_history(state: &AppState) -> Response<RespBo
             );
         }
     };
-    let sessions = stored
-        .into_iter()
-        .map(|s| StoredSessionDto {
-            is_open: state.registry.has_session(&s.id),
+    let mut sessions = Vec::with_capacity(stored.len());
+    for s in stored {
+        let is_open = state.registry.has_session(&s.id);
+        let held_by = if is_open {
+            None
+        } else {
+            state.opener.session_lock_holder(&s.id).await
+        };
+        sessions.push(StoredSessionDto {
+            is_open,
             id: s.id.to_string(),
             title: s.title,
             model: s.model,
@@ -142,8 +148,9 @@ pub(super) async fn handle_sessions_history(state: &AppState) -> Response<RespBo
             updated_at_ms: s.updated_at_ms,
             bytes: s.bytes,
             is_child: s.parent_session_id.is_some(),
-        })
-        .collect();
+            held_by,
+        });
+    }
     json_response(StatusCode::OK, &SessionHistoryResponse { sessions })
 }
 pub(super) fn handle_session_detail(state: &AppState, raw_id: &str) -> Response<RespBody> {

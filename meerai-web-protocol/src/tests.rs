@@ -317,6 +317,16 @@ fn request_and_response_round_trip() {
     let req = SubmitPromptRequest {
         prompt: "explain this".to_owned(),
         display: Some("@skill/verify explain this".to_owned()),
+        attachments: vec![
+            PromptAttachmentDto {
+                path: "src/lib.rs".to_owned(),
+                kind: PromptAttachmentKindDto::File,
+            },
+            PromptAttachmentDto {
+                path: "src/api".to_owned(),
+                kind: PromptAttachmentKindDto::Dir,
+            },
+        ],
     };
     let req_json = serde_json::to_string(&req).unwrap();
     let decoded_req: SubmitPromptRequest = serde_json::from_str(&req_json).unwrap();
@@ -325,6 +335,11 @@ fn request_and_response_round_trip() {
     let legacy: SubmitPromptRequest = serde_json::from_str(r#"{"prompt":"hi"}"#).unwrap();
     assert_eq!(legacy.prompt, "hi");
     assert!(legacy.display.is_none());
+    assert!(legacy.attachments.is_empty());
+
+    let wf: WorkspaceFilesResponse = serde_json::from_str(r#"{"files":["a.rs"]}"#).unwrap();
+    assert_eq!(wf.files, vec!["a.rs"]);
+    assert!(wf.dirs.is_empty());
 
     let resp = SubmitPromptResponse {
         accepted: true,

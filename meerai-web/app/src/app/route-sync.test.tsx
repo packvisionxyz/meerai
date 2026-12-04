@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+import {
+  createMemoryHistory,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router"
+import { cleanup, render, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { useAgentStore } from "@/state/agent-store.ts"
+import { useHubStore } from "@/state/hub-store.ts"
+
+import { router } from "./router.tsx"
+
+vi.mock("@/features/agent/agent-workbench.tsx", () => ({
+  AgentWorkbench: () => <div data-testid="agent-workbench" />,
+}))
+vi.mock("@/features/hub/hub-shell.tsx", () => ({
+  HubShell: () => <div data-testid="hub-shell" />,
+}))
+vi.mock("./app-shell.tsx", async () => {
+  const { Outlet } = await import("@tanstack/react-router")
+  return { AppShell: () => <Outlet /> }
+})
+
+beforeEach(() => {
+  useAgentStore.getState().reset()
+  useHubStore.getState().reset()
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
+  )
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      close() {}
+      addEventListener() {}
+    },
+  )
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({
+      matches: false,
+      media: "",
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })),
+  )
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+async function mountAt(path: string) {
+  const probe = createRouter({
+    routeTree: router.routeTree,
+    history: createMemoryHistory({ initialEntries: [path] }),
+  })
+  await probe.load()
+  render(<RouterProvider router={probe} />)
+  return probe
+}
+
+function session(id: string) {
+  return {
+    id,
+    title: id,
+    backend: { type: "native" },
+    provider: "anthropic",
+    model: "m",
+    approvalMode: "ask",
+    status: "idle",
+    activeTurnId: null,
+    activeTool: null,
+    turnStartedAtMs: null,
+    userShellRunning: false,
+    effort: "medium",
+    temperature: null,
+    transient: false,
+    shellRuns: [],
+  }
+}
+
+describe("route to store sync", () => {
+  it("selects the agent session named in the URL", async () => {
+    useAgentStore.getState().dispatch({
+      type: "applySnapshot",
+      snapshot: {
+        sessions: [session("sess-a"), session("sess-b")],
+        activeSessionId: "sess-a",
+        hostInfo: null,
+        fileChanges: [],
+        eventId: 1,
+      } as never,
+    })
+
+    await mountAt("/sessions/sess-b")
+
+    await waitFor(() => {
+      expect(useAgentStore.getState().agent.activeSessionId).toBe("sess-b")
+    })
+  })
+
+  it("sets the hub tab named in the URL", async () => {
+    await mountAt("/hub/ops")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeTab).toBe("ops")
+    })
+  })
+
+  it("opens the hub chat session named in the URL", async () => {
+    await mountAt("/hub/chat/hs-77")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeChatSessionId).toBe("hs-77")
+    })
+  })
+})

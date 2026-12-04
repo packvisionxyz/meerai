@@ -1,17 +1,18 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
-    AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
-    ClearWorkspaceTelegramTokenRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecideHubEnvRequest,
-    DecidePermissionRequest, DeleteWorkspaceEnvRequest, DeleteWorkspaceLinkRequest,
-    DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest,
-    EditQueuedRunRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
-    ProvideHubEnvRequest, RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
+    AmendRunRequest, AnswerQuestionRequest, BoardSaveOutcome, CleanupWorkspaceRequest,
+    ClearWorkspaceMcpAuthRequest, ClearWorkspaceTelegramTokenRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    DecideApprovalRequest, DecideHubEnvRequest, DecidePermissionRequest, DeleteWorkspaceEnvRequest,
+    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
+    DeleteWorkspaceToolRequest, EditQueuedRunRequest, ExportBlueprintOutcome, HubError, HubRunner,
+    HubSseEvent, ImportBlueprintRequest, ProvideHubEnvRequest, RegisterWorkspaceRequest,
+    RunNowRequest, RunStartedResponse, SaveWorkspaceBoardRequest,
     SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
     SeedStarterWorkersResponse, SetWorkspaceEnvRequest, StartWorkspaceMcpAuthRequest,
     SubmitPromptRequest, TestWorkspaceTelegramRequest, ToggleTriggerRequest,
     ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
     UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpdateWorkspaceNetworkRequest,
     UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
     UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
@@ -138,6 +139,18 @@ async fn dispatch_hub_get(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/files" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return handle_hub_workspace_files(runner, ws).await;
+        }
         "/api/hub/workspaces/env" => {
             let Some(ws) = params
                 .get("workspace")
@@ -150,6 +163,36 @@ async fn dispatch_hub_get(
             };
             return match runner.list_workspace_env(ws) {
                 Ok(entries) => json_response(StatusCode::OK, &entries),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/board" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.get_workspace_board(ws) {
+                Ok(board) => json_response(StatusCode::OK, &board),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/blueprint" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.preview_workspace_blueprint(ws) {
+                Ok(bp) => json_response(StatusCode::OK, &bp),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -450,6 +493,54 @@ async fn dispatch_hub_post(
             };
             return match runner.import_blueprint(&body.workspace) {
                 Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/board" => {
+            let body: SaveWorkspaceBoardRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.save_workspace_board(
+                &body.workspace,
+                body.board,
+                body.base_sha256.as_deref(),
+            ) {
+                Ok(BoardSaveOutcome::Saved(saved)) => json_response(StatusCode::OK, &saved),
+                Ok(BoardSaveOutcome::Conflict(current)) => json_response(
+                    StatusCode::CONFLICT,
+                    &serde_json::json!({
+                        "error": "board changed concurrently",
+                        "board": current.board,
+                        "sha256": current.sha256,
+                    }),
+                ),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/blueprint/export" => {
+            let body: proto::ExportBlueprintRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner
+                .export_workspace_blueprint(&body.workspace, body.base_sha256.as_deref())
+            {
+                Ok(ExportBlueprintOutcome::Saved { sha256, yaml }) => json_response(
+                    StatusCode::OK,
+                    &proto::ExportBlueprintResponse { sha256, yaml },
+                ),
+                Ok(ExportBlueprintOutcome::Conflict {
+                    existing_sha256,
+                    yaml,
+                }) => json_response(
+                    StatusCode::CONFLICT,
+                    &serde_json::json!({
+                        "error": "blueprint changed concurrently",
+                        "existing_sha256": existing_sha256,
+                        "yaml": yaml,
+                    }),
+                ),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -805,9 +896,13 @@ async fn dispatch_hub_post(
             Err(resp) => return resp,
         };
         let run_result = if body.new_thread {
-            runner.run_new_thread(id, body.prompt).await
+            runner
+                .run_new_thread_with_attachments(id, body.prompt, body.attachments)
+                .await
         } else {
-            runner.run_manual(id, body.prompt).await
+            runner
+                .run_manual_with_attachments(id, body.prompt, body.attachments)
+                .await
         };
         return match run_result {
             Ok(run) => {
@@ -875,7 +970,15 @@ async fn dispatch_hub_post(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-        return match runner.submit_session_prompt(session_id, body.prompt).await {
+        return match runner
+            .submit_session_prompt_with_attachments(
+                session_id,
+                body.prompt,
+                body.display,
+                body.attachments,
+            )
+            .await
+        {
             Ok(run) => {
                 let sid = run.session_id.clone();
                 json_response(
@@ -993,6 +1096,16 @@ async fn dispatch_hub_post(
             Err(resp) => return resp,
         };
         return match runner.set_trigger_enabled(trigger_id, body.enabled) {
+            Ok(trigger) => json_response(StatusCode::OK, &trigger),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/update") {
+        let body: UpdateTriggerRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.update_trigger(trigger_id, body) {
             Ok(trigger) => json_response(StatusCode::OK, &trigger),
             Err(err) => hub_err_response(err),
         };
@@ -1222,7 +1335,7 @@ fn check_worker_session_guard(
     path: &str,
 ) -> Option<Response<RespBody>> {
     let is_restricted = if *method == Method::GET {
-        path == "/api/hub/fs/dirs"
+        path == "/api/hub/fs/dirs" || path == "/api/hub/workspaces/files"
     } else if *method == Method::POST || *method == Method::DELETE {
         path == "/api/hub/workspaces"
             || path.starts_with("/api/hub/workspaces/")
@@ -1595,4 +1708,30 @@ fn browse_directories(
         home_path,
         entries,
     })
+}
+
+async fn handle_hub_workspace_files(runner: &HubRunner, workspace: &str) -> Response<RespBody> {
+    let registered = match runner.store().hub().list_workspaces() {
+        Ok(list) => list,
+        Err(err) => return hub_err_response(HubError::Internal(err)),
+    };
+    let req_canon = std::fs::canonicalize(workspace).ok();
+    let matched = registered.into_iter().find(|item| {
+        item == workspace
+            || req_canon
+                .as_ref()
+                .is_some_and(|canon| std::fs::canonicalize(item).ok().as_ref() == Some(canon))
+    });
+    let Some(ws_path) = matched else {
+        return hub_err_response(HubError::NotFound(format!(
+            "hub workspace not registered: {workspace}"
+        )));
+    };
+    let (files, dirs) = tokio::task::spawn_blocking(move || {
+        let ws = LocalWorkspace::new(&ws_path);
+        (discover_workspace_files(&ws), discover_workspace_dirs(&ws))
+    })
+    .await
+    .unwrap_or_default();
+    json_response(StatusCode::OK, &WorkspaceFilesResponse { files, dirs })
 }

@@ -1,0 +1,214 @@
+{
+  "frames": [
+    {
+      "event": {
+        "data": {
+          "delta": " notes.\n\n```text\nready\n```",
+          "itemId": "live-reply",
+          "sessionId": "pilot-session"
+        },
+        "type": "textDelta"
+      },
+      "id": 41
+    },
+    {
+      "event": {
+        "data": {
+          "delta": "Do not show this in the selected transcript.",
+          "itemId": "other-reply",
+          "sessionId": "other-session"
+        },
+        "type": "textDelta"
+      },
+      "id": 42
+    },
+    {
+      "event": {
+        "data": {
+          "entry": {
+            "data": {
+              "atMs": 1700000001000,
+              "id": "live-reply",
+              "reasoning": "",
+              "text": "## Progress\n\n- Read the sample notes.\n\n```text\nready\n```"
+            },
+            "type": "assistant"
+          },
+          "sessionId": "pilot-session"
+        },
+        "type": "entryCompleted"
+      },
+      "id": 43
+    },
+    {
+      "event": {
+        "data": {
+          "reason": "completed",
+          "sessionId": "pilot-session",
+          "turnId": "pilot-turn"
+        },
+        "type": "turnCompleted"
+      },
+      "id": 44
+    }
+  ],
+  "initialSnapshot": {
+    "activeSession": {
+      "entries": [
+        {
+          "data": {
+            "atMs": 1700000000000,
+            "id": "prompt",
+            "text": "Summarize the sample notes.",
+            "turnId": "pilot-turn"
+          },
+          "type": "user"
+        },
+        {
+          "data": {
+            "args": "{\"path\":\"sample.txt\"}",
+            "id": "sample-tool",
+            "name": "code-read_file",
+            "output": "These are synthetic notes.\nReady for review.",
+            "status": "succeeded"
+          },
+          "type": "toolCall"
+        }
+      ],
+      "metrics": {
+        "sessionCacheCreationTokens": 0,
+        "sessionCachedTokens": 0,
+        "sessionCompletionTokens": 0,
+        "sessionPromptTokens": 0,
+        "sessionTotalTokens": 0,
+        "toolCalls": 0,
+        "turnCount": 0
+      },
+      "pendingApprovals": [],
+      "pendingQuestions": [],
+      "streamingItemId": "live-reply",
+      "streamingReasoning": "",
+      "streamingText": "## Progress\n\n- Read the sample",
+      "summary": {
+        "activeTurnId": "pilot-turn",
+        "approvalMode": "ask",
+        "backend": {
+          "type": "native"
+        },
+        "id": "pilot-session",
+        "model": "fixture",
+        "provider": "fixture",
+        "shellRuns": [],
+        "status": "running",
+        "title": "Synthetic transcript",
+        "transient": false,
+        "userShellRunning": false
+      },
+      "usage": {}
+    },
+    "activeSessionId": "pilot-session",
+    "eventId": 40,
+    "fileChanges": [],
+    "sessions": [
+      {
+        "activeTurnId": "pilot-turn",
+        "approvalMode": "ask",
+        "backend": {
+          "type": "native"
+        },
+        "id": "pilot-session",
+        "model": "fixture",
+        "provider": "fixture",
+        "shellRuns": [],
+        "status": "running",
+        "title": "Synthetic transcript",
+        "transient": false,
+        "userShellRunning": false
+      }
+    ]
+  },
+  "resyncEvent": {
+    "type": "resyncRequired"
+  },
+  "resyncSnapshot": {
+    "activeSession": {
+      "entries": [
+        {
+          "data": {
+            "atMs": 1700000000000,
+            "id": "prompt",
+            "text": "Summarize the sample notes.",
+            "turnId": "pilot-turn"
+          },
+          "type": "user"
+        },
+        {
+          "data": {
+            "args": "{\"path\":\"sample.txt\"}",
+            "id": "sample-tool",
+            "name": "code-read_file",
+            "output": "These are synthetic notes.\nReady for review.",
+            "status": "succeeded"
+          },
+          "type": "toolCall"
+        },
+        {
+          "data": {
+            "atMs": 1700000001000,
+            "id": "live-reply",
+            "reasoning": "",
+            "text": "## Progress\n\n- Read the sample notes.\n\n```text\nready\n```"
+          },
+          "type": "assistant"
+        }
+      ],
+      "metrics": {
+        "sessionCacheCreationTokens": 0,
+        "sessionCachedTokens": 0,
+        "sessionCompletionTokens": 0,
+        "sessionPromptTokens": 0,
+        "sessionTotalTokens": 0,
+        "toolCalls": 0,
+        "turnCount": 0
+      },
+      "pendingApprovals": [],
+      "pendingQuestions": [],
+      "streamingReasoning": "",
+      "streamingText": "",
+      "summary": {
+        "approvalMode": "ask",
+        "backend": {
+          "type": "native"
+        },
+        "id": "pilot-session",
+        "model": "fixture",
+        "provider": "fixture",
+        "shellRuns": [],
+        "status": "idle",
+        "title": "Synthetic transcript",
+        "transient": false,
+        "userShellRunning": false
+      },
+      "usage": {}
+    },
+    "activeSessionId": "pilot-session",
+    "eventId": 100,
+    "fileChanges": [],
+    "sessions": [
+      {
+        "approvalMode": "ask",
+        "backend": {
+          "type": "native"
+        },
+        "id": "pilot-session",
+        "model": "fixture",
+        "provider": "fixture",
+        "shellRuns": [],
+        "status": "idle",
+        "title": "Synthetic transcript",
+        "transient": false,
+        "userShellRunning": false
+      }
+    ]
+  }
+}

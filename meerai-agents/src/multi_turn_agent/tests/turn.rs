@@ -916,6 +916,46 @@ fn turn_deadline_comparison_uses_elapsed_seconds() {
 }
 
 #[test]
+fn rate_limit_retry_delay_respects_429_backoff_and_retry_hints() {
+    assert_eq!(
+        parse_retry_delay_hint(r#"{"retryDelay": "44s"}"#),
+        Some(Duration::from_secs(44))
+    );
+    assert_eq!(
+        parse_retry_delay_hint("Please retry in 44.067691922s."),
+        Some(Duration::from_secs_f64(44.067691922))
+    );
+    assert_eq!(
+        parse_retry_delay_hint(r#"{"retryDelay": "500ms"}"#),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(
+        parse_retry_delay_hint("retry-after: 12"),
+        Some(Duration::from_secs(12))
+    );
+    assert_eq!(parse_retry_delay_hint("upstream 503"), None);
+
+    let plain_429 = provider_retry_delay(Some(429), "Too Many Requests", 1);
+    assert!(plain_429 >= Duration::from_secs(2));
+    assert!(plain_429 < Duration::from_secs(3));
+
+    let hinted_429 = provider_retry_delay(
+        Some(429),
+        r#"Status: 429 Too Many Requests {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"44s"}"#,
+        1,
+    );
+    assert!(hinted_429 >= Duration::from_millis(44_250));
+    assert!(hinted_429 <= Duration::from_secs(60));
+
+    let capped_429 = provider_retry_delay(Some(429), "retry after 300s", 1);
+    assert_eq!(capped_429, Duration::from_secs(60));
+
+    let non_rate_limit = provider_retry_delay(Some(503), "service unavailable", 1);
+    assert!(non_rate_limit >= Duration::from_millis(250));
+    assert!(non_rate_limit < Duration::from_millis(375));
+}
+
+#[test]
 fn plan_usage_codes_are_terminal_over_the_status_rule() {
     for code in PLAN_USAGE_TERMINAL_CODES {
         assert!(is_terminal_plan_usage_error(code));

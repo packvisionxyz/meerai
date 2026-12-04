@@ -7,7 +7,7 @@ use meerai_store::{
     HubToolProfile, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent,
     NewHubTrigger, Store,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::discovery::{canonicalize_workspace, file_sha256};
 use crate::dto::BlueprintImportResponse;
@@ -15,42 +15,43 @@ use crate::error::HubError;
 use crate::permissions::{clamp_worker_capabilities, clamp_worker_capabilities_for_workspace};
 use crate::profile::{ORCHESTRATOR_DELEGATE_ONLY_TOOLS, is_non_writing_tool_pattern};
 use crate::schedule::{ScheduleSpec, parse_timezone};
+use crate::workspace_config::atomic_write;
 
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
 const DEFAULT_BLUEPRINT_DEADLINE_SECS: u64 = 1_800;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HubBlueprint {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     orchestrator: Option<BlueprintOrchestrator>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     workers: Vec<BlueprintWorker>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     schedules: Vec<BlueprintSchedule>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     webhooks: Vec<BlueprintWebhook>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintOrchestrator {
     name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_definition: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     instructions: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_mode: Option<String>,
     #[serde(default)]
     delegate_only: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     allowed_tools: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_cost_usd: Option<f64>,
     #[serde(default)]
     cost_window: HubCostWindow,
@@ -58,27 +59,27 @@ struct BlueprintOrchestrator {
     run_deadline_secs: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintWorker {
     name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_definition: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     instructions: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_mode: Option<String>,
     #[serde(default = "default_profile")]
     tool_profile: HubToolProfile,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     allowed_tools: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     permissions_yaml: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     capabilities: Option<HubAgentCapabilities>,
     #[serde(default = "default_isolation")]
     workspace_isolation: HubWorkspaceIsolation,
@@ -86,15 +87,15 @@ struct BlueprintWorker {
     notify_manager: HubNotifyMode,
     #[serde(default = "default_deadline")]
     run_deadline_secs: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_cost_usd: Option<f64>,
     #[serde(default)]
     cost_window: HubCostWindow,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_concurrency: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintSchedule {
     agent: String,
@@ -102,11 +103,11 @@ struct BlueprintSchedule {
     prompt: String,
     #[serde(default = "default_true")]
     enabled: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     timezone: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintWebhook {
     agent: String,
@@ -116,6 +117,25 @@ struct BlueprintWebhook {
     prompt: String,
     #[serde(default = "default_true")]
     enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceBlueprintResponse {
+    pub yaml: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportBlueprintOutcome {
+    Saved {
+        sha256: String,
+        yaml: String,
+    },
+    Conflict {
+        existing_sha256: Option<String>,
+        yaml: String,
+    },
 }
 
 pub fn import_workspace_blueprint(
@@ -451,4 +471,237 @@ fn default_bearer() -> HubWebhookAuthMode {
 
 fn default_true() -> bool {
     true
+}
+
+fn build_workspace_blueprint_yaml(store: &Store, canonical: &str) -> Result<String, HubError> {
+    let hub = store.hub();
+    let agents = hub.list_agents(Some(canonical))?;
+    let mut name_by_id = BTreeMap::new();
+    for agent in &agents {
+        name_by_id.insert(agent.id.clone(), agent.name.clone());
+    }
+
+    let orchestrator = agents
+        .iter()
+        .find(|a| a.role == HubAgentRole::Orchestrator)
+        .map(|orch| {
+            let delegate_only = orch.allowed_tools.as_ref().is_some_and(|list| {
+                !list.is_empty() && list.iter().all(|item| is_non_writing_tool_pattern(item))
+            });
+            BlueprintOrchestrator {
+                name: orch.name.clone(),
+                agent_definition: orch.agent_definition.clone(),
+                instructions: orch.instructions.clone(),
+                provider: orch.provider.clone(),
+                model: orch.model.clone(),
+                approval_mode: Some("ask".to_string()),
+                delegate_only,
+                allowed_tools: orch.allowed_tools.clone(),
+                max_cost_usd: orch.max_cost_usd,
+                cost_window: orch.cost_window,
+                run_deadline_secs: orch.run_deadline_secs,
+            }
+        });
+
+    let workers = agents
+        .iter()
+        .filter(|a| a.role == HubAgentRole::Worker)
+        .map(|w| BlueprintWorker {
+            name: w.name.clone(),
+            agent_definition: w.agent_definition.clone(),
+            instructions: w.instructions.clone(),
+            provider: w.provider.clone(),
+            model: w.model.clone(),
+            approval_mode: Some(clamp_imported_mode(
+                Some(w.approval_mode.as_str()),
+                w.tool_profile,
+            )),
+            tool_profile: w.tool_profile,
+            allowed_tools: w.allowed_tools.clone(),
+            permissions_yaml: w.permissions_yaml.clone(),
+            capabilities: w.capabilities.clone(),
+            workspace_isolation: w.workspace_isolation,
+            notify_manager: w.notify_manager,
+            run_deadline_secs: w.run_deadline_secs,
+            max_cost_usd: w.max_cost_usd,
+            cost_window: w.cost_window,
+            max_concurrency: w.max_concurrency,
+        })
+        .collect();
+
+    let mut triggers = hub.list_triggers_for_workspace(canonical)?;
+    triggers.extend(crate::runner::list_workspace_cron_triggers(
+        store, canonical,
+    )?);
+
+    let mut schedules = Vec::new();
+    let mut webhooks = Vec::new();
+    for trigger in triggers {
+        let Some(agent_name) = name_by_id.get(&trigger.agent_id) else {
+            continue;
+        };
+        match trigger.kind {
+            HubTriggerKind::Schedule => schedules.push(BlueprintSchedule {
+                agent: agent_name.clone(),
+                spec: trigger.spec,
+                prompt: trigger.prompt,
+                enabled: trigger.enabled,
+                timezone: trigger.timezone,
+            }),
+            HubTriggerKind::Webhook => webhooks.push(BlueprintWebhook {
+                agent: agent_name.clone(),
+                auth_mode: trigger.auth_mode,
+                prompt: trigger.prompt,
+                enabled: trigger.enabled,
+            }),
+        }
+    }
+
+    let blueprint = HubBlueprint {
+        orchestrator,
+        workers,
+        schedules,
+        webhooks,
+    };
+    serde_yaml::to_string(&blueprint).map_err(|err| HubError::Internal(err.into()))
+}
+
+pub fn preview_workspace_blueprint(
+    store: &Store,
+    workspace: &Path,
+) -> Result<WorkspaceBlueprintResponse, HubError> {
+    let canonical =
+        canonicalize_workspace(workspace).map_err(|err| HubError::BadRequest(err.to_string()))?;
+    let blueprint_path = Path::new(&canonical).join(".meerai").join("hub.yml");
+    let existing_sha256 = file_sha256(&blueprint_path);
+    let yaml = build_workspace_blueprint_yaml(store, &canonical)?;
+    Ok(WorkspaceBlueprintResponse {
+        yaml,
+        existing_sha256,
+    })
+}
+
+pub fn export_workspace_blueprint(
+    store: &Store,
+    workspace: &Path,
+    base_sha256: Option<&str>,
+) -> Result<ExportBlueprintOutcome, HubError> {
+    let canonical =
+        canonicalize_workspace(workspace).map_err(|err| HubError::BadRequest(err.to_string()))?;
+    let blueprint_path = Path::new(&canonical).join(".meerai").join("hub.yml");
+    let current_sha = file_sha256(&blueprint_path);
+    let expected_sha = base_sha256.map(str::trim).filter(|s| !s.is_empty());
+    let yaml = build_workspace_blueprint_yaml(store, &canonical)?;
+    if current_sha.as_deref() != expected_sha {
+        return Ok(ExportBlueprintOutcome::Conflict {
+            existing_sha256: current_sha,
+            yaml,
+        });
+    }
+    if let Some(parent) = blueprint_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| HubError::Internal(err.into()))?;
+    }
+    atomic_write(&blueprint_path, yaml.as_bytes()).map_err(HubError::Internal)?;
+    let new_sha = file_sha256(&blueprint_path)
+        .ok_or_else(|| HubError::Internal(anyhow::anyhow!("failed to hash exported hub.yml")))?;
+    Ok(ExportBlueprintOutcome::Saved {
+        sha256: new_sha,
+        yaml,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_then_import_round_trips_roster_and_schedules_without_auto_worker_or_self_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = canonicalize_workspace(dir.path()).unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(db_dir.path().join("store.db")).unwrap();
+        let hub = store.hub();
+        hub.register_workspace(&ws).unwrap();
+
+        let orch = hub
+            .create_agent(&NewHubAgent {
+                name: "lead".into(),
+                workspace: ws.clone(),
+                role: HubAgentRole::Orchestrator,
+                state: HubAgentState::Active,
+                managed_by: None,
+                agent_definition: None,
+                instructions: Some("Route tasks".into()),
+                provider: Some("anthropic".into()),
+                model: Some("claude-sonnet-4".into()),
+                approval_mode: "auto".into(),
+                tool_profile: HubToolProfile::Full,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                notify_manager: HubNotifyMode::Never,
+                run_deadline_secs: 600,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Daily,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+        let worker = hub
+            .create_agent(&NewHubAgent {
+                name: "builder".into(),
+                workspace: ws.clone(),
+                role: HubAgentRole::Worker,
+                state: HubAgentState::Active,
+                managed_by: Some(orch.id.clone()),
+                agent_definition: None,
+                instructions: Some("Build code".into()),
+                provider: None,
+                model: None,
+                approval_mode: "auto".into(),
+                tool_profile: HubToolProfile::Content,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: HubWorkspaceIsolation::SharedLock,
+                notify_manager: HubNotifyMode::OnException,
+                run_deadline_secs: 600,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Daily,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+        hub.create_trigger(&NewHubTrigger {
+            agent_id: worker.id.clone(),
+            kind: HubTriggerKind::Schedule,
+            spec: "0 * * * *".into(),
+            auth_mode: HubWebhookAuthMode::Bearer,
+            prompt: "Run hourly check".into(),
+            enabled: true,
+            next_fire_ms: Some(1_000),
+            timezone: Some("UTC".into()),
+        })
+        .unwrap();
+
+        let preview = preview_workspace_blueprint(&store, Path::new(&ws)).unwrap();
+        assert_eq!(preview.existing_sha256, None);
+        assert!(!preview.yaml.contains("approval_mode: auto"));
+
+        let saved = export_workspace_blueprint(&store, Path::new(&ws), None).unwrap();
+        assert!(matches!(saved, ExportBlueprintOutcome::Saved { .. }));
+
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_store = Store::open(fresh_dir.path().join("store.db")).unwrap();
+        let imported = import_workspace_blueprint(&fresh_store, Path::new(&ws)).unwrap();
+        assert_eq!(imported.workers_created, 1);
+        assert_eq!(imported.schedules_created, 1);
+        let fresh_agents = fresh_store.hub().list_agents(Some(&ws)).unwrap();
+        assert_eq!(fresh_agents.len(), 2);
+        let imported_worker = fresh_agents.iter().find(|a| a.name == "builder").unwrap();
+        assert_eq!(imported_worker.approval_mode, "ask");
+    }
 }

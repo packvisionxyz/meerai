@@ -1,5 +1,99 @@
 use super::*;
 
+pub fn normalize_prompt_attachments(
+    attachments: &[PromptAttachment],
+) -> Result<Vec<PromptAttachment>, HostError> {
+    let mut out = Vec::with_capacity(attachments.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in attachments {
+        let trimmed = item.path.trim();
+        if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
+            return Err(HostError::InvalidInput(
+                "attachment path must be a non-empty single-line path".to_string(),
+            ));
+        }
+        let mut normalized = trimmed.replace('\\', "/");
+        if item.kind == PromptAttachmentKind::Dir && normalized.len() > 1 {
+            normalized = normalized.trim_end_matches('/').to_string();
+        }
+        if normalized.is_empty() {
+            return Err(HostError::InvalidInput(
+                "attachment path must not be empty".to_string(),
+            ));
+        }
+        let entry = PromptAttachment {
+            path: normalized,
+            kind: item.kind,
+        };
+        if seen.insert(entry.clone()) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+fn format_attachment_lines(attachments: &[PromptAttachment]) -> String {
+    attachments
+        .iter()
+        .map(|item| {
+            let label = match item.kind {
+                PromptAttachmentKind::File => "file",
+                PromptAttachmentKind::Dir => "dir",
+            };
+            format!("- [{label}] {}", item.path)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn has_mention_token(text: &str, path: &str) -> bool {
+    let target = format!("@{path}");
+    let target_slash = format!("@{path}/");
+    text.split_whitespace()
+        .any(|token| token == target || token == target_slash)
+}
+
+pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PromptAttachment]) -> String {
+    let trimmed = prompt.trim();
+    if attachments.is_empty() {
+        return trimmed.to_string();
+    }
+    let lines = format_attachment_lines(attachments);
+    if trimmed.is_empty() {
+        format!("Inspect the attached context:\n{lines}")
+    } else {
+        format!("{trimmed}\n\nAttached context:\n{lines}")
+    }
+}
+
+pub fn format_display_with_attachments(
+    display: Option<&str>,
+    prompt: &str,
+    attachments: &[PromptAttachment],
+) -> String {
+    let base = display
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| prompt.trim());
+    if attachments.is_empty() {
+        return base.to_string();
+    }
+    let unmentioned: Vec<PromptAttachment> = attachments
+        .iter()
+        .filter(|item| !has_mention_token(base, &item.path))
+        .cloned()
+        .collect();
+    if unmentioned.is_empty() {
+        return base.to_string();
+    }
+    let lines = format_attachment_lines(&unmentioned);
+    if base.is_empty() {
+        format!("Attached context:\n{lines}")
+    } else {
+        format!("{base}\n\nAttached context:\n{lines}")
+    }
+}
+
 impl SessionRegistry {
     pub fn submit_prompt(
         &self,
@@ -8,6 +102,40 @@ impl SessionRegistry {
         display: Option<String>,
     ) -> Result<(), HostError> {
         self.submit_prompt_with_source(session_id, prompt, display, None)
+    }
+
+    pub fn submit_prompt_with_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        self.submit_prompt_with_source_and_attachments(
+            session_id,
+            prompt,
+            display,
+            None,
+            attachments,
+        )
+    }
+
+    pub fn submit_prompt_with_source_and_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        source: Option<PromptSourceKind>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        let normalized = normalize_prompt_attachments(&attachments)?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
+            return Err(HostError::EmptyPrompt);
+        }
+        let final_prompt = format_prompt_with_attachments(&prompt, &normalized);
+        let final_display =
+            format_display_with_attachments(display.as_deref(), &prompt, &normalized);
+        self.submit_prompt_with_source(session_id, final_prompt, Some(final_display), source)
     }
 
     pub fn submit_prompt_with_source(
@@ -78,6 +206,23 @@ impl SessionRegistry {
             .send(AgentCommand::SubmitPrompt(prompt))
             .map_err(|_| HostError::WorkerClosed)
     }
+    pub fn steer_prompt_with_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        let normalized = normalize_prompt_attachments(&attachments)?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
+            return Err(HostError::EmptyPrompt);
+        }
+        let final_prompt = format_prompt_with_attachments(&prompt, &normalized);
+        let final_display =
+            format_display_with_attachments(display.as_deref(), &prompt, &normalized);
+        self.steer_prompt(session_id, final_prompt, Some(final_display))
+    }
+
     pub fn steer_prompt(
         &self,
         session_id: &SessionId,

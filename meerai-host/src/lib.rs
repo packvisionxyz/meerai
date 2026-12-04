@@ -23,14 +23,15 @@ pub use meerai_store::{
 };
 pub use registry::{
     ChatGptLoginStatus, HostError, LiveEntry, LiveSessionDetail, LiveSessionSummary, LiveShellRun,
-    ModelSampling, PromptSourceKind, RegistryEvent, RegistryEventKind, RegistrySnapshot,
-    SessionLifecycleEvent, SessionRegistry, SessionStatus, SubscribeResult, TurnMetricsSnapshot,
-    UsageStatsSnapshot,
+    ModelSampling, PromptAttachment, PromptAttachmentKind, PromptSourceKind, RegistryEvent,
+    RegistryEventKind, RegistrySnapshot, SessionLifecycleEvent, SessionRegistry, SessionStatus,
+    SubscribeResult, TurnMetricsSnapshot, UsageStatsSnapshot, format_display_with_attachments,
+    format_prompt_with_attachments, normalize_prompt_attachments,
 };
 pub use search::{
     MatchRank, SearchMatch, SearchMode, SearchPreview, build_search_preview,
-    discover_workspace_files, local_workspace_files, resolve_preview_path, score_candidate,
-    search_content, search_files,
+    discover_workspace_dirs, discover_workspace_files, local_workspace_dirs, local_workspace_files,
+    resolve_preview_path, score_candidate, search_content, search_files,
 };
 pub use session::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel, HostAgentInfo,
@@ -41,4 +42,6 @@ pub use session::{
     ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, definition_token_estimate,
 };
 pub use theme::{HostColor, HostPalette, NamedColor, ResolvedThemeHex};
-pub use workspace::{LocalWorkspace, WorkspaceMatch, WorkspaceQuery, local_workspace};
+pub use workspace::{
+    LocalWorkspace, WorkspaceMatch, WorkspaceQuery, local_workspace, reveal_in_file_manager,
+};

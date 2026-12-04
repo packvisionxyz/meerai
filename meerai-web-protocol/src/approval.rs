@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -15,12 +16,14 @@ pub enum ApprovalDecisionDto {
     Cancel,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum GrantScopeDto {
     Turn,
     Session,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalKindDto {
     ToolCall,
@@ -29,6 +32,7 @@ pub enum ApprovalKindDto {
     ExternalAgent,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum EffectClassDto {
     Read,
@@ -37,6 +41,7 @@ pub enum EffectClassDto {
     External,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOptionDto {
     pub label: String,
@@ -44,6 +49,7 @@ pub struct QuestionOptionDto {
     pub description: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionPromptDto {
     pub header: String,
@@ -53,12 +59,14 @@ pub struct QuestionPromptDto {
     pub multiple: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionAnswerDto {
     pub header: String,
     pub selected: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRequestDto {
     pub request_id: String,
@@ -70,6 +78,7 @@ pub struct ApprovalRequestDto {
     pub effect: Option<EffectClassDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionRequestDto {
     pub request_id: String,
@@ -77,6 +86,7 @@ pub struct QuestionRequestDto {
     pub questions: Vec<QuestionPromptDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecisionRequest {
     pub decision: ApprovalDecisionDto,
@@ -84,6 +94,7 @@ pub struct ApprovalDecisionRequest {
     pub scope: Option<GrantScopeDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionAnswerRequest {
     #[serde(default)]

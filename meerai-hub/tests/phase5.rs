@@ -2113,3 +2113,160 @@ async fn hub_continue_refuses_after_three_consecutive_failed_runs_on_thread() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn update_trigger_preserves_webhook_token_and_enforces_same_workspace() {
+    use meerai_common::secrets::{Credential, SecretStore};
+    use meerai_hub::{CreateTriggerRequest, HubRunner, UpdateTriggerRequest};
+    use meerai_store::{HubTriggerKind, HubWebhookAuthMode};
+
+    let db_dir = TempDir::new().unwrap();
+    let dir1 = TempDir::new().unwrap();
+    let dir2 = TempDir::new().unwrap();
+
+    let store = Store::open(db_dir.path().join("store.db")).unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let runner = HubRunner::with_secrets(
+        store.clone(),
+        SessionRegistry::new(),
+        opener,
+        secrets.clone(),
+        None,
+        default_runtime(),
+    )
+    .unwrap();
+
+    let ws1 = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: dir1.path().to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-1".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    let ws2 = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: dir2.path().to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-2".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+
+    let a1 = runner
+        .create_agent(CreateAgentRequest {
+            name: "w1".into(),
+            workspace: ws1.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let a2 = runner
+        .create_agent(CreateAgentRequest {
+            name: "w2".into(),
+            workspace: ws1.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let other_ws_agent = runner
+        .create_agent(CreateAgentRequest {
+            name: "other".into(),
+            workspace: ws2.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let created = runner
+        .create_trigger(CreateTriggerRequest {
+            agent_id: a1.id.clone(),
+            kind: HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            prompt: "initial".into(),
+            enabled: true,
+            auth_mode: Some(HubWebhookAuthMode::Bearer),
+            timezone: None,
+        })
+        .unwrap();
+    let orig_token = created.webhook_token.unwrap();
+
+    let cross = runner.update_trigger(
+        &created.trigger.id,
+        UpdateTriggerRequest {
+            agent_id: Some(other_ws_agent.id),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(cross, Err(HubError::Forbidden(_))));
+
+    let updated = runner
+        .update_trigger(
+            &created.trigger.id,
+            UpdateTriggerRequest {
+                agent_id: Some(a2.id.clone()),
+                prompt: Some("updated prompt".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.agent_id, a2.id);
+    assert_eq!(updated.prompt, "updated prompt");
+    assert_eq!(updated.id, created.trigger.id);
+    let stored = secrets
+        .read_credential(&format!("hub:webhook:{}", created.trigger.id))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stored, Credential::Webhook(t) if t == orig_token));
+}

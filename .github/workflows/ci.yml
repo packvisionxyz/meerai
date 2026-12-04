@@ -49,6 +49,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: swatinem/rust-cache@v2
 
+      - name: Check crate boundaries
+        run: make crate-boundaries
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -64,8 +67,28 @@ jobs:
       - name: Add Wasm target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Check browser client for Wasm
-        run: cargo check -p meerai-web-client --target wasm32-unknown-unknown
+      - name: Check browser Wasm core
+        run: cargo check -p meerai-web-core --target wasm32-unknown-unknown
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: meerai-web/app/pnpm-lock.yaml
+
+      - name: Check, test, and bundle React browser client
+        run: |
+          pnpm --dir meerai-web/app install --frozen-lockfile --prefer-offline
+          python3 scripts/build-web.py
+          pnpm --dir meerai-web/app exec tsc -p tsconfig.reducers.json
+          pnpm --dir meerai-web/app lint
+          pnpm --dir meerai-web/app test
 
       - name: Run tests
         run: cargo test --workspace

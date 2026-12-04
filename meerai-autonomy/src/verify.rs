@@ -36,7 +36,7 @@ pub fn default_verify_steps() -> Vec<VerifyStep> {
             &[
                 "check",
                 "-p",
-                "meerai-web-client",
+                "meerai-web-core",
                 "--target",
                 "wasm32-unknown-unknown",
             ],

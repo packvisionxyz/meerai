@@ -2,6 +2,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeTokensDto {
     pub background: String,
@@ -25,27 +26,28 @@ pub struct ThemeTokensDto {
 impl Default for ThemeTokensDto {
     fn default() -> Self {
         Self {
-            background: "#14171a".to_owned(),
-            surface: "#1a1e22".to_owned(),
-            surface_high: "#22272c".to_owned(),
-            text: "#e6e9ed".to_owned(),
-            muted: "#98a1ab".to_owned(),
-            faint: "#6b747e".to_owned(),
-            accent: "#6aa9a0".to_owned(),
-            interactive: "#7aa7d4".to_owned(),
-            border: "#2a2f35".to_owned(),
-            error: "#d97b83".to_owned(),
-            warning: "#d9a05b".to_owned(),
-            success: "#7fb88f".to_owned(),
-            info: "#6c9fb5".to_owned(),
-            diff_added: "#6fae94".to_owned(),
-            diff_removed: "#c46a72".to_owned(),
-            diff_context: "#7d8590".to_owned(),
-            code_function: "#b08cc4".to_owned(),
+            background: "#121212".to_owned(),
+            surface: "#171717".to_owned(),
+            surface_high: "#212121".to_owned(),
+            text: "#e8e8e8".to_owned(),
+            muted: "#a0a0a0".to_owned(),
+            faint: "#737373".to_owned(),
+            accent: "#d4d4d4".to_owned(),
+            interactive: "#c4c4c4".to_owned(),
+            border: "#2a2a2a".to_owned(),
+            error: "#c98a8a".to_owned(),
+            warning: "#c9ac7a".to_owned(),
+            success: "#93ad97".to_owned(),
+            info: "#8fa3ad".to_owned(),
+            diff_added: "#93ad97".to_owned(),
+            diff_removed: "#c98a8a".to_owned(),
+            diff_context: "#7e7e7e".to_owned(),
+            code_function: "#c0aec8".to_owned(),
         }
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeOverrideDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +88,7 @@ pub struct ThemeOverrideDto {
     pub code_function: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextSettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +135,7 @@ pub struct ContextSettingsDto {
     pub effort_levels: Vec<EffortDto>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum EffortDto {
     Low,
@@ -206,6 +210,7 @@ impl EffortDto {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +219,7 @@ pub struct SessionSettingsDto {
     pub keep: Option<usize>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkAccessMode {
     #[default]
@@ -223,6 +229,7 @@ pub enum NetworkAccessMode {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxNetworkSettingsDto {
     #[serde(default)]
@@ -232,6 +239,7 @@ pub struct SandboxNetworkSettingsDto {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxSettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +252,7 @@ pub struct SandboxSettingsDto {
     pub network: Option<SandboxNetworkSettingsDto>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshotDto {
     pub theme: ThemeTokensDto,
@@ -261,6 +270,7 @@ pub struct SettingsSnapshotDto {
     pub config_writable: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsRequest {
     #[serde(default)]

@@ -2,6 +2,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -17,6 +18,7 @@ pub enum BackendKind {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPresetDto {
     pub id: String,
@@ -24,6 +26,7 @@ pub struct AcpPresetDto {
     pub command: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentInfoDto {
     pub id: String,
@@ -34,6 +37,7 @@ pub struct AgentInfoDto {
     pub model: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInfoDto {
     pub id: String,
@@ -42,6 +46,7 @@ pub struct SkillInfoDto {
     pub description: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfoDto {
     pub name: String,
@@ -55,6 +60,7 @@ pub struct McpServerInfoDto {
     pub detail: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HostInfoDto {
     pub workspace_root: String,
@@ -80,6 +86,7 @@ pub struct HostInfoDto {
     pub settings: SettingsSnapshotDto,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotResponse {
     pub event_id: u64,

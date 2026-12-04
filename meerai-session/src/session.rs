@@ -329,6 +329,24 @@ async fn tighten_existing_files(dir: &Path) {
     let _ = perms::tighten_file(&dir.join(LOCK_FILE)).await;
 }
 
+pub fn session_lock_holder(root: &Path, id: &SessionId) -> Option<String> {
+    let dir = session_dir(root, id).ok()?;
+    let lock_path = dir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            None
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Some(read_lock_holder(&lock_path)),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
 pub fn list_sessions(root: &Path) -> Result<Vec<SessionSummary>> {
     let Some(store) = storage::read_only(root)? else {
         return Ok(Vec::new());
@@ -1668,6 +1686,28 @@ mod tests {
         drop(owner);
         let reopened = Session::open(&config, id, root.clone()).await.unwrap();
         drop(reopened);
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_lock_holder_reports_the_owner_and_clears_after_drop() {
+        let root = temp_root("lock-probe");
+        let config = config(&root);
+        let id = SessionId::new();
+
+        assert_eq!(session_lock_holder(&root, &id), None);
+
+        let owner = Session::open_or_create(&config, id.clone(), root.clone())
+            .await
+            .unwrap();
+        let holder = session_lock_holder(&root, &id);
+        assert_eq!(
+            holder.as_deref(),
+            Some(format!("held by pid={}", std::process::id()).as_str())
+        );
+
+        drop(owner);
+        assert_eq!(session_lock_holder(&root, &id), None);
         fs::remove_dir_all(&root).await.unwrap();
     }
 

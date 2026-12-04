@@ -183,6 +183,82 @@ pub(super) fn provider_backoff_with_jitter(failures: usize) -> Duration {
     base + Duration::from_millis(u64::from(nanos) % cap)
 }
 
+fn parse_duration_token(raw: &str) -> Option<Duration> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | '.' | ';' | ')' | ']'));
+    if let Some(ms_str) = trimmed.strip_suffix("ms") {
+        let ms: f64 = ms_str.trim().parse().ok()?;
+        if ms.is_finite() && ms >= 0.0 {
+            return Some(Duration::from_secs_f64(ms / 1_000.0));
+        }
+        return None;
+    }
+    if let Some(secs_str) = trimmed.strip_suffix('s') {
+        let secs: f64 = secs_str.trim().parse().ok()?;
+        if secs.is_finite() && secs >= 0.0 {
+            return Some(Duration::from_secs_f64(secs));
+        }
+        return None;
+    }
+    let secs: f64 = trimmed.parse().ok()?;
+    if secs.is_finite() && secs >= 0.0 {
+        Some(Duration::from_secs_f64(secs))
+    } else {
+        None
+    }
+}
+
+pub(super) fn parse_retry_delay_hint(message: &str) -> Option<Duration> {
+    let lowered = message.to_lowercase();
+    for marker in [
+        "\"retrydelay\":",
+        "\"retry_delay\":",
+        "retry-after:",
+        "retry after ",
+        "retry in ",
+    ] {
+        let mut search_from = 0;
+        while let Some(offset) = lowered[search_from..].find(marker) {
+            let start = search_from + offset + marker.len();
+            let rest = message[start..].trim_start();
+            let token_end = rest
+                .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '}' | ')'))
+                .unwrap_or(rest.len());
+            if let Some(parsed) = parse_duration_token(&rest[..token_end]) {
+                return Some(parsed);
+            }
+            search_from = start;
+        }
+    }
+    None
+}
+
+pub(super) fn provider_retry_delay(
+    status: Option<u16>,
+    message: &str,
+    failures: usize,
+) -> Duration {
+    let jittered = provider_backoff_with_jitter(failures);
+    let is_rate_limit = status == Some(429)
+        || message.to_lowercase().contains("429 too many requests")
+        || message.to_lowercase().contains("rate limit")
+        || message.to_lowercase().contains("quota exceeded");
+    let min_delay = if is_rate_limit {
+        let factor = 1u64 << failures.saturating_sub(1).min(5);
+        let rate_base = Duration::from_millis(RATE_LIMIT_BACKOFF_MS.saturating_mul(factor));
+        let extra = jittered.saturating_sub(provider_backoff_after(failures));
+        jittered.max(rate_base + extra)
+    } else {
+        jittered
+    };
+    if let Some(hint) = parse_retry_delay_hint(message) {
+        let padded = hint.saturating_add(Duration::from_millis(250));
+        return min_delay.max(padded).min(MAX_RATE_LIMIT_RETRY_DELAY);
+    }
+    min_delay.min(MAX_RATE_LIMIT_RETRY_DELAY)
+}
+
 impl MultiTurnAgent {
     pub(super) fn tool_definitions(&self, plan_mode: bool) -> Vec<ToolDefinition> {
         self.tools
@@ -1359,7 +1435,11 @@ impl MultiTurnAgent {
                     let transient = !recoverable && is_transient_provider_error(&error, &message);
                     if transient && transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                         transient_failures += 1;
-                        let delay = provider_backoff_with_jitter(transient_failures);
+                        let delay = provider_retry_delay(
+                            provider_error_status(&error),
+                            &message,
+                            transient_failures,
+                        );
                         tokio::select! {
                             _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
                             _ = tokio::time::sleep(delay) => {}
@@ -1394,7 +1474,11 @@ impl MultiTurnAgent {
                         discard_partial_items(event_tx, &items);
                         if transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                             transient_failures += 1;
-                            let delay = provider_backoff_with_jitter(transient_failures);
+                            let delay = provider_retry_delay(
+                                provider_error_status(&error),
+                                &message,
+                                transient_failures,
+                            );
                             tokio::select! {
                                 _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
                                 _ = tokio::time::sleep(delay) => {}

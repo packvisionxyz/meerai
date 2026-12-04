@@ -491,6 +491,15 @@ impl SessionOpener for SessionHost {
         run_blocking(move || list_sessions(&root)).await
     }
 
+    async fn session_lock_holder(&self, id: &SessionId) -> Option<String> {
+        let root = self.session_config.root.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || meerai_session::session_lock_holder(&root, &id))
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn open_session(&self, id: &SessionId) -> Result<OpenedSession> {
         let session = Session::open(
             &self.session_config,

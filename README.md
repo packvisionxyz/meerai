@@ -40,9 +40,7 @@ a version.
 make install
 ```
 
-`make install` builds the Wasm bundle, then installs `meerai` with the `web`
-feature compiled in, so `meerai web` (including Hub mode) works. Without `make`,
-run the two steps yourself:
+`make install` builds `meerai-web-core` (Wasm) and the React browser bundle (`meerai-web/app`), then installs `meerai` with the `web` feature compiled in, so `meerai web` (including Hub mode) works. Without `make`, run the two steps yourself:
 
 ```sh
 python3 scripts/build-web.py
@@ -61,9 +59,7 @@ cargo build --release -p meerai-cli --features web    # target/release/meerai
 
 ### Developing meerai in meerai
 
-`make dev` runs a hot-restart loop for browser-UI work. It rebuilds the Wasm
-bundle and the binary on every change and restarts `meerai web` only after a
-green build, so a failed build never drops the browser connection.
+`make dev` runs a hot-restart loop for backend work, and `pnpm --dir meerai-web/app dev` runs the Vite HMR dev server (`http://127.0.0.1:5173`, proxying `/api` to `MEERAI_WEB_URL`). `make dev` rebuilds the web bundle and binary on every change and restarts `meerai web` only after a green build, so a failed build never drops the browser connection.
 
 ```sh
 make dev                                  # resume the latest session
@@ -75,9 +71,8 @@ It needs `watchexec` (`cargo install watchexec-cli --locked`). Then open
 `http://127.0.0.1:28860` and sign in with `meerai` / `12345678`. See
 [docs/browser-ui.md](docs/browser-ui.md#46-hot-restart-development-loop).
 
-Rust `1.100.0` and the `wasm32-unknown-unknown` target (pinned in
-[rust-toolchain.toml](rust-toolchain.toml)) are required; `rustup` installs both
-automatically, and `scripts/build-web.py` runs the workspace's
+Rust `1.100.0`, the `wasm32-unknown-unknown` target (pinned in
+[rust-toolchain.toml](rust-toolchain.toml)), Node >=24, and `pnpm` >=12 are required to build the browser bundle; `rustup` installs the Rust toolchain automatically, and `scripts/build-web.py` runs the workspace's
 `meerai-web-bindgen` helper using the `wasm-bindgen` version locked in
 `Cargo.lock`.
 
@@ -237,8 +232,7 @@ Headless runs print the assistant text to stdout. `--json` prints one NDJSON
 | `meerai-tui` | Terminal UI |
 | `meerai-host` | UI-neutral host seams |
 | `meerai-web-protocol` | Browser companion DTOs |
-| `meerai-web` | Loopback server for the browser companion |
-| `meerai-web-client` | Browser client |
+| `meerai-web` | Loopback server and React + `meerai-web-core` browser companion (`meerai-web/app`) |
 | `meerai-cli` | The `meerai` binary: CLI, headless runner, and TUI launcher |
 | `meerai-acp` | ACP client bridge |
 | `meerai-mcp` | MCP client: `.mcp.json`, trust, and toolsets |
@@ -395,7 +389,7 @@ shared engine host, registry, session log, policy, and approvals) and an
 integrated Hub mode (`/hub`, with isolated `meerai/hub` config/store/vault and
 multi-LLM workers). `meerai auth --hub` and `meerai config --hub` manage Hub
 provider credentials and settings separately from Agent mode. Text, controls,
-and diffs are native DOM nodes in `meerai-web-client`, so selection, find, zoom,
+and diffs are native DOM nodes in `meerai-web/app`, so selection, find, zoom,
 and screen readers work. See [docs/browser-ui.md](docs/browser-ui.md) and
 [docs/hub.md](docs/hub.md). Hub workers use their configured approval mode;
 `auto` does not remove explicit policy checks. The Hub queues live inbox responses
@@ -408,6 +402,8 @@ notifications/escalations, and an optional outbound-only per-workspace Telegram 
 
 Parity highlights:
 
+- The Agent composer shows the active model, provider, reasoning effort, and
+  approval mode. Use **Diagnose** or `/diagnose` for token, cache, and context details.
 - The approval dialog offers approve once, allow for the turn, allow for the session,
   decline, decline with reason, and cancel request. Each control maps to the TUI key with
   the same scope.
@@ -997,23 +993,23 @@ settings (export, edit `theme`, import) or in
 
 ```yaml
 theme:
-  background: "#14171a"
-  surface: "#1a1e22"
-  surface_high: "#22272c"
-  text: "#e6e9ed"
-  muted: "#98a1ab"
-  faint: "#6b747e"
-  accent: "#6aa9a0"
-  interactive: "#7aa7d4"
-  border: "#2a2f35"
-  error: "#d97b83"
-  warning: "#d9a05b"
-  success: "#7fb88f"
-  info: "#6c9fb5"
-  diff_added: "#6fae94"
-  diff_removed: "#c46a72"
-  diff_context: "#7d8590"
-  code_function: "#b08cc4"
+  background: "#121212"
+  surface: "#171717"
+  surface_high: "#212121"
+  text: "#e8e8e8"
+  muted: "#a0a0a0"
+  faint: "#737373"
+  accent: "#d4d4d4"
+  interactive: "#c4c4c4"
+  border: "#2a2a2a"
+  error: "#c98a8a"
+  warning: "#c9ac7a"
+  success: "#93ad97"
+  info: "#8fa3ad"
+  diff_added: "#93ad97"
+  diff_removed: "#c98a8a"
+  diff_context: "#7e7e7e"
+  code_function: "#c0aec8"
 ```
 
 Values accept `#rgb`, `#rrggbb`, or a terminal color name (`black`, `darkgray`,
