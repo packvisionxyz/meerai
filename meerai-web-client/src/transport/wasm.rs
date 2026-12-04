@@ -11,11 +11,10 @@ use meerai_web_protocol::{
     HostActionResponse, MemoriesResponse, PacksResponse, ProvidersResponse, QuestionAnswerDto,
     QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RewindScopeDto,
     RoutesResponse, RunShellRequest, RunShellResponse, SearchModeDto, SessionDetailDto,
-    SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest, SetModeRequest,
-    SetModelRequest, SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse,
-    SnapshotResponse, SubmitPromptRequest, UpdateSettingsRequest, ViewEvent,
-    WorkspaceFilesResponse, WorkspacePreviewResponse, WorkspaceSearchResponse,
-    WorkspaceStageRequest,
+    SessionHistoryResponse, SetApiKeyRequest, SetModeRequest, SetModelRequest,
+    SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse, SnapshotResponse,
+    SubmitPromptRequest, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
+    WorkspacePreviewResponse, WorkspaceSearchResponse, WorkspaceStageRequest,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -413,56 +412,35 @@ impl WasmTransport {
 
     pub fn fetch_session_events(&self, session_id: String, for_overlay: bool) {
         let handle = self.handle;
+        let is_hub = handle.with(|s| s.app_mode.is_hub());
         spawn_local(async move {
-            let path = format!("/api/sessions/{session_id}/events");
+            let path = super::child_session_events_path(is_hub, &session_id);
             match fetch_text("GET", &path, None).await {
-                Ok((200..=299, body)) => match serde_json::from_str::<SessionEventsResponse>(&body)
-                {
-                    Ok(resp) => {
+                Ok((200..=299, body)) => match super::parse_child_session_events(is_hub, &body) {
+                    Ok((entries, usage)) => {
                         handle.update(move |state| {
-                            if let Some(tab) = state.active_tab_mut() {
-                                tab.child_loading.remove(&session_id);
-                                tab.child_sessions
-                                    .insert(session_id.clone(), resp.entries.clone());
-                                tab.entries_version = tab.entries_version.wrapping_add(1);
-                            }
-                            if for_overlay
-                                && let Some(ActiveModal::SubagentOverlay {
-                                    child_session_id,
-                                    entries,
-                                    usage,
-                                    loading,
-                                    error,
-                                    ..
-                                }) = &mut state.modal
-                                && child_session_id.as_deref() == Some(session_id.as_str())
-                            {
-                                *entries = resp.entries;
-                                *usage = Some(resp.usage);
-                                *loading = false;
-                                *error = None;
-                            }
+                            crate::state::apply_child_session_events(
+                                state,
+                                &session_id,
+                                entries,
+                                usage,
+                                for_overlay,
+                            );
                         });
                     }
-                    Err(err) => set_error(&handle, format!("Invalid events response: {err}")),
+                    Err(err) => handle.update(move |state| {
+                        crate::state::apply_child_session_error(state, &session_id, err);
+                    }),
                 },
                 Ok((status, body)) => {
                     let msg = format_api_error(status, &body);
                     handle.update(move |state| {
-                        if let Some(tab) = state.active_tab_mut() {
-                            tab.child_loading.remove(&session_id);
-                        }
-                        if let Some(ActiveModal::SubagentOverlay { loading, error, .. }) =
-                            &mut state.modal
-                        {
-                            *loading = false;
-                            *error = Some(msg.clone());
-                        } else {
-                            state.error_banner = Some(msg);
-                        }
+                        crate::state::apply_child_session_error(state, &session_id, msg);
                     });
                 }
-                Err(err) => set_error(&handle, err),
+                Err(err) => handle.update(move |state| {
+                    crate::state::apply_child_session_error(state, &session_id, err);
+                }),
             }
         });
     }

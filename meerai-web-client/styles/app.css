@@ -654,6 +654,10 @@ kbd {
   gap: 10px;
 }
 
+.hub-grid > .hub-empty {
+  grid-column: 1 / -1;
+}
+
 .hub-card,
 .hub-form-card {
   display: flex;
@@ -695,6 +699,26 @@ kbd {
   gap: 8px;
 }
 
+.hub-card-head.hub-task-card-head {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+
+.hub-card-head.hub-task-card-head .hub-badge {
+  flex: 0 0 auto;
+}
+
+.hub-card-head strong,
+.hub-card-head > .hub-muted,
+.hub-card-head code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-card-head code {
+  max-width: 100%;
+}
+
 .hub-card-head > div,
 .hub-card-title-row {
   display: flex;
@@ -723,6 +747,11 @@ kbd {
   overflow: hidden;
 }
 
+.hub-card-desc.hub-card-summary {
+  color: var(--m-muted);
+  font-size: 12px;
+}
+
 .hub-template-bar {
   display: flex;
   flex-direction: column;
@@ -735,6 +764,7 @@ kbd {
   gap: 10px;
   font-size: 12px;
   color: var(--m-muted);
+  overflow-wrap: anywhere;
 }
 
 .hub-paths {
@@ -757,6 +787,7 @@ kbd {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--m-border) 55%, transparent);
 }
@@ -1086,6 +1117,7 @@ kbd {
   border-radius: 8px;
   background: var(--m-surface);
   font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
 
 .hub-entry.user {

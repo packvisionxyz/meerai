@@ -20,6 +20,7 @@ impl MultiTurnAgent {
                 AgentCommand::Cancel | AgentCommand::Quit => return true,
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::UpdatePolicy { .. }
                 | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
@@ -212,6 +213,7 @@ pub fn spawn_worker(
                                                                 | AgentCommand::Approve { .. }
                                                                 | AgentCommand::AnswerQuestion { .. }
                                                                 | AgentCommand::SetPermissionMode(_)
+                                                                | AgentCommand::UpdatePolicy { .. }
                                                                 | AgentCommand::SetBudget { .. }
                                                                 | AgentCommand::Compact { .. }
                                                                 | AgentCommand::SetProjectionOverrides { .. }
@@ -368,10 +370,8 @@ pub fn spawn_worker(
                 AgentCommand::SetPlanUsage { plan_usage } => {
                     agent.set_plan_usage(plan_usage);
                 }
-                AgentCommand::SetPermissionMode(mode) => {
-                    agent
-                        .handle_live_command(AgentCommand::SetPermissionMode(mode), &event_tx)
-                        .await;
+                cmd @ (AgentCommand::SetPermissionMode(_) | AgentCommand::UpdatePolicy { .. }) => {
+                    agent.handle_live_command(cmd, &event_tx).await;
                 }
                 AgentCommand::SetBudget {
                     max_session_tokens,

@@ -3,23 +3,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use meerai_agents::{TurnId, screen::screen_untrusted_text};
+use meerai_common::definitions::load_workspace_only_definitions;
 use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::settings::{AppSettings, EffortLevel, Temperature, load_user_settings};
 use meerai_core::env::now_millis;
 use meerai_host::{
     LiveEntry, PromptSourceKind, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus,
 };
-use meerai_policy::ApprovalMode;
+use meerai_policy::{
+    ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionAction,
+    PermissionRule, ToolPermissionRule, rules_from_yaml,
+};
 use meerai_session::{
     ApprovalDecision, GrantScope, RequestId, SessionEvent, SessionId,
     replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
-    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubRun,
-    HubRunOrigin, HubRunState, HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind,
-    HubTelegramItemStatus, HubToolProfile, HubTrigger, HubTriggerKind, HubWebhookAuthMode,
-    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
+    HubAgent, HubAgentCapabilities, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
+    HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
+    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
+    HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind, HubTelegramItemStatus,
+    HubToolProfile, HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDir,
+    HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
     NewHubPermissionRequest, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
@@ -38,15 +43,16 @@ use crate::dto::{
     InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
     RegisterWorkspaceRequest, SaveWorkspaceTelegramRequest, SessionEventsResponse,
     TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, TriggerCreatedResponse,
-    TrustTargetKind, UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpsertTaskRequest,
-    WebhookPayload, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceLinkRequest, WorkspaceOverviewDto, WorkspaceTelegramStatusDto,
+    TrustTargetKind, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceNetworkRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    WorkspaceTelegramStatusDto,
 };
 use crate::error::HubError;
 use crate::permissions::{
     apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
     clamp_worker_capabilities, clamp_worker_capabilities_for_workspace,
-    default_capabilities_for_template, promote_ask_grants_for_auto,
+    default_capabilities_for_template, promote_ask_grants_for_auto, validate_hub_network_policy,
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::HubScheduler;
@@ -647,6 +653,7 @@ impl HubRunner {
                 default_temperature: None,
                 max_cost_usd: req.max_cost_usd.flatten(),
                 cost_window: req.cost_window.unwrap_or(HubCostWindow::Lifetime),
+                network_policy: None,
                 dirs: Vec::new(),
             })?
         };
@@ -660,6 +667,51 @@ impl HubRunner {
             updated.max_cost_usd,
             updated.cost_window,
         );
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn update_workspace_network(
+        &self,
+        req: UpdateWorkspaceNetworkRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let policy =
+            validate_hub_network_policy(req.network_policy).map_err(HubError::BadRequest)?;
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+            hub.update_workspace(
+                &existing.id,
+                &HubWorkspacePatch {
+                    network_policy: Some(Some(policy)),
+                    ..Default::default()
+                },
+            )?;
+        } else {
+            let name = Path::new(&canonical)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            hub.create_workspace(&NewHubWorkspace {
+                name,
+                path: canonical.clone(),
+                orchestrator_provider: None,
+                orchestrator_model: None,
+                default_effort: None,
+                default_temperature: None,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
+                network_policy: Some(policy),
+                dirs: Vec::new(),
+            })?;
+        }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
@@ -886,7 +938,13 @@ impl HubRunner {
         } else {
             (req.approval_mode, req.tool_profile)
         };
-        let capabilities = match (req.capabilities, workspace_orch.as_ref()) {
+        let mut req_caps = req.capabilities;
+        if let Some(caps) = req_caps.as_mut()
+            && let Some(net) = caps.network.take()
+        {
+            caps.network = Some(validate_hub_network_policy(net).map_err(HubError::BadRequest)?);
+        }
+        let capabilities = match (req_caps, workspace_orch.as_ref()) {
             (Some(caps), Some(orch)) => Some(clamp_worker_capabilities(
                 &caps,
                 orch,
@@ -963,6 +1021,16 @@ impl HubRunner {
         let model = req
             .model
             .map(|opt| opt.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()));
+        let req_caps = match req.capabilities {
+            Some(Some(mut caps)) => {
+                if let Some(net) = caps.network.take() {
+                    caps.network =
+                        Some(validate_hub_network_policy(net).map_err(HubError::BadRequest)?);
+                }
+                Some(Some(caps))
+            }
+            other => other,
+        };
         let (approval_mode, tool_profile, capabilities) = if existing.role == HubAgentRole::Worker {
             let orch = hub.active_orchestrator_for_workspace(&existing.workspace)?;
             let workspace_dirs = self.workspace_dirs_for(&existing.workspace);
@@ -983,7 +1051,7 @@ impl HubRunner {
                 .as_deref()
                 .unwrap_or(&existing.approval_mode)
                 .to_string();
-            let caps = match req.capabilities {
+            let caps = match req_caps {
                 Some(opt) => Some(opt.map(|caps| match orch.as_ref() {
                     Some(orch) => clamp_worker_capabilities(
                         &caps,
@@ -1003,27 +1071,13 @@ impl HubRunner {
                 None if !existing.approval_mode.eq_ignore_ascii_case("auto")
                     && effective_mode.eq_ignore_ascii_case("auto") =>
                 {
-                    existing.capabilities.as_ref().map(|prev| {
-                        let mut promoted = prev.clone();
-                        promote_ask_grants_for_auto(&mut promoted);
-                        let clamped = match orch.as_ref() {
-                            Some(orch) => clamp_worker_capabilities(
-                                &promoted,
-                                orch,
-                                &workspace_dirs,
-                                effective_profile,
-                                &effective_mode,
-                            ),
-                            None => clamp_worker_capabilities_for_workspace(
-                                &promoted,
-                                &existing.workspace,
-                                &workspace_dirs,
-                                effective_profile,
-                                &effective_mode,
-                            ),
-                        };
-                        Some(clamped)
-                    })
+                    promote_capabilities_for_auto(
+                        &existing,
+                        orch.as_ref(),
+                        &workspace_dirs,
+                        effective_profile,
+                    )
+                    .map(Some)
                 }
                 None => None,
             };
@@ -1036,7 +1090,7 @@ impl HubRunner {
             } else {
                 req.approval_mode
             };
-            (forced_mode, req.tool_profile, req.capabilities)
+            (forced_mode, req.tool_profile, req_caps)
         };
         let effort = match req.effort {
             None => None,
@@ -1082,6 +1136,7 @@ impl HubRunner {
             || provider_or_model_cleared
             || sampling_cleared
             || existing.tool_profile != updated.tool_profile
+            || existing.approval_mode != updated.approval_mode
             || existing.allowed_tools != updated.allowed_tools
             || existing.permissions_yaml != updated.permissions_yaml
             || existing.capabilities != updated.capabilities
@@ -1689,6 +1744,17 @@ impl HubRunner {
                     continue;
                 }
                 self.supervisor.mark_session_policy_dirty(&sid);
+                if agent.capabilities.is_some() {
+                    let update = build_live_policy_update(&self.store, agent);
+                    let _ = self.registry.update_policy(
+                        &sid,
+                        update.extra_workspace_roots,
+                        update.dir_rules,
+                        update.tool_rules,
+                        update.capability_allows,
+                        update.agent_rules,
+                    );
+                }
             }
             sync_thread_model(
                 self.opener.as_ref(),
@@ -3055,16 +3121,50 @@ impl HubRunner {
                 ceiling.label()
             )));
         }
+        let promoted_caps = if agent.role == HubAgentRole::Worker
+            && requested == ApprovalMode::Auto
+            && !agent.approval_mode.eq_ignore_ascii_case("auto")
+        {
+            let orch = self
+                .store
+                .hub()
+                .active_orchestrator_for_workspace(&agent.workspace)?;
+            let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
+            promote_capabilities_for_auto(
+                &agent,
+                orch.as_ref(),
+                &workspace_dirs,
+                agent.tool_profile,
+            )
+        } else {
+            None
+        };
         self.registry
             .set_approval_mode(&sid, requested)
             .map_err(|err| HubError::Conflict(err.to_string()))?;
-        self.store.hub().update_agent(
+        let updated = self.store.hub().update_agent(
             &owner,
             &HubAgentPatch {
                 approval_mode: Some(requested.label().to_string()),
+                capabilities: promoted_caps.clone().map(Some),
                 ..Default::default()
             },
         )?;
+        if let Some(updated) = updated {
+            if promoted_caps.is_some() {
+                self.supervisor.mark_session_policy_dirty(&sid);
+                let update = build_live_policy_update(&self.store, &updated);
+                let _ = self.registry.update_policy(
+                    &sid,
+                    update.extra_workspace_roots,
+                    update.dir_rules,
+                    update.tool_rules,
+                    update.capability_allows,
+                    update.agent_rules,
+                );
+            }
+            self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+        }
         Ok(())
     }
 
@@ -3150,18 +3250,52 @@ impl HubRunner {
                     "readonly profile requires plan mode".to_string(),
                 ));
             }
+            let promoted_caps = if agent.role == HubAgentRole::Worker
+                && mode == ApprovalMode::Auto
+                && !agent.approval_mode.eq_ignore_ascii_case("auto")
+            {
+                let orch = match ceiling {
+                    Some(orch) => Some(orch.clone()),
+                    None => hub.active_orchestrator_for_workspace(&agent.workspace)?,
+                };
+                let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
+                promote_capabilities_for_auto(
+                    &agent,
+                    orch.as_ref(),
+                    &workspace_dirs,
+                    agent.tool_profile,
+                )
+            } else {
+                None
+            };
             if self.registry.has_session(&sid) {
                 self.registry
                     .set_approval_mode(&sid, mode)
                     .map_err(|err| HubError::Conflict(err.to_string()))?;
             }
-            hub.update_agent(
+            let updated = hub.update_agent(
                 &agent.id,
                 &HubAgentPatch {
                     approval_mode: Some(mode.label().to_string()),
+                    capabilities: promoted_caps.clone().map(Some),
                     ..Default::default()
                 },
             )?;
+            if let Some(updated) = updated
+                && promoted_caps.is_some()
+                && self.registry.has_session(&sid)
+            {
+                self.supervisor.mark_session_policy_dirty(&sid);
+                let update = build_live_policy_update(&self.store, &updated);
+                let _ = self.registry.update_policy(
+                    &sid,
+                    update.extra_workspace_roots,
+                    update.dir_rules,
+                    update.tool_rules,
+                    update.capability_allows,
+                    update.agent_rules,
+                );
+            }
         }
         if req.max_session_tokens.is_some() || req.max_cost_usd.is_some() {
             if self.registry.has_session(&sid) {
@@ -4049,6 +4183,243 @@ pub(crate) fn update_workspace_config_models(
     cfg.default_effort = default_effort;
     cfg.default_temperature = default_temperature;
     save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)
+}
+
+struct LivePolicyUpdate {
+    extra_workspace_roots: Vec<PathBuf>,
+    dir_rules: Vec<DirPermissionRule>,
+    tool_rules: Vec<ToolPermissionRule>,
+    capability_allows: Vec<PermissionRule>,
+    agent_rules: Vec<PermissionRule>,
+}
+
+fn promote_capabilities_for_auto(
+    agent: &HubAgent,
+    orch: Option<&HubAgent>,
+    workspace_dirs: &[HubWorkspaceDir],
+    effective_profile: HubToolProfile,
+) -> Option<HubAgentCapabilities> {
+    agent.capabilities.as_ref().map(|prev| {
+        let mut promoted = prev.clone();
+        promote_ask_grants_for_auto(&mut promoted);
+        match orch {
+            Some(orch) => clamp_worker_capabilities(
+                &promoted,
+                orch,
+                workspace_dirs,
+                effective_profile,
+                "auto",
+            ),
+            None => clamp_worker_capabilities_for_workspace(
+                &promoted,
+                &agent.workspace,
+                workspace_dirs,
+                effective_profile,
+                "auto",
+            ),
+        }
+    })
+}
+
+fn tighten_only_yaml_rules(yaml: &str) -> Vec<PermissionRule> {
+    let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
+        return Vec::new();
+    };
+    let Ok(rules) = rules_from_yaml(&val) else {
+        return Vec::new();
+    };
+    rules
+        .into_iter()
+        .filter(|rule| rule.effect != Effect::Allow)
+        .collect()
+}
+
+fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate {
+    let is_hub_worker = agent.role == HubAgentRole::Worker;
+    let hub = store.hub();
+    let hub_workspace = hub.get_workspace_by_path(&agent.workspace).ok().flatten();
+    let hub_orchestrator = if is_hub_worker {
+        hub.active_orchestrator_for_workspace(&agent.workspace)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let tool_profile = if let Some(orch) = &hub_orchestrator {
+        let rank = |p: HubToolProfile| match p {
+            HubToolProfile::Readonly => 0u8,
+            HubToolProfile::Support => 1,
+            HubToolProfile::Content => 2,
+            HubToolProfile::Full => 3,
+        };
+        if rank(agent.tool_profile) <= rank(orch.tool_profile) {
+            agent.tool_profile
+        } else {
+            orch.tool_profile
+        }
+    } else {
+        agent.tool_profile
+    };
+    let effective_read_only = tool_profile == HubToolProfile::Readonly;
+    let mode = if effective_read_only {
+        ApprovalMode::Plan
+    } else if agent.role == HubAgentRole::Orchestrator {
+        ApprovalMode::Auto
+    } else {
+        let parsed = ApprovalMode::parse(&agent.approval_mode).unwrap_or(ApprovalMode::Ask);
+        if let Some(orch) = &hub_orchestrator {
+            let ceiling = ApprovalMode::parse(&orch.approval_mode).unwrap_or(ApprovalMode::Auto);
+            let rank = |m: ApprovalMode| match m {
+                ApprovalMode::Plan => 0u8,
+                ApprovalMode::Ask => 1,
+                ApprovalMode::Auto => 2,
+            };
+            if rank(parsed) <= rank(ceiling) {
+                parsed
+            } else {
+                ceiling
+            }
+        } else {
+            parsed
+        }
+    };
+    let effective_caps = if let Some(orch) = &hub_orchestrator {
+        let ws_dirs = hub_workspace
+            .as_ref()
+            .map(|ws| ws.dirs.as_slice())
+            .unwrap_or(&[]);
+        let effective_mode = mode.label();
+        agent
+            .capabilities
+            .as_ref()
+            .or(orch.capabilities.as_ref())
+            .map(|req| clamp_worker_capabilities(req, orch, ws_dirs, tool_profile, effective_mode))
+    } else {
+        agent.capabilities.clone()
+    };
+
+    let workspace_root = PathBuf::from(&agent.workspace);
+    let mut extra_workspace_roots = Vec::new();
+    let mut dir_rules = Vec::new();
+    let cap_dirs = effective_caps
+        .as_ref()
+        .filter(|caps| !caps.working_dirs.is_empty())
+        .map(|caps| caps.working_dirs.as_slice());
+    if let Some(grants) = cap_dirs {
+        extra_workspace_roots = grants
+            .iter()
+            .filter(|grant| grant.permission != HubDirAccess::None)
+            .map(|grant| PathBuf::from(&grant.path))
+            .filter(|root| root != &workspace_root)
+            .collect();
+        dir_rules = grants
+            .iter()
+            .map(|grant| DirPermissionRule {
+                path: PathBuf::from(&grant.path),
+                level: match grant.permission {
+                    HubDirAccess::None => DirAccessLevel::None,
+                    HubDirAccess::Read => DirAccessLevel::Read,
+                    HubDirAccess::ReadWrite => {
+                        if effective_read_only {
+                            DirAccessLevel::Read
+                        } else {
+                            DirAccessLevel::ReadWrite
+                        }
+                    }
+                },
+            })
+            .collect();
+    } else if let Some(workspace) = &hub_workspace {
+        extra_workspace_roots = workspace
+            .dirs
+            .iter()
+            .map(|dir| PathBuf::from(&dir.path))
+            .filter(|root| root != &workspace_root)
+            .collect();
+    }
+
+    let mut agent_rules = Vec::new();
+    let mut capability_allows = Vec::new();
+    if let Some(def_id) = agent.agent_definition.as_deref() {
+        let catalog = load_workspace_only_definitions(&workspace_root);
+        if let Some(def) = catalog.agents.iter().find(|entry| entry.id == def_id) {
+            agent_rules.extend(
+                def.permissions
+                    .iter()
+                    .filter(|rule| rule.effect != Effect::Allow)
+                    .cloned(),
+            );
+        }
+    }
+    if let Some(perms) = agent.permissions_yaml.as_deref() {
+        agent_rules.extend(tighten_only_yaml_rules(perms));
+    }
+    let mut tool_rules = Vec::new();
+    if let Some(caps) = &effective_caps {
+        for grant in &caps.mcp_servers {
+            let resource = if grant.server == "*" {
+                "*/*".to_string()
+            } else {
+                format!("{}/*", grant.server)
+            };
+            match grant.permission {
+                HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource,
+                    effect: Effect::Deny,
+                }),
+                HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource,
+                    effect: Effect::Ask,
+                }),
+                HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource,
+                    effect: Effect::Allow,
+                }),
+            }
+        }
+        for grant in &caps.subagents {
+            match grant.permission {
+                HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Subagent),
+                    resource: grant.agent_type.clone(),
+                    effect: Effect::Deny,
+                }),
+                HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Subagent),
+                    resource: grant.agent_type.clone(),
+                    effect: Effect::Ask,
+                }),
+                HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Subagent),
+                    resource: grant.agent_type.clone(),
+                    effect: Effect::Allow,
+                }),
+            }
+        }
+        tool_rules = caps
+            .tools
+            .iter()
+            .map(|grant| ToolPermissionRule {
+                pattern: grant.tool.clone(),
+                effect: match grant.permission {
+                    HubPermissionLevel::Deny => Effect::Deny,
+                    HubPermissionLevel::Ask => Effect::Ask,
+                    HubPermissionLevel::Allow => Effect::Allow,
+                },
+            })
+            .collect();
+    }
+
+    LivePolicyUpdate {
+        extra_workspace_roots,
+        dir_rules,
+        tool_rules,
+        capability_allows,
+        agent_rules,
+    }
 }
 
 #[cfg(test)]

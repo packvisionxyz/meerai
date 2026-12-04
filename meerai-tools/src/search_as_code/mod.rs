@@ -137,6 +137,7 @@ pub struct SearchAsCodeToolset {
     runtime: Option<ScriptRuntime>,
     require_sandbox: bool,
     strict_env: bool,
+    network_policy: meerai_core::network::NetworkPolicy,
     env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
@@ -149,6 +150,7 @@ impl SearchAsCodeToolset {
             runtime: None,
             require_sandbox: false,
             strict_env: false,
+            network_policy: meerai_core::network::NetworkPolicy::Deny,
             env_resolver: None,
         }
     }
@@ -178,6 +180,15 @@ impl SearchAsCodeToolset {
 
     pub fn strict_env(&self) -> bool {
         self.strict_env
+    }
+
+    pub fn with_network_policy(mut self, policy: meerai_core::network::NetworkPolicy) -> Self {
+        self.network_policy = policy;
+        self
+    }
+
+    pub fn network_policy(&self) -> &meerai_core::network::NetworkPolicy {
+        &self.network_policy
     }
 
     pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {
@@ -334,7 +345,7 @@ impl SearchAsCodeToolset {
         };
         let policy = SandboxPolicy::ReadOnly {
             workspace_root: cwd.clone(),
-            allow_network: false,
+            network: self.network_policy.clone(),
         };
 
         match self
@@ -732,12 +743,12 @@ mod tests {
             match &recorded[0] {
                 SandboxPolicy::ReadOnly {
                     workspace_root,
-                    allow_network,
+                    network,
                     ..
                 } => {
                     let canon = dir.path().canonicalize().unwrap();
                     assert_eq!(workspace_root, &canon);
-                    assert!(!allow_network);
+                    assert_eq!(network, &meerai_core::network::NetworkPolicy::Deny);
                 }
                 other => panic!("expected ReadOnly policy, got {other:?}"),
             }

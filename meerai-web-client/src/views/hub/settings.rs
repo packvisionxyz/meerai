@@ -427,6 +427,7 @@ fn workspace_body(store: StoreHandle) -> AnyView {
 
                         <HubWorkspaceModelsCard store=store />
                         <HubWorkspaceBudgetCard store=store />
+                        <HubWorkspaceNetworkCard store=store />
                         <HubWorkspaceMcpCard store=store />
                         <HubWorkspaceTelegramCard store=store />
                         <HubWorkspaceSubagentsCard store=store />
@@ -564,6 +565,153 @@ fn HubWorkspaceBudgetCard(store: StoreHandle) -> impl IntoView {
                             }
                         >
                             {move || if busy_memo.get() { "Saving..." } else { "Save workspace budget" }}
+                        </button>
+                    </div>
+                </div>
+            }
+            .into_any()
+        }}
+    }
+}
+
+#[component]
+fn HubWorkspaceNetworkCard(store: StoreHandle) -> impl IntoView {
+    let ws_memo =
+        Memo::new(move |_| store.with(|s| s.hub.selected_workspace.clone().unwrap_or_default()));
+    let mode_memo = Memo::new(move |_| store.with(|s| s.hub.settings.network_form.mode));
+    let allowlist_memo =
+        Memo::new(move |_| store.with(|s| s.hub.settings.network_form.allowlist.text.clone()));
+    let busy_memo = Memo::new(move |_| store.with(|s| s.hub.settings.network_form.busy));
+    let error_memo = Memo::new(move |_| store.with(|s| s.hub.settings.network_form.error.clone()));
+
+    view! {
+        {move || {
+            let workspace = ws_memo.get();
+            if workspace.is_empty() {
+                return view! { <span></span> }.into_any();
+            }
+            let ws_save = workspace;
+            view! {
+                <div class="hub-card hub-settings-card">
+                    <div class="hub-settings-card-head">
+                        <div class="hub-settings-card-title-group">
+                            <div class="hub-settings-card-title">
+                                <h4>"Network Sandbox"</h4>
+                                {move || {
+                                    let mode = mode_memo.get();
+                                    let count = crate::state::parse_allowlist_lines(&allowlist_memo.get()).len();
+                                    let (cls, text) = match mode {
+                                        meerai_web_protocol::NetworkAccessMode::Deny => {
+                                            ("hub-badge", "Disabled (deny all)".to_owned())
+                                        }
+                                        meerai_web_protocol::NetworkAccessMode::Allowlist => (
+                                            "hub-badge ok",
+                                            if count == 1 {
+                                                "Allowlist (1 regex)".to_owned()
+                                            } else {
+                                                format!("Allowlist ({count} regexes)")
+                                            },
+                                        ),
+                                        meerai_web_protocol::NetworkAccessMode::AllowAll => {
+                                            ("hub-badge warn", "Allow all".to_owned())
+                                        }
+                                    };
+                                    view! { <span class=cls>{text}</span> }
+                                }}
+                            </div>
+                            <p class="hub-settings-card-desc">
+                                "Workspace default outbound network policy for sandboxed shell and script runs. Workers can override or tighten this in Team."
+                            </p>
+                        </div>
+                    </div>
+                    {move || error_memo.get().map(|err| view! {
+                        <div class="banner error" role="alert">{err}</div>
+                    })}
+                    <div>
+                        <label class="hub-label" for="hub-ws-network-mode">"Outbound network access"</label>
+                        <select
+                            id="hub-ws-network-mode"
+                            class="input"
+                            on:change=move |ev| {
+                                let mode = match event_target_value(&ev).as_str() {
+                                    "allowlist" => meerai_web_protocol::NetworkAccessMode::Allowlist,
+                                    "allow_all" => meerai_web_protocol::NetworkAccessMode::AllowAll,
+                                    _ => meerai_web_protocol::NetworkAccessMode::Deny,
+                                };
+                                store.update(|s| {
+                                    s.hub.settings.network_form.mode = mode;
+                                    s.hub.settings.network_form.error = None;
+                                });
+                            }
+                        >
+                            <option
+                                value="deny"
+                                prop:selected=move || mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Deny
+                            >
+                                "Disabled (deny all)"
+                            </option>
+                            <option
+                                value="allowlist"
+                                prop:selected=move || mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Allowlist
+                            >
+                                "Allowlist (regex)"
+                            </option>
+                            <option
+                                value="allow_all"
+                                prop:selected=move || mode_memo.get() == meerai_web_protocol::NetworkAccessMode::AllowAll
+                            >
+                                "Enabled (allow all)"
+                            </option>
+                        </select>
+                    </div>
+                    {move || (mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Allowlist).then(|| view! {
+                        <div>
+                            <label class="hub-label" for="hub-ws-network-allowlist">"Allowed host regexes (one per line)"</label>
+                            <textarea
+                                id="hub-ws-network-allowlist"
+                                class="input hub-textarea"
+                                rows="4"
+                                placeholder="^graph\\.facebook\\.com$"
+                                prop:value=move || allowlist_memo.get()
+                                on:input=move |ev| {
+                                    let v = event_target_value(&ev);
+                                    store.update(|s| {
+                                        s.hub.settings.network_form.allowlist.replace_text(v);
+                                        s.hub.settings.network_form.error = None;
+                                    });
+                                }
+                            ></textarea>
+                            <span class="hub-field-hint">
+                                "Anchored full-host regex match (case-insensitive). Optionally match port with :port, e.g. ^graph\\.facebook\\.com:443$."
+                            </span>
+                        </div>
+                    })}
+                    <div class="hub-settings-card-actions">
+                        <button
+                            type="button"
+                            class="btn small primary"
+                            prop:disabled=move || busy_memo.get()
+                            on:click=move |_| {
+                                let snapshot = store.with(|s| s.hub.settings.network_form.clone());
+                                let allowlist = if snapshot.mode == meerai_web_protocol::NetworkAccessMode::Allowlist {
+                                    crate::state::parse_allowlist_lines(&snapshot.allowlist.text)
+                                } else {
+                                    Vec::new()
+                                };
+                                if let Some(transport) = crate::transport::current() {
+                                    transport.hub_update_workspace_network(
+                                        meerai_web_protocol::hub::UpdateWorkspaceNetworkRequest {
+                                            workspace: ws_save.clone(),
+                                            network_policy: meerai_web_protocol::hub::HubNetworkPolicy {
+                                                mode: snapshot.mode,
+                                                allowlist,
+                                            },
+                                        },
+                                    );
+                                }
+                            }
+                        >
+                            {move || if busy_memo.get() { "Saving..." } else { "Save network policy" }}
                         </button>
                     </div>
                 </div>

@@ -286,6 +286,14 @@ pub struct HubEnvGrant {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubNetworkPolicy {
+    #[serde(default)]
+    pub mode: crate::settings::NetworkAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAgentCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<HubMcpGrant>,
@@ -297,6 +305,8 @@ pub struct HubAgentCapabilities {
     pub tools: Vec<HubToolGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_vars: Vec<HubEnvGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<HubNetworkPolicy>,
 }
 
 impl HubAgentCapabilities {
@@ -306,6 +316,7 @@ impl HubAgentCapabilities {
             && self.subagents.is_empty()
             && self.tools.is_empty()
             && self.env_vars.is_empty()
+            && self.network.is_none()
     }
 }
 
@@ -1090,6 +1101,8 @@ pub struct HubWorkspaceDto {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_window: HubCostWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<HubNetworkPolicy>,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -1272,6 +1285,8 @@ pub struct WorkspaceCatalogDto {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_window: HubCostWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
     pub telegram: WorkspaceTelegramStatusDto,
     #[serde(default)]
@@ -1376,6 +1391,12 @@ pub struct UpdateWorkspaceBudgetRequest {
     pub max_cost_usd: Option<Option<f64>>,
     #[serde(default)]
     pub cost_window: Option<HubCostWindow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceNetworkRequest {
+    pub workspace: String,
+    pub network_policy: HubNetworkPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

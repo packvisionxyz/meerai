@@ -789,3 +789,87 @@ async fn batch_diagnostics_land_after_every_tool_result() {
         "runtime notes must follow every tool result: {notes:?} <= {last_result}"
     );
 }
+
+#[tokio::test]
+async fn repeated_same_tool_error_with_varying_args_triggers_breaker_and_ends_turn() {
+    let step = |index: usize| {
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("c-{index}"),
+            fn_name: "echo-say".to_string(),
+            fn_arguments: serde_json::json!({ "text": "fail", "attempt": index }),
+            thought_signatures: None,
+        }]))]
+    };
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        step(1),
+        step(2),
+        step(3),
+        step(4),
+        step(5),
+    ]));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(EchoToolset)],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 10,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let error = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .expect_err("varying-args repeated tool error must trip breaker");
+    assert!(format!("{error:#}").contains("(echo-say)"));
+
+    let events = session_events(&session);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::RepeatedToolFailure,
+            action: BreakerAction::DiagnosticInjected,
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::RepeatedToolFailure,
+            action: BreakerAction::TurnFailed,
+        }
+    )));
+}
+
+#[tokio::test]
+async fn consecutive_failures_across_different_errors_trigger_breaker() {
+    let step = |index: usize| {
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("c-{index}"),
+            fn_name: "fail-tool".to_string(),
+            fn_arguments: serde_json::json!({ "text": format!("error-{index}") }),
+            thought_signatures: None,
+        }]))]
+    };
+    let streamer = Arc::new(FakeStreamer::new((1..=6).map(step).collect()));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(FailingToolset)],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 20,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let error = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .expect_err("consecutive tool failures must trip breaker");
+    assert!(format!("{error:#}").contains("(fail-tool)"));
+}

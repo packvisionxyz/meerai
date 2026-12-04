@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use ignore::WalkBuilder;
 use meerai_core::async_trait;
+use meerai_core::network::NetworkPolicy;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::code::paths::is_sensitive_path;
 use crate::code::shell::scrub_command_env;
+use crate::net_proxy::AllowlistProxy;
 
 const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
 const MAX_WORKSPACE_SENSITIVE_FILES: usize = 256;
@@ -21,13 +23,22 @@ pub enum SandboxPolicy {
     WorkspaceWrite {
         workspace_root: PathBuf,
         writable_roots: Vec<PathBuf>,
-        allow_network: bool,
+        network: NetworkPolicy,
     },
     ReadOnly {
         workspace_root: PathBuf,
-        allow_network: bool,
+        network: NetworkPolicy,
     },
     Unrestricted,
+}
+
+impl SandboxPolicy {
+    pub fn network_policy(&self) -> &NetworkPolicy {
+        match self {
+            Self::WorkspaceWrite { network, .. } | Self::ReadOnly { network, .. } => network,
+            Self::Unrestricted => &NetworkPolicy::AllowAll,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -117,12 +128,19 @@ impl ExecutionWorld for HostWorld {
     async fn spawn_command(
         &self,
         command: &WorldCommand,
-        _policy: &SandboxPolicy,
+        policy: &SandboxPolicy,
         timeout: Duration,
     ) -> std::io::Result<WorldExecOutcome> {
+        let proxy = start_allowlist_proxy_if_needed(policy).await?;
         let mut cmd = Command::new(&command.program);
         cmd.args(&command.args).current_dir(&command.cwd);
-        run_command(cmd, command, timeout).await
+        run_command(
+            cmd,
+            command,
+            proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+            timeout,
+        )
+        .await
     }
 }
 
@@ -156,17 +174,29 @@ impl ExecutionWorld for SeatbeltWorld {
             if matches!(policy, SandboxPolicy::Unrestricted) {
                 let mut cmd = Command::new(&command.program);
                 cmd.args(&command.args).current_dir(&command.cwd);
-                return run_command(cmd, command, timeout).await;
+                return run_command(cmd, command, None, timeout).await;
             }
 
-            let profile = seatbelt_profile(policy);
+            let proxy = start_allowlist_proxy_if_needed(policy).await?;
+            let sensitive = collect_sensitive_paths(policy, false);
+            let profile = seatbelt_profile_with_sensitive_and_proxy(
+                policy,
+                &sensitive,
+                proxy.as_ref().map(AllowlistProxy::port),
+            );
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.arg("-p")
                 .arg(&profile)
                 .arg(&command.program)
                 .args(&command.args)
                 .current_dir(&command.cwd);
-            run_command(cmd, command, timeout).await
+            run_command(
+                cmd,
+                command,
+                proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+                timeout,
+            )
+            .await
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -210,13 +240,20 @@ impl ExecutionWorld for BubblewrapWorld {
             if matches!(policy, SandboxPolicy::Unrestricted) {
                 let mut cmd = Command::new(&command.program);
                 cmd.args(&command.args).current_dir(&command.cwd);
-                return run_command(cmd, command, timeout).await;
+                return run_command(cmd, command, None, timeout).await;
             }
 
+            let proxy = start_allowlist_proxy_if_needed(policy).await?;
             let args = bwrap_args(policy, command);
             let mut cmd = Command::new("bwrap");
             cmd.args(args);
-            run_command(cmd, command, timeout).await
+            run_command(
+                cmd,
+                command,
+                proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+                timeout,
+            )
+            .await
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -342,9 +379,21 @@ async fn read_capped_stream<R: AsyncRead + Unpin>(mut reader: R) -> std::io::Res
     Ok(buf)
 }
 
+async fn start_allowlist_proxy_if_needed(
+    policy: &SandboxPolicy,
+) -> std::io::Result<Option<AllowlistProxy>> {
+    match policy.network_policy() {
+        NetworkPolicy::AllowHosts { allow_groups } => {
+            AllowlistProxy::start(allow_groups).await.map(Some)
+        }
+        NetworkPolicy::Deny | NetworkPolicy::AllowAll => Ok(None),
+    }
+}
+
 async fn run_command(
     mut cmd: Command,
     command: &WorldCommand,
+    proxy_url: Option<&str>,
     timeout: Duration,
 ) -> std::io::Result<WorldExecOutcome> {
     cmd.stdin(Stdio::null())
@@ -365,6 +414,20 @@ async fn run_command(
     }
     for (key, value) in &command.injected_env {
         cmd.env(key, value);
+    }
+    if let Some(proxy_url) = proxy_url {
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            cmd.env(key, proxy_url);
+        }
+        cmd.env_remove("NO_PROXY");
+        cmd.env_remove("no_proxy");
     }
     #[cfg(unix)]
     unsafe {
@@ -517,23 +580,33 @@ fn sbpl_sensitive_read_rules(sensitive: &SensitivePaths) -> Vec<String> {
     deny_rules
 }
 
-pub fn seatbelt_profile(policy: &SandboxPolicy) -> String {
-    let sensitive = collect_sensitive_paths(policy, false);
-    seatbelt_profile_with_sensitive(policy, &sensitive)
+fn seatbelt_network_rules(network: &NetworkPolicy, proxy_port: Option<u16>) -> String {
+    match network {
+        NetworkPolicy::Deny => "(deny network*)".to_string(),
+        NetworkPolicy::AllowAll => "(allow network*)".to_string(),
+        NetworkPolicy::AllowHosts { .. } => match proxy_port {
+            Some(port) => format!(
+                "(deny network*)\n(allow system-socket)\n(allow network-outbound (remote tcp \"localhost:{port}\"))"
+            ),
+            None => "(deny network*)".to_string(),
+        },
+    }
 }
 
-pub(crate) fn seatbelt_profile_with_sensitive(
+pub fn seatbelt_profile(policy: &SandboxPolicy) -> String {
+    let sensitive = collect_sensitive_paths(policy, false);
+    seatbelt_profile_with_sensitive_and_proxy(policy, &sensitive, None)
+}
+
+pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
     policy: &SandboxPolicy,
     sensitive: &SensitivePaths,
+    proxy_port: Option<u16>,
 ) -> String {
     match policy {
         SandboxPolicy::Unrestricted => "(version 1)\n(allow default)\n".to_string(),
-        SandboxPolicy::ReadOnly { allow_network, .. } => {
-            let network_rule = if *allow_network {
-                "(allow network*)"
-            } else {
-                "(deny network*)"
-            };
+        SandboxPolicy::ReadOnly { network, .. } => {
+            let network_rule = seatbelt_network_rules(network, proxy_port);
             let deny_reads = sbpl_sensitive_read_rules(sensitive);
             let deny_read_block = if deny_reads.is_empty() {
                 String::new()
@@ -556,14 +629,10 @@ pub(crate) fn seatbelt_profile_with_sensitive(
         SandboxPolicy::WorkspaceWrite {
             workspace_root,
             writable_roots,
-            allow_network,
+            network,
             ..
         } => {
-            let network_rule = if *allow_network {
-                "(allow network*)"
-            } else {
-                "(deny network*)"
-            };
+            let network_rule = seatbelt_network_rules(network, proxy_port);
             let deny_reads = sbpl_sensitive_read_rules(sensitive);
             let deny_read_block = if deny_reads.is_empty() {
                 String::new()
@@ -620,20 +689,20 @@ pub(crate) fn bwrap_args_with_sensitive(
             args.extend(["--dev", "/dev"].into_iter().map(str::to_string));
             args.extend(["--proc", "/proc"].into_iter().map(str::to_string));
         }
-        SandboxPolicy::ReadOnly { allow_network, .. } => {
+        SandboxPolicy::ReadOnly { network, .. } => {
             args.extend(["--ro-bind", "/", "/"].into_iter().map(str::to_string));
             args.extend(["--dev", "/dev"].into_iter().map(str::to_string));
             args.extend(["--proc", "/proc"].into_iter().map(str::to_string));
             args.extend(["--tmpfs", "/tmp"].into_iter().map(str::to_string));
             push_bwrap_sensitive_masks(&mut args, sensitive);
-            if !allow_network {
+            if network.is_denied() {
                 args.push("--unshare-net".to_string());
             }
         }
         SandboxPolicy::WorkspaceWrite {
             workspace_root,
             writable_roots,
-            allow_network,
+            network,
             ..
         } => {
             args.extend(["--ro-bind", "/", "/"].into_iter().map(str::to_string));
@@ -654,7 +723,7 @@ pub(crate) fn bwrap_args_with_sensitive(
 
             push_bwrap_sensitive_masks(&mut args, sensitive);
 
-            if !allow_network {
+            if network.is_denied() {
                 args.push("--unshare-net".to_string());
             }
         }
@@ -784,7 +853,7 @@ mod tests {
         let profile = seatbelt_profile(&SandboxPolicy::WorkspaceWrite {
             workspace_root: PathBuf::from("/tmp/my\"ws\\dir"),
             writable_roots: vec![PathBuf::from("/tmp/extra")],
-            allow_network: false,
+            network: NetworkPolicy::Deny,
         });
 
         assert!(profile.contains("(version 1)"));
@@ -805,7 +874,7 @@ mod tests {
     fn seatbelt_profile_readonly_allows_only_dev_null_writes() {
         let profile = seatbelt_profile(&SandboxPolicy::ReadOnly {
             workspace_root: PathBuf::from("/tmp/ws"),
-            allow_network: false,
+            network: NetworkPolicy::Deny,
         });
 
         assert!(profile.contains("(deny network*)"));
@@ -815,10 +884,25 @@ mod tests {
 
         let net_profile = seatbelt_profile(&SandboxPolicy::ReadOnly {
             workspace_root: PathBuf::from("/tmp/ws"),
-            allow_network: true,
+            network: NetworkPolicy::AllowAll,
         });
         assert!(net_profile.contains("(allow network*)"));
         assert!(!net_profile.contains("(deny network*)"));
+
+        let proxy_profile = seatbelt_profile_with_sensitive_and_proxy(
+            &SandboxPolicy::WorkspaceWrite {
+                workspace_root: PathBuf::from("/tmp/ws"),
+                writable_roots: Vec::new(),
+                network: NetworkPolicy::allow_hosts(vec![r"^graph\.facebook\.com$".to_string()]),
+            },
+            &SensitivePaths::default(),
+            Some(43210),
+        );
+        assert!(proxy_profile.contains("(deny network*)"));
+        assert!(proxy_profile.contains("(allow system-socket)"));
+        assert!(
+            proxy_profile.contains("(allow network-outbound (remote tcp \"localhost:43210\"))")
+        );
     }
 
     #[test]
@@ -836,7 +920,7 @@ mod tests {
             &SandboxPolicy::WorkspaceWrite {
                 workspace_root: PathBuf::from("/workspace"),
                 writable_roots: vec![PathBuf::from("/workspace"), PathBuf::from("/cache")],
-                allow_network: false,
+                network: NetworkPolicy::Deny,
             },
             &cmd,
             &SensitivePaths::default(),
@@ -873,7 +957,7 @@ mod tests {
         let ro_args = bwrap_args_with_sensitive(
             &SandboxPolicy::ReadOnly {
                 workspace_root: PathBuf::from("/workspace"),
-                allow_network: true,
+                network: NetworkPolicy::AllowAll,
             },
             &cmd,
             &SensitivePaths::default(),
@@ -911,7 +995,7 @@ mod tests {
 
         let ro_policy = SandboxPolicy::ReadOnly {
             workspace_root: ws.path().to_path_buf(),
-            allow_network: false,
+            network: NetworkPolicy::Deny,
         };
         let profile = seatbelt_profile(&ro_policy);
         assert!(profile.contains("(deny file-read*"));
@@ -923,7 +1007,7 @@ mod tests {
         let write_policy = SandboxPolicy::WorkspaceWrite {
             workspace_root: ws.path().to_path_buf(),
             writable_roots: Vec::new(),
-            allow_network: false,
+            network: NetworkPolicy::Deny,
         };
         let cmd = WorldCommand {
             program: "sh".to_string(),

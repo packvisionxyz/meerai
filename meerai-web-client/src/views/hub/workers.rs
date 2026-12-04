@@ -670,6 +670,15 @@ fn capabilities_summary(
     if !caps.tools.is_empty() {
         parts.push(format!("tools:{}", caps.tools.len()));
     }
+    if let Some(net) = &caps.network {
+        match net.mode {
+            meerai_web_protocol::NetworkAccessMode::Deny => parts.push("net:deny".to_owned()),
+            meerai_web_protocol::NetworkAccessMode::Allowlist => {
+                parts.push(format!("net:allowlist({})", net.allowlist.len()))
+            }
+            meerai_web_protocol::NetworkAccessMode::AllowAll => parts.push("net:all".to_owned()),
+        }
+    }
     (!parts.is_empty()).then(|| format!("perms: {}", parts.join(" · ")))
 }
 

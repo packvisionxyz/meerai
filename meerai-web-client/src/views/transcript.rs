@@ -872,7 +872,7 @@ fn render_subagent(
             if count == 0 {
                 return view! { <span></span> }.into_any();
             }
-            let transcript = render_child_transcript(store, entries);
+            let transcript = render_child_transcript(store, scope, entries);
             let body = if child_open {
                 view! { <div class="child-transcript">{transcript}</div> }.into_any()
             } else {
@@ -967,11 +967,16 @@ fn render_subagent(
 
 pub(crate) fn render_child_transcript(
     store: StoreHandle,
+    scope: TranscriptScope,
     entries: &[TranscriptEntryDto],
 ) -> AnyView {
-    let Some(tab) = store.with(|s| s.active_tab().cloned()) else {
-        return view! { <div class="subagent-conversation"></div> }.into_any();
+    let tab = match scope {
+        TranscriptScope::Agent => store.with(|s| s.active_tab().cloned()),
+        TranscriptScope::Hub => None,
     };
+    if scope == TranscriptScope::Agent && tab.is_none() {
+        return view! { <div class="subagent-conversation"></div> }.into_any();
+    }
     let views = entries
         .iter()
         .map(|entry| match entry {
@@ -984,16 +989,14 @@ pub(crate) fn render_child_transcript(
             .into_any(),
             TranscriptEntryDto::Assistant { .. } => view! {
                 <div class="child-entry">
-                    {render_reasoning(store, TranscriptScope::Agent, entry, "Thought")}
+                    {render_reasoning(store, scope, entry, "Thought")}
                     {render_assistant(store, entry, false)}
                 </div>
             }
             .into_any(),
-            TranscriptEntryDto::ToolCall { .. } => {
-                render_tool_row(store, TranscriptScope::Agent, entry)
-            }
+            TranscriptEntryDto::ToolCall { .. } => render_tool_row(store, scope, entry),
             TranscriptEntryDto::Subagent { .. } => {
-                render_subagent(store, TranscriptScope::Agent, Some(&tab), entry)
+                render_subagent(store, scope, tab.as_ref(), entry)
             }
             TranscriptEntryDto::System { text, .. } => {
                 view! { <div class="system-line">{text.clone()}</div> }.into_any()

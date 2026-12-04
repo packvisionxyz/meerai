@@ -101,6 +101,9 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let subagents_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.subagents.clone()));
     let tools_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.tools.clone()));
     let env_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.env_vars.clone()));
+    let net_mode_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.network_mode));
+    let net_allowlist_memo =
+        Memo::new(move |_| store.with(|s| s.hub.agent_form.network_allowlist.text.clone()));
     let auto_asking_memo = Memo::new(move |_| store.with(|s| auto_mode_asking_grants(&s.hub)));
     let error_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.error.clone()));
 
@@ -746,6 +749,65 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                         }}
                     </div>
                 })}
+
+                <div class="hub-perm-group">
+                    <div class="hub-perm-group-head">
+                        <span>"Network sandbox"</span>
+                    </div>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let mode = match event_target_value(&ev).as_str() {
+                                "deny" => Some(meerai_web_protocol::NetworkAccessMode::Deny),
+                                "allowlist" => Some(meerai_web_protocol::NetworkAccessMode::Allowlist),
+                                "allow_all" => Some(meerai_web_protocol::NetworkAccessMode::AllowAll),
+                                _ => None,
+                            };
+                            store.update(|s| {
+                                s.hub.agent_form.network_mode = mode;
+                            });
+                        }
+                    >
+                        <option value="inherit" prop:selected=move || net_mode_memo.get().is_none()>
+                            "Inherit workspace"
+                        </option>
+                        <option
+                            value="deny"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Deny)
+                        >
+                            "Disabled (deny all)"
+                        </option>
+                        <option
+                            value="allowlist"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Allowlist)
+                        >
+                            "Allowlist (regex)"
+                        </option>
+                        <option
+                            value="allow_all"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::AllowAll)
+                        >
+                            "Enabled (allow all)"
+                        </option>
+                    </select>
+                    {move || (net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Allowlist)).then(|| view! {
+                        <textarea
+                            class="input hub-textarea"
+                            rows="3"
+                            placeholder="^graph\\.facebook\\.com$"
+                            prop:value=move || net_allowlist_memo.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| {
+                                    s.hub.agent_form.network_allowlist.replace_text(v);
+                                });
+                            }
+                        ></textarea>
+                    })}
+                    <span class="hub-field-hint">
+                        "Controls outbound network for sandboxed shell/scripts. One regex per line (e.g. ^graph\\.facebook\\.com$)."
+                    </span>
+                </div>
             </div>
 
             <div class="hub-collapsible">
@@ -854,6 +916,65 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                         </div>
                     </div>
                 })}
+
+                <div class="hub-perm-group">
+                    <div class="hub-perm-group-head">
+                        <span>"Network sandbox"</span>
+                    </div>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let mode = match event_target_value(&ev).as_str() {
+                                "deny" => Some(meerai_web_protocol::NetworkAccessMode::Deny),
+                                "allowlist" => Some(meerai_web_protocol::NetworkAccessMode::Allowlist),
+                                "allow_all" => Some(meerai_web_protocol::NetworkAccessMode::AllowAll),
+                                _ => None,
+                            };
+                            store.update(|s| {
+                                s.hub.agent_form.network_mode = mode;
+                            });
+                        }
+                    >
+                        <option value="inherit" prop:selected=move || net_mode_memo.get().is_none()>
+                            "Inherit workspace"
+                        </option>
+                        <option
+                            value="deny"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Deny)
+                        >
+                            "Disabled (deny all)"
+                        </option>
+                        <option
+                            value="allowlist"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Allowlist)
+                        >
+                            "Allowlist (regex)"
+                        </option>
+                        <option
+                            value="allow_all"
+                            prop:selected=move || net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::AllowAll)
+                        >
+                            "Enabled (allow all)"
+                        </option>
+                    </select>
+                    {move || (net_mode_memo.get() == Some(meerai_web_protocol::NetworkAccessMode::Allowlist)).then(|| view! {
+                        <textarea
+                            class="input hub-textarea"
+                            rows="3"
+                            placeholder="^graph\\.facebook\\.com$"
+                            prop:value=move || net_allowlist_memo.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| {
+                                    s.hub.agent_form.network_allowlist.replace_text(v);
+                                });
+                            }
+                        ></textarea>
+                    })}
+                    <span class="hub-field-hint">
+                        "Controls outbound network for sandboxed shell/scripts. One regex per line (e.g. ^graph\\.facebook\\.com$)."
+                    </span>
+                </div>
             </div>
         </div>
     }

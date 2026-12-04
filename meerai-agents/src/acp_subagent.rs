@@ -8,16 +8,17 @@ use meerai_core::{
     EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
     ToolRun, Toolset,
 };
+use meerai_policy::{ApprovalMode, Decision, PermissionCheck, PolicyEngine};
 use meerai_session::{Session, Usage};
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::events::{
-    AgentCommand, AgentEvent, ApprovalDecision, ItemDelta, ItemId, ItemStatus, SessionItem,
-    TurnEndReason,
+    AgentCommand, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalPreview, ApprovalRequest,
+    ItemDelta, ItemId, ItemStatus, RequestId, SessionItem, TurnEndReason, TurnId,
 };
 use crate::hooks::{HookContext, HookDecision, HookEngine};
-use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE};
+use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE, SubagentBridge};
 
 const TOOLSET_NAME: &str = "acp";
 const TOOL_RUN: &str = "acp-run";
@@ -65,8 +66,86 @@ struct AcpRunArgs {
     task: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default, alias = "cwd")]
+    dir: Option<String>,
     #[serde(default)]
     timeout_secs: Option<u64>,
+}
+
+fn normalize_path_against(base: &Path, raw: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        base.join(raw)
+    };
+    let mut lexical = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(&lexical) {
+        return canon;
+    }
+    let mut cur = lexical.as_path();
+    let mut suffix = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut out = canon_parent;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    lexical
+}
+
+fn push_root_variants(roots: &mut Vec<PathBuf>, base: &Path, raw: &Path) {
+    let lex = normalize_path_against(base, raw);
+    for candidate in [raw.to_path_buf(), lex] {
+        if !candidate.as_os_str().is_empty() && !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    }
+}
+
+fn initial_granted_dirs(bridge: &SubagentBridge) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    push_root_variants(&mut roots, &bridge.workspace_root, &bridge.workspace_root);
+    for root in &bridge.parent_workspace_roots {
+        push_root_variants(&mut roots, &bridge.workspace_root, root);
+    }
+    roots
+}
+
+fn extract_preview_paths(detail: &str) -> Vec<&str> {
+    detail
+        .lines()
+        .filter_map(|line| line.strip_prefix("path: "))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn all_paths_within_granted(detail: &str, spawn_cwd: &Path, granted_dirs: &[PathBuf]) -> bool {
+    let paths = extract_preview_paths(detail);
+    if paths.is_empty() {
+        return true;
+    }
+    paths.iter().all(|raw| {
+        let resolved = normalize_path_against(spawn_cwd, Path::new(raw));
+        granted_dirs.iter().any(|root| resolved.starts_with(root))
+    })
 }
 
 async fn fire_hooks(
@@ -120,7 +199,7 @@ impl Toolset for AcpRunToolset {
             r#type: "function".to_string(),
             name: TOOL_RUN.to_string(),
             description: format!(
-                "Delegate one task to an external ACP agent ({supported}) in a child session. The external agent has its own tools, permissions, and policy: meerai policy, path guards, redaction, and sandbox do not apply to it. Its permission requests are forwarded to the user for approval."
+                "Delegate one task to an external ACP agent ({supported}) in a child session. Pass optional `dir` to run in a workspace or granted external directory. The external agent has its own tools, permissions, and policy: meerai path guards, redaction, and sandbox do not apply to it. In Auto mode, permissions inside granted directories are auto-approved; otherwise permission requests are forwarded to the user for approval."
             ),
             parameters: serde_json::json!({
                 "type": "object",
@@ -136,6 +215,10 @@ impl Toolset for AcpRunToolset {
                     "name": {
                         "type": "string",
                         "description": "Optional short display name for this run, shown in the agents list and transcript"
+                    },
+                    "dir": {
+                        "type": "string",
+                        "description": "Optional working directory for the external ACP agent (absolute path or relative to workspace root). Defaults to workspace root. Must be within the workspace or a granted external working directory."
                     },
                     "timeout_secs": {
                         "type": "integer",
@@ -202,6 +285,10 @@ impl Toolset for AcpRunToolset {
             .name
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
+        let requested_dir = parsed
+            .dir
+            .map(|dir| dir.trim().to_string())
+            .filter(|dir| !dir.is_empty());
 
         let Some(bridge) = SUBAGENT_BRIDGE.try_with(Clone::clone).ok() else {
             return Ok(ToolRun::from_output(ToolOutput::Fail(
@@ -212,6 +299,97 @@ impl Toolset for AcpRunToolset {
             return Ok(ToolRun::from_output(ToolOutput::Fail(
                 "acp-run requires a parent session".to_string(),
             )));
+        };
+
+        let mut granted_dirs = initial_granted_dirs(&bridge);
+        let spawn_cwd = match requested_dir {
+            Some(raw_dir) => {
+                let resolved = normalize_path_against(&bridge.workspace_root, Path::new(&raw_dir));
+                match tokio::fs::metadata(&resolved).await {
+                    Ok(meta) if meta.is_dir() => {}
+                    _ => {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                            "acp-run dir is not a directory: {}",
+                            resolved.display()
+                        ))));
+                    }
+                }
+                if !bridge.parent_dir_rules.is_empty() {
+                    let dir_policy = PolicyEngine::new(bridge.parent_policy_mode)
+                        .with_workspace_root(bridge.workspace_root.clone())
+                        .with_dir_rules(bridge.parent_dir_rules.clone());
+                    let check = PermissionCheck {
+                        action: PermissionAction::Edit,
+                        resource: resolved.to_string_lossy().to_string(),
+                        effect: EffectClass::Write,
+                        tool_name: TOOL_RUN.to_string(),
+                    };
+                    if let Decision::Deny { .. } = dir_policy.decide(&check) {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                            "acp-run dir '{}' is not writable under working directory capabilities; grant read_write access or call hub-request_permission",
+                            resolved.display()
+                        ))));
+                    }
+                    push_root_variants(&mut granted_dirs, &bridge.workspace_root, &resolved);
+                } else if !granted_dirs.iter().any(|root| resolved.starts_with(root)) {
+                    let (reply_tx, reply_rx) = oneshot::channel();
+                    let request = ApprovalRequest {
+                        request_id: RequestId::new(),
+                        turn_id: TurnId::new(),
+                        kind: ApprovalKind::ToolCall,
+                        preview: ApprovalPreview {
+                            title: format!(
+                                "Allow ACP agent ({agent_id}) in outside directory: {}",
+                                resolved.display()
+                            ),
+                            detail: format!(
+                                "tool: {TOOL_RUN}\neffect: external\noutside workspace: {}",
+                                resolved.display()
+                            ),
+                        },
+                        effect: Some(EffectClass::External),
+                    };
+                    if bridge
+                        .approval_tx
+                        .send(ForwardedApproval {
+                            request,
+                            reply: reply_tx,
+                        })
+                        .is_err()
+                    {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                            "acp-run dir '{}' is outside the workspace and no approval channel is available",
+                            resolved.display()
+                        ))));
+                    }
+                    match reply_rx.await.unwrap_or((ApprovalDecision::Cancel, None)).0 {
+                        ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
+                            push_root_variants(
+                                &mut granted_dirs,
+                                &bridge.workspace_root,
+                                &resolved,
+                            );
+                        }
+                        ApprovalDecision::Decline => {
+                            return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                                "user declined acp-run in directory '{}'",
+                                resolved.display()
+                            ))));
+                        }
+                        ApprovalDecision::DeclineWithReason(reason) => {
+                            return Ok(ToolRun::from_output(ToolOutput::Fail(reason)));
+                        }
+                        ApprovalDecision::Cancel => {
+                            bridge.cancel.cancel();
+                            return Ok(ToolRun::from_output(ToolOutput::Fail(
+                                "acp agent cancelled".to_string(),
+                            )));
+                        }
+                    }
+                }
+                resolved
+            }
+            None => bridge.workspace_root.clone(),
         };
 
         if let Some(hooks) = &self.hooks
@@ -254,7 +432,7 @@ impl Toolset for AcpRunToolset {
                 report: None,
                 child_session_id: Some(child_session_id.clone()),
                 model: Some(harness_tag.clone()),
-                approval_mode: meerai_policy::ApprovalMode::Ask,
+                approval_mode: bridge.parent_policy_mode,
                 steps_used: 0,
                 max_steps: 0,
                 usage: Usage::default(),
@@ -268,7 +446,7 @@ impl Toolset for AcpRunToolset {
             mut event_rx,
         } = self
             .spawner
-            .spawn(agent_id, child_session, bridge.workspace_root.clone());
+            .spawn(agent_id, child_session, spawn_cwd.clone());
         let _ = cmd_tx.send(AgentCommand::SubmitPrompt(task.clone()));
 
         let timeout_secs = parsed
@@ -280,6 +458,7 @@ impl Toolset for AcpRunToolset {
         let mut error: Option<String> = None;
         let mut end_reason: Option<TurnEndReason> = None;
         let mut cancelled = false;
+        let mut session_auto_approve_in_dirs = false;
 
         let outcome = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
             loop {
@@ -300,6 +479,23 @@ impl Toolset for AcpRunToolset {
                             } => report.push_str(&chunk),
                             AgentEvent::ApprovalRequested { request } => {
                                 let request_id = request.request_id.clone();
+                                let detail = request.preview.detail.clone();
+                                let in_granted = all_paths_within_granted(
+                                    &detail,
+                                    &spawn_cwd,
+                                    &granted_dirs,
+                                );
+                                if in_granted
+                                    && (bridge.parent_policy_mode == ApprovalMode::Auto
+                                        || session_auto_approve_in_dirs)
+                                {
+                                    let _ = cmd_tx.send(AgentCommand::Approve {
+                                        request_id,
+                                        decision: ApprovalDecision::AcceptForSession,
+                                        scope: None,
+                                    });
+                                    continue;
+                                }
                                 let (reply_tx, reply_rx) = oneshot::channel();
                                 let forwarded = ForwardedApproval {
                                     request,
@@ -309,6 +505,28 @@ impl Toolset for AcpRunToolset {
                                     let (decision, scope) = reply_rx
                                         .await
                                         .unwrap_or((ApprovalDecision::Cancel, None));
+                                    if decision == ApprovalDecision::AcceptForSession {
+                                        session_auto_approve_in_dirs = true;
+                                        for raw in extract_preview_paths(&detail) {
+                                            let resolved = normalize_path_against(
+                                                &spawn_cwd,
+                                                Path::new(raw),
+                                            );
+                                            let grant_root = if resolved.is_dir() {
+                                                resolved
+                                            } else {
+                                                resolved
+                                                    .parent()
+                                                    .unwrap_or(&resolved)
+                                                    .to_path_buf()
+                                            };
+                                            push_root_variants(
+                                                &mut granted_dirs,
+                                                &spawn_cwd,
+                                                &grant_root,
+                                            );
+                                        }
+                                    }
                                     let _ = cmd_tx.send(AgentCommand::Approve {
                                         request_id,
                                         decision,
@@ -404,7 +622,7 @@ impl Toolset for AcpRunToolset {
                 report: Some(text.clone()),
                 child_session_id: Some(child_session_id.clone()),
                 model: Some(format!("acp:{agent_id}")),
-                approval_mode: meerai_policy::ApprovalMode::Ask,
+                approval_mode: bridge.parent_policy_mode,
                 steps_used: 0,
                 max_steps: 0,
                 usage: Usage::default(),
@@ -453,6 +671,7 @@ mod tests {
         event_tx: Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>,
         commands: Mutex<Option<mpsc::UnboundedReceiver<AgentCommand>>>,
         spawned: AtomicUsize,
+        spawned_cwds: Mutex<Vec<PathBuf>>,
     }
 
     impl FakeSpawner {
@@ -462,7 +681,12 @@ mod tests {
                 event_tx: Mutex::new(None),
                 commands: Mutex::new(None),
                 spawned: AtomicUsize::new(0),
+                spawned_cwds: Mutex::new(Vec::new()),
             }
+        }
+
+        fn cwds(&self) -> Vec<PathBuf> {
+            self.spawned_cwds.lock().unwrap().clone()
         }
 
         fn send(&self, event: AgentEvent) {
@@ -485,8 +709,9 @@ mod tests {
     }
 
     impl AcpSpawner for FakeSpawner {
-        fn spawn(&self, _agent: &str, _session: Session, _cwd: PathBuf) -> AcpChild {
+        fn spawn(&self, _agent: &str, _session: Session, cwd: PathBuf) -> AcpChild {
             self.spawned.fetch_add(1, Ordering::SeqCst);
+            self.spawned_cwds.lock().unwrap().push(cwd);
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             for event in self.scripted.lock().unwrap().drain(..) {
                 let _ = event_tx.send(event);
@@ -524,7 +749,9 @@ mod tests {
             parent_policy_mode: ApprovalMode::Ask,
             parent_policy_rules: Vec::new(),
             parent_policy_grants: Vec::new(),
-            workspace_root: parent.meta().cwd,
+            workspace_root: parent.meta().cwd.clone(),
+            parent_workspace_roots: vec![parent.meta().cwd],
+            parent_dir_rules: Vec::new(),
             parent_harness_config: HarnessConfig::default(),
             parent_used_tokens: 0,
             routing: None,
@@ -809,5 +1036,235 @@ mod tests {
             ToolOutput::Fail("acp task must not be empty".to_string())
         );
         assert_eq!(spawner.spawned.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn dir_within_granted_workspace_roots_spawns_with_that_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let ext = tmp.path().join("station");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        let parent = Session::memory(SessionId::new(), ws.clone());
+        let spawner = Arc::new(FakeSpawner::new(vec![text_event("OK"), completed_event()]));
+        let tool = AcpRunToolset::new(spawner.clone());
+        let mut fix = fixture(&parent, CancellationToken::new());
+        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
+        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::ReadWrite,
+        }];
+
+        let args = serde_json::json!({
+            "agent": "agy",
+            "task": "work in station",
+            "dir": ext.to_string_lossy(),
+        })
+        .to_string();
+        let run = SUBAGENT_BRIDGE
+            .scope(fix.bridge, tool.invoke_structured("acp-run", &args))
+            .await
+            .unwrap();
+
+        assert_eq!(run.output, ToolOutput::Text("OK".to_string()));
+        assert_eq!(spawner.cwds(), vec![std::fs::canonicalize(&ext).unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn dir_without_read_write_capability_fails_without_spawning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let ext = tmp.path().join("readonly-dir");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        let parent = Session::memory(SessionId::new(), ws.clone());
+        let spawner = Arc::new(FakeSpawner::new(Vec::new()));
+        let tool = AcpRunToolset::new(spawner.clone());
+        let mut fix = fixture(&parent, CancellationToken::new());
+        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
+        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::Read,
+        }];
+
+        let args = serde_json::json!({
+            "agent": "agy",
+            "task": "edit",
+            "dir": ext.to_string_lossy(),
+        })
+        .to_string();
+        let run = SUBAGENT_BRIDGE
+            .scope(fix.bridge, tool.invoke_structured("acp-run", &args))
+            .await
+            .unwrap();
+
+        match run.output {
+            ToolOutput::Fail(msg) => assert!(msg.contains("not writable"), "unexpected: {msg}"),
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        assert_eq!(spawner.spawned.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_mode_auto_approves_permissions_inside_granted_dirs_but_forwards_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let ext = tmp.path().join("station");
+        let outside = tmp.path().join("secret-elsewhere");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let parent = Session::memory(SessionId::new(), ws.clone());
+
+        let inside_req = ApprovalRequest {
+            request_id: RequestId::new(),
+            turn_id: TurnId::new(),
+            kind: ApprovalKind::ExternalAgent,
+            preview: ApprovalPreview {
+                title: "Edit main.go".to_string(),
+                detail: format!("external agent\npath: {}", ext.join("main.go").display()),
+            },
+            effect: Some(EffectClass::External),
+        };
+        let inside_id = inside_req.request_id.clone();
+
+        let outside_req = ApprovalRequest {
+            request_id: RequestId::new(),
+            turn_id: TurnId::new(),
+            kind: ApprovalKind::ExternalAgent,
+            preview: ApprovalPreview {
+                title: "Edit outside.txt".to_string(),
+                detail: format!(
+                    "external agent\npath: {}",
+                    outside.join("outside.txt").display()
+                ),
+            },
+            effect: Some(EffectClass::External),
+        };
+        let outside_id = outside_req.request_id.clone();
+
+        let spawner = Arc::new(FakeSpawner::new(vec![
+            AgentEvent::ApprovalRequested {
+                request: inside_req,
+            },
+            AgentEvent::ApprovalRequested {
+                request: outside_req,
+            },
+            completed_event(),
+        ]));
+        let tool = Arc::new(AcpRunToolset::new(spawner.clone()));
+        let mut fix = fixture(&parent, CancellationToken::new());
+        fix.bridge.parent_policy_mode = ApprovalMode::Auto;
+        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
+        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::ReadWrite,
+        }];
+        let mut approvals = fix.approvals;
+        let bridge = fix.bridge;
+
+        let args = serde_json::json!({
+            "agent": "agy",
+            "task": "edit",
+            "dir": ext.to_string_lossy(),
+        })
+        .to_string();
+        let handle = tokio::spawn(SUBAGENT_BRIDGE.scope(bridge, async move {
+            tool.invoke_structured("acp-run", &args).await
+        }));
+
+        let forwarded = approvals.recv().await.expect("outside approval forwarded");
+        assert_eq!(forwarded.request.request_id, outside_id);
+        let _ = forwarded.reply.send((ApprovalDecision::Accept, None));
+
+        let run = handle.await.unwrap().unwrap();
+        assert!(matches!(run.output, ToolOutput::Text(_)));
+
+        let commands = spawner.commands();
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            AgentCommand::Approve {
+                request_id,
+                decision: ApprovalDecision::AcceptForSession,
+                ..
+            } if request_id == &inside_id
+        )));
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            AgentCommand::Approve {
+                request_id,
+                decision: ApprovalDecision::Accept,
+                ..
+            } if request_id == &outside_id
+        )));
+    }
+
+    #[tokio::test]
+    async fn ask_mode_accept_for_session_auto_approves_subsequent_in_dir_requests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let parent = Session::memory(SessionId::new(), ws.clone());
+
+        let first = ApprovalRequest {
+            request_id: RequestId::new(),
+            turn_id: TurnId::new(),
+            kind: ApprovalKind::ExternalAgent,
+            preview: ApprovalPreview {
+                title: "Edit a.rs".to_string(),
+                detail: format!("external agent\npath: {}", ws.join("a.rs").display()),
+            },
+            effect: Some(EffectClass::External),
+        };
+        let first_id = first.request_id.clone();
+
+        let second = ApprovalRequest {
+            request_id: RequestId::new(),
+            turn_id: TurnId::new(),
+            kind: ApprovalKind::ExternalAgent,
+            preview: ApprovalPreview {
+                title: "Edit b.rs".to_string(),
+                detail: format!("external agent\npath: {}", ws.join("b.rs").display()),
+            },
+            effect: Some(EffectClass::External),
+        };
+        let second_id = second.request_id.clone();
+
+        let spawner = Arc::new(FakeSpawner::new(vec![
+            AgentEvent::ApprovalRequested { request: first },
+            AgentEvent::ApprovalRequested { request: second },
+            completed_event(),
+        ]));
+        let tool = Arc::new(AcpRunToolset::new(spawner.clone()));
+        let Fixture {
+            bridge,
+            mut approvals,
+            ..
+        } = fixture(&parent, CancellationToken::new());
+
+        let handle = tokio::spawn(SUBAGENT_BRIDGE.scope(bridge, async move {
+            tool.invoke_structured("acp-run", r#"{"agent":"agy","task":"edit"}"#)
+                .await
+        }));
+
+        let forwarded = approvals.recv().await.expect("first approval forwarded");
+        assert_eq!(forwarded.request.request_id, first_id);
+        let _ = forwarded
+            .reply
+            .send((ApprovalDecision::AcceptForSession, None));
+
+        let run = handle.await.unwrap().unwrap();
+        assert!(matches!(run.output, ToolOutput::Text(_)));
+        assert!(approvals.try_recv().is_err());
+
+        let commands = spawner.commands();
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            AgentCommand::Approve {
+                request_id,
+                decision: ApprovalDecision::AcceptForSession,
+                ..
+            } if request_id == &second_id
+        )));
     }
 }

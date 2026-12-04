@@ -9,11 +9,22 @@ pub(super) struct FailureTracker {
     last: Option<(String, String, String)>,
     consecutive: usize,
     injected: bool,
+    last_tool_error: Option<(String, String)>,
+    same_tool_error_count: usize,
+    same_tool_error_injected: bool,
+    failing_steps: usize,
+    failing_steps_injected: bool,
+}
+
+enum DiagnosticReason {
+    Identical,
+    SameToolError(usize),
+    ConsecutiveFailingSteps(usize),
 }
 
 enum BreakerSignal {
     None,
-    InjectDiagnostic,
+    InjectDiagnostic(DiagnosticReason),
     FailTurn,
 }
 
@@ -23,11 +34,8 @@ fn normalized_failure(failure: &str) -> String {
 
 impl FailureTracker {
     fn record_failure(&mut self, name: &str, args: &str, failure: &str) -> BreakerSignal {
-        let key = (
-            name.to_string(),
-            args.to_string(),
-            normalized_failure(failure),
-        );
+        let norm_err = normalized_failure(failure);
+        let key = (name.to_string(), args.to_string(), norm_err.clone());
         if self.last.as_ref() == Some(&key) {
             self.consecutive += 1;
         } else {
@@ -36,14 +44,51 @@ impl FailureTracker {
             self.injected = false;
         }
 
-        if self.injected && self.consecutive > 3 {
-            BreakerSignal::FailTurn
-        } else if self.consecutive == 3 {
-            self.injected = true;
-            BreakerSignal::InjectDiagnostic
+        let err_key = (name.to_string(), norm_err);
+        if self.last_tool_error.as_ref() == Some(&err_key) {
+            self.same_tool_error_count += 1;
         } else {
-            BreakerSignal::None
+            self.last_tool_error = Some(err_key);
+            self.same_tool_error_count = 1;
+            self.same_tool_error_injected = false;
         }
+
+        if (self.injected && self.consecutive > 3)
+            || (self.same_tool_error_injected && self.same_tool_error_count > 4)
+        {
+            return BreakerSignal::FailTurn;
+        }
+
+        if !self.injected && self.consecutive == 3 {
+            self.injected = true;
+            return BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical);
+        }
+        if !self.same_tool_error_injected && self.same_tool_error_count == 4 {
+            self.same_tool_error_injected = true;
+            return BreakerSignal::InjectDiagnostic(DiagnosticReason::SameToolError(
+                self.same_tool_error_count,
+            ));
+        }
+        BreakerSignal::None
+    }
+
+    fn record_step_outcome(&mut self, any_failure: bool, any_success: bool) -> BreakerSignal {
+        if any_success || !any_failure {
+            self.failing_steps = 0;
+            self.failing_steps_injected = false;
+            return BreakerSignal::None;
+        }
+        self.failing_steps += 1;
+        if self.failing_steps_injected && self.failing_steps >= 6 {
+            return BreakerSignal::FailTurn;
+        }
+        if !self.failing_steps_injected && self.failing_steps == 5 {
+            self.failing_steps_injected = true;
+            return BreakerSignal::InjectDiagnostic(DiagnosticReason::ConsecutiveFailingSteps(
+                self.failing_steps,
+            ));
+        }
+        BreakerSignal::None
     }
 
     fn record_success(&mut self) {
@@ -643,6 +688,7 @@ impl MultiTurnAgent {
         let max_retries = self.config.max_retries;
         let mut ctx = DecisionCtx {
             harness: &mut self.harness,
+            tools: &self.tools,
             hooks: &mut self.hooks,
             pending_steers: &mut self.pending_steers,
             pending_compact: &mut self.pending_compact,
@@ -791,6 +837,9 @@ impl MultiTurnAgent {
 
         let mut stop_reason: Option<String> = None;
         let mut batch_notes: Vec<String> = Vec::new();
+        let mut step_any_failure = false;
+        let mut step_any_success = false;
+        let mut step_last_failure: Option<(String, String)> = None;
 
         for plan in plans.iter_mut() {
             let call_id = CallId::from_raw(plan.tool_call.call_id.clone());
@@ -1029,13 +1078,15 @@ impl MultiTurnAgent {
             if self.harness.is_some() {
                 match &failure {
                     Some(failure) => {
+                        step_any_failure = true;
+                        step_last_failure = Some((tool_call.fn_name.clone(), failure.clone()));
                         match self.failure_tracker.record_failure(
                             &tool_call.fn_name,
                             &args_str,
                             failure,
                         ) {
                             BreakerSignal::None => {}
-                            BreakerSignal::InjectDiagnostic => {
+                            BreakerSignal::InjectDiagnostic(reason) => {
                                 self.log_event(
                                     event_tx,
                                     SessionEvent::CircuitBreaker {
@@ -1044,12 +1095,27 @@ impl MultiTurnAgent {
                                     },
                                 )
                                 .await;
-                                batch_notes.push(format!(
-                                    "tool {} failed identically 3 times with {failure}; \
-                                     stop retrying the same call; try a different approach \
-                                     or end the turn",
-                                    tool_call.fn_name
-                                ));
+                                let notice = match reason {
+                                    DiagnosticReason::Identical => format!(
+                                        "tool {} failed identically 3 times with {failure}; \
+                                         stop retrying the same call; try a different approach \
+                                         or end the turn",
+                                        tool_call.fn_name
+                                    ),
+                                    DiagnosticReason::SameToolError(count) => format!(
+                                        "tool {} failed {count} times in a row with {failure}; \
+                                         stop retrying similar failing calls; inspect the target or \
+                                         end the turn",
+                                        tool_call.fn_name
+                                    ),
+                                    DiagnosticReason::ConsecutiveFailingSteps(count) => format!(
+                                        "{count} consecutive steps failed all tool calls \
+                                         (latest: {} with {failure}); stop retrying and diagnose \
+                                         the blocker or end the turn",
+                                        tool_call.fn_name
+                                    ),
+                                };
+                                batch_notes.push(notice);
                             }
                             BreakerSignal::FailTurn => {
                                 self.log_event(
@@ -1069,9 +1135,57 @@ impl MultiTurnAgent {
                     }
                     None => {
                         if matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped) {
+                            step_any_success = true;
                             self.failure_tracker.record_success();
                         }
                     }
+                }
+            }
+        }
+
+        if self.harness.is_some() {
+            match self
+                .failure_tracker
+                .record_step_outcome(step_any_failure, step_any_success)
+            {
+                BreakerSignal::None => {}
+                BreakerSignal::InjectDiagnostic(DiagnosticReason::ConsecutiveFailingSteps(
+                    count,
+                )) => {
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::CircuitBreaker {
+                            kind: BreakerKind::RepeatedToolFailure,
+                            action: BreakerAction::DiagnosticInjected,
+                        },
+                    )
+                    .await;
+                    let detail = match &step_last_failure {
+                        Some((name, failure)) => format!(" (latest: {name} with {failure})"),
+                        None => String::new(),
+                    };
+                    batch_notes.push(format!(
+                        "{count} consecutive steps failed all tool calls{detail}; \
+                         stop retrying and diagnose the blocker or end the turn"
+                    ));
+                }
+                BreakerSignal::InjectDiagnostic(_) => {}
+                BreakerSignal::FailTurn => {
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::CircuitBreaker {
+                            kind: BreakerKind::RepeatedToolFailure,
+                            action: BreakerAction::TurnFailed,
+                        },
+                    )
+                    .await;
+                    let name = step_last_failure
+                        .as_ref()
+                        .map(|(name, _)| name.as_str())
+                        .unwrap_or("tool");
+                    return Err(TurnError::loop_detected(anyhow!(
+                        "{LOOP_DETECTED} ({name})"
+                    )));
                 }
             }
         }
@@ -1519,6 +1633,7 @@ impl MultiTurnAgent {
     fn decision_ctx(&mut self) -> DecisionCtx<'_> {
         DecisionCtx {
             harness: &mut self.harness,
+            tools: &self.tools,
             hooks: &mut self.hooks,
             pending_steers: &mut self.pending_steers,
             pending_compact: &mut self.pending_compact,
@@ -1596,6 +1711,7 @@ impl MultiTurnAgent {
 
 struct DecisionCtx<'a> {
     harness: &'a mut Option<AgentHarness>,
+    tools: &'a [Box<dyn Toolset>],
     hooks: &'a mut Arc<HookEngine>,
     pending_steers: &'a mut VecDeque<String>,
     pending_compact: &'a mut Option<PendingCompaction>,
@@ -1662,6 +1778,7 @@ impl DecisionCtx<'_> {
                 }
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::UpdatePolicy { .. }
                 | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
@@ -1728,6 +1845,7 @@ impl DecisionCtx<'_> {
                 | AgentCommand::Reset => {}
                 AgentCommand::Steer(_)
                 | AgentCommand::SetPermissionMode(_)
+                | AgentCommand::UpdatePolicy { .. }
                 | AgentCommand::SetBudget { .. }
                 | AgentCommand::Compact { .. }
                 | AgentCommand::SetProjectionOverrides { .. }
@@ -1765,6 +1883,35 @@ impl DecisionCtx<'_> {
                             ))],
                         })
                         .await;
+                }
+            }
+            AgentCommand::UpdatePolicy {
+                extra_workspace_roots,
+                dir_rules,
+                tool_rules,
+                capability_allows,
+                agent_rules,
+            } => {
+                for root in &extra_workspace_roots {
+                    let writable = dir_rules.is_empty()
+                        || dir_rules.iter().any(|rule| {
+                            rule.level == meerai_policy::DirAccessLevel::ReadWrite
+                                && (root == &rule.path || root.starts_with(&rule.path))
+                        });
+                    if writable {
+                        for tool in self.tools {
+                            tool.grant_path_root(root);
+                        }
+                    }
+                }
+                if let Some(harness) = self.harness.as_mut() {
+                    harness.policy.update_live_policy(
+                        extra_workspace_roots,
+                        dir_rules,
+                        tool_rules,
+                        capability_allows,
+                        agent_rules,
+                    );
                 }
             }
             AgentCommand::SetBudget {
@@ -2110,6 +2257,20 @@ where
             || PathBuf::from("."),
             |h| h.policy.workspace_root().to_path_buf(),
         ),
+        parent_workspace_roots: ctx.harness.as_ref().map_or_else(
+            || vec![PathBuf::from(".")],
+            |h| {
+                h.policy
+                    .workspace_roots()
+                    .into_iter()
+                    .map(Path::to_path_buf)
+                    .collect()
+            },
+        ),
+        parent_dir_rules: ctx
+            .harness
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.policy.dir_rules().to_vec()),
         parent_harness_config: ctx
             .harness
             .as_ref()
@@ -2242,12 +2403,14 @@ async fn run_tool_from(
         .ok_or_else(|| unknown_tool_error(tools, name))?;
 
     let max_attempts = max_retries.max(1);
-    let effective_timeout =
-        if name.starts_with("subagent-") || matches!(name, "hub-env_get" | "hub-env_set") {
-            None
-        } else {
-            timeout_ms
-        };
+    let effective_timeout = if name.starts_with("subagent-")
+        || name == "acp-run"
+        || matches!(name, "hub-env_get" | "hub-env_set")
+    {
+        None
+    } else {
+        timeout_ms
+    };
 
     for attempt in 1..=max_attempts {
         if cancel.is_cancelled() {

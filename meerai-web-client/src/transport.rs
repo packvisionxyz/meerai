@@ -17,8 +17,9 @@ use meerai_web_protocol::hub::{
     StartWorkspaceMcpAuthRequest, TestWorkspaceTelegramRequest, ToggleWorkspaceMcpRequest,
     ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
     UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest,
-    UpdateWorkspaceModelsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WorkspaceLinkRequest,
+    UpdateWorkspaceModelsRequest, UpdateWorkspaceNetworkRequest, UpsertTaskRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WorkspaceLinkRequest,
 };
 use meerai_web_protocol::{
     ApprovalDecisionDto, ApprovalModeDto, BackendKind, EffortDto, GrantScopeDto, RewindScopeDto,
@@ -31,6 +32,37 @@ pub(crate) fn request_body<'a>(method: &str, payload: Option<&'a str>) -> Option
         Some(body) => Some(body),
         None if matches!(method, "POST" | "PUT" | "PATCH") => Some("{}"),
         None => None,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn child_session_events_path(is_hub: bool, session_id: &str) -> String {
+    if is_hub {
+        format!("/api/hub/sessions/{session_id}/events")
+    } else {
+        format!("/api/sessions/{session_id}/events")
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_child_session_events(
+    is_hub: bool,
+    body: &str,
+) -> Result<
+    (
+        Vec<meerai_web_protocol::TranscriptEntryDto>,
+        Option<meerai_web_protocol::UsageDto>,
+    ),
+    String,
+> {
+    if is_hub {
+        let resp = serde_json::from_str::<meerai_web_protocol::hub::HubSessionEventsResponse>(body)
+            .map_err(|err| format!("Invalid events response: {err}"))?;
+        Ok((resp.entries, None))
+    } else {
+        let resp = serde_json::from_str::<meerai_web_protocol::SessionEventsResponse>(body)
+            .map_err(|err| format!("Invalid events response: {err}"))?;
+        Ok((resp.entries, Some(resp.usage)))
     }
 }
 
@@ -1089,6 +1121,13 @@ impl TransportClient {
         let _ = req;
     }
 
+    pub fn hub_update_workspace_network(&self, req: UpdateWorkspaceNetworkRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::update_workspace_network(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
     pub fn hub_save_workspace_telegram(&self, req: SaveWorkspaceTelegramRequest) {
         #[cfg(target_arch = "wasm32")]
         hub_wasm::save_workspace_telegram(self.inner.handle, req);
@@ -1127,7 +1166,7 @@ impl TransportClient {
 
 #[cfg(test)]
 mod tests {
-    use super::request_body;
+    use super::{child_session_events_path, parse_child_session_events, request_body};
 
     #[test]
     fn bodyless_state_changing_requests_send_json_body() {
@@ -1137,5 +1176,60 @@ mod tests {
         assert_eq!(request_body("GET", None), None);
         assert_eq!(request_body("DELETE", None), None);
         assert_eq!(request_body("POST", Some("{\"a\":1}")), Some("{\"a\":1}"));
+    }
+
+    #[test]
+    fn child_session_events_route_and_parse_match_app_mode() {
+        assert_eq!(
+            child_session_events_path(false, "ses-1"),
+            "/api/sessions/ses-1/events"
+        );
+        assert_eq!(
+            child_session_events_path(true, "ses-1"),
+            "/api/hub/sessions/ses-1/events"
+        );
+
+        let entry = serde_json::to_value(meerai_web_protocol::TranscriptEntryDto::User {
+            id: "u-1".to_owned(),
+            turn_id: None,
+            text: "fix it".to_owned(),
+            at_ms: 0,
+            source: None,
+        })
+        .unwrap();
+
+        let hub_body = serde_json::json!({
+            "session_id": "ses-1",
+            "live": true,
+            "status": "running",
+            "provider": null,
+            "model": null,
+            "entries": [entry],
+            "streaming_text": "",
+            "streaming_reasoning": "",
+            "total_entries": 1,
+            "has_more": false,
+            "next_before": null
+        })
+        .to_string();
+        let (entries, usage) = parse_child_session_events(true, &hub_body).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(usage.is_none());
+
+        let agent_body = serde_json::to_string(&meerai_web_protocol::SessionEventsResponse {
+            session_id: "ses-1".to_owned(),
+            entries: vec![meerai_web_protocol::TranscriptEntryDto::User {
+                id: "u-1".to_owned(),
+                turn_id: None,
+                text: "fix it".to_owned(),
+                at_ms: 0,
+                source: None,
+            }],
+            usage: meerai_web_protocol::UsageDto::default(),
+        })
+        .unwrap();
+        let (entries, usage) = parse_child_session_events(false, &agent_body).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(usage.is_some());
     }
 }

@@ -145,6 +145,8 @@ pub(crate) struct SubagentBridge {
     pub(crate) parent_policy_rules: Vec<PermissionRule>,
     pub(crate) parent_policy_grants: Vec<Grant>,
     pub(crate) workspace_root: PathBuf,
+    pub(crate) parent_workspace_roots: Vec<PathBuf>,
+    pub(crate) parent_dir_rules: Vec<meerai_policy::DirPermissionRule>,
     pub(crate) parent_harness_config: HarnessConfig,
     pub(crate) parent_used_tokens: u64,
     pub(crate) routing: Option<Arc<crate::routing::RoutingCoordinator>>,
@@ -447,8 +449,16 @@ impl Toolset for ChildToolsetFilter {
         self.inner.permission_spec(fn_name)
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        self.inner.permission_resource(fn_name, args)
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.inner.should_spill_output(fn_name)
+    }
+
+    fn grant_path_root(&self, root: &std::path::Path) {
+        self.inner.grant_path_root(root);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

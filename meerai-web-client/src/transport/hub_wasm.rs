@@ -23,9 +23,10 @@ use meerai_web_protocol::hub::{
     ToggleTriggerRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
     ToggleWorkspaceToolRequest, TriggerCreatedResponse, TrustWorkspaceRequest, UpdateAgentRequest,
     UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceEnvEntryDto, WorkspaceLifecycleRequest, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    UpdateWorkspaceNetworkRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceEnvEntryDto, WorkspaceLifecycleRequest,
+    WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginPasteRequest, ChatGptLoginStartResponse, ProvidersResponse,
@@ -1625,6 +1626,7 @@ enum CatalogPostTarget {
     ClearDirInput,
     ModelsSaved,
     BudgetSaved,
+    NetworkSaved,
     TelegramSaved,
 }
 
@@ -1668,6 +1670,10 @@ fn reset_catalog_post_error(
         CatalogPostTarget::BudgetSaved => {
             state.hub.settings.budget_form.busy = false;
             state.hub.settings.budget_form.error = Some(err.to_owned());
+        }
+        CatalogPostTarget::NetworkSaved => {
+            state.hub.settings.network_form.busy = false;
+            state.hub.settings.network_form.error = Some(err.to_owned());
         }
         CatalogPostTarget::TelegramSaved => {
             state.hub.settings.telegram_form.busy = false;
@@ -1722,6 +1728,10 @@ fn post_workspace_catalog(
                                 CatalogPostTarget::BudgetSaved => {
                                     state.hub.settings.budget_form.busy = false;
                                     state.hub.settings.budget_form.error = None;
+                                }
+                                CatalogPostTarget::NetworkSaved => {
+                                    state.hub.settings.network_form.busy = false;
+                                    state.hub.settings.network_form.error = None;
                                 }
                                 CatalogPostTarget::TelegramSaved => {
                                     state.hub.settings.telegram_form.busy = false;
@@ -2025,6 +2035,23 @@ pub(super) fn update_workspace_budget(handle: StoreHandle, req: UpdateWorkspaceB
         payload,
         "Saved workspace spend budget",
         CatalogPostTarget::BudgetSaved,
+    );
+}
+
+pub(super) fn update_workspace_network(handle: StoreHandle, req: UpdateWorkspaceNetworkRequest) {
+    handle.update(|state| {
+        state.hub.settings.network_form.busy = true;
+        state.hub.settings.network_form.error = None;
+    });
+    let workspace = req.workspace.clone();
+    let payload = serde_json::to_string(&req).unwrap_or_else(|_| "{}".to_owned());
+    post_workspace_catalog(
+        handle,
+        workspace,
+        "/api/hub/workspaces/network",
+        payload,
+        "Saved workspace network sandbox policy",
+        CatalogPostTarget::NetworkSaved,
     );
 }
 

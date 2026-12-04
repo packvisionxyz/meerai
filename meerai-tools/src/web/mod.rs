@@ -2,6 +2,8 @@ mod fetch;
 mod search;
 pub(crate) mod text;
 
+pub(crate) use fetch::is_blocked_ip;
+
 use std::time::Duration;
 
 use meerai_core::env::MEERAI_USER_AGENT;

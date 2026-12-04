@@ -304,6 +304,7 @@ impl HubRunner {
         let cost_window = hub_ws
             .as_ref()
             .map_or(HubCostWindow::Lifetime, |ws| ws.cost_window);
+        let network_policy = hub_ws.as_ref().and_then(|ws| ws.network_policy.clone());
         let telegram = self.workspace_telegram_status(&canonical);
         let env_vars = self.list_workspace_env_canonical(&canonical)?;
 
@@ -315,6 +316,7 @@ impl HubRunner {
             default_temperature,
             max_cost_usd,
             cost_window,
+            network_policy,
             telegram,
             mcp_servers,
             subagents,
@@ -1110,6 +1112,7 @@ impl HubRunner {
                 default_temperature: None,
                 max_cost_usd: None,
                 cost_window: HubCostWindow::Lifetime,
+                network_policy: None,
                 dirs: next_dirs,
             })?;
         }
@@ -1170,6 +1173,7 @@ impl HubRunner {
                 default_temperature,
                 max_cost_usd: None,
                 cost_window: HubCostWindow::Lifetime,
+                network_policy: None,
                 dirs: Vec::new(),
             })?;
         }

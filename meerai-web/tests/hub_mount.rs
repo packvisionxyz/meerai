@@ -1819,5 +1819,56 @@ async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
         serde_json::from_str(&b_get_env2).unwrap();
     assert!(after_del_env.is_empty());
 
+    let net_ok_body = serde_json::json!({
+        "workspace": created.workspace,
+        "network_policy": {
+            "mode": "allowlist",
+            "allowlist": [r"^graph\.facebook\.com$"]
+        }
+    })
+    .to_string();
+    let (s_net_ok, _, b_net_ok) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/network",
+        Some(TEST_SECRET),
+        &[],
+        Some(&net_ok_body),
+    )
+    .await;
+    assert_eq!(s_net_ok, 200, "network update: {b_net_ok}");
+    let cat: meerai_web_protocol::hub::WorkspaceCatalogDto =
+        serde_json::from_str(&b_net_ok).unwrap();
+    assert_eq!(
+        cat.network_policy.as_ref().map(|n| n.mode),
+        Some(meerai_web_protocol::NetworkAccessMode::Allowlist)
+    );
+    assert_eq!(
+        cat.network_policy
+            .as_ref()
+            .map(|n| n.allowlist.clone())
+            .unwrap_or_default(),
+        vec![r"^graph\.facebook\.com$".to_string()]
+    );
+
+    let net_bad_body = serde_json::json!({
+        "workspace": created.workspace,
+        "network_policy": {
+            "mode": "allowlist",
+            "allowlist": ["[unclosed"]
+        }
+    })
+    .to_string();
+    let (s_net_bad, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/network",
+        Some(TEST_SECRET),
+        &[],
+        Some(&net_bad_body),
+    )
+    .await;
+    assert_eq!(s_net_bad, 400);
+
     server.shutdown().await.expect("shutdown");
 }

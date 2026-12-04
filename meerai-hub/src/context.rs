@@ -102,6 +102,10 @@ pub fn build_orchestrator_runtime_context(
     );
     let _ = writeln!(
         out,
+        "- If a worker run fails twice on the same blocker, do not keep retrying with `hub-continue`; diagnose the root cause, change strategy, or escalate to the operator via `question-ask`."
+    );
+    let _ = writeln!(
+        out,
         "- For per-worker env vars/secrets: use `hub-env_list` to inspect keys, `hub-env_set` to prompt the user for values in the Hub vault, and `hub-decide_env_request` to approve/deny worker `hub-env_get` access requests (secrets are injected as `$VAR` into the granted worker's shell/tools without leaking into logs)."
     );
 

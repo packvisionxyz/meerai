@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use meerai_core::env::now_millis;
+use meerai_core::network::{NetworkAccessMode, NetworkPolicy};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +92,41 @@ pub struct HubEnvGrant {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubNetworkPolicy {
+    #[serde(default)]
+    pub mode: NetworkAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+}
+
+impl HubNetworkPolicy {
+    pub fn deny() -> Self {
+        Self {
+            mode: NetworkAccessMode::Deny,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allow_all() -> Self {
+        Self {
+            mode: NetworkAccessMode::AllowAll,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allowlist(allowlist: Vec<String>) -> Self {
+        Self {
+            mode: NetworkAccessMode::Allowlist,
+            allowlist,
+        }
+    }
+
+    pub fn to_network_policy(&self) -> NetworkPolicy {
+        NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAgentCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<HubMcpGrant>,
@@ -102,6 +138,8 @@ pub struct HubAgentCapabilities {
     pub tools: Vec<HubToolGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_vars: Vec<HubEnvGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<HubNetworkPolicy>,
 }
 
 impl HubAgentCapabilities {
@@ -111,6 +149,7 @@ impl HubAgentCapabilities {
             && self.subagents.is_empty()
             && self.tools.is_empty()
             && self.env_vars.is_empty()
+            && self.network.is_none()
     }
 }
 

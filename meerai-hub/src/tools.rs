@@ -9,8 +9,8 @@ use meerai_core::{
 use meerai_session::QuestionAnswer;
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess,
-    HubDirGrant, HubNotifyMode, HubPermissionRequestStatus, HubTaskStatus, HubToolProfile,
-    HubTriggerKind, HubWorkspaceIsolation,
+    HubDirGrant, HubNotifyMode, HubPermissionRequestStatus, HubRunState, HubTaskStatus,
+    HubToolProfile, HubTriggerKind, HubWorkspaceIsolation,
 };
 use serde::Deserialize;
 
@@ -755,7 +755,28 @@ impl HubManagerToolset {
             .get_run(&req.run_id)
             .map_err(|e| tool_err(e.to_string()))?
             .ok_or_else(|| tool_err(format!("run {} not found", req.run_id)))?;
-        let _ = self.load_worker_in_workspace(&orch, &existing_run.agent_id)?;
+        let worker = self.load_worker_in_workspace(&orch, &existing_run.agent_id)?;
+        const MAX_ORCHESTRATOR_CONTINUE_FAILURES: usize = 3;
+        if existing_run.state == HubRunState::Failed {
+            let consecutive_failures = self
+                .runner
+                .store()
+                .hub()
+                .list_runs(None, Some(&existing_run.agent_id), 10)
+                .map(|runs| {
+                    runs.into_iter()
+                        .filter(|r| r.session_id == existing_run.session_id)
+                        .take_while(|r| r.state == HubRunState::Failed)
+                        .count()
+                })
+                .unwrap_or(0);
+            if consecutive_failures >= MAX_ORCHESTRATOR_CONTINUE_FAILURES {
+                return Ok(ToolOutput::Fail(format!(
+                    "worker '{}' failed {consecutive_failures} consecutive runs on thread {}; stop retrying via hub-continue and fix the underlying blocker, change approach, or escalate to the operator with question-ask",
+                    worker.name, existing_run.session_id
+                )));
+            }
+        }
         let next = self
             .runner
             .continue_run(

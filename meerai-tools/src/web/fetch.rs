@@ -289,7 +289,7 @@ fn ensure_public(ip: IpAddr, url: &Url) -> Result<(), String> {
     }
 }
 
-pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
+pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();

@@ -748,6 +748,13 @@ impl MultiTurnAgent {
             parent_policy_rules: harness.policy.rules().to_vec(),
             parent_policy_grants: harness.policy.grants(),
             workspace_root: harness.policy.workspace_root().to_path_buf(),
+            parent_workspace_roots: harness
+                .policy
+                .workspace_roots()
+                .into_iter()
+                .map(std::path::Path::to_path_buf)
+                .collect(),
+            parent_dir_rules: harness.policy.dir_rules().to_vec(),
             parent_harness_config: harness.config.clone(),
             parent_used_tokens: self.cumulative_usage_tokens(),
             routing: harness.routing.clone(),

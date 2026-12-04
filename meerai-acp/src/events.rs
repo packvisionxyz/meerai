@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use agent_client_protocol::v1::schema::{
     ContentBlock, PermissionOption, PermissionOptionKind, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, RequestPermissionRequest, SessionUpdate, StopReason, ToolCall,
@@ -34,6 +36,7 @@ pub struct AcpToolCall {
     pub kind: String,
     pub status: String,
     pub raw_input: Option<String>,
+    pub locations: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +134,7 @@ fn tool_call(call: ToolCall) -> AcpToolCall {
         kind: tool_kind(call.kind),
         status: tool_status(call.status),
         raw_input: call.raw_input.map(|value| value.to_string()),
+        locations: call.locations.into_iter().map(|loc| loc.path).collect(),
     }
 }
 
@@ -141,6 +145,13 @@ fn tool_call_from_update(update: ToolCallUpdate) -> AcpToolCall {
         kind: tool_kind(update.fields.kind.unwrap_or_default()),
         status: tool_status(update.fields.status.unwrap_or_default()),
         raw_input: update.fields.raw_input.map(|value| value.to_string()),
+        locations: update
+            .fields
+            .locations
+            .unwrap_or_default()
+            .into_iter()
+            .map(|loc| loc.path)
+            .collect(),
     }
 }
 
@@ -243,6 +254,7 @@ fn plan_priority(priority: &PlanEntryPriority) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use agent_client_protocol::v1::schema::{
         Content, ContentChunk, Plan, PlanEntry, TextContent, ToolCallContent, ToolCallId,
         ToolCallUpdateFields, UsageUpdate,
@@ -278,6 +290,7 @@ mod tests {
                 kind: "edit".to_string(),
                 status: "in_progress".to_string(),
                 raw_input: None,
+                locations: Vec::new(),
             }))
         );
     }
@@ -407,6 +420,7 @@ mod tests {
                     kind: "edit".to_string(),
                     status: "pending".to_string(),
                     raw_input: None,
+                    locations: Vec::new(),
                 },
                 options: vec![
                     AcpPermissionOption {

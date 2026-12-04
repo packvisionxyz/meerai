@@ -1233,6 +1233,79 @@ async fn subagent_ignores_single_tool_timeout_ms() {
 }
 
 #[tokio::test]
+async fn acp_run_ignores_single_tool_timeout_ms() {
+    use crate::acp_subagent::{AcpChild, AcpRunToolset, AcpSpawner};
+    use crate::events::TurnEndReason;
+    use std::path::PathBuf;
+
+    struct SlowAcpSpawner;
+
+    impl AcpSpawner for SlowAcpSpawner {
+        fn spawn(
+            &self,
+            _agent: &str,
+            _session: meerai_session::Session,
+            _cwd: PathBuf,
+        ) -> AcpChild {
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+            let (event_tx, event_rx) = mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        AgentCommand::SubmitPrompt(_) => {
+                            tokio::time::sleep(Duration::from_millis(60)).await;
+                            let item_id = crate::events::ItemId::new();
+                            let _ = event_tx.send(AgentEvent::ItemDelta {
+                                item_id,
+                                delta: crate::events::ItemDelta::AgentText(
+                                    "slow acp finished".to_string(),
+                                ),
+                            });
+                            let _ = event_tx.send(AgentEvent::TurnCompleted {
+                                turn_id: crate::events::TurnId::new(),
+                                reason: TurnEndReason::Completed,
+                            });
+                        }
+                        AgentCommand::Quit => break,
+                        _ => {}
+                    }
+                }
+            });
+            AcpChild { cmd_tx, event_rx }
+        }
+    }
+
+    let parent_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c1".to_string(),
+            fn_name: "acp-run".to_string(),
+            fn_arguments: serde_json::json!({ "agent": "agy", "task": "slow acp work" }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("parent ok"))],
+    ]));
+
+    let session = memory_session();
+    let config = HarnessConfig {
+        tool_timeout_ms: 15,
+        max_turn_secs: 10,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(parent_streamer, vec![], "", &session, auto_mode(), config);
+    agent.add_tool(AcpRunToolset::new(Arc::new(SlowAcpSpawner)));
+
+    let out = agent.prompt("run slow acp").await.unwrap();
+    assert_eq!(out, "parent ok");
+    let tool_out = session_events(&session)
+        .into_iter()
+        .find_map(|ev| match ev {
+            SessionEvent::ToolResult { output, .. } => Some(output.stdout),
+            _ => None,
+        });
+    assert_eq!(tool_out.as_deref(), Some("slow acp finished"));
+}
+
+#[tokio::test]
 async fn subagent_turn_deadline_stops_child_before_the_parent_budget() {
     use crate::subagent::SubagentToolset;
 

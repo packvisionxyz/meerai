@@ -2029,3 +2029,87 @@ async fn update_agent_while_parked_rebuilds_session_on_next_run() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn hub_continue_refuses_after_three_consecutive_failed_runs_on_thread() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-5-retry-cap");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+    let orch = register_ws(&engine, &ws, "orch-retry")
+        .orchestrator
+        .unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "impl-retry",
+        "auto",
+        HubToolProfile::Full,
+        HubNotifyMode::Never,
+        None,
+    );
+
+    let toolset = HubManagerToolset::new(Arc::clone(engine.runner()), orch.id.clone());
+    let mut last_run = trigger_manual_run(&engine, &worker.id, "attempt 1").await;
+    let hw = wait_for_worker(&opener, &last_run.session_id).await;
+    for attempt in 1..=3 {
+        assert!(matches!(
+            next_cmd(&hw).await,
+            AgentCommand::SubmitPrompt { .. }
+        ));
+        hw.event_tx
+            .as_ref()
+            .unwrap()
+            .send(AgentEvent::TurnCompleted {
+                turn_id: TurnId::from(format!("t-fail-{attempt}")),
+                reason: TurnEndReason::Failed {
+                    error: "boom".into(),
+                },
+            })
+            .unwrap();
+        wait_for_run_state(&engine, &last_run.id, HubRunState::Failed).await;
+        if attempt < 3 {
+            let cont_out = toolset
+                .invoke(
+                    "hub-continue",
+                    &serde_json::json!({
+                        "run_id": last_run.id,
+                        "prompt": format!("retry {}", attempt + 1),
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let next_run: meerai_store::HubRun = match cont_out {
+                meerai_core::ToolOutput::Text(json) => serde_json::from_str(&json).unwrap(),
+                other => panic!("expected continue to succeed on attempt {attempt}, got {other:?}"),
+            };
+            last_run = next_run;
+        }
+    }
+
+    let blocked = toolset
+        .invoke(
+            "hub-continue",
+            &serde_json::json!({
+                "run_id": last_run.id,
+                "prompt": "retry 4",
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    match blocked {
+        meerai_core::ToolOutput::Fail(msg) => {
+            assert!(
+                msg.contains("3 consecutive runs"),
+                "unexpected failure message: {msg}"
+            );
+        }
+        other => panic!("expected hub-continue to refuse 4th retry, got {other:?}"),
+    }
+
+    engine.shutdown();
+}

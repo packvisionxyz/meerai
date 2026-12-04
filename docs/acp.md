@@ -179,17 +179,25 @@ line is planned (§3).
 The top-level native agent (and Hub `implementer` workers with `Full`
 tool profile and `acp-*` grant) can call `acp-run` with
 `{"agent":"agy"|"claude"|"codex","task":"..."}`
-(`meerai-agents/src/acp_subagent.rs`). An optional `name` gives the run a display
-label and names the child session. The tool:
+(`meerai-agents/src/acp_subagent.rs`). Optional `name` gives the run a display
+label and names the child session; optional `dir` (alias `cwd`) sets the ACP
+session working directory (must be inside the workspace or a granted external
+working directory, or approved once via the parent overlay when no working-dir
+capability rules restrict it). The tool:
 
 - creates a child session (`parent_session_id`, `harness: acp:<preset>`,
   `remote_session_id`) that appears under the parent; the nested TUI view
   loads from the child log;
-- sends one prompt, forwards `session/request_permission` to the parent
-  approval overlay as `ApprovalKind::ExternalAgent`, emits `SubagentRun`
-  items, and returns the report with a `child_session_id` hint;
-- enforces a wall-clock cap: default 600 s, clamped to 30..=3600. On
-  timeout it cancels, drains for 2 s, and quits the adapter;
+- sends one prompt; when the parent is in `Auto` mode (or after the user
+  chooses `Allow session` on a prior ACP prompt in that run), `acp-run`
+  auto-approves `session/request_permission` requests whose reported paths
+  stay inside the workspace / granted directories (and forwards requests
+  outside granted directories or in `Ask` mode to the parent overlay as
+  `ApprovalKind::ExternalAgent`); emits `SubagentRun` items and returns the
+  report with a `child_session_id` hint;
+- is exempt from `HarnessConfig.tool_timeout_ms` (120 s) and enforces its own
+  wall-clock cap: default 600 s, clamped to 30..=3600. On timeout it cancels,
+  drains for 2 s, and quits the adapter;
 - performs **no** token, grant, or budget rollup (unlike `subagent-run`).
 
 Registration is enabled on top-level native sessions and Hub `implementer`

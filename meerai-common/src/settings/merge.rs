@@ -330,10 +330,12 @@ pub(super) fn merge_sandbox(
     match (user, project) {
         (user, None) => user,
         (None, Some(project)) => {
+            let network = merge_sandbox_network(None, project.network, warnings);
             let merged = SandboxSettings {
                 require_for_scripts: project.require_for_scripts.filter(|v| *v),
                 require_for_shell: project.require_for_shell.filter(|v| *v),
                 strict_env: project.strict_env.filter(|v| *v),
+                network,
             };
             if merged == SandboxSettings::default() {
                 None
@@ -371,11 +373,64 @@ pub(super) fn merge_sandbox(
                 }
                 (u, _) => u,
             };
+            let network = merge_sandbox_network(user.network, project.network, warnings);
             Some(SandboxSettings {
                 require_for_scripts,
                 require_for_shell,
                 strict_env: project.strict_env.filter(|v| *v).or(user.strict_env),
+                network,
             })
         }
+    }
+}
+
+fn merge_sandbox_network(
+    user: Option<super::SandboxNetworkSettings>,
+    project: Option<super::SandboxNetworkSettings>,
+    warnings: &mut Vec<String>,
+) -> Option<super::SandboxNetworkSettings> {
+    use meerai_core::network::NetworkAccessMode;
+    match (user, project) {
+        (user, None) => user,
+        (None, Some(project)) => {
+            if project.mode == NetworkAccessMode::Deny {
+                Some(project)
+            } else {
+                warnings.push(
+                    "ignoring project sandbox.network: a repository cannot enable sandbox network access"
+                        .to_string(),
+                );
+                None
+            }
+        }
+        (Some(mut user), Some(project)) => match (user.mode, project.mode) {
+            (NetworkAccessMode::Deny, NetworkAccessMode::Deny) => Some(user),
+            (NetworkAccessMode::Deny, _) => {
+                warnings.push(
+                    "ignoring project sandbox.network: a repository cannot widen sandbox network access"
+                        .to_string(),
+                );
+                Some(user)
+            }
+            (_, NetworkAccessMode::Deny) => Some(super::SandboxNetworkSettings {
+                mode: NetworkAccessMode::Deny,
+                allowlist: Vec::new(),
+                extra_allow_groups: Vec::new(),
+            }),
+            (NetworkAccessMode::AllowAll, NetworkAccessMode::AllowAll) => Some(user),
+            (NetworkAccessMode::AllowAll, NetworkAccessMode::Allowlist) => Some(project),
+            (NetworkAccessMode::Allowlist, NetworkAccessMode::AllowAll) => {
+                warnings.push(
+                    "ignoring project sandbox.network=allow_all: a repository cannot widen sandbox network access"
+                        .to_string(),
+                );
+                Some(user)
+            }
+            (NetworkAccessMode::Allowlist, NetworkAccessMode::Allowlist) => {
+                user.extra_allow_groups.push(project.allowlist);
+                user.extra_allow_groups.extend(project.extra_allow_groups);
+                Some(user)
+            }
+        },
     }
 }

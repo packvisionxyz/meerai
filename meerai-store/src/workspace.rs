@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use meerai_core::env::now_millis;
 
-use crate::hub::{HubCostWindow, HubRepo};
+use crate::hub::{HubCostWindow, HubRepo, sql_conv_error};
+use crate::hub_permissions::HubNetworkPolicy;
 
 string_enum!(HubWorkspaceState {
     Active => "active",
@@ -40,6 +41,8 @@ pub struct HubWorkspace {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_window: HubCostWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<HubNetworkPolicy>,
     pub dirs: Vec<HubWorkspaceDir>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -55,6 +58,7 @@ pub struct NewHubWorkspace {
     pub default_temperature: Option<f32>,
     pub max_cost_usd: Option<f64>,
     pub cost_window: HubCostWindow,
+    pub network_policy: Option<HubNetworkPolicy>,
     pub dirs: Vec<HubWorkspaceDir>,
 }
 
@@ -68,6 +72,7 @@ pub struct HubWorkspacePatch {
     pub default_temperature: Option<Option<f32>>,
     pub max_cost_usd: Option<Option<f64>>,
     pub cost_window: Option<HubCostWindow>,
+    pub network_policy: Option<Option<HubNetworkPolicy>>,
     pub dirs: Option<Vec<HubWorkspaceDir>>,
 }
 
@@ -79,6 +84,11 @@ impl HubRepo {
         let now = now_millis();
         let ts = i64::try_from(now)?;
         let dirs = normalize_dirs(&draft.dirs)?;
+        let network_policy_json = draft
+            .network_policy
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         self.store.immediate(|tx| {
             tx.execute(
@@ -86,9 +96,9 @@ impl HubRepo {
                     id, name, path, state,
                     orchestrator_provider, orchestrator_model,
                     default_effort, default_temperature,
-                    max_cost_usd, cost_window,
+                    max_cost_usd, cost_window, network_policy_json,
                     created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     id,
                     name,
@@ -100,6 +110,7 @@ impl HubRepo {
                     draft.default_temperature,
                     draft.max_cost_usd,
                     draft.cost_window.as_str(),
+                    network_policy_json,
                     ts,
                     ts,
                 ],
@@ -209,6 +220,9 @@ impl HubRepo {
         if let Some(cost_window) = patch.cost_window {
             current.cost_window = cost_window;
         }
+        if let Some(network_policy) = &patch.network_policy {
+            current.network_policy = network_policy.clone();
+        }
         if let Some(dirs) = &patch.dirs {
             current.dirs = normalize_dirs(dirs)?;
         }
@@ -216,6 +230,11 @@ impl HubRepo {
         let ts = i64::try_from(current.updated_at_ms)?;
         let dirs = current.dirs.clone();
         let workspace_id = current.id.clone();
+        let network_policy_json = current
+            .network_policy
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         self.store.immediate(|tx| {
             let count = tx.execute(
@@ -223,7 +242,7 @@ impl HubRepo {
                     name = ?2, state = ?3, orchestrator_provider = ?4,
                     orchestrator_model = ?5, default_effort = ?6,
                     default_temperature = ?7, max_cost_usd = ?8,
-                    cost_window = ?9, updated_at_ms = ?10
+                    cost_window = ?9, network_policy_json = ?10, updated_at_ms = ?11
                  WHERE id = ?1",
                 params![
                     workspace_id,
@@ -235,6 +254,7 @@ impl HubRepo {
                     current.default_temperature,
                     current.max_cost_usd,
                     current.cost_window.as_str(),
+                    network_policy_json,
                     ts,
                 ],
             )?;
@@ -280,11 +300,16 @@ impl HubRepo {
 
 const WORKSPACE_COLUMNS: &str = "id, name, path, state, orchestrator_provider, \
     orchestrator_model, default_effort, default_temperature, max_cost_usd, cost_window, \
-    created_at_ms, updated_at_ms";
+    network_policy_json, created_at_ms, updated_at_ms";
 
 fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
     let state_raw: String = row.get(3)?;
     let window_raw: String = row.get(9)?;
+    let network_raw: Option<String> = row.get(10)?;
+    let network_policy = network_raw
+        .map(|json| serde_json::from_str::<HubNetworkPolicy>(&json))
+        .transpose()
+        .map_err(|err| sql_conv_error(10, err.into()))?;
     Ok(HubWorkspace {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -298,9 +323,10 @@ fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
         max_cost_usd: row.get(8)?,
         cost_window: HubCostWindow::parse(&window_raw)
             .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
+        network_policy,
         dirs: Vec::new(),
-        created_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(11)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(11)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
     })
 }
 

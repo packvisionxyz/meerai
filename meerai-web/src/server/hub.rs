@@ -12,9 +12,9 @@ use meerai_hub::{
     SubmitPromptRequest, TestWorkspaceTelegramRequest, ToggleTriggerRequest,
     ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
     TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
-    UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpsertTaskRequest,
-    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
-    WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+    UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpdateWorkspaceNetworkRequest,
+    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
 use meerai_store::{HubAgentRole, HubEnvRequestStatus, HubPermissionRequestStatus};
@@ -647,6 +647,16 @@ async fn dispatch_hub_post(
                 Err(resp) => return resp,
             };
             return match runner.update_workspace_budget(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/network" => {
+            let body: UpdateWorkspaceNetworkRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.update_workspace_network(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };

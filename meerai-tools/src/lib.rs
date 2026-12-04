@@ -1,5 +1,6 @@
 pub mod code;
 pub mod lsp;
+pub mod net_proxy;
 pub mod repo_map;
 pub mod search_as_code;
 pub mod web;
@@ -8,6 +9,7 @@ pub mod world;
 
 pub use code::{CodeTools, TOOL_NAMES};
 pub use lsp::LspToolset;
+pub use meerai_core::network::NetworkPolicy;
 pub use repo_map::RepoMapToolset;
 pub use search_as_code::{ScriptLanguage, SearchAsCodeToolset};
 pub use web::WebTools;

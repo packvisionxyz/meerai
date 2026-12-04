@@ -1535,8 +1535,27 @@ impl HubSupervisor {
         {
             return;
         }
+        let retry_hint = if transition == WorkerTransition::Failed {
+            let consecutive = hub
+                .list_runs(None, Some(&worker_agent_id), 10)
+                .map(|runs| {
+                    runs.into_iter()
+                        .take_while(|r| r.state == HubRunState::Failed)
+                        .count()
+                })
+                .unwrap_or(0);
+            if consecutive >= 2 {
+                format!(
+                    " [consecutive_failures={consecutive}; do not blindly retry — fix the root cause, change approach, or escalate via question-ask]"
+                )
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
         let line = format!(
-            "Worker '{}' ({worker_agent_id}) run {worker_run_id} transitioned ({}): {detail}",
+            "Worker '{}' ({worker_agent_id}) run {worker_run_id} transitioned ({}): {detail}{retry_hint}",
             worker.name,
             transition.label()
         );

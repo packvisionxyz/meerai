@@ -6,7 +6,8 @@ use meerai_agents::{AcpChild, AcpSpawner};
 use meerai_common::definitions::{DefinitionCatalog, validate_agent_model};
 use meerai_common::profile::RuntimePaths;
 use meerai_core::{
-    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
+    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, ToolRun, Toolset,
+    async_trait,
 };
 use meerai_policy::{ApprovalMode, Effect, PermissionRule, PolicyEngine, rules_from_yaml};
 use meerai_session::{LoopState, Session};
@@ -201,11 +202,33 @@ impl Toolset for AllowlistToolset {
         self.inner.invoke(fn_name, args).await
     }
 
+    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
+        if !self.allowed(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner.invoke_structured(fn_name, args).await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         if !self.allowed(fn_name) {
             return None;
         }
         self.inner.permission_spec(fn_name)
+    }
+
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if !self.allowed(fn_name) {
+            return None;
+        }
+        self.inner.permission_resource(fn_name, args)
+    }
+
+    fn should_spill_output(&self, fn_name: &str) -> bool {
+        self.inner.should_spill_output(fn_name)
+    }
+
+    fn grant_path_root(&self, root: &Path) {
+        self.inner.grant_path_root(root);
     }
 }
 
@@ -275,11 +298,33 @@ impl Toolset for CapabilityToolsToolset {
         self.inner.invoke(fn_name, args).await
     }
 
+    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
+        if !self.allowed(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner.invoke_structured(fn_name, args).await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         if !self.allowed(fn_name) {
             return None;
         }
         self.inner.permission_spec(fn_name)
+    }
+
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if !self.allowed(fn_name) {
+            return None;
+        }
+        self.inner.permission_resource(fn_name, args)
+    }
+
+    fn should_spill_output(&self, fn_name: &str) -> bool {
+        self.inner.should_spill_output(fn_name)
+    }
+
+    fn grant_path_root(&self, root: &Path) {
+        self.inner.grant_path_root(root);
     }
 }
 
@@ -329,10 +374,113 @@ impl Toolset for DisabledToolsToolset {
         self.inner.invoke(fn_name, args).await
     }
 
+    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
+        if self.is_disabled(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner.invoke_structured(fn_name, args).await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         if self.is_disabled(fn_name) {
             return None;
         }
         self.inner.permission_spec(fn_name)
+    }
+
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if self.is_disabled(fn_name) {
+            return None;
+        }
+        self.inner.permission_resource(fn_name, args)
+    }
+
+    fn should_spill_output(&self, fn_name: &str) -> bool {
+        self.inner.should_spill_output(fn_name)
+    }
+
+    fn grant_path_root(&self, root: &Path) {
+        self.inner.grant_path_root(root);
+    }
+}
+
+#[cfg(test)]
+mod wrapper_tests {
+    use super::*;
+    use meerai_core::{FileChangeKind, FileDiff, ToolObservation};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DiffInner(AtomicBool);
+
+    #[async_trait]
+    impl Toolset for DiffInner {
+        fn name(&self) -> String {
+            "code".to_string()
+        }
+
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "code-edit_file".to_string(),
+                description: "edit".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "code-edit_file"
+        }
+
+        fn should_spill_output(&self, _fn_name: &str) -> bool {
+            false
+        }
+
+        fn grant_path_root(&self, _root: &Path) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+
+        async fn invoke_structured(
+            &self,
+            _fn_name: &str,
+            _args: &str,
+        ) -> Result<ToolRun, ToolError> {
+            let mut run = ToolRun::from_output(ToolOutput::Text("ok".to_string()));
+            run.observation = ToolObservation::success("ok");
+            run.file_changes = vec![FileDiff {
+                path: "src/lib.rs".to_string(),
+                kind: FileChangeKind::Modified,
+                unified_diff: "@@".to_string(),
+            }];
+            Ok(run)
+        }
+    }
+
+    #[tokio::test]
+    async fn wrappers_forward_invoke_structured_spill_and_grant_path_root() {
+        let cap = CapabilityToolsToolset {
+            inner: Box::new(AllowlistToolset {
+                inner: Box::new(DisabledToolsToolset {
+                    inner: Box::new(DiffInner(AtomicBool::new(false))),
+                    disabled: Vec::new(),
+                }),
+                patterns: vec!["code-*".to_string()],
+            }),
+            grants: vec![HubToolGrant {
+                tool: "code-edit_file".to_string(),
+                permission: HubPermissionLevel::Allow,
+            }],
+            allow_hub_manager: false,
+        };
+        assert!(!cap.should_spill_output("code-edit_file"));
+        cap.grant_path_root(Path::new("/tmp/extra"));
+        let run = cap
+            .invoke_structured("code-edit_file", "{}")
+            .await
+            .expect("structured");
+        assert_eq!(run.file_changes.len(), 1);
     }
 }

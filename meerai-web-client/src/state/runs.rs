@@ -107,6 +107,87 @@ pub fn back_to_runs(state: &mut AppState, kind: RunKindDto) {
     state.modal = Some(ActiveModal::Runs { kind, selected: 0 });
 }
 
+pub fn subagent_status_in_entries(
+    entries: &[TranscriptEntryDto],
+    entry_id: &str,
+) -> Option<String> {
+    entries.iter().find_map(|entry| match entry {
+        TranscriptEntryDto::Subagent { id, status, .. } if id == entry_id => Some(status.clone()),
+        _ => None,
+    })
+}
+
+pub fn subagent_overlay_live_status(state: &AppState, entry_id: &str, fallback: &str) -> String {
+    if state.app_mode.is_hub() {
+        state
+            .hub
+            .session
+            .events
+            .as_ref()
+            .and_then(|resp| subagent_status_in_entries(&resp.entries, entry_id))
+    } else {
+        state
+            .active_tab()
+            .and_then(|tab| subagent_status_in_entries(&tab.entries, entry_id))
+    }
+    .unwrap_or_else(|| fallback.to_owned())
+}
+
+pub fn apply_child_session_events(
+    state: &mut AppState,
+    session_id: &str,
+    new_entries: Vec<TranscriptEntryDto>,
+    new_usage: Option<UsageDto>,
+    for_overlay: bool,
+) {
+    if !state.app_mode.is_hub()
+        && let Some(tab) = state.active_tab_mut()
+    {
+        tab.child_loading.remove(session_id);
+        tab.child_sessions
+            .insert(session_id.to_owned(), new_entries.clone());
+        tab.entries_version = tab.entries_version.wrapping_add(1);
+    }
+    if for_overlay
+        && let Some(ActiveModal::SubagentOverlay {
+            child_session_id,
+            entries,
+            usage,
+            loading,
+            error,
+            ..
+        }) = &mut state.modal
+        && child_session_id.as_deref() == Some(session_id)
+    {
+        *entries = new_entries;
+        *usage = new_usage;
+        *loading = false;
+        *error = None;
+    }
+}
+
+pub fn apply_child_session_error(state: &mut AppState, session_id: &str, msg: String) {
+    if !state.app_mode.is_hub()
+        && let Some(tab) = state.active_tab_mut()
+    {
+        tab.child_loading.remove(session_id);
+    }
+    if let Some(ActiveModal::SubagentOverlay {
+        child_session_id,
+        loading,
+        error,
+        ..
+    }) = &mut state.modal
+    {
+        if child_session_id.as_deref() == Some(session_id) {
+            *loading = false;
+            *error = Some(msg);
+        }
+    } else {
+        state.error_banner = Some(msg);
+    }
+}
+
 pub(crate) fn next_shell_run(state: &mut AppState) -> String {
     let run_id = format!(
         "web-{}-{}",

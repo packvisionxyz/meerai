@@ -131,7 +131,7 @@ impl CodeTools {
             SandboxPolicy::WorkspaceWrite {
                 workspace_root: cwd,
                 writable_roots,
-                allow_network: false,
+                network: self.network_policy().clone(),
             }
         };
 
@@ -446,7 +446,7 @@ mod tests {
             SandboxPolicy::WorkspaceWrite {
                 workspace_root,
                 writable_roots,
-                allow_network,
+                network,
                 ..
             } => {
                 assert_eq!(workspace_root, &dir.path().canonicalize().unwrap());
@@ -454,7 +454,7 @@ mod tests {
                     writable_roots,
                     &[extra_write.path().canonicalize().unwrap()]
                 );
-                assert!(!allow_network);
+                assert_eq!(network, &meerai_core::network::NetworkPolicy::Deny);
             }
             other => panic!("expected WorkspaceWrite policy, got {other:?}"),
         }

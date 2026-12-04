@@ -174,7 +174,9 @@ Dependency spine: `core -> macros`, `core -> session -> agents -> cli`,
   `find_project_root` walks up to `.git` (directory or file) or
   `.meerai/settings.yml`, else the CWD. Merge is tighten-only:
   permissions `ask` → user → `deny` (`allow` dropped with a warning);
-  `context` field by field with budget clamps; `sandbox` tighten-only;
+  `context` field by field with budget clamps; `sandbox` tighten-only (including
+  `sandbox.network`, where a project file cannot enable or widen user network
+  settings and overlapping `allowlist` regex groups are intersected);
   `theme` field by field. `active_provider`, `active_model`, `providers`,
   `approval_mode`, `sessions`, and `hooks` blocks are ignored with
   warnings. A malformed file warns and is ignored.

@@ -786,6 +786,36 @@ impl SessionHost {
             .as_ref()
             .and_then(|sandbox| sandbox.strict_env)
             .unwrap_or(false);
+        let settings_network = settings
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.network.as_ref())
+            .map(meerai_common::settings::SandboxNetworkSettings::effective_policy);
+        let network_policy = if effective_read_only || mode == ApprovalMode::Plan {
+            meerai_tools::NetworkPolicy::Deny
+        } else if is_hub_agent {
+            let mut resolved = effective_caps
+                .as_ref()
+                .and_then(|caps| caps.network.as_ref())
+                .or_else(|| {
+                    hub_workspace
+                        .as_ref()
+                        .and_then(|ws| ws.network_policy.as_ref())
+                })
+                .map(meerai_store::HubNetworkPolicy::to_network_policy)
+                .unwrap_or(meerai_tools::NetworkPolicy::Deny);
+            if let Some(orch) = &hub_orchestrator
+                && let Some(orch_net) = orch.capabilities.as_ref().and_then(|c| c.network.as_ref())
+            {
+                resolved = resolved.narrow(&orch_net.to_network_policy());
+            }
+            if let Some(settings_net) = &settings_network {
+                resolved = resolved.narrow(settings_net);
+            }
+            resolved
+        } else {
+            settings_network.unwrap_or(meerai_tools::NetworkPolicy::Deny)
+        };
 
         let custom_writable_roots = writable_roots.clone();
         let hub_env_resolver = agent_id
@@ -797,7 +827,8 @@ impl SessionHost {
             .with_sensitive_env_vars(self.sensitive_env_vars.clone())
             .with_execution_world(self.execution_world.clone())
             .with_require_sandbox(require_for_shell)
-            .with_strict_env(strict_env);
+            .with_strict_env(strict_env)
+            .with_network_policy(network_policy.clone());
         if let Some(resolver) = hub_env_resolver.clone() {
             code_tools = code_tools.with_env_resolver(resolver);
         }
@@ -808,7 +839,8 @@ impl SessionHost {
             .with_sensitive_env_vars(self.sensitive_env_vars.clone())
             .with_execution_world(self.execution_world.clone())
             .with_require_sandbox(require_for_scripts)
-            .with_strict_env(strict_env);
+            .with_strict_env(strict_env)
+            .with_network_policy(network_policy);
         if let Some(resolver) = hub_env_resolver.clone() {
             sac = sac.with_env_resolver(resolver);
         }

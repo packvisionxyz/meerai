@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use meerai_common::hooks::HookEntry;
 use meerai_common::settings::{ContextSettings, EffortLevel};
 use meerai_core::{EffectClass, FileDiff};
-use meerai_policy::{ApprovalMode, PermissionRule};
+use meerai_policy::{ApprovalMode, DirPermissionRule, PermissionRule, ToolPermissionRule};
 pub use meerai_session::{
     AbortCause, ApprovalDecision, ApprovalKind, ApprovalPreview, CallId, CompactionTrigger,
     ContentBlock, ContextBreakdown, ErrorCode, GrantScope, ItemId, QuestionAnswer, QuestionOption,
@@ -308,6 +308,13 @@ pub enum AgentCommand {
         temperature: Option<f32>,
     },
     SetPermissionMode(ApprovalMode),
+    UpdatePolicy {
+        extra_workspace_roots: Vec<PathBuf>,
+        dir_rules: Vec<DirPermissionRule>,
+        tool_rules: Vec<ToolPermissionRule>,
+        capability_allows: Vec<PermissionRule>,
+        agent_rules: Vec<PermissionRule>,
+    },
     SetBudget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_session_tokens: Option<u64>,

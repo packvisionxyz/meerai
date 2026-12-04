@@ -662,6 +662,12 @@ impl SessionOpener for SessionHost {
                 sandbox
                     .and_then(|sandbox| sandbox.strict_env)
                     .unwrap_or(false),
+            )
+            .with_network_policy(
+                sandbox
+                    .and_then(|sandbox| sandbox.network.as_ref())
+                    .map(meerai_common::settings::SandboxNetworkSettings::effective_policy)
+                    .unwrap_or(meerai_tools::NetworkPolicy::Deny),
             );
         let args = serde_json::json!({ "command": command }).to_string();
         match tools.invoke("code-shell", &args).await {
@@ -1052,7 +1058,16 @@ impl SessionOpener for SessionHost {
         if let Some(session) = update.session {
             user.sessions = Some(session);
         }
-        if let Some(sandbox) = update.sandbox {
+        if let Some(mut sandbox) = update.sandbox {
+            if let Some(net) = sandbox.network.as_mut() {
+                if net.mode == meerai_core::network::NetworkAccessMode::Allowlist {
+                    net.allowlist =
+                        meerai_core::network::validate_network_allowlist(&net.allowlist)
+                            .map_err(|err| anyhow::anyhow!("{err}"))?;
+                } else {
+                    net.allowlist.clear();
+                }
+            }
             user.sandbox = Some(sandbox);
         }
         if let Some(forget) = update.forget_model {

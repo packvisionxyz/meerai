@@ -29,12 +29,12 @@ use meerai_web_protocol::{
     FileDiffResponse, GrantScopeDto, HostInfoDto, LoopDto, LoopItemDto, LoopItemStatusDto,
     LoopPhaseDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, PromptSourceKindDto,
     ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto,
-    QuestionRequestDto, RewindScopeDto, RouteDto, SandboxSettingsDto, SearchModeDto,
-    SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
-    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, ThemeOverrideDto,
-    ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto, UnifiedLineKindDto,
-    UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
-    WorkspaceSearchMatchDto, WorkspaceSearchResponse,
+    QuestionRequestDto, RewindScopeDto, RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto,
+    SearchModeDto, SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto,
+    SettingsSnapshotDto, ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse,
+    ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto,
+    UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto,
+    WorkspacePreviewResponse, WorkspaceSearchMatchDto, WorkspaceSearchResponse,
 };
 use serde::Serialize;
 
@@ -791,6 +791,24 @@ pub fn map_host_info(info: HostInfoSnapshot) -> HostInfoDto {
                 require_for_scripts: info.settings.sandbox.require_for_scripts,
                 require_for_shell: info.settings.sandbox.require_for_shell,
                 strict_env: info.settings.sandbox.strict_env,
+                network: info
+                    .settings
+                    .sandbox
+                    .network
+                    .map(|n| SandboxNetworkSettingsDto {
+                        mode: match n.mode {
+                            meerai_core::network::NetworkAccessMode::Deny => {
+                                meerai_web_protocol::NetworkAccessMode::Deny
+                            }
+                            meerai_core::network::NetworkAccessMode::Allowlist => {
+                                meerai_web_protocol::NetworkAccessMode::Allowlist
+                            }
+                            meerai_core::network::NetworkAccessMode::AllowAll => {
+                                meerai_web_protocol::NetworkAccessMode::AllowAll
+                            }
+                        },
+                        allowlist: n.allowlist,
+                    }),
             },
             permissions_summary: info.settings.permissions_summary,
             config_writable: info.settings.config_writable,
@@ -989,6 +1007,23 @@ pub fn map_settings_update(req: UpdateSettingsRequest) -> HostSettingsUpdate {
             require_for_scripts: s.require_for_scripts,
             require_for_shell: s.require_for_shell,
             strict_env: s.strict_env,
+            network: s
+                .network
+                .map(|n| meerai_common::settings::SandboxNetworkSettings {
+                    mode: match n.mode {
+                        meerai_web_protocol::NetworkAccessMode::Deny => {
+                            meerai_core::network::NetworkAccessMode::Deny
+                        }
+                        meerai_web_protocol::NetworkAccessMode::Allowlist => {
+                            meerai_core::network::NetworkAccessMode::Allowlist
+                        }
+                        meerai_web_protocol::NetworkAccessMode::AllowAll => {
+                            meerai_core::network::NetworkAccessMode::AllowAll
+                        }
+                    },
+                    allowlist: n.allowlist,
+                    extra_allow_groups: Vec::new(),
+                }),
         }),
         forget_model: req.forget_model.map(|f| ForgetModel {
             provider: f.provider,

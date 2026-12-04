@@ -5,9 +5,9 @@ use meerai_session::{
 };
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission,
-    HubNotifyMode, HubRun, HubRunState, HubTask, HubTaskStatus, HubThreadSummary, HubToolProfile,
-    HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspace, HubWorkspaceIsolation,
-    HubWorkspaceState,
+    HubNetworkPolicy, HubNotifyMode, HubRun, HubRunState, HubTask, HubTaskStatus, HubThreadSummary,
+    HubToolProfile, HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspace,
+    HubWorkspaceIsolation, HubWorkspaceState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +119,8 @@ pub struct HubWorkspaceDto {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_window: HubCostWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<HubNetworkPolicy>,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -137,6 +139,7 @@ impl From<HubWorkspace> for HubWorkspaceDto {
             default_temperature: value.default_temperature,
             max_cost_usd: value.max_cost_usd,
             cost_window: value.cost_window,
+            network_policy: value.network_policy,
             dirs: value
                 .dirs
                 .into_iter()
@@ -838,6 +841,8 @@ pub struct WorkspaceCatalogDto {
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_window: HubCostWindow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
     pub telegram: WorkspaceTelegramStatusDto,
     #[serde(default)]
@@ -942,6 +947,12 @@ pub struct UpdateWorkspaceBudgetRequest {
     pub max_cost_usd: Option<Option<f64>>,
     #[serde(default)]
     pub cost_window: Option<HubCostWindow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceNetworkRequest {
+    pub workspace: String,
+    pub network_policy: HubNetworkPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

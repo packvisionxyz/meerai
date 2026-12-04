@@ -72,9 +72,11 @@ pub fn HubTasksSection(store: StoreHandle) -> impl IntoView {
                                         HubTaskStatus::Done
                                     };
                                     let toggle_label = if is_done { "Reopen" } else { "Mark done" };
+                                    let goal_opt = (!task.goal.trim().is_empty()).then_some(task.goal);
+                                    let summary_opt = task.summary.filter(|s| !s.trim().is_empty());
                                     view! {
                                         <article class="hub-card">
-                                            <div class="hub-card-head">
+                                            <div class="hub-card-head hub-task-card-head">
                                                 <strong>{task.title}</strong>
                                                 <span
                                                     class="hub-badge"
@@ -84,13 +86,21 @@ pub fn HubTasksSection(store: StoreHandle) -> impl IntoView {
                                                     {hub_task_status_label(task.status)}
                                                 </span>
                                             </div>
-                                            {(!task.goal.trim().is_empty()).then(|| view! {
-                                                <p class="hub-card-desc">{task.goal}</p>
+                                            {goal_opt.map(|goal| {
+                                                let goal_title = goal.clone();
+                                                view! {
+                                                    <p class="hub-card-desc" title=goal_title>{goal}</p>
+                                                }
                                             })}
                                             <div class="hub-card-meta">
                                                 <span>{format!("Assignee: {assignee_name}")}</span>
-                                                {task.summary.map(|s| view! { <span>{s}</span> })}
                                             </div>
+                                            {summary_opt.map(|summary| {
+                                                let summary_title = summary.clone();
+                                                view! {
+                                                    <p class="hub-card-desc hub-card-summary" title=summary_title>{summary}</p>
+                                                }
+                                            })}
                                             <div class="hub-card-actions">
                                                 <button
                                                     type="button"

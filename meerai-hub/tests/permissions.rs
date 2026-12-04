@@ -200,6 +200,7 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
                         },
                     ],
                     env_vars: Vec::new(),
+                    network: None,
                 })),
                 ..Default::default()
             },
@@ -823,6 +824,46 @@ async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
     assert_eq!(promoted.approval_mode, "auto");
     assert_eq!(
         promoted
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))
+            .map(|t| t.permission),
+        Some(HubPermissionLevel::Allow)
+    );
+
+    let ask_impl_2 = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "ask-impl-2",
+                "template": "implementer"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let ask_worker_2: HubAgent = serde_json::from_str(&ok_text(ask_impl_2)).unwrap();
+    let run = runner
+        .run_manual(&ask_worker_2.id, "run check".to_string())
+        .await
+        .unwrap();
+    runner
+        .amend_run(
+            &run.id,
+            meerai_hub::AmendRunRequest {
+                steer: None,
+                approval_mode: Some("auto".into()),
+                max_session_tokens: None,
+                max_cost_usd: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let after_amend = store.hub().get_agent(&ask_worker_2.id).unwrap().unwrap();
+    assert_eq!(after_amend.approval_mode, "auto");
+    assert_eq!(
+        after_amend
             .capabilities
             .as_ref()
             .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))

@@ -1,10 +1,11 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use meerai_core::network::{NetworkAccessMode, validate_network_allowlist};
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubEnvGrant,
-    HubMcpGrant, HubPermissionLevel, HubPermissionRequestKind, HubSubagentGrant, HubToolGrant,
-    HubToolProfile, HubWorkspaceDir,
+    HubMcpGrant, HubNetworkPolicy, HubPermissionLevel, HubPermissionRequestKind, HubSubagentGrant,
+    HubToolGrant, HubToolProfile, HubWorkspaceDir,
 };
 
 use crate::profile::ToolProfileSpec;
@@ -185,6 +186,51 @@ impl OrchestratorCeiling {
             HubPermissionLevel::Ask
         }
     }
+
+    pub fn network_ceiling(&self) -> HubNetworkPolicy {
+        if self.is_read_only() {
+            return HubNetworkPolicy::deny();
+        }
+        if let Some(caps) = &self.capabilities
+            && let Some(network) = &caps.network
+        {
+            return network.clone();
+        }
+        if self.approval_mode.eq_ignore_ascii_case("auto") {
+            HubNetworkPolicy::allow_all()
+        } else {
+            HubNetworkPolicy::deny()
+        }
+    }
+}
+
+pub fn validate_hub_network_policy(policy: HubNetworkPolicy) -> Result<HubNetworkPolicy, String> {
+    match policy.mode {
+        NetworkAccessMode::Deny => Ok(HubNetworkPolicy::deny()),
+        NetworkAccessMode::AllowAll => Ok(HubNetworkPolicy::allow_all()),
+        NetworkAccessMode::Allowlist => {
+            let allowlist = validate_network_allowlist(&policy.allowlist)?;
+            Ok(HubNetworkPolicy::allowlist(allowlist))
+        }
+    }
+}
+
+fn clamp_network_policy(
+    requested: &HubNetworkPolicy,
+    ceiling: &HubNetworkPolicy,
+) -> HubNetworkPolicy {
+    match (ceiling.mode, requested.mode) {
+        (NetworkAccessMode::Deny, _) | (_, NetworkAccessMode::Deny) => HubNetworkPolicy::deny(),
+        (NetworkAccessMode::AllowAll, _) => requested.clone(),
+        (NetworkAccessMode::Allowlist, NetworkAccessMode::AllowAll) => ceiling.clone(),
+        (NetworkAccessMode::Allowlist, NetworkAccessMode::Allowlist) => {
+            if requested.allowlist.is_empty() || ceiling.allowlist.is_empty() {
+                HubNetworkPolicy::deny()
+            } else {
+                requested.clone()
+            }
+        }
+    }
 }
 
 pub fn clamp_worker_capabilities(
@@ -316,12 +362,21 @@ fn clamp_worker_capabilities_with_ceiling(
         upsert_env_grant(&mut env_vars, name, clamped);
     }
 
+    let network = requested.network.as_ref().map(|req_net| {
+        if worker_ro {
+            HubNetworkPolicy::deny()
+        } else {
+            clamp_network_policy(req_net, &ceiling.network_ceiling())
+        }
+    });
+
     HubAgentCapabilities {
         mcp_servers,
         working_dirs,
         subagents,
         tools,
         env_vars,
+        network,
     }
 }
 
@@ -473,6 +528,7 @@ pub fn default_capabilities_for_template_with_mode(
             ],
             tools: read_tools(),
             env_vars: Vec::new(),
+            network: None,
         },
         "planner" => HubAgentCapabilities {
             mcp_servers: Vec::new(),
@@ -496,6 +552,7 @@ pub fn default_capabilities_for_template_with_mode(
             ],
             tools: read_tools(),
             env_vars: Vec::new(),
+            network: None,
         },
         "reviewer" => HubAgentCapabilities {
             mcp_servers: Vec::new(),
@@ -515,6 +572,7 @@ pub fn default_capabilities_for_template_with_mode(
             ],
             tools: read_tools(),
             env_vars: Vec::new(),
+            network: None,
         },
         "implementer" => {
             let mut tools = read_tools();
@@ -553,6 +611,7 @@ pub fn default_capabilities_for_template_with_mode(
                 ],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
         "integrator" => {
@@ -587,6 +646,7 @@ pub fn default_capabilities_for_template_with_mode(
                 }],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
         "support" => HubAgentCapabilities {
@@ -604,6 +664,7 @@ pub fn default_capabilities_for_template_with_mode(
             }],
             tools: read_tools(),
             env_vars: Vec::new(),
+            network: None,
         },
         "content" => {
             let mut tools = read_tools();
@@ -640,6 +701,7 @@ pub fn default_capabilities_for_template_with_mode(
                 ],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
         _ => HubAgentCapabilities::default(),
@@ -710,6 +772,15 @@ pub fn format_capabilities_brief(caps: &HubAgentCapabilities) -> String {
             .map(|g| format!("{}:{}", g.name, g.permission.as_str()))
             .collect();
         parts.push(format!("env=[{}]", items.join(",")));
+    }
+    if let Some(net) = &caps.network {
+        match net.mode {
+            NetworkAccessMode::Deny => parts.push("net=deny".to_string()),
+            NetworkAccessMode::AllowAll => parts.push("net=allow_all".to_string()),
+            NetworkAccessMode::Allowlist => {
+                parts.push(format!("net=allowlist({})", net.allowlist.len()))
+            }
+        }
     }
     parts.join(" ")
 }
@@ -1104,6 +1175,7 @@ mod tests {
                 },
             ],
             env_vars: Vec::new(),
+            network: None,
         });
 
         let requested = HubAgentCapabilities {
@@ -1152,6 +1224,7 @@ mod tests {
                 },
             ],
             env_vars: Vec::new(),
+            network: None,
         };
 
         let clamped =
@@ -1312,5 +1385,41 @@ mod tests {
             match_mcp_permission(&mixed.mcp_servers, "browse"),
             Some(HubPermissionLevel::Allow)
         );
+    }
+
+    #[test]
+    fn worker_network_policy_clamps_to_orchestrator_and_readonly() {
+        let mut orch = sample_orch("auto", HubToolProfile::Full);
+        orch.capabilities = Some(HubAgentCapabilities {
+            network: Some(HubNetworkPolicy::allowlist(vec![
+                r"^graph\.facebook\.com$".to_string(),
+            ])),
+            ..Default::default()
+        });
+
+        let req_all = HubAgentCapabilities {
+            network: Some(HubNetworkPolicy::allow_all()),
+            ..Default::default()
+        };
+        let clamped_all =
+            clamp_worker_capabilities(&req_all, &orch, &[], HubToolProfile::Full, "auto");
+        assert_eq!(
+            clamped_all.network,
+            Some(HubNetworkPolicy::allowlist(vec![
+                r"^graph\.facebook\.com$".to_string(),
+            ]))
+        );
+
+        let ro_clamped =
+            clamp_worker_capabilities(&req_all, &orch, &[], HubToolProfile::Readonly, "auto");
+        assert_eq!(ro_clamped.network, Some(HubNetworkPolicy::deny()));
+
+        orch.capabilities = Some(HubAgentCapabilities {
+            network: Some(HubNetworkPolicy::deny()),
+            ..Default::default()
+        });
+        let deny_clamped =
+            clamp_worker_capabilities(&req_all, &orch, &[], HubToolProfile::Full, "auto");
+        assert_eq!(deny_clamped.network, Some(HubNetworkPolicy::deny()));
     }
 }

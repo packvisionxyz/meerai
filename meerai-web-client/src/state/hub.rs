@@ -3,20 +3,20 @@ use std::collections::{HashMap, HashSet};
 use meerai_web_protocol::hub::{
     BrowseDirectoriesResponse, DirectoryEntryDto, HubAgentCapabilities, HubAgentDto, HubAgentRole,
     HubAgentState, HubCleanupScope, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubEnvGrant,
-    HubEnvRequestDto, HubEnvRequestStatus, HubMcpGrant, HubNotificationDto, HubNotifyMode,
-    HubParkedReason, HubPermissionLevel, HubPermissionRequestDto, HubPermissionRequestStatus,
-    HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
-    HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile,
-    HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
-    HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
-    TrustState, UpdateAgentRequest, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceDiscoveryDto, WorkspaceEnvEntryDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
-    WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto,
-    WorkspaceToolEffect, WorkspaceToolItemDto,
+    HubEnvRequestDto, HubEnvRequestStatus, HubMcpGrant, HubNetworkPolicy, HubNotificationDto,
+    HubNotifyMode, HubParkedReason, HubPermissionLevel, HubPermissionRequestDto,
+    HubPermissionRequestStatus, HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent,
+    HubStatusDto, HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant,
+    HubToolProfile, HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto,
+    HubWorkspaceIsolation, HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse,
+    TriggerCreatedResponse, TrustState, UpdateAgentRequest, WebhookTokenResponse,
+    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceDiscoveryDto, WorkspaceEnvEntryDto,
+    WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto, WorkspaceMcpTransportKind,
+    WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
-    ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
-    SessionStatus,
+    ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, NetworkAccessMode, ProviderItemDto,
+    ProvidersResponse, SessionStatus,
 };
 
 use crate::state::{
@@ -329,6 +329,8 @@ pub struct HubAgentForm {
     pub subagents: Vec<HubSubagentGrant>,
     pub tools: Vec<HubToolGrant>,
     pub env_vars: Vec<HubEnvGrant>,
+    pub network_mode: Option<NetworkAccessMode>,
+    pub network_allowlist: TextBuffer,
     pub picker: Option<HubCapabilityPicker>,
     pub error: Option<String>,
 }
@@ -362,6 +364,8 @@ impl Default for HubAgentForm {
             subagents: Vec::new(),
             tools: Vec::new(),
             env_vars: Vec::new(),
+            network_mode: None,
+            network_allowlist: TextBuffer::new(""),
             picker: None,
             error: None,
         }
@@ -426,9 +430,25 @@ impl HubAgentForm {
                     })
                 })
                 .collect(),
+            network: self.network_mode.map(|mode| HubNetworkPolicy {
+                mode,
+                allowlist: if mode == NetworkAccessMode::Allowlist {
+                    parse_allowlist_lines(&self.network_allowlist.text)
+                } else {
+                    Vec::new()
+                },
+            }),
         };
         (!caps.is_empty()).then_some(caps)
     }
+}
+
+pub fn parse_allowlist_lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -769,6 +789,15 @@ pub struct HubWorkspaceBudgetFormState {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubWorkspaceNetworkFormState {
+    pub workspace: String,
+    pub mode: NetworkAccessMode,
+    pub allowlist: TextBuffer,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HubWorkspaceTelegramFormState {
     pub workspace: String,
@@ -845,6 +874,7 @@ impl Default for HubEnvFormState {
 pub struct HubWorkspaceSettingsState {
     pub models_form: HubWorkspaceModelsFormState,
     pub budget_form: HubWorkspaceBudgetFormState,
+    pub network_form: HubWorkspaceNetworkFormState,
     pub telegram_form: HubWorkspaceTelegramFormState,
     pub agent_custom_models: HashSet<String>,
     pub mcp_form: HubMcpFormState,
@@ -861,6 +891,7 @@ impl Default for HubWorkspaceSettingsState {
         Self {
             models_form: HubWorkspaceModelsFormState::default(),
             budget_form: HubWorkspaceBudgetFormState::default(),
+            network_form: HubWorkspaceNetworkFormState::default(),
             telegram_form: HubWorkspaceTelegramFormState::default(),
             agent_custom_models: HashSet::new(),
             mcp_form: HubMcpFormState::default(),
@@ -1112,6 +1143,7 @@ pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
     state.hub.workspace_catalog_loading = true;
     state.hub.settings.models_form = HubWorkspaceModelsFormState::default();
     state.hub.settings.budget_form = HubWorkspaceBudgetFormState::default();
+    state.hub.settings.network_form = HubWorkspaceNetworkFormState::default();
     state.hub.settings.telegram_form = HubWorkspaceTelegramFormState::default();
     state.hub.settings.agent_custom_models.clear();
     state.hub.settings.mcp_auth = None;
@@ -2597,8 +2629,15 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         subagents: caps.subagents,
         tools: caps.tools,
         env_vars: caps.env_vars,
+        network_mode: caps.network.as_ref().map(|n| n.mode),
         ..HubAgentForm::default()
     };
+    form.network_allowlist.replace_text(
+        caps.network
+            .as_ref()
+            .map(|n| n.allowlist.join("\n"))
+            .unwrap_or_default(),
+    );
     form.name.replace_text(agent.name.clone());
     form.model.replace_text(model_str);
     form.temperature
@@ -2772,6 +2811,14 @@ pub fn apply_workspace_catalog(state: &mut AppState, catalog: WorkspaceCatalogDt
                 .unwrap_or_default(),
         ),
         cost_window: catalog.cost_window,
+        busy: false,
+        error: None,
+    };
+    let net = catalog.network_policy.clone().unwrap_or_default();
+    state.hub.settings.network_form = HubWorkspaceNetworkFormState {
+        workspace: catalog.workspace.clone(),
+        mode: net.mode,
+        allowlist: TextBuffer::new(net.allowlist.join("\n")),
         busy: false,
         error: None,
     };
@@ -3046,6 +3093,7 @@ fn default_form_capabilities_for_template(
             }],
             tools: read_tools(),
             env_vars: Vec::new(),
+            network: None,
         },
         "integrator" => {
             let mut tools = read_tools();
@@ -3088,6 +3136,7 @@ fn default_form_capabilities_for_template(
                 ],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
         "implementer" => {
@@ -3132,6 +3181,7 @@ fn default_form_capabilities_for_template(
                 ],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
         _ => {
@@ -3172,6 +3222,7 @@ fn default_form_capabilities_for_template(
                 ],
                 tools,
                 env_vars: Vec::new(),
+                network: None,
             }
         }
     }
@@ -4950,6 +5001,7 @@ mod tests {
                 permission: HubPermissionLevel::Allow,
             }],
             env_vars: Vec::new(),
+            network: None,
         });
 
         open_edit_agent_form(&mut state, &worker);
@@ -5085,6 +5137,7 @@ mod tests {
                 default_temperature: None,
                 max_cost_usd: None,
                 cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                network_policy: None,
                 telegram: Default::default(),
                 mcp_servers: vec![
                     WorkspaceMcpItemDto {
@@ -5293,6 +5346,7 @@ mod tests {
                 default_temperature: Some(0.35),
                 max_cost_usd: None,
                 cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                network_policy: None,
                 telegram: Default::default(),
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
@@ -5958,6 +6012,7 @@ mod tests {
                 default_temperature: Some(0.3),
                 max_cost_usd: None,
                 cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                network_policy: None,
                 telegram: Default::default(),
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
@@ -5989,6 +6044,7 @@ mod tests {
                 default_temperature: None,
                 max_cost_usd: Some(42.5),
                 cost_window: meerai_web_protocol::hub::HubCostWindow::Daily,
+                network_policy: None,
                 telegram: meerai_web_protocol::hub::WorkspaceTelegramStatusDto {
                     configured: true,
                     enabled: true,
@@ -6505,6 +6561,7 @@ mod tests {
             default_temperature: None,
             max_cost_usd: None,
             cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+            network_policy: None,
             telegram: Default::default(),
             mcp_servers: Vec::new(),
             subagents: Vec::new(),
@@ -6576,5 +6633,68 @@ mod tests {
         let mut parked_run = test_run("r-env", "w1", "ses-1", HubRunState::Parked, 300);
         parked_run.parked_reason = Some(HubParkedReason::Env);
         assert_eq!(parked_run.parked_reason, Some(HubParkedReason::Env));
+    }
+
+    #[test]
+    fn workspace_network_form_syncs_and_agent_form_roundtrips() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        apply_workspace_catalog(
+            &mut state,
+            WorkspaceCatalogDto {
+                workspace: "/ws/main".to_owned(),
+                default_provider: None,
+                default_model: None,
+                default_effort: None,
+                default_temperature: None,
+                max_cost_usd: None,
+                cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+                network_policy: Some(HubNetworkPolicy {
+                    mode: NetworkAccessMode::Allowlist,
+                    allowlist: vec![r"^graph\.facebook\.com$".to_owned()],
+                }),
+                telegram: Default::default(),
+                mcp_servers: Vec::new(),
+                subagents: Vec::new(),
+                tools: Vec::new(),
+                env_vars: Vec::new(),
+                external_dirs: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+        assert_eq!(
+            state.hub.settings.network_form.mode,
+            NetworkAccessMode::Allowlist
+        );
+        assert_eq!(
+            state.hub.settings.network_form.allowlist.text,
+            r"^graph\.facebook\.com$"
+        );
+
+        let mut worker = sample_agent("w-ads", "PackVision-ads", HubAgentRole::Worker);
+        worker.capabilities = Some(HubAgentCapabilities {
+            network: Some(HubNetworkPolicy {
+                mode: NetworkAccessMode::Allowlist,
+                allowlist: vec![r"^graph\.facebook\.com:443$".to_owned()],
+            }),
+            ..Default::default()
+        });
+        open_edit_agent_form(&mut state, &worker);
+        assert_eq!(
+            state.hub.agent_form.network_mode,
+            Some(NetworkAccessMode::Allowlist)
+        );
+        assert_eq!(
+            state.hub.agent_form.network_allowlist.text,
+            r"^graph\.facebook\.com:443$"
+        );
+        let caps = state.hub.agent_form.capabilities().expect("caps");
+        assert_eq!(
+            caps.network,
+            Some(HubNetworkPolicy {
+                mode: NetworkAccessMode::Allowlist,
+                allowlist: vec![r"^graph\.facebook\.com:443$".to_owned()],
+            })
+        );
     }
 }

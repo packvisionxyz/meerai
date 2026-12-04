@@ -59,7 +59,7 @@ pub use dto::{
     HubCleanupScope, HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto,
     HubWorkspaceDto, ResetWorkspaceCounts, ResetWorkspaceResponse, SaveWorkspaceTelegramRequest,
     TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, UpdateWorkspaceBudgetRequest,
-    WorkspaceTelegramStatusDto,
+    UpdateWorkspaceNetworkRequest, WorkspaceTelegramStatusDto,
 };
 pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
@@ -83,7 +83,7 @@ pub use error::HubError;
 pub use permissions::{
     OrchestratorCeiling, apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
     clamp_worker_capabilities, default_capabilities_for_template, format_capabilities_brief,
-    is_manager_only_tool, is_read_only_subagent,
+    is_manager_only_tool, is_read_only_subagent, validate_hub_network_policy,
 };
 pub use profile::{
     ORCHESTRATOR_DELEGATE_ONLY_TOOLS, ToolProfileSpec, allowed_code_tools,

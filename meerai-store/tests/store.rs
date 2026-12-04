@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 10),
+            ("user_version", 11),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "10");
+        assert_eq!(version, "11");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -117,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -167,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -211,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -721,7 +721,8 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         // Simulate a v8 database with hub_notifications table before opening at head.
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "DROP TABLE IF EXISTS hub_env_requests;
+            "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+            DROP TABLE IF EXISTS hub_env_requests;
             DROP TABLE IF EXISTS hub_env_entries;
             CREATE TABLE IF NOT EXISTS hub_notifications (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -1041,6 +1042,10 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN max_cost_usd", [])?;
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN cost_window", [])?;
     conn.execute(
+        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json",
+        [],
+    )?;
+    conn.execute(
         "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
         [],
     )?;
@@ -1063,7 +1068,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1090,6 +1095,7 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
         default_temperature: Some(0.3),
         max_cost_usd: None,
         cost_window: meerai_store::HubCostWindow::Lifetime,
+        network_policy: None,
         dirs: vec![
             HubWorkspaceDir {
                 path: "/work/acme".to_string(),
@@ -1273,6 +1279,10 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN max_cost_usd", [])?;
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN cost_window", [])?;
     conn.execute(
+        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json",
+        [],
+    )?;
+    conn.execute(
         "INSERT INTO hub_workspaces (id, name, path, state, created_at_ms, updated_at_ms)
          VALUES ('ws_v7', 'v7biz', '/work/v7', 'active', 1, 1)",
         [],
@@ -1315,6 +1325,7 @@ fn v8_rolling_cost_notifications_dedup_and_telegram_items_round_trip() -> Result
         default_temperature: None,
         max_cost_usd: Some(10.0),
         cost_window: HubCostWindow::Daily,
+        network_policy: None,
         dirs: Vec::new(),
     })?;
     assert_eq!(ws.max_cost_usd, Some(10.0));
@@ -1520,6 +1531,7 @@ fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
         default_temperature: None,
         max_cost_usd: None,
         cost_window: meerai_store::HubCostWindow::Lifetime,
+        network_policy: None,
         dirs: Vec::new(),
     })?;
     let agent = hub.create_agent(&NewHubAgent {
@@ -1589,6 +1601,7 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
         default_temperature: None,
         max_cost_usd: None,
         cost_window: meerai_store::HubCostWindow::Lifetime,
+        network_policy: None,
         dirs: Vec::new(),
     })?;
     let agent = hub.create_agent(&NewHubAgent {
@@ -1693,7 +1706,8 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
     // Simulate a v9 database upgrading to v10.
     let conn = Connection::open(&path)?;
     conn.execute_batch(
-        "DROP TABLE IF EXISTS hub_env_requests;
+        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+         DROP TABLE IF EXISTS hub_env_requests;
          DROP TABLE IF EXISTS hub_env_entries;",
     )?;
     conn.pragma_update(None, "user_version", 9)?;
@@ -1744,5 +1758,61 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
 
     assert!(hub.delete_env_entry("/tmp/env-ws", "GEMINI_API_KEY")?);
     assert!(hub.list_env_entries("/tmp/env-ws")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
+    use meerai_store::{HubNetworkPolicy, HubWorkspacePatch, NetworkAccessMode, NewHubWorkspace};
+
+    let dir = TempDir::new()?;
+    let path = dir.path().join("v11.db");
+    drop(Store::open(&path)?);
+
+    let conn = Connection::open(&path)?;
+    conn.execute(
+        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json",
+        [],
+    )?;
+    conn.pragma_update(None, "user_version", 10)?;
+    conn.execute(
+        "UPDATE meta SET value = '10' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+
+    let store = Store::open(&path)?;
+    let hub = store.hub();
+    let ws = hub.create_workspace(&NewHubWorkspace {
+        name: "net-ws".to_string(),
+        path: "/tmp/net-ws".to_string(),
+        orchestrator_provider: None,
+        orchestrator_model: None,
+        default_effort: None,
+        default_temperature: None,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        network_policy: Some(HubNetworkPolicy::allowlist(vec![
+            r"^graph\.facebook\.com$".to_string(),
+        ])),
+        dirs: Vec::new(),
+    })?;
+    assert_eq!(
+        ws.network_policy.as_ref().map(|p| p.mode),
+        Some(NetworkAccessMode::Allowlist)
+    );
+    let updated = hub
+        .update_workspace(
+            &ws.id,
+            &HubWorkspacePatch {
+                network_policy: Some(Some(HubNetworkPolicy::allow_all())),
+                ..Default::default()
+            },
+        )?
+        .expect("updated workspace");
+    assert_eq!(
+        updated.network_policy.as_ref().map(|p| p.mode),
+        Some(NetworkAccessMode::AllowAll)
+    );
     Ok(())
 }

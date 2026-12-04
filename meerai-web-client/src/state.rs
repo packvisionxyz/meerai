@@ -8,11 +8,12 @@ use crate::text::{TextBuffer, UiEffects};
 use meerai_web_protocol::{
     ApprovalModeDto, ApprovalRequestDto, BackendKind, ChatGptLoginStateDto, ContextBreakdownDto,
     ContextSettingsDto, DefinitionsDiagnosticsDto, EffortDto, FileChangeDto, FileDiffResponse,
-    HostInfoDto, LoopDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, ProviderItemDto,
-    ProvidersResponse, QuestionRequestDto, ReloadResponse, RewindScopeDto, RouteDto,
-    SandboxSettingsDto, SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto,
-    SnapshotResponse, ThemeOverrideDto, TranscriptEntryDto, TurnMetricsDto, UpdateSettingsRequest,
-    UsageDto, ViewEvent, WorkspacePreviewResponse, WorkspaceSearchResponse,
+    HostInfoDto, LoopDto, McpServerInfoDto, MemoryDto, ModelItemDto, NetworkAccessMode, PackDto,
+    ProviderItemDto, ProvidersResponse, QuestionRequestDto, ReloadResponse, RewindScopeDto,
+    RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SessionDetailDto, SessionSettingsDto,
+    SessionStatus, SessionSummaryDto, SnapshotResponse, ThemeOverrideDto, TranscriptEntryDto,
+    TurnMetricsDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewResponse,
+    WorkspaceSearchResponse,
 };
 
 mod apply;
@@ -554,6 +555,81 @@ mod tests {
                 assert_eq!(status, "running");
                 assert_eq!(child_session_id.as_deref(), Some("sa-1-child"));
                 assert_eq!(*from_runs, Some(RunKindDto::Agents));
+            }
+            other => panic!("unexpected modal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hub_subagent_overlay_tracks_status_events_and_errors() {
+        let mut state = AppState {
+            app_mode: AppMode::Hub,
+            ..Default::default()
+        };
+        state.hub.session.session_id = Some("hub-ses-1".to_owned());
+        state.hub.session.events = Some(meerai_web_protocol::hub::HubSessionEventsResponse {
+            session_id: "hub-ses-1".to_owned(),
+            live: true,
+            status: SessionStatus::Running,
+            provider: None,
+            model: None,
+            entries: vec![subagent("sa-acp", "agy", "running")],
+            streaming_text: String::new(),
+            streaming_reasoning: String::new(),
+            total_entries: 1,
+            has_more: false,
+            next_before: None,
+        });
+        state.modal = Some(ActiveModal::SubagentOverlay {
+            entry_id: "sa-acp".to_owned(),
+            name: Some("station-webhook-wiring".to_owned()),
+            agent: "agy".to_owned(),
+            status: "running".to_owned(),
+            child_session_id: Some("sa-acp-child".to_owned()),
+            entries: Vec::new(),
+            usage: None,
+            loading: true,
+            error: None,
+            from_runs: None,
+        });
+
+        assert_eq!(
+            subagent_overlay_live_status(&state, "sa-acp", "idle"),
+            "running"
+        );
+
+        apply_child_session_events(
+            &mut state,
+            "sa-acp-child",
+            vec![TranscriptEntryDto::User {
+                id: "u-1".to_owned(),
+                turn_id: None,
+                text: "wire webhook".to_owned(),
+                at_ms: 0,
+                source: None,
+            }],
+            None,
+            true,
+        );
+        match &state.modal {
+            Some(ActiveModal::SubagentOverlay {
+                entries,
+                loading,
+                error,
+                ..
+            }) => {
+                assert_eq!(entries.len(), 1);
+                assert!(!*loading);
+                assert!(error.is_none());
+            }
+            other => panic!("unexpected modal: {other:?}"),
+        }
+
+        apply_child_session_error(&mut state, "sa-acp-child", "boom".to_owned());
+        match &state.modal {
+            Some(ActiveModal::SubagentOverlay { error, loading, .. }) => {
+                assert!(!*loading);
+                assert_eq!(error.as_deref(), Some("boom"));
             }
             other => panic!("unexpected modal: {other:?}"),
         }

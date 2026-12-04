@@ -225,6 +225,7 @@ impl HubRunner {
             cost_window: effective_budget
                 .map(|b| HubCostWindow::from(b.cost_window))
                 .unwrap_or(HubCostWindow::Lifetime),
+            network_policy: None,
             dirs: req
                 .dirs
                 .into_iter()

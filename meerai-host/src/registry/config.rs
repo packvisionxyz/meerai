@@ -120,6 +120,37 @@ impl SessionRegistry {
             .send(AgentCommand::SetPermissionMode(mode))
             .map_err(|_| HostError::WorkerClosed)
     }
+    pub fn update_policy(
+        &self,
+        session_id: &SessionId,
+        extra_workspace_roots: Vec<std::path::PathBuf>,
+        dir_rules: Vec<meerai_policy::DirPermissionRule>,
+        tool_rules: Vec<meerai_policy::ToolPermissionRule>,
+        capability_allows: Vec<meerai_policy::PermissionRule>,
+        agent_rules: Vec<meerai_policy::PermissionRule>,
+    ) -> Result<(), HostError> {
+        let cmd_tx = {
+            let state = self.lock_state()?;
+            let Some(record) = state.sessions.get(session_id) else {
+                return Err(HostError::SessionNotFound(session_id.clone()));
+            };
+            if record.is_acp() {
+                return Err(HostError::UnsupportedBackend(
+                    "updating policy is not supported for ACP sessions".to_string(),
+                ));
+            }
+            record.cmd_tx.clone()
+        };
+        cmd_tx
+            .send(AgentCommand::UpdatePolicy {
+                extra_workspace_roots,
+                dir_rules,
+                tool_rules,
+                capability_allows,
+                agent_rules,
+            })
+            .map_err(|_| HostError::WorkerClosed)
+    }
     pub fn set_budget(
         &self,
         session_id: &SessionId,

@@ -227,19 +227,7 @@ pub(super) fn SubagentModal(store: StoreHandle) -> impl IntoView {
                 error,
                 ..
             }) => {
-                let live_status = s
-                    .active_tab()
-                    .and_then(|tab| {
-                        tab.entries.iter().find_map(|e| match e {
-                            meerai_web_protocol::TranscriptEntryDto::Subagent {
-                                id,
-                                status,
-                                ..
-                            } if id == entry_id => Some(status.clone()),
-                            _ => None,
-                        })
-                    })
-                    .unwrap_or_else(|| status.clone());
+                let live_status = crate::state::subagent_overlay_live_status(s, entry_id, status);
                 Some((
                     name.clone(),
                     agent.clone(),
@@ -295,7 +283,8 @@ pub(super) fn SubagentModal(store: StoreHandle) -> impl IntoView {
 
     let render_epoch = Memo::new(move |_| {
         store.with(|s| {
-            s.active_tab()
+            let tab_epoch = s
+                .active_tab()
                 .map(|tab| {
                     (
                         tab.entries_version,
@@ -304,7 +293,15 @@ pub(super) fn SubagentModal(store: StoreHandle) -> impl IntoView {
                         tab.expanded_subagents.len(),
                     )
                 })
-                .unwrap_or((0, 0, 0, 0))
+                .unwrap_or((0, 0, 0, 0));
+            (
+                s.app_mode,
+                tab_epoch,
+                s.hub.session.version,
+                s.hub.session.expanded_tools.len(),
+                s.hub.session.expanded_reasoning.len(),
+                s.hub.session.expanded_subagents.len(),
+            )
         })
     });
 
@@ -345,7 +342,14 @@ pub(super) fn SubagentModal(store: StoreHandle) -> impl IntoView {
                     {if entries.is_empty() && !loading {
                         view! { <div class="hint">"This agent has no conversation yet."</div> }.into_any()
                     } else {
-                        crate::views::transcript::render_child_transcript(store, &entries)
+                        let scope = store.with(|s| {
+                            if s.app_mode.is_hub() {
+                                crate::state::TranscriptScope::Hub
+                            } else {
+                                crate::state::TranscriptScope::Agent
+                            }
+                        });
+                        crate::views::transcript::render_child_transcript(store, scope, &entries)
                     }}
                 </div>
             }

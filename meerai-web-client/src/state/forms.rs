@@ -49,6 +49,8 @@ pub struct SettingsFormState {
     pub require_for_scripts: bool,
     pub require_for_shell: bool,
     pub strict_env: bool,
+    pub network_mode: NetworkAccessMode,
+    pub network_allowlist: String,
     pub status: Option<String>,
     pub busy: bool,
 }
@@ -135,6 +137,18 @@ impl SettingsFormState {
             require_for_scripts: s.sandbox.require_for_scripts.unwrap_or(false),
             require_for_shell: s.sandbox.require_for_shell.unwrap_or(false),
             strict_env: s.sandbox.strict_env.unwrap_or(false),
+            network_mode: s
+                .sandbox
+                .network
+                .as_ref()
+                .map(|n| n.mode)
+                .unwrap_or(NetworkAccessMode::Deny),
+            network_allowlist: s
+                .sandbox
+                .network
+                .as_ref()
+                .map(|n| n.allowlist.join("\n"))
+                .unwrap_or_default(),
             status: None,
             busy: false,
         }
@@ -276,6 +290,19 @@ impl SettingsFormState {
                 require_for_scripts: Some(self.require_for_scripts),
                 require_for_shell: Some(self.require_for_shell),
                 strict_env: Some(self.strict_env),
+                network: Some(SandboxNetworkSettingsDto {
+                    mode: self.network_mode,
+                    allowlist: if self.network_mode == NetworkAccessMode::Allowlist {
+                        self.network_allowlist
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                }),
             }),
         })
     }

@@ -320,6 +320,29 @@ impl PolicyEngine {
         &self.rules
     }
 
+    pub fn dir_rules(&self) -> &[DirPermissionRule] {
+        &self.dir_rules
+    }
+
+    pub fn update_live_policy(
+        &mut self,
+        extra_workspace_roots: Vec<PathBuf>,
+        dir_rules: Vec<DirPermissionRule>,
+        tool_rules: Vec<ToolPermissionRule>,
+        capability_allows: Vec<PermissionRule>,
+        agent_rules: Vec<PermissionRule>,
+    ) {
+        self.extra_workspace_roots = extra_workspace_roots;
+        self.dir_rules = dir_rules;
+        self.tool_rules = tool_rules;
+        self.capability_allows = capability_allows
+            .into_iter()
+            .filter(|rule| rule.effect == Effect::Allow)
+            .collect();
+        self.agent_rules = agent_rules;
+        self.recompile();
+    }
+
     pub fn warnings(&self) -> Vec<String> {
         self.warnings_read().clone()
     }

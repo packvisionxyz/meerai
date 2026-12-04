@@ -343,6 +343,31 @@ impl McpSettings {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxNetworkSettings {
+    #[serde(default)]
+    pub mode: meerai_core::network::NetworkAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+    #[serde(skip)]
+    pub extra_allow_groups: Vec<Vec<String>>,
+}
+
+impl SandboxNetworkSettings {
+    pub fn effective_policy(&self) -> meerai_core::network::NetworkPolicy {
+        let mut policy = meerai_core::network::NetworkPolicy::from_mode_and_allowlist(
+            self.mode,
+            &self.allowlist,
+        );
+        for group in &self.extra_allow_groups {
+            policy = policy.narrow(&meerai_core::network::NetworkPolicy::allow_hosts(
+                group.clone(),
+            ));
+        }
+        policy
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_for_scripts: Option<bool>,
@@ -350,6 +375,8 @@ pub struct SandboxSettings {
     pub require_for_shell: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_env: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<SandboxNetworkSettings>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1525,6 +1552,51 @@ providers:
         assert_eq!(sandbox.strict_env, Some(true));
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("require_for_scripts=false"));
+    }
+
+    #[test]
+    fn project_sandbox_network_merge_is_tighten_only() {
+        use meerai_core::network::{CompiledNetworkAllowlist, NetworkAccessMode};
+
+        let user_none = AppSettings::default();
+        let proj_allow = settings_from_yaml("sandbox:\n  network:\n    mode: allow_all\n");
+        let (merged, warnings) = merge_project_settings(user_none, proj_allow);
+        assert!(merged.sandbox.is_none());
+        assert_eq!(warnings.len(), 1);
+
+        let user_allowlist = settings_from_yaml(
+            "sandbox:\n  network:\n    mode: allowlist\n    allowlist:\n      - '.*\\.facebook\\.com'\n",
+        );
+        let proj_widen = settings_from_yaml("sandbox:\n  network:\n    mode: allow_all\n");
+        let (merged_widen, warnings_widen) =
+            merge_project_settings(user_allowlist.clone(), proj_widen);
+        assert_eq!(
+            merged_widen
+                .sandbox
+                .as_ref()
+                .and_then(|s| s.network.as_ref())
+                .map(|n| n.mode),
+            Some(NetworkAccessMode::Allowlist)
+        );
+        assert_eq!(warnings_widen.len(), 1);
+
+        let proj_narrow = settings_from_yaml(
+            "sandbox:\n  network:\n    mode: allowlist\n    allowlist:\n      - '^graph\\.facebook\\.com$'\n",
+        );
+        let (merged_narrow, warnings_narrow) = merge_project_settings(user_allowlist, proj_narrow);
+        assert!(warnings_narrow.is_empty());
+        let policy = merged_narrow
+            .sandbox
+            .unwrap()
+            .network
+            .unwrap()
+            .effective_policy();
+        let meerai_core::network::NetworkPolicy::AllowHosts { allow_groups } = policy else {
+            panic!("expected AllowHosts");
+        };
+        let compiled = CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
+        assert!(compiled.is_allowed("graph.facebook.com", 443));
+        assert!(!compiled.is_allowed("ads.facebook.com", 443));
     }
 
     #[test]

@@ -976,6 +976,18 @@ fn sandbox_body(store: StoreHandle) -> AnyView {
         ),
         _ => (false, false, false),
     });
+    let net_mode_memo = Memo::new(move |_| {
+        store.with(|s| match &s.modal {
+            Some(ActiveModal::Settings(form)) => form.network_mode,
+            _ => meerai_web_protocol::NetworkAccessMode::Deny,
+        })
+    });
+    let net_allowlist_memo = Memo::new(move |_| {
+        store.with(|s| match &s.modal {
+            Some(ActiveModal::Settings(form)) => form.network_allowlist.clone(),
+            _ => String::new(),
+        })
+    });
     let toggles = [
         ("require_for_shell", req_shell),
         ("require_for_scripts", req_scripts),
@@ -1014,6 +1026,72 @@ fn sandbox_body(store: StoreHandle) -> AnyView {
             <p class="hint">"The host enforces these settings. The browser cannot lower them."</p>
             <div class="settings-list">
                 {AnyView::from(Fragment::new(toggles))}
+                <label class="settings-row">
+                    <div class="settings-field-label">
+                        <span>"Outbound network policy"</span>
+                        <span class="settings-field-help">
+                            "Controls outbound network for sandboxed shell and script commands."
+                        </span>
+                    </div>
+                    <select
+                        class="input"
+                        on:change=move |ev| {
+                            let mode = match event_target_value(&ev).as_str() {
+                                "allowlist" => meerai_web_protocol::NetworkAccessMode::Allowlist,
+                                "allow_all" => meerai_web_protocol::NetworkAccessMode::AllowAll,
+                                _ => meerai_web_protocol::NetworkAccessMode::Deny,
+                            };
+                            store.update(|s| {
+                                if let Some(ActiveModal::Settings(form)) = &mut s.modal {
+                                    form.network_mode = mode;
+                                }
+                            });
+                        }
+                    >
+                        <option
+                            value="deny"
+                            prop:selected=move || net_mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Deny
+                        >
+                            "Disabled (deny all)"
+                        </option>
+                        <option
+                            value="allowlist"
+                            prop:selected=move || net_mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Allowlist
+                        >
+                            "Allowlist (regex)"
+                        </option>
+                        <option
+                            value="allow_all"
+                            prop:selected=move || net_mode_memo.get() == meerai_web_protocol::NetworkAccessMode::AllowAll
+                        >
+                            "Enabled (allow all)"
+                        </option>
+                    </select>
+                </label>
+                {move || (net_mode_memo.get() == meerai_web_protocol::NetworkAccessMode::Allowlist).then(|| view! {
+                    <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 6px;">
+                        <div class="settings-field-label">
+                            <span>"Allowed host regexes (one per line)"</span>
+                            <span class="settings-field-help">
+                                "Anchored full-host match (case-insensitive). Example: ^graph\\.facebook\\.com$"
+                            </span>
+                        </div>
+                        <textarea
+                            class="input hub-textarea"
+                            rows="4"
+                            placeholder="^graph\\.facebook\\.com$"
+                            prop:value=move || net_allowlist_memo.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| {
+                                    if let Some(ActiveModal::Settings(form)) = &mut s.modal {
+                                        form.network_allowlist = v;
+                                    }
+                                });
+                            }
+                        ></textarea>
+                    </div>
+                })}
             </div>
         </div>
     }

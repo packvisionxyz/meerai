@@ -81,16 +81,31 @@ checks, not a kernel boundary.
 
 ### 2.3 OS sandbox (`ExecutionWorld`)
 
-`meerai-tools/src/world.rs`, wired by `meerai-cli`. `code-shell` runs with
-a `WorkspaceWrite` policy and `sac-run_script` with `ReadOnly`; both pass
-`allow_network: false`.
+`meerai-tools/src/world.rs`, wired by `meerai-engine`. `code-shell` runs with
+a `WorkspaceWrite` policy and `sac-run_script` with `ReadOnly`; both default
+to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
+(tighten-only from project config) or Hub workspace/agent network capabilities
+(always `Deny` in `plan` mode and `readonly` profiles).
 
 - **macOS:** `SeatbeltWorld` via `/usr/bin/sandbox-exec`. Read-all except
   masked sensitive paths; writes only to workspace roots, writable roots,
-  and temp (`/dev/null` only in `ReadOnly`); network denied.
+  and temp (`/dev/null` only in `ReadOnly`); network denied by default,
+  all-allowed under `NetworkPolicy::AllowAll`, or restricted to the host-side
+  loopback proxy port (`(allow system-socket)` + `(allow network-outbound (remote tcp "localhost:<port>"))`)
+  under `NetworkPolicy::AllowHosts`.
 - **Linux:** `BubblewrapWorld` via `bwrap`: `--ro-bind / /`, `--dev`,
-  `--proc`, `--tmpfs /tmp`, `--bind` per writable root, `--unshare-net`,
-  `--die-with-parent`.
+  `--proc`, `--tmpfs /tmp`, `--bind` per writable root, `--unshare-net`
+  when `NetworkPolicy::Deny`, `--die-with-parent`. Under `NetworkPolicy::AllowHosts`,
+  `--unshare-net` is omitted so the child can reach the host loopback proxy
+  via `HTTP_PROXY`/`HTTPS_PROXY` (proxy-bypassing clients are not blocked at
+  the kernel boundary on Linux).
+- **Allowlist proxy (`AllowlistProxy`):** `meerai-tools/src/net_proxy.rs`
+  starts an ephemeral `127.0.0.1:0` HTTP/CONNECT proxy for the duration of
+  the command and sets `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (clearing
+  `NO_PROXY`). Allowlist entries are anchored (`^(?:...)$`) case-insensitive
+  regexes matched against `host` or `host:port`. Localhost/private/link-local/CGNAT
+  IPs and `.local`/`.localhost` names are rejected before and after DNS
+  resolution (using `is_blocked_ip`), and connections pin to the validated IP.
 - **Sensitive-path masking:** both worlds deny reads (and writes in
   `WorkspaceWrite`) on `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
   `~/.docker`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,

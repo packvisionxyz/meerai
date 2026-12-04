@@ -43,6 +43,7 @@ pub struct CodeTools {
     execution_world: Arc<dyn ExecutionWorld>,
     require_sandbox: bool,
     strict_env: bool,
+    network_policy: meerai_core::network::NetworkPolicy,
     env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
@@ -59,6 +60,7 @@ impl CodeTools {
             execution_world: Arc::new(HostWorld::new()),
             require_sandbox: false,
             strict_env: false,
+            network_policy: meerai_core::network::NetworkPolicy::Deny,
             env_resolver: None,
         }
     }
@@ -113,6 +115,15 @@ impl CodeTools {
 
     pub fn strict_env(&self) -> bool {
         self.strict_env
+    }
+
+    pub fn with_network_policy(mut self, policy: meerai_core::network::NetworkPolicy) -> Self {
+        self.network_policy = policy;
+        self
+    }
+
+    pub fn network_policy(&self) -> &meerai_core::network::NetworkPolicy {
+        &self.network_policy
     }
 
     pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {

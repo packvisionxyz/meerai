@@ -27,13 +27,14 @@ pub use hub_env::{
     NewHubEnvRequest,
 };
 pub use hub_permissions::{
-    HubAgentCapabilities, HubDirAccess, HubDirGrant, HubEnvGrant, HubMcpGrant, HubPermissionLevel,
-    HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubSubagentGrant,
-    HubToolGrant, NewHubPermissionRequest,
+    HubAgentCapabilities, HubDirAccess, HubDirGrant, HubEnvGrant, HubMcpGrant, HubNetworkPolicy,
+    HubPermissionLevel, HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus,
+    HubSubagentGrant, HubToolGrant, NewHubPermissionRequest,
 };
 pub use hub_telegram::{
     HubTelegramItem, HubTelegramItemKind, HubTelegramItemStatus, NewHubTelegramItem,
 };
+pub use meerai_core::network::NetworkAccessMode;
 pub use memory::{
     DEFAULT_MEMORY_PROMPT_BYTES, MemoryRepo, NewProjectMemory, ProjectMemory, ProjectMemoryKind,
 };

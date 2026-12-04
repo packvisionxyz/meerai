@@ -125,6 +125,7 @@ async fn run(
                     | AgentCommand::SetPlanUsage { .. }
                     | AgentCommand::SetSampling { .. }
                     | AgentCommand::SetPermissionMode(_)
+                    | AgentCommand::UpdatePolicy { .. }
                     | AgentCommand::SetBudget { .. }
                     | AgentCommand::Compact { .. }
                     | AgentCommand::SetProjectionOverrides { .. }
@@ -454,9 +455,13 @@ impl AcpTurnState {
     fn permission(&mut self, request: &AcpPermissionRequest) -> Option<TurnEmission> {
         let turn_id = self.turn.as_ref()?.turn_id.clone();
         let request_id = RequestId::new();
+        let mut detail = EXTERNAL_AGENT_DETAIL.to_string();
+        for path in &request.tool_call.locations {
+            detail.push_str(&format!("\npath: {}", path.display()));
+        }
         let preview = ApprovalPreview {
             title: format!("External agent permission: {}", request.tool_call.title),
-            detail: EXTERNAL_AGENT_DETAIL.to_string(),
+            detail,
         };
         self.permissions.insert(
             request_id.clone(),
@@ -663,6 +668,7 @@ mod tests {
             kind: "edit".to_string(),
             status: "pending".to_string(),
             raw_input: Some("{\"path\":\"src/lib.rs\"}".to_string()),
+            locations: Vec::new(),
         }
     }
 
@@ -1037,6 +1043,25 @@ mod tests {
                 kind: ApprovalKind::ExternalAgent,
                 preview: request.preview.clone(),
             }
+        );
+    }
+
+    #[test]
+    fn permission_request_with_locations_appends_paths_to_detail() {
+        let mut state = AcpTurnState::new("agy");
+        state.start_turn("edit");
+        let mut req = permission_request();
+        req.tool_call.locations = vec![PathBuf::from("/tmp/station/main.go")];
+        let emission = state.permission(&req).expect("permission mapped");
+        let AgentEvent::ApprovalRequested { request } = &emission.events[0] else {
+            panic!("unexpected event");
+        };
+        assert!(request.preview.detail.starts_with(EXTERNAL_AGENT_DETAIL));
+        assert!(
+            request
+                .preview
+                .detail
+                .contains("\npath: /tmp/station/main.go")
         );
     }
 

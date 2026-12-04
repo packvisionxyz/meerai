@@ -884,5 +884,30 @@ async fn create_workspace_scaffolds_starter_files_once_and_preserves_existing_un
         meerai_hub::TrustState::NeedsTrust
     );
 
+    let bad_net = runner
+        .update_workspace_network(meerai_hub::UpdateWorkspaceNetworkRequest {
+            workspace: created_existing.workspace.clone(),
+            network_policy: meerai_store::HubNetworkPolicy::allowlist(vec!["[invalid".to_string()]),
+        })
+        .await;
+    assert!(matches!(bad_net, Err(HubError::BadRequest(_))));
+
+    let saved_net = runner
+        .update_workspace_network(meerai_hub::UpdateWorkspaceNetworkRequest {
+            workspace: created_existing.workspace.clone(),
+            network_policy: meerai_store::HubNetworkPolicy::allowlist(vec![
+                r"^graph\.facebook\.com$".to_string(),
+                r"^graph\.facebook\.com$".to_string(),
+            ]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        saved_net.network_policy,
+        Some(meerai_store::HubNetworkPolicy::allowlist(vec![
+            r"^graph\.facebook\.com$".to_string()
+        ]))
+    );
+
     engine.shutdown();
 }

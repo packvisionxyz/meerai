@@ -145,17 +145,17 @@ impl Toolset for CustomWorkspaceToolset {
         let policy = match tool.effect {
             CustomToolEffect::Read => SandboxPolicy::ReadOnly {
                 workspace_root: self.workspace_root.clone(),
-                allow_network: false,
+                network: meerai_tools::NetworkPolicy::Deny,
             },
             CustomToolEffect::Write | CustomToolEffect::Execute => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
                 writable_roots: self.writable_roots.clone(),
-                allow_network: false,
+                network: meerai_tools::NetworkPolicy::Deny,
             },
             CustomToolEffect::External => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
                 writable_roots: self.writable_roots.clone(),
-                allow_network: true,
+                network: meerai_tools::NetworkPolicy::AllowAll,
             },
         };
 
