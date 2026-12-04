@@ -426,6 +426,7 @@ enum Entry<'a> {
     Webhook(std::borrow::Cow<'a, str>),
     Mcp(std::borrow::Cow<'a, McpCredential>),
     Telegram(std::borrow::Cow<'a, str>),
+    Env(std::borrow::Cow<'a, str>),
 }
 
 fn db_kind(kind: CredentialKind) -> &'static str {
@@ -435,6 +436,7 @@ fn db_kind(kind: CredentialKind) -> &'static str {
         CredentialKind::Webhook => "webhook",
         CredentialKind::Mcp => "mcp",
         CredentialKind::Telegram => "telegram",
+        CredentialKind::Env => "env",
     }
 }
 
@@ -455,6 +457,7 @@ fn decode_row(key: &Dek, provider: &str, row: &Row<'_>, offset: usize) -> Result
         Entry::Webhook(token) => Credential::Webhook(token.into_owned()),
         Entry::Mcp(mcp) => Credential::Mcp(mcp.into_owned()),
         Entry::Telegram(token) => Credential::Telegram(token.into_owned()),
+        Entry::Env(value) => Credential::Env(value.into_owned()),
     };
     ensure!(
         db_kind(credential.kind()) == kind,
@@ -500,6 +503,13 @@ fn write_entry(
             );
             Entry::Telegram(token.trim().into())
         }
+        Credential::Env(value) => {
+            ensure!(
+                !value.is_empty(),
+                "environment variable value cannot be empty"
+            );
+            Entry::Env(value.as_str().into())
+        }
     };
     let clear = Zeroizing::new(
         serde_json::to_vec(&entry).map_err(|_| anyhow!("could not encode credential"))?,
@@ -523,7 +533,8 @@ impl SecretStore for VaultSecretStore {
                 Credential::OAuth(_)
                 | Credential::Webhook(_)
                 | Credential::Mcp(_)
-                | Credential::Telegram(_) => None,
+                | Credential::Telegram(_)
+                | Credential::Env(_) => None,
             }))
     }
 
@@ -564,6 +575,10 @@ impl SecretStore for VaultSecretStore {
         ensure!(
             !matches!(credential, Credential::Telegram(token) if token.trim().is_empty()),
             "Telegram bot token cannot be empty"
+        );
+        ensure!(
+            !matches!(credential, Credential::Env(value) if value.is_empty()),
+            "environment variable value cannot be empty"
         );
         if let Credential::Mcp(mcp) = credential {
             mcp.validate()?;

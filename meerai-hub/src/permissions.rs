@@ -2,9 +2,9 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubMcpGrant,
-    HubPermissionLevel, HubPermissionRequestKind, HubSubagentGrant, HubToolGrant, HubToolProfile,
-    HubWorkspaceDir,
+    HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubEnvGrant,
+    HubMcpGrant, HubPermissionLevel, HubPermissionRequestKind, HubSubagentGrant, HubToolGrant,
+    HubToolProfile, HubWorkspaceDir,
 };
 
 use crate::profile::ToolProfileSpec;
@@ -167,6 +167,24 @@ impl OrchestratorCeiling {
         }
         profile_ceiling
     }
+
+    pub fn env_ceiling(&self, name: &str) -> HubPermissionLevel {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || self.is_read_only() {
+            return HubPermissionLevel::Deny;
+        }
+        if let Some(caps) = &self.capabilities
+            && !caps.env_vars.is_empty()
+        {
+            return match_env_permission(&caps.env_vars, trimmed)
+                .unwrap_or(HubPermissionLevel::Deny);
+        }
+        if self.approval_mode.eq_ignore_ascii_case("auto") {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        }
+    }
 }
 
 pub fn clamp_worker_capabilities(
@@ -287,11 +305,23 @@ fn clamp_worker_capabilities_with_ceiling(
         upsert_tool_grant(&mut tools, tool.to_string(), clamped);
     }
 
+    let mut env_vars = Vec::new();
+    for grant in &requested.env_vars {
+        let name = grant.name.trim().to_ascii_uppercase();
+        if name.is_empty() {
+            continue;
+        }
+        let orch_max = ceiling.env_ceiling(&name);
+        let clamped = grant.permission.min(orch_max);
+        upsert_env_grant(&mut env_vars, name, clamped);
+    }
+
     HubAgentCapabilities {
         mcp_servers,
         working_dirs,
         subagents,
         tools,
+        env_vars,
     }
 }
 
@@ -442,6 +472,7 @@ pub fn default_capabilities_for_template_with_mode(
                 },
             ],
             tools: read_tools(),
+            env_vars: Vec::new(),
         },
         "planner" => HubAgentCapabilities {
             mcp_servers: Vec::new(),
@@ -464,6 +495,7 @@ pub fn default_capabilities_for_template_with_mode(
                 },
             ],
             tools: read_tools(),
+            env_vars: Vec::new(),
         },
         "reviewer" => HubAgentCapabilities {
             mcp_servers: Vec::new(),
@@ -482,6 +514,7 @@ pub fn default_capabilities_for_template_with_mode(
                 },
             ],
             tools: read_tools(),
+            env_vars: Vec::new(),
         },
         "implementer" => {
             let mut tools = read_tools();
@@ -489,6 +522,7 @@ pub fn default_capabilities_for_template_with_mode(
                 "code-write_file",
                 "code-edit_file",
                 "code-shell",
+                "acp-*",
                 "search_as_code-*",
                 "memory-*",
             ] {
@@ -518,6 +552,7 @@ pub fn default_capabilities_for_template_with_mode(
                     },
                 ],
                 tools,
+                env_vars: Vec::new(),
             }
         }
         "integrator" => {
@@ -551,6 +586,7 @@ pub fn default_capabilities_for_template_with_mode(
                     permission: HubPermissionLevel::Allow,
                 }],
                 tools,
+                env_vars: Vec::new(),
             }
         }
         "support" => HubAgentCapabilities {
@@ -567,6 +603,7 @@ pub fn default_capabilities_for_template_with_mode(
                 permission: HubPermissionLevel::Allow,
             }],
             tools: read_tools(),
+            env_vars: Vec::new(),
         },
         "content" => {
             let mut tools = read_tools();
@@ -602,6 +639,7 @@ pub fn default_capabilities_for_template_with_mode(
                     },
                 ],
                 tools,
+                env_vars: Vec::new(),
             }
         }
         _ => HubAgentCapabilities::default(),
@@ -621,6 +659,11 @@ pub fn promote_ask_grants_for_auto(caps: &mut HubAgentCapabilities) {
     }
     for grant in &mut caps.tools {
         if grant.permission == HubPermissionLevel::Ask && !is_manager_only_tool(&grant.tool) {
+            grant.permission = HubPermissionLevel::Allow;
+        }
+    }
+    for grant in &mut caps.env_vars {
+        if grant.permission == HubPermissionLevel::Ask {
             grant.permission = HubPermissionLevel::Allow;
         }
     }
@@ -660,6 +703,14 @@ pub fn format_capabilities_brief(caps: &HubAgentCapabilities) -> String {
             .collect();
         parts.push(format!("tools=[{}]", items.join(",")));
     }
+    if !caps.env_vars.is_empty() {
+        let items: Vec<String> = caps
+            .env_vars
+            .iter()
+            .map(|g| format!("{}:{}", g.name, g.permission.as_str()))
+            .collect();
+        parts.push(format!("env=[{}]", items.join(",")));
+    }
     parts.join(" ")
 }
 
@@ -671,7 +722,11 @@ pub fn is_read_only_subagent(agent_type: &str) -> bool {
 
 pub fn is_manager_only_tool(tool: &str) -> bool {
     let lower = tool.trim().to_ascii_lowercase();
-    lower.starts_with("hub-") && lower != "hub-request_permission"
+    lower.starts_with("hub-")
+        && !matches!(
+            lower.as_str(),
+            "hub-request_permission" | "hub-env_get" | "hub-env_set"
+        )
 }
 
 fn tool_ceiling_for_profile_and_mode(
@@ -705,10 +760,22 @@ fn tool_ceiling_for_profile_and_mode(
             | "question-ask"
             | "memory-search"
             | "hub-request_permission"
+            | "hub-env_get"
+            | "hub-env_set"
     ) || lower.starts_with("lsp-")
         || lower.starts_with("loop-")
     {
         return HubPermissionLevel::Allow;
+    }
+    if lower == "acp-run" || lower.starts_with("acp-") {
+        if ro || profile != HubToolProfile::Full {
+            return HubPermissionLevel::Deny;
+        }
+        return if is_auto {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        };
     }
     if lower == "code-shell" || lower.starts_with("search_as_code") {
         if ro || !spec.allow_shell {
@@ -932,11 +999,45 @@ fn upsert_subagent_grant(
     }
 }
 
-fn upsert_tool_grant(list: &mut Vec<HubToolGrant>, tool: String, permission: HubPermissionLevel) {
+pub(crate) fn match_env_permission(
+    grants: &[HubEnvGrant],
+    name: &str,
+) -> Option<HubPermissionLevel> {
+    if let Some(exact) = grants
+        .iter()
+        .rev()
+        .find(|g| g.name.eq_ignore_ascii_case(name))
+    {
+        return Some(exact.permission);
+    }
+    grants
+        .iter()
+        .rev()
+        .find(|g| g.name == "*")
+        .map(|g| g.permission)
+}
+
+pub(crate) fn upsert_tool_grant(
+    list: &mut Vec<HubToolGrant>,
+    tool: String,
+    permission: HubPermissionLevel,
+) {
     if let Some(item) = list.iter_mut().find(|g| g.tool.eq_ignore_ascii_case(&tool)) {
         item.permission = permission;
     } else {
         list.push(HubToolGrant { tool, permission });
+    }
+}
+
+pub(crate) fn upsert_env_grant(
+    list: &mut Vec<HubEnvGrant>,
+    name: String,
+    permission: HubPermissionLevel,
+) {
+    if let Some(item) = list.iter_mut().find(|g| g.name.eq_ignore_ascii_case(&name)) {
+        item.permission = permission;
+    } else {
+        list.push(HubEnvGrant { name, permission });
     }
 }
 
@@ -1002,6 +1103,7 @@ mod tests {
                     permission: HubPermissionLevel::Ask,
                 },
             ],
+            env_vars: Vec::new(),
         });
 
         let requested = HubAgentCapabilities {
@@ -1049,6 +1151,7 @@ mod tests {
                     permission: HubPermissionLevel::Allow,
                 },
             ],
+            env_vars: Vec::new(),
         };
 
         let clamped =

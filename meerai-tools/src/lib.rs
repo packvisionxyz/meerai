@@ -12,6 +12,6 @@ pub use repo_map::RepoMapToolset;
 pub use search_as_code::{ScriptLanguage, SearchAsCodeToolset};
 pub use web::WebTools;
 pub use world::{
-    BubblewrapWorld, ExecutionWorld, HostWorld, SandboxPolicy, SeatbeltWorld, WorldCommand,
-    WorldExecOutcome, detect_execution_world,
+    BubblewrapWorld, ExecutionWorld, HostWorld, SandboxPolicy, SeatbeltWorld, SharedEnvResolver,
+    WorldCommand, WorldExecOutcome, detect_execution_world,
 };

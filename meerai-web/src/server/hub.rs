@@ -2,21 +2,22 @@ use meerai_agents::RewindScope;
 use meerai_hub::{
     AmendRunRequest, AnswerQuestionRequest, CleanupWorkspaceRequest, ClearWorkspaceMcpAuthRequest,
     ClearWorkspaceTelegramTokenRequest, CompleteWorkspaceMcpAuthRequest, ContinueRunRequest,
-    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, EditQueuedRunRequest, HubError, HubRunner, HubSseEvent,
-    ImportBlueprintRequest, RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
+    CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest, DecideHubEnvRequest,
+    DecidePermissionRequest, DeleteWorkspaceEnvRequest, DeleteWorkspaceLinkRequest,
+    DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest,
+    EditQueuedRunRequest, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
+    ProvideHubEnvRequest, RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
     SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
-    SeedStarterWorkersResponse, StartWorkspaceMcpAuthRequest, SubmitPromptRequest,
-    TestWorkspaceTelegramRequest, ToggleTriggerRequest, ToggleWorkspaceMcpRequest,
-    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, TrustWorkspaceRequest,
-    UpdateAgentRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest,
-    UpdateWorkspaceModelsRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
-    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
-    WorkspaceLinkRequest,
+    SeedStarterWorkersResponse, SetWorkspaceEnvRequest, StartWorkspaceMcpAuthRequest,
+    SubmitPromptRequest, TestWorkspaceTelegramRequest, ToggleTriggerRequest,
+    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpsertTaskRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
-use meerai_store::{HubAgentRole, HubPermissionRequestStatus};
+use meerai_store::{HubAgentRole, HubEnvRequestStatus, HubPermissionRequestStatus};
 use meerai_web_protocol::hub as proto;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -137,6 +138,21 @@ async fn dispatch_hub_get(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/env" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.list_workspace_env(ws) {
+                Ok(entries) => json_response(StatusCode::OK, &entries),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/agents" => {
             let ws = params.get("workspace").map(String::as_str);
             return match runner.store().hub().list_agents(ws) {
@@ -196,6 +212,21 @@ async fn dispatch_hub_get(
                 _ => None,
             };
             return match runner.list_permission_requests(ws, status) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/env-requests" => {
+            let ws = params.get("workspace").map(String::as_str);
+            let status = match params.get("status").map(String::as_str) {
+                Some(raw) if !raw.trim().is_empty() => match HubEnvRequestStatus::parse(raw.trim())
+                {
+                    Ok(parsed) => Some(parsed),
+                    Err(err) => return hub_err_response(HubError::BadRequest(err.to_string())),
+                },
+                _ => None,
+            };
+            return match runner.list_env_requests(ws, status) {
                 Ok(list) => json_response(StatusCode::OK, &list),
                 Err(err) => hub_err_response(err),
             };
@@ -555,6 +586,28 @@ async fn dispatch_hub_post(
             };
             return match runner.toggle_workspace_tool(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/env/set" => {
+            let body: SetWorkspaceEnvRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.set_workspace_env(body) {
+                Ok(entry) => json_response(StatusCode::OK, &entry),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/env/delete" => {
+            let body: DeleteWorkspaceEnvRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.delete_workspace_env(body) {
+                Ok(deleted) => {
+                    json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+                }
                 Err(err) => hub_err_response(err),
             };
         }
@@ -1030,6 +1083,28 @@ async fn dispatch_hub_post(
         };
     }
 
+    if let Some(req_id) = extract_hub_segment(path, "/api/hub/env-requests/", "/provide") {
+        let body: ProvideHubEnvRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.provide_env_request(req_id, body) {
+            Ok(updated) => json_response(StatusCode::OK, &updated),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
+    if let Some(req_id) = extract_hub_segment(path, "/api/hub/env-requests/", "/decide") {
+        let body: DecideHubEnvRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.decide_env_request_as_operator(req_id, body) {
+            Ok(updated) => json_response(StatusCode::OK, &updated),
+            Err(err) => hub_err_response(err),
+        };
+    }
+
     if path == "/api/hub/notifications/clear" {
         let body: proto::ClearNotificationsRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -1148,6 +1223,7 @@ fn check_worker_session_guard(
             || path == "/api/hub/workspace-links"
             || path == "/api/hub/workspace-links/delete"
             || path.starts_with("/api/hub/permission-requests/")
+            || path.starts_with("/api/hub/env-requests/")
             || path.starts_with("/api/hub/providers")
             || path == "/api/hub/vault/reset"
             || (*method == Method::DELETE

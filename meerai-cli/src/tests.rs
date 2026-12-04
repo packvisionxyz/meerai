@@ -1773,6 +1773,7 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     assert!(host.list_sessions().await.unwrap().is_empty());
@@ -1861,6 +1862,7 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -1958,6 +1960,7 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -2061,6 +2064,7 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), launch_root.clone())
@@ -2153,6 +2157,7 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let source = Session::open_or_create(&session_config, SessionId::new(), workspace_root)
@@ -3127,6 +3132,7 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -3281,6 +3287,7 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())

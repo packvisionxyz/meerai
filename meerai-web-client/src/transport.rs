@@ -791,6 +791,52 @@ impl TransportClient {
         let _ = (request_id, req);
     }
 
+    pub fn hub_fetch_env_requests(&self, workspace: Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::fetch_env_requests(self.inner.handle, workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = workspace;
+    }
+
+    pub fn hub_set_workspace_env(&self, req: meerai_web_protocol::hub::SetWorkspaceEnvRequest) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::set_workspace_env(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_delete_workspace_env(
+        &self,
+        req: meerai_web_protocol::hub::DeleteWorkspaceEnvRequest,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::delete_workspace_env(self.inner.handle, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = req;
+    }
+
+    pub fn hub_provide_env_request(
+        &self,
+        request_id: String,
+        req: meerai_web_protocol::hub::ProvideHubEnvRequest,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::provide_env_request(self.inner.handle, request_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (request_id, req);
+    }
+
+    pub fn hub_decide_env_request(
+        &self,
+        request_id: String,
+        req: meerai_web_protocol::hub::DecideHubEnvRequest,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        hub_wasm::decide_env_request(self.inner.handle, request_id, req);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (request_id, req);
+    }
+
     pub fn hub_decide_approval(
         &self,
         session_id: String,

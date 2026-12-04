@@ -116,6 +116,50 @@ enum Command {
     Shutdown,
 }
 
+fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let paths = path_env?;
+    for dir in std::env::split_paths(paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{name}.{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_command_args_with_path(
+    preset: AcpPreset,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
+    if find_binary_in_path(preset.command, path_env).is_some() {
+        let mut out = Vec::with_capacity(1 + preset.args.len());
+        out.push(preset.command.to_string());
+        out.extend(preset.args.iter().map(|arg| (*arg).to_string()));
+        return out;
+    }
+    if preset.id == "claude" && find_binary_in_path("claude-code-acp", path_env).is_some() {
+        return vec!["claude-code-acp".to_string()];
+    }
+    if let Some(pkg) = preset.npx_package
+        && find_binary_in_path("npx", path_env).is_some()
+    {
+        return vec!["npx".to_string(), "-y".to_string(), pkg.to_string()];
+    }
+    let mut out = Vec::with_capacity(1 + preset.args.len());
+    out.push(preset.command.to_string());
+    out.extend(preset.args.iter().map(|arg| (*arg).to_string()));
+    out
+}
+
 pub async fn connect(preset: AcpPreset, cwd: PathBuf) -> anyhow::Result<AcpSession> {
     connect_with(preset, cwd, AcpStart::New).await
 }
@@ -125,9 +169,8 @@ pub async fn connect_with(
     cwd: PathBuf,
     start: AcpStart,
 ) -> anyhow::Result<AcpSession> {
-    let mut args = Vec::with_capacity(1 + preset.args.len());
-    args.push(preset.command.to_string());
-    args.extend(preset.args.iter().map(|arg| (*arg).to_string()));
+    let path_env = std::env::var_os("PATH");
+    let args = resolve_command_args_with_path(preset, path_env.as_deref());
 
     let stderr = Arc::new(Mutex::new(VecDeque::new()));
     let agent = AcpAgent::from_args(args)?.with_debug({
@@ -489,5 +532,49 @@ mod tests {
         assert!(handshake.modes.is_empty());
         assert_eq!(handshake.session_id, "remote-2");
         assert!(!handshake.resumed);
+    }
+
+    #[test]
+    fn resolve_command_args_prefers_direct_binary_and_falls_back_to_npx() {
+        let dir = std::env::temp_dir().join(format!(
+            "meerai-acp-path-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_val = std::env::join_paths([dir.as_path()]).unwrap();
+
+        assert_eq!(
+            resolve_command_args_with_path(crate::CLAUDE, Some(&path_val)),
+            vec!["claude-agent-acp".to_string()]
+        );
+
+        std::fs::write(dir.join("npx"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_command_args_with_path(crate::CLAUDE, Some(&path_val)),
+            vec![
+                "npx".to_string(),
+                "-y".to_string(),
+                "@agentclientprotocol/claude-agent-acp".to_string(),
+            ]
+        );
+        assert_eq!(
+            resolve_command_args_with_path(crate::CODEX, Some(&path_val)),
+            vec![
+                "npx".to_string(),
+                "-y".to_string(),
+                "@agentclientprotocol/codex-acp".to_string(),
+            ]
+        );
+
+        std::fs::write(dir.join("claude-agent-acp"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_command_args_with_path(crate::CLAUDE, Some(&path_val)),
+            vec!["claude-agent-acp".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

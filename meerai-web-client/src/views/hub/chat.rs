@@ -433,6 +433,9 @@ fn send_chat(store: StoreHandle, session_id: Option<String>, orch_id: Option<Str
         s.hub.session.pending_new_thread = false;
         s.hub.session.draft.replace_text(String::new());
     });
+    store.effect(crate::text::UiEffect::ScrollToBottom(
+        "hub-messages".to_owned(),
+    ));
     if let Some(oid) = orch_id.clone()
         && (session_id.is_none() || pending_new_thread)
     {

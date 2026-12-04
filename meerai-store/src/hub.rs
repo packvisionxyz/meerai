@@ -101,6 +101,7 @@ string_enum!(HubRunState {
 string_enum!(HubParkedReason {
     Approval => "approval",
     Question => "question",
+    Env => "env",
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -445,6 +446,14 @@ impl HubRepo {
             )?;
             tx.execute(
                 "DELETE FROM hub_telegram_items WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_env_requests WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_env_entries WHERE workspace = ?1",
                 [&workspace],
             )?;
             Ok(removed)
@@ -966,6 +975,7 @@ impl HubRepo {
                 "DELETE FROM hub_permission_requests WHERE session_id = ?1",
                 [&sid],
             )?;
+            tx.execute("DELETE FROM hub_env_requests WHERE session_id = ?1", [&sid])?;
             tx.execute(
                 "DELETE FROM hub_webhook_dedup WHERE session_id = ?1",
                 [&sid],

@@ -1712,5 +1712,112 @@ async fn phase_a_budget_telegram_trust_and_webhook_idempotency_http_routes() {
         serde_json::from_str(&b_list2).unwrap();
     assert!(listed2.is_empty());
 
+    // Workspace Env vault + Env request HTTP routes + worker session 403 guard.
+    let env_set_body = serde_json::json!({
+        "workspace": created.workspace,
+        "key": "META_SYSTEM_USER_TOKEN",
+        "value": "EAAG_http_secret_token",
+        "description": "Meta System User token",
+        "is_secret": true
+    })
+    .to_string();
+    let (s_w_env, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/env/set",
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "pa-worker-ses")],
+        Some(&env_set_body),
+    )
+    .await;
+    assert_eq!(s_w_env, 403);
+
+    let (s_set_env, _, b_set_env) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/env/set",
+        Some(TEST_SECRET),
+        &[],
+        Some(&env_set_body),
+    )
+    .await;
+    assert_eq!(s_set_env, 200, "env set: {b_set_env}");
+    assert!(!b_set_env.contains("EAAG_http_secret_token"));
+    let created_entry: meerai_web_protocol::hub::WorkspaceEnvEntryDto =
+        serde_json::from_str(&b_set_env).unwrap();
+    assert_eq!(created_entry.key, "META_SYSTEM_USER_TOKEN");
+    assert!(created_entry.is_secret);
+    assert!(created_entry.is_set);
+
+    let (s_get_env, _, b_get_env) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/workspaces/env?workspace={}", created.workspace),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_get_env, 200, "env get: {b_get_env}");
+    assert!(!b_get_env.contains("EAAG_http_secret_token"));
+    let env_entries: Vec<meerai_web_protocol::hub::WorkspaceEnvEntryDto> =
+        serde_json::from_str(&b_get_env).unwrap();
+    assert_eq!(env_entries.len(), 1);
+    assert_eq!(env_entries[0].key, "META_SYSTEM_USER_TOKEN");
+
+    let (s_list_req, _, b_list_req) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/env-requests?workspace={}", created.workspace),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_list_req, 200, "env requests list: {b_list_req}");
+
+    let (s_w_provide, _, _) = send_req(
+        addr,
+        "POST",
+        "/api/hub/env-requests/nonexistent/provide",
+        Some(TEST_SECRET),
+        &[(HUB_SESSION_HEADER, "pa-worker-ses")],
+        Some(r#"{"value":"x","grant_to_worker":true}"#),
+    )
+    .await;
+    assert_eq!(s_w_provide, 403);
+
+    let env_del_body = serde_json::json!({
+        "workspace": created.workspace,
+        "key": "META_SYSTEM_USER_TOKEN"
+    })
+    .to_string();
+    let (s_del_env, _, b_del_env) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces/env/delete",
+        Some(TEST_SECRET),
+        &[],
+        Some(&env_del_body),
+    )
+    .await;
+    assert_eq!(s_del_env, 200, "env delete: {b_del_env}");
+    let del_json: serde_json::Value = serde_json::from_str(&b_del_env).unwrap();
+    assert_eq!(del_json["deleted"], true);
+
+    let (s_get_env2, _, b_get_env2) = send_req(
+        addr,
+        "GET",
+        &format!("/api/hub/workspaces/env?workspace={}", created.workspace),
+        Some(TEST_SECRET),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s_get_env2, 200);
+    let after_del_env: Vec<meerai_web_protocol::hub::WorkspaceEnvEntryDto> =
+        serde_json::from_str(&b_get_env2).unwrap();
+    assert!(after_del_env.is_empty());
+
     server.shutdown().await.expect("shutdown");
 }

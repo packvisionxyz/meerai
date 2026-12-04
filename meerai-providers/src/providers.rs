@@ -48,6 +48,7 @@ pub fn resolve_auth_data(
         | Some(Credential::Webhook(_))
         | Some(Credential::Mcp(_))
         | Some(Credential::Telegram(_))
+        | Some(Credential::Env(_))
             if !provider.auth.requires_credential() =>
         {
             Ok(None)
@@ -55,7 +56,8 @@ pub fn resolve_auth_data(
         None
         | Some(Credential::Webhook(_))
         | Some(Credential::Mcp(_))
-        | Some(Credential::Telegram(_)) => Err(format!(
+        | Some(Credential::Telegram(_))
+        | Some(Credential::Env(_)) => Err(format!(
             "No credential configured for provider '{}'. Use /connect to sign in or save a key.",
             provider.id
         )),

@@ -137,6 +137,7 @@ pub struct SearchAsCodeToolset {
     runtime: Option<ScriptRuntime>,
     require_sandbox: bool,
     strict_env: bool,
+    env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
 impl SearchAsCodeToolset {
@@ -148,6 +149,7 @@ impl SearchAsCodeToolset {
             runtime: None,
             require_sandbox: false,
             strict_env: false,
+            env_resolver: None,
         }
     }
 
@@ -176,6 +178,11 @@ impl SearchAsCodeToolset {
 
     pub fn strict_env(&self) -> bool {
         self.strict_env
+    }
+
+    pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {
+        self.env_resolver = Some(resolver);
+        self
     }
 
     pub fn with_sensitive_env_vars(mut self, vars: Vec<String>) -> Self {
@@ -319,6 +326,11 @@ impl SearchAsCodeToolset {
             cwd: cwd.clone(),
             removed_env_vars: self.sensitive_env_vars.clone(),
             env_allowlist: self.strict_env().then(crate::world::strict_env_allowlist),
+            injected_env: self
+                .env_resolver
+                .as_ref()
+                .map(crate::world::SharedEnvResolver::resolve)
+                .unwrap_or_default(),
         };
         let policy = SandboxPolicy::ReadOnly {
             workspace_root: cwd.clone(),

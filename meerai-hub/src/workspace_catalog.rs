@@ -118,6 +118,11 @@ const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
         "Run search-as-code query scripts.",
     ),
     (
+        "acp-run",
+        WorkspaceToolEffect::External,
+        "Delegate and manage external ACP coding agents (agy, claude, codex).",
+    ),
+    (
         "web-fetch",
         WorkspaceToolEffect::External,
         "Fetch content from external HTTP/HTTPS URLs.",
@@ -300,6 +305,7 @@ impl HubRunner {
             .as_ref()
             .map_or(HubCostWindow::Lifetime, |ws| ws.cost_window);
         let telegram = self.workspace_telegram_status(&canonical);
+        let env_vars = self.list_workspace_env_canonical(&canonical)?;
 
         Ok(WorkspaceCatalogDto {
             workspace: canonical,
@@ -313,6 +319,7 @@ impl HubRunner {
             mcp_servers,
             subagents,
             tools,
+            env_vars,
             external_dirs,
             warnings,
         })

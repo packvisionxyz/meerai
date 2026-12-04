@@ -1,10 +1,12 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 
-use crate::state::{hub_workspace_pending_requests, hub_workspace_permission_requests};
+use crate::state::{
+    hub_workspace_env_requests, hub_workspace_pending_requests, hub_workspace_permission_requests,
+};
 use crate::store::StoreHandle;
 
-use super::inbox::{render_inbox_item, render_permission_request};
+use super::inbox::{render_env_request, render_inbox_item, render_permission_request};
 
 pub(crate) fn inbox_cards(store: StoreHandle, session_id: Option<String>) -> AnyView {
     let items = store.with(|s| {
@@ -29,6 +31,7 @@ pub fn HubChatRequestsPanel(store: StoreHandle) -> impl IntoView {
             (
                 hub_workspace_pending_requests(&s.hub),
                 hub_workspace_permission_requests(&s.hub),
+                hub_workspace_env_requests(&s.hub),
             )
         })
     });
@@ -36,8 +39,8 @@ pub fn HubChatRequestsPanel(store: StoreHandle) -> impl IntoView {
     view! {
         <aside class="hub-chat-requests" aria-label="Pending requests and permission requests">
             {move || {
-                let (pending, perms) = requests_memo.get();
-                let total = pending.len() + perms.len();
+                let (pending, perms, envs) = requests_memo.get();
+                let total = pending.len() + perms.len() + envs.len();
                 view! {
                     <>
                         <div class="hub-chat-requests-head">
@@ -63,6 +66,28 @@ pub fn HubChatRequestsPanel(store: StoreHandle) -> impl IntoView {
                                         {pending
                                             .into_iter()
                                             .map(|item| render_inbox_item(store, item))
+                                            .collect_view()}
+                                    </div>
+                                }.into_any()
+                            }}
+                        </section>
+
+                        <section class="hub-chat-requests-section">
+                            <div class="hub-chat-requests-subhead">
+                                <h4>{format!("Env requests ({})", envs.len())}</h4>
+                            </div>
+                            {if envs.is_empty() {
+                                view! {
+                                    <p class="hub-muted hub-requests-empty">
+                                        "No pending env value or access requests."
+                                    </p>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <div class="hub-chat-requests-list">
+                                        {envs
+                                            .into_iter()
+                                            .map(|req| render_env_request(store, req))
                                             .collect_view()}
                                     </div>
                                 }.into_any()

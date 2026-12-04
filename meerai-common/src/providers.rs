@@ -521,7 +521,10 @@ pub fn resolve_api_key(
         resolve_credential(provider, secrets)?.and_then(|credential| match credential {
             Credential::ApiKey(key) => Some(key),
             Credential::OAuth(oauth) => Some(oauth.access),
-            Credential::Webhook(_) | Credential::Mcp(_) | Credential::Telegram(_) => None,
+            Credential::Webhook(_)
+            | Credential::Mcp(_)
+            | Credential::Telegram(_)
+            | Credential::Env(_) => None,
         }),
     )
 }
@@ -679,7 +682,10 @@ fn format_auth_list_with_env(
                 provider.id,
                 plan_summary(oauth)
             ),
-            Credential::Webhook(_) | Credential::Mcp(_) | Credential::Telegram(_) => continue,
+            Credential::Webhook(_)
+            | Credential::Mcp(_)
+            | Credential::Telegram(_)
+            | Credential::Env(_) => continue,
         };
         seen_stored.insert(provider.id.clone());
         stored_count += 1;
@@ -696,7 +702,10 @@ fn format_auth_list_with_env(
             let line = match &credential {
                 Credential::ApiKey(key) => format!("  {}  api  {}", id, mask_secret(key)),
                 Credential::OAuth(oauth) => format!("  {}  plan  {}", id, plan_summary(oauth)),
-                Credential::Webhook(_) | Credential::Mcp(_) | Credential::Telegram(_) => continue,
+                Credential::Webhook(_)
+                | Credential::Mcp(_)
+                | Credential::Telegram(_)
+                | Credential::Env(_) => continue,
             };
             stored_count += 1;
             let _ = writeln!(out, "{line}");

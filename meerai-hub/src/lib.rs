@@ -4,6 +4,7 @@ pub mod context;
 pub mod discovery;
 pub mod dto;
 pub mod engine;
+pub mod env;
 pub mod error;
 pub mod permissions;
 pub mod profile;
@@ -70,7 +71,14 @@ pub use dto::{
     WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceSubagentItemDto,
     WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
+pub use dto::{
+    DecideHubEnvRequest, DeleteWorkspaceEnvRequest, ProvideHubEnvRequest, SetWorkspaceEnvRequest,
+    WorkspaceEnvEntryDto,
+};
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
+pub use env::{
+    HubEnvGetOutcome, HubEnvSetOutcome, default_is_secret, env_vault_key, validate_env_key,
+};
 pub use error::HubError;
 pub use permissions::{
     OrchestratorCeiling, apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
@@ -100,7 +108,7 @@ pub use templates::{
 };
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};
-pub use worker_tools::{HubWorkerToolset, TOOL_REQUEST_PERMISSION};
+pub use worker_tools::{HubWorkerToolset, TOOL_ENV_GET, TOOL_ENV_SET, TOOL_REQUEST_PERMISSION};
 pub use workspace_config::{
     WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow, WorkspaceCronConfig,
     load_workspace_config, save_workspace_config, trust_workspace_crons_in_store,

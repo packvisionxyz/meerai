@@ -144,6 +144,13 @@ impl HubRunner {
         let canonical = resolve_stored_workspace_path(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let hub = self.store.hub();
+        if let Ok(entries) = hub.list_env_entries(&canonical) {
+            for entry in entries {
+                let _ = self
+                    .secrets
+                    .delete_credential(&crate::env::env_vault_key(&canonical, &entry.key));
+            }
+        }
         let mut deleted_agents = false;
         for agent in hub.list_agents(Some(&canonical))? {
             if hub.delete_agent(&agent.id)? {

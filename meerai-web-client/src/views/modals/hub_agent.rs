@@ -100,6 +100,7 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
     let dirs_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.working_dirs.clone()));
     let subagents_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.subagents.clone()));
     let tools_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.tools.clone()));
+    let env_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.env_vars.clone()));
     let auto_asking_memo = Memo::new(move |_| store.with(|s| auto_mode_asking_grants(&s.hub)));
     let error_memo = Memo::new(move |_| store.with(|s| s.hub.agent_form.error.clone()));
 
@@ -640,6 +641,49 @@ pub(super) fn HubAgentModal(store: StoreHandle) -> impl IntoView {
                     {move || mcp_ceiling_memo.get().map(|msg| view! {
                         <span class="hub-field-hint">{msg}</span>
                     })}
+                </div>
+
+                <div class="hub-perm-group">
+                    <div class="hub-perm-group-head">
+                        <span>"Environment variables"</span>
+                        <button
+                            type="button"
+                            class="btn small"
+                            on:click=move |_| open_picker(HubCapabilityPickerKind::Env)
+                        >
+                            "+ Pick Env"
+                        </button>
+                    </div>
+                    {move || {
+                        let items = env_memo.get();
+                        if items.is_empty() {
+                            return view! { <span class="hub-muted">"No workspace env variables granted to this agent."</span> }.into_any();
+                        }
+                        items.into_iter().enumerate().map(|(idx, grant)| {
+                            let perm = grant.permission;
+                            view! {
+                                <div class="hub-perm-row">
+                                    <code>{grant.name}</code>
+                                    {grant_level_select(perm, move |lvl| store.update(|s| {
+                                        if let Some(g) = s.hub.agent_form.env_vars.get_mut(idx) {
+                                            g.permission = lvl;
+                                        }
+                                    }))}
+                                    <button
+                                        type="button"
+                                        class="btn small danger"
+                                        on:click=move |_| store.update(|s| {
+                                            if idx < s.hub.agent_form.env_vars.len() {
+                                                s.hub.agent_form.env_vars.remove(idx);
+                                            }
+                                        })
+                                    >
+                                        "Remove"
+                                    </button>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }}
                 </div>
 
                 {move || (role_memo.get() == HubAgentRole::Worker).then(|| view! {

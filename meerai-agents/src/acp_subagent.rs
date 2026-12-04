@@ -21,7 +21,7 @@ use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE};
 
 const TOOLSET_NAME: &str = "acp";
 const TOOL_RUN: &str = "acp-run";
-const AGENT_ID: &str = "agy";
+const DEFAULT_SUPPORTED_AGENTS: &[&str] = &["agy", "claude", "codex"];
 const DEFAULT_TIMEOUT_SECS: u64 = 600;
 const MIN_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 3600;
@@ -33,7 +33,11 @@ pub struct AcpChild {
 }
 
 pub trait AcpSpawner: Send + Sync {
-    fn spawn(&self, session: Session, cwd: PathBuf) -> AcpChild;
+    fn spawn(&self, agent: &str, session: Session, cwd: PathBuf) -> AcpChild;
+
+    fn supported_agents(&self) -> Vec<&'static str> {
+        DEFAULT_SUPPORTED_AGENTS.to_vec()
+    }
 }
 
 pub struct AcpRunToolset {
@@ -111,16 +115,19 @@ impl Toolset for AcpRunToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
+        let supported = self.spawner.supported_agents().join(", ");
         vec![ToolDefinition {
             r#type: "function".to_string(),
             name: TOOL_RUN.to_string(),
-            description: "Delegate one task to the external 'agy' ACP agent in a child session. The external agent has its own tools, permissions, and policy: meerai policy, path guards, redaction, and sandbox do not apply to it. Its permission requests are forwarded to the user for approval.".to_string(),
+            description: format!(
+                "Delegate one task to an external ACP agent ({supported}) in a child session. The external agent has its own tools, permissions, and policy: meerai policy, path guards, redaction, and sandbox do not apply to it. Its permission requests are forwarded to the user for approval."
+            ),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "External ACP agent id (only 'agy')"
+                        "description": format!("External ACP agent id ({supported})")
                     },
                     "task": {
                         "type": "string",
@@ -173,12 +180,18 @@ impl Toolset for AcpRunToolset {
         }
 
         let parsed: AcpRunArgs = serde_json::from_str(args).map_err(ToolError::WrongArguments)?;
-        let agent = parsed.agent.trim().to_string();
-        if agent != AGENT_ID {
+        let requested_agent = parsed.agent.trim().to_ascii_lowercase();
+        let supported = self.spawner.supported_agents();
+        let Some(&agent_id) = supported
+            .iter()
+            .find(|id| id.eq_ignore_ascii_case(&requested_agent))
+        else {
             return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
-                "unknown ACP agent '{agent}'; only '{AGENT_ID}' is supported"
+                "unknown ACP agent '{}'; supported: {}",
+                parsed.agent.trim(),
+                supported.join(", ")
             ))));
-        }
+        };
         let task = parsed.task;
         if task.trim().is_empty() {
             return Ok(ToolRun::from_output(ToolOutput::Fail(
@@ -224,8 +237,9 @@ impl Toolset for AcpRunToolset {
                     .map(|line| line.chars().take(60).collect())
             })
             .unwrap_or_else(|| "acp task".to_string());
+        let harness_tag = format!("acp:{agent_id}");
         let child_session = parent
-            .create_child(Some("acp:agy".to_string()), Some(title))
+            .create_child(Some(harness_tag.clone()), Some(title))
             .await
             .map_err(ToolError::Unknown)?;
         let child_session_id = child_session.id().to_string();
@@ -235,11 +249,11 @@ impl Toolset for AcpRunToolset {
             item: SessionItem::SubagentRun {
                 id: item_id.clone(),
                 name: name.clone(),
-                agent: AGENT_ID.to_string(),
+                agent: agent_id.to_string(),
                 status: ItemStatus::InProgress,
                 report: None,
                 child_session_id: Some(child_session_id.clone()),
-                model: Some("acp:agy".to_string()),
+                model: Some(harness_tag.clone()),
                 approval_mode: meerai_policy::ApprovalMode::Ask,
                 steps_used: 0,
                 max_steps: 0,
@@ -254,7 +268,7 @@ impl Toolset for AcpRunToolset {
             mut event_rx,
         } = self
             .spawner
-            .spawn(child_session, bridge.workspace_root.clone());
+            .spawn(agent_id, child_session, bridge.workspace_root.clone());
         let _ = cmd_tx.send(AgentCommand::SubmitPrompt(task.clone()));
 
         let timeout_secs = parsed
@@ -385,11 +399,11 @@ impl Toolset for AcpRunToolset {
             item: SessionItem::SubagentRun {
                 id: item_id,
                 name,
-                agent: AGENT_ID.to_string(),
+                agent: agent_id.to_string(),
                 status,
                 report: Some(text.clone()),
                 child_session_id: Some(child_session_id.clone()),
-                model: Some("acp:agy".to_string()),
+                model: Some(format!("acp:{agent_id}")),
                 approval_mode: meerai_policy::ApprovalMode::Ask,
                 steps_used: 0,
                 max_steps: 0,
@@ -471,7 +485,7 @@ mod tests {
     }
 
     impl AcpSpawner for FakeSpawner {
-        fn spawn(&self, _session: Session, _cwd: PathBuf) -> AcpChild {
+        fn spawn(&self, _agent: &str, _session: Session, _cwd: PathBuf) -> AcpChild {
             self.spawned.fetch_add(1, Ordering::SeqCst);
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             for event in self.scripted.lock().unwrap().drain(..) {
@@ -728,16 +742,51 @@ mod tests {
         let run = SUBAGENT_BRIDGE
             .scope(
                 bridge,
-                tool.invoke_structured("acp-run", r#"{"agent":"claude","task":"x"}"#),
+                tool.invoke_structured("acp-run", r#"{"agent":"unknown-agent","task":"x"}"#),
             )
             .await
             .unwrap();
 
         assert_eq!(
             run.output,
-            ToolOutput::Fail("unknown ACP agent 'claude'; only 'agy' is supported".to_string())
+            ToolOutput::Fail(
+                "unknown ACP agent 'unknown-agent'; supported: agy, claude, codex".to_string()
+            )
         );
         assert_eq!(spawner.spawned.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn claude_and_codex_presets_work_through_acp_run() {
+        for preset in ["claude", "codex"] {
+            let parent = parent_session();
+            let spawner = Arc::new(FakeSpawner::new(vec![
+                text_event("done"),
+                completed_event(),
+            ]));
+            let tool = AcpRunToolset::new(spawner.clone());
+            let Fixture {
+                bridge, mut events, ..
+            } = fixture(&parent, CancellationToken::new());
+
+            let args = format!(r#"{{"agent":"{preset}","task":"implement fix"}}"#);
+            let run = SUBAGENT_BRIDGE
+                .scope(bridge, tool.invoke_structured("acp-run", &args))
+                .await
+                .unwrap();
+
+            assert_eq!(run.output, ToolOutput::Text("done".to_string()));
+            assert_eq!(spawner.spawned.load(Ordering::SeqCst), 1);
+            match events.try_recv().unwrap() {
+                AgentEvent::ItemStarted {
+                    item: SessionItem::SubagentRun { agent, model, .. },
+                } => {
+                    assert_eq!(agent, preset);
+                    assert_eq!(model.as_deref(), Some(format!("acp:{preset}").as_str()));
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

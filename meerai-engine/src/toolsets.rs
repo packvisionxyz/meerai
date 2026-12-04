@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, spawn_acp_worker};
+use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, find_preset, presets, spawn_acp_worker};
 use meerai_agents::{AcpChild, AcpSpawner};
 use meerai_common::definitions::{DefinitionCatalog, validate_agent_model};
 use meerai_common::profile::RuntimePaths;
@@ -17,14 +17,19 @@ use meerai_tools::{CodeTools, LspToolset, RepoMapToolset, SearchAsCodeToolset, W
 pub struct EngineAcpSpawner;
 
 impl AcpSpawner for EngineAcpSpawner {
-    fn spawn(&self, session: Session, cwd: PathBuf) -> AcpChild {
+    fn spawn(&self, agent: &str, session: Session, cwd: PathBuf) -> AcpChild {
+        let preset = find_preset(agent).unwrap_or(AGY);
         let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
             session,
-            preset: AGY,
+            preset,
             cwd,
             start: AcpStart::New,
         });
         AcpChild { cmd_tx, event_rx }
+    }
+
+    fn supported_agents(&self) -> Vec<&'static str> {
+        presets().iter().map(|preset| preset.id).collect()
     }
 }
 
@@ -214,6 +219,8 @@ impl CapabilityToolsToolset {
     fn allowed(&self, fn_name: &str) -> bool {
         if fn_name == "question-ask"
             || fn_name == "hub-request_permission"
+            || fn_name == "hub-env_get"
+            || fn_name == "hub-env_set"
             || fn_name == "subagent-run"
             || fn_name.starts_with("mcp__")
         {

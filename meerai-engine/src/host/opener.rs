@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use futures::FutureExt;
-use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, spawn_acp_worker};
+use meerai_acp::{
+    AGY, AcpPreset, AcpStart, AcpWorkerConfig, find_preset, preset_for_harness, spawn_acp_worker,
+};
 use meerai_agents::spawn_worker;
 use meerai_common::definitions::validate_agent_model;
 use meerai_common::hooks::load_hooks_for_run;
@@ -113,13 +115,13 @@ impl SessionHost {
         max_turn_secs_override: Option<u64>,
     ) -> Result<OpenedSession> {
         let meta = session.meta();
-        if meta.harness.as_deref() == Some("acp:agy") {
+        if let Some(preset) = meta.harness.as_deref().and_then(preset_for_harness) {
             let start = meta
                 .remote_session_id
                 .clone()
                 .map(|id| AcpStart::Load { session_id: id })
                 .unwrap_or(AcpStart::New);
-            return self.build_acp_opened_session(session, start);
+            return self.build_acp_opened_session(session, preset, start);
         }
         let events = session.events();
         let approval_mode = if transient {
@@ -191,13 +193,14 @@ impl SessionHost {
     pub fn build_acp_opened_session(
         &self,
         session: Session,
+        preset: AcpPreset,
         start: AcpStart,
     ) -> Result<OpenedSession> {
         let meta = session.meta();
         let events = session.events();
         let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
             session,
-            preset: AGY,
+            preset,
             cwd: self.workspace_root.clone(),
             start,
         });
@@ -206,15 +209,16 @@ impl SessionHost {
             .as_deref()
             .and_then(parse_approval_mode)
             .unwrap_or(self.approval_mode);
+        let provider = format!("acp:{}", preset.id);
         Ok(OpenedSession {
             session_id: meta.id,
             title: meta.title,
             backend: Backend::Acp {
-                preset: "agy".to_string(),
+                preset: preset.id.to_string(),
                 remote_session_id: meta.remote_session_id.clone(),
             },
-            provider: "acp:agy".to_string(),
-            model: "agy".to_string(),
+            provider,
+            model: preset.id.to_string(),
             approval_mode,
             transient: false,
             effort: None,
@@ -703,9 +707,13 @@ impl SessionOpener for SessionHost {
 
     async fn fork_session(&self, id: &SessionId, turn: &TurnId) -> Result<OpenedSession> {
         let forked = Session::fork_stored(&self.session_config, id, Some(turn)).await?;
-        let source_is_acp = forked.meta().harness.as_deref() == Some("acp:agy");
-        if source_is_acp {
-            return self.build_acp_opened_session(forked, AcpStart::New);
+        if let Some(preset) = forked
+            .meta()
+            .harness
+            .as_deref()
+            .and_then(preset_for_harness)
+        {
+            return self.build_acp_opened_session(forked, preset, AcpStart::New);
         }
         let meta = forked.meta();
         let (provider, model) =
@@ -715,7 +723,12 @@ impl SessionOpener for SessionHost {
 
     async fn btw_session(&self, id: &SessionId) -> Result<OpenedSession> {
         let source = Session::stored_meta(&self.session_config, id).await?;
-        if source.harness.as_deref() == Some("acp:agy") {
+        if source
+            .harness
+            .as_deref()
+            .and_then(preset_for_harness)
+            .is_some()
+        {
             bail!("btw needs a native session; ACP sessions keep their own history");
         }
         let session = Session::memory_fork(&self.session_config, id).await?;
@@ -728,24 +741,25 @@ impl SessionOpener for SessionHost {
         Ok(opened)
     }
 
-    async fn create_acp_session(&self, preset: &str) -> Result<OpenedSession> {
-        if preset != AGY.id {
+    async fn create_acp_session(&self, preset_id: &str) -> Result<OpenedSession> {
+        let Some(preset) = find_preset(preset_id) else {
             bail!(
-                "unknown ACP preset: {preset}. Available: {}",
+                "unknown ACP preset: {preset_id}. Available: {}",
                 meerai_acp::presets()
                     .iter()
                     .map(|preset| preset.id)
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-        }
+        };
         let session = Session::open_or_create(
             &self.session_config,
             SessionId::new(),
             self.workspace_root.clone(),
         )
         .await?;
-        self.build_acp_opened_session(session, AcpStart::New)
+        let _ = AGY;
+        self.build_acp_opened_session(session, preset, AcpStart::New)
     }
 
     async fn read_session_events(&self, id: &SessionId) -> Result<Vec<LoggedEvent>> {

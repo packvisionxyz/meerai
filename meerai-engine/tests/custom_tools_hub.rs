@@ -63,6 +63,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                     tool: "custom-ping".to_string(),
                     permission: HubPermissionLevel::Allow,
                 }],
+                env_vars: Vec::new(),
             }),
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::OnException,
@@ -120,6 +121,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     };
 
     // Untrusted `.meerai/tools` keeps custom tools hidden from `support`.
@@ -204,6 +206,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                                 tool: "custom-ping".to_string(),
                                 permission: HubPermissionLevel::Allow,
                             }],
+                            env_vars: Vec::new(),
                         }),
                         workspace_isolation: HubWorkspaceIsolation::SharedLock,
                         notify_manager: HubNotifyMode::OnException,
@@ -283,6 +286,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                     working_dirs: Vec::new(),
                     subagents: Vec::new(),
                     tools: bad_grants,
+                    env_vars: Vec::new(),
                 }),
                 workspace_isolation: HubWorkspaceIsolation::SharedLock,
                 notify_manager: HubNotifyMode::OnException,
@@ -341,6 +345,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                     tool: "custom-ping".to_string(),
                     permission: HubPermissionLevel::Ask,
                 }],
+                env_vars: Vec::new(),
             }),
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::OnException,
@@ -397,6 +402,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                     permission: HubPermissionLevel::Allow,
                 }],
                 tools: Vec::new(),
+                env_vars: Vec::new(),
             }),
             workspace_isolation: HubWorkspaceIsolation::SharedLock,
             notify_manager: HubNotifyMode::OnException,

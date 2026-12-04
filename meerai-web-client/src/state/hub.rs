@@ -2,17 +2,17 @@ use std::collections::{HashMap, HashSet};
 
 use meerai_web_protocol::hub::{
     BrowseDirectoriesResponse, DirectoryEntryDto, HubAgentCapabilities, HubAgentDto, HubAgentRole,
-    HubAgentState, HubCleanupScope, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant,
-    HubNotificationDto, HubNotifyMode, HubParkedReason, HubPermissionLevel,
-    HubPermissionRequestDto, HubPermissionRequestStatus, HubRewindScope, HubRunDto,
-    HubSessionEventsResponse, HubSseEvent, HubStatusDto, HubSubagentGrant, HubTaskDto,
-    HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile, HubTriggerDto,
-    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
+    HubAgentState, HubCleanupScope, HubDirAccess, HubDirGrant, HubDirPermissionDto, HubEnvGrant,
+    HubEnvRequestDto, HubEnvRequestStatus, HubMcpGrant, HubNotificationDto, HubNotifyMode,
+    HubParkedReason, HubPermissionLevel, HubPermissionRequestDto, HubPermissionRequestStatus,
+    HubRewindScope, HubRunDto, HubSessionEventsResponse, HubSseEvent, HubStatusDto,
+    HubSubagentGrant, HubTaskDto, HubTaskStatus, HubThreadSummaryDto, HubToolGrant, HubToolProfile,
+    HubTriggerDto, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDirDto, HubWorkspaceIsolation,
     HubWorkspaceLinkDto, InboxItemDto, StartWorkspaceMcpAuthResponse, TriggerCreatedResponse,
     TrustState, UpdateAgentRequest, WebhookTokenResponse, WorkerTemplateDto, WorkspaceCatalogDto,
-    WorkspaceDiscoveryDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
-    WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto, WorkspaceToolEffect,
-    WorkspaceToolItemDto,
+    WorkspaceDiscoveryDto, WorkspaceEnvEntryDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
+    WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceOverviewDto, WorkspaceSubagentItemDto,
+    WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use meerai_web_protocol::{
     ApprovalModeDto, ChatGptLoginStartResponse, EffortDto, ProviderItemDto, ProvidersResponse,
@@ -232,6 +232,7 @@ pub enum HubCapabilityPickerKind {
     Mcp,
     Subagent,
     Tool,
+    Env,
     ExternalDir,
 }
 
@@ -241,6 +242,7 @@ impl HubCapabilityPickerKind {
             Self::Mcp => "Pick MCP servers from workspace",
             Self::Subagent => "Pick subagents from workspace",
             Self::Tool => "Pick tools from workspace",
+            Self::Env => "Pick environment variables from workspace",
             Self::ExternalDir => "Pick external working directories",
         }
     }
@@ -252,6 +254,7 @@ impl HubCapabilityPickerKind {
             }
             Self::Subagent => "No subagents found in the current workspace.",
             Self::Tool => "No tools found in the current workspace.",
+            Self::Env => "No environment variables configured in Workspace Settings yet.",
             Self::ExternalDir => {
                 "No external working directories are registered for this workspace yet."
             }
@@ -325,6 +328,7 @@ pub struct HubAgentForm {
     pub working_dirs: Vec<HubDirGrant>,
     pub subagents: Vec<HubSubagentGrant>,
     pub tools: Vec<HubToolGrant>,
+    pub env_vars: Vec<HubEnvGrant>,
     pub picker: Option<HubCapabilityPicker>,
     pub error: Option<String>,
 }
@@ -357,6 +361,7 @@ impl Default for HubAgentForm {
             working_dirs: Vec::new(),
             subagents: Vec::new(),
             tools: Vec::new(),
+            env_vars: Vec::new(),
             picker: None,
             error: None,
         }
@@ -406,6 +411,17 @@ impl HubAgentForm {
                     let tool = g.tool.trim();
                     (!tool.is_empty()).then(|| HubToolGrant {
                         tool: tool.to_owned(),
+                        permission: g.permission,
+                    })
+                })
+                .collect(),
+            env_vars: self
+                .env_vars
+                .iter()
+                .filter_map(|g| {
+                    let name = g.name.trim().to_ascii_uppercase();
+                    (!name.is_empty()).then_some(HubEnvGrant {
+                        name,
                         permission: g.permission,
                     })
                 })
@@ -526,6 +542,10 @@ pub enum HubConfirmAction {
     },
     RemoveWorkspace {
         path: String,
+    },
+    DeleteWorkspaceEnv {
+        workspace: String,
+        key: String,
     },
 }
 
@@ -796,6 +816,31 @@ impl Default for HubWorkspaceTelegramFormState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubEnvFormState {
+    pub open: bool,
+    pub key: TextBuffer,
+    pub value: TextBuffer,
+    pub description: TextBuffer,
+    pub is_secret: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for HubEnvFormState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            key: TextBuffer::new(""),
+            value: TextBuffer::new(""),
+            description: TextBuffer::new(""),
+            is_secret: true,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HubWorkspaceSettingsState {
     pub models_form: HubWorkspaceModelsFormState,
@@ -806,6 +851,7 @@ pub struct HubWorkspaceSettingsState {
     pub mcp_auth: Option<HubMcpAuthPanelState>,
     pub subagent_form: HubSubagentFormState,
     pub tool_form: HubToolFormState,
+    pub env_form: HubEnvFormState,
     pub dir_path_input: TextBuffer,
     pub dir_permission: HubDirPermissionDto,
 }
@@ -821,6 +867,7 @@ impl Default for HubWorkspaceSettingsState {
             mcp_auth: None,
             subagent_form: HubSubagentFormState::default(),
             tool_form: HubToolFormState::default(),
+            env_form: HubEnvFormState::default(),
             dir_path_input: TextBuffer::new(""),
             dir_permission: HubDirPermissionDto::Read,
         }
@@ -849,6 +896,10 @@ pub struct HubState {
     pub inbox: Vec<InboxItemDto>,
     pub permission_requests: Vec<HubPermissionRequestDto>,
     pub perm_decision_notes: HashMap<String, TextBuffer>,
+    pub env_requests: Vec<HubEnvRequestDto>,
+    pub env_prompt_values: HashMap<String, TextBuffer>,
+    pub env_prompt_secrets: HashMap<String, bool>,
+    pub env_prompt_notes: HashMap<String, TextBuffer>,
     pub inbox_decline_reasons: HashMap<String, TextBuffer>,
     pub inbox_question_selected: HashMap<String, HashMap<String, Vec<String>>>,
     pub inbox_question_custom: HashMap<String, HashMap<String, TextBuffer>>,
@@ -947,6 +998,10 @@ impl Default for HubState {
             inbox: Vec::new(),
             permission_requests: Vec::new(),
             perm_decision_notes: HashMap::new(),
+            env_requests: Vec::new(),
+            env_prompt_values: HashMap::new(),
+            env_prompt_secrets: HashMap::new(),
+            env_prompt_notes: HashMap::new(),
             inbox_decline_reasons: HashMap::new(),
             inbox_question_selected: HashMap::new(),
             inbox_question_custom: HashMap::new(),
@@ -1032,7 +1087,20 @@ pub fn hub_badge_count(state: &AppState) -> usize {
             )
         })
         .count();
-    state.hub.inbox.len() + pending_perms + unacked
+    let pending_envs = state
+        .hub
+        .env_requests
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.status,
+                HubEnvRequestStatus::PendingUser
+                    | HubEnvRequestStatus::Escalated
+                    | HubEnvRequestStatus::PendingOrchestrator
+            )
+        })
+        .count();
+    state.hub.inbox.len() + pending_perms + pending_envs + unacked
 }
 
 pub fn select_hub_workspace(state: &mut AppState, workspace: String) {
@@ -2126,6 +2194,11 @@ pub fn apply_hub_permission_requests(state: &mut AppState, mut list: Vec<HubPerm
     state.hub.permission_requests = list;
 }
 
+pub fn apply_hub_env_requests(state: &mut AppState, mut list: Vec<HubEnvRequestDto>) {
+    list.sort_by_key(|item| std::cmp::Reverse(item.created_at_ms));
+    state.hub.env_requests = list;
+}
+
 pub fn apply_hub_links(state: &mut AppState, links: Vec<HubWorkspaceLinkDto>) {
     state.hub.workspace_links = links;
 }
@@ -2523,6 +2596,7 @@ pub fn open_edit_agent_form(state: &mut AppState, agent: &HubAgentDto) {
         working_dirs: caps.working_dirs,
         subagents: caps.subagents,
         tools: caps.tools,
+        env_vars: caps.env_vars,
         ..HubAgentForm::default()
     };
     form.name.replace_text(agent.name.clone());
@@ -2840,6 +2914,22 @@ pub fn filter_catalog_tools<'a>(
         .collect()
 }
 
+pub fn filter_catalog_env_vars<'a>(
+    catalog: &'a WorkspaceCatalogDto,
+    query: &str,
+) -> Vec<&'a WorkspaceEnvEntryDto> {
+    let q = query.trim().to_ascii_lowercase();
+    catalog
+        .env_vars
+        .iter()
+        .filter(|e| {
+            q.is_empty()
+                || e.key.to_ascii_lowercase().contains(&q)
+                || e.description.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 pub fn filter_catalog_external_dirs<'a>(
     catalog: &'a WorkspaceCatalogDto,
     query: &str,
@@ -2906,6 +2996,7 @@ pub fn apply_worker_template_to_form(state: &mut AppState, template: &WorkerTemp
         state.hub.agent_form.working_dirs = caps.working_dirs;
         state.hub.agent_form.subagents = caps.subagents;
         state.hub.agent_form.tools = caps.tools;
+        state.hub.agent_form.env_vars = caps.env_vars;
     }
     state.hub.agent_form.error = None;
 }
@@ -2954,6 +3045,7 @@ fn default_form_capabilities_for_template(
                 permission: HubPermissionLevel::Allow,
             }],
             tools: read_tools(),
+            env_vars: Vec::new(),
         },
         "integrator" => {
             let mut tools = read_tools();
@@ -2995,6 +3087,51 @@ fn default_form_capabilities_for_template(
                     },
                 ],
                 tools,
+                env_vars: Vec::new(),
+            }
+        }
+        "implementer" => {
+            let mut tools = read_tools();
+            tools.extend([
+                HubToolGrant {
+                    tool: "code-write_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-edit_file".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "code-shell".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "acp-*".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+                HubToolGrant {
+                    tool: "web-*".into(),
+                    permission: HubPermissionLevel::Ask,
+                },
+            ]);
+            HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: vec![HubDirGrant {
+                    path: workspace.to_owned(),
+                    permission: HubDirAccess::ReadWrite,
+                }],
+                subagents: vec![
+                    HubSubagentGrant {
+                        agent_type: "explore".into(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                    HubSubagentGrant {
+                        agent_type: "general".into(),
+                        permission: HubPermissionLevel::Ask,
+                    },
+                ],
+                tools,
+                env_vars: Vec::new(),
             }
         }
         _ => {
@@ -3034,6 +3171,7 @@ fn default_form_capabilities_for_template(
                     },
                 ],
                 tools,
+                env_vars: Vec::new(),
             }
         }
     }
@@ -3389,6 +3527,25 @@ pub fn hub_workspace_permission_requests(hub: &HubState) -> Vec<HubPermissionReq
         .collect()
 }
 
+pub fn hub_workspace_env_requests(hub: &HubState) -> Vec<HubEnvRequestDto> {
+    let Some(ws) = hub.selected_workspace.as_deref() else {
+        return Vec::new();
+    };
+    hub.env_requests
+        .iter()
+        .filter(|req| {
+            req.workspace == ws
+                && matches!(
+                    req.status,
+                    HubEnvRequestStatus::PendingUser
+                        | HubEnvRequestStatus::Escalated
+                        | HubEnvRequestStatus::PendingOrchestrator
+                )
+        })
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubWorkerWorkTone {
     Running,
@@ -3526,6 +3683,7 @@ pub fn worker_works_for_workspace(hub: &HubState, workspace: &str) -> Vec<HubWor
                 let label = match run.parked_reason {
                     Some(HubParkedReason::Approval) => "parked: approval",
                     Some(HubParkedReason::Question) => "parked: question",
+                    Some(HubParkedReason::Env) => "parked: env",
                     None => "parked",
                 };
                 (label, HubWorkerWorkTone::Warn, 0, true)
@@ -4791,6 +4949,7 @@ mod tests {
                 tool: "code-read_file".into(),
                 permission: HubPermissionLevel::Allow,
             }],
+            env_vars: Vec::new(),
         });
 
         open_edit_agent_form(&mut state, &worker);
@@ -4997,6 +5156,7 @@ mod tests {
                     args: vec!["run".into(), "lint".into()],
                     timeout_ms: Some(30_000),
                 }],
+                env_vars: Vec::new(),
                 external_dirs: vec![HubWorkspaceDirDto {
                     path: "/tmp/scratch-scripts".to_owned(),
                     permission: HubDirPermissionDto::Edit,
@@ -5137,6 +5297,7 @@ mod tests {
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
                 tools: Vec::new(),
+                env_vars: Vec::new(),
                 external_dirs: Vec::new(),
                 warnings: Vec::new(),
             },
@@ -5801,6 +5962,7 @@ mod tests {
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
                 tools: Vec::new(),
+                env_vars: Vec::new(),
                 external_dirs: Vec::new(),
                 warnings: Vec::new(),
             },
@@ -5851,6 +6013,7 @@ mod tests {
                 mcp_servers: Vec::new(),
                 subagents: Vec::new(),
                 tools: Vec::new(),
+                env_vars: Vec::new(),
                 external_dirs: Vec::new(),
                 warnings: Vec::new(),
             },
@@ -6249,6 +6412,7 @@ mod tests {
         state.hub.selected_workspace = Some("/ws/main".to_owned());
         state.hub.agent_form.role = HubAgentRole::Worker;
         let caps = default_form_capabilities_for_template("implementer", "/ws/main");
+        assert!(caps.tools.iter().any(|g| g.tool == "acp-*"));
         state.hub.agent_form.approval_mode = "ask".to_owned();
         state.hub.agent_form.tools = caps.tools;
         assert!(auto_mode_asking_grants(&state.hub).is_empty());
@@ -6327,5 +6491,90 @@ mod tests {
             works[0].task_title.as_deref(),
             Some("[P1-5] Implement Meta Pixel")
         );
+    }
+
+    #[test]
+    fn env_catalog_filtering_and_pending_request_badges() {
+        let mut state = AppState::default();
+        state.hub.selected_workspace = Some("/ws/main".to_owned());
+        state.hub.workspace_catalog = Some(WorkspaceCatalogDto {
+            workspace: "/ws/main".to_owned(),
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_temperature: None,
+            max_cost_usd: None,
+            cost_window: meerai_web_protocol::hub::HubCostWindow::Lifetime,
+            telegram: Default::default(),
+            mcp_servers: Vec::new(),
+            subagents: Vec::new(),
+            tools: Vec::new(),
+            env_vars: vec![
+                WorkspaceEnvEntryDto {
+                    key: "META_PAGE_ID".to_owned(),
+                    description: "Page ID".to_owned(),
+                    is_secret: false,
+                    is_set: true,
+                    updated_at_ms: 100,
+                },
+                WorkspaceEnvEntryDto {
+                    key: "GEMINI_API_KEY".to_owned(),
+                    description: "Gemini key".to_owned(),
+                    is_secret: true,
+                    is_set: true,
+                    updated_at_ms: 100,
+                },
+            ],
+            external_dirs: Vec::new(),
+            warnings: Vec::new(),
+        });
+        let filtered =
+            filter_catalog_env_vars(state.hub.workspace_catalog.as_ref().unwrap(), "gemini");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].key, "GEMINI_API_KEY");
+
+        state.hub.env_requests = vec![
+            HubEnvRequestDto {
+                id: "env-req-1".to_owned(),
+                workspace: "/ws/main".to_owned(),
+                worker_id: "w1".to_owned(),
+                worker_name: "w1".to_owned(),
+                session_id: Some("ses-1".to_owned()),
+                key: "META_SYSTEM_USER_TOKEN".to_owned(),
+                description: "Token".to_owned(),
+                is_secret: true,
+                kind: meerai_web_protocol::hub::HubEnvRequestKind::ProvideValue,
+                reason: "Need token".to_owned(),
+                status: HubEnvRequestStatus::PendingUser,
+                target_agent_id: Some("w1".to_owned()),
+                decision_note: None,
+                decided_by: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            HubEnvRequestDto {
+                id: "env-req-2".to_owned(),
+                workspace: "/ws/main".to_owned(),
+                worker_id: "w1".to_owned(),
+                worker_name: "w1".to_owned(),
+                session_id: Some("ses-1".to_owned()),
+                key: "META_PAGE_ID".to_owned(),
+                description: "Page".to_owned(),
+                is_secret: false,
+                kind: meerai_web_protocol::hub::HubEnvRequestKind::RequestAccess,
+                reason: "Already decided".to_owned(),
+                status: HubEnvRequestStatus::Approved,
+                target_agent_id: Some("w1".to_owned()),
+                decision_note: None,
+                decided_by: None,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+            },
+        ];
+        assert_eq!(hub_badge_count(&state), 1);
+
+        let mut parked_run = test_run("r-env", "w1", "ses-1", HubRunState::Parked, 300);
+        parked_run.parked_reason = Some(HubParkedReason::Env);
+        assert_eq!(parked_run.parked_reason, Some(HubParkedReason::Env));
     }
 }

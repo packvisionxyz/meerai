@@ -18,18 +18,47 @@ pub struct AcpPreset {
     pub id: &'static str,
     pub command: &'static str,
     pub args: &'static [&'static str],
+    pub npx_package: Option<&'static str>,
 }
 
 pub const AGY: AcpPreset = AcpPreset {
     id: "agy",
     command: "agy",
     args: &["acp"],
+    npx_package: None,
 };
 
-pub const PRESETS: &[AcpPreset] = &[AGY];
+pub const CLAUDE: AcpPreset = AcpPreset {
+    id: "claude",
+    command: "claude-agent-acp",
+    args: &[],
+    npx_package: Some("@agentclientprotocol/claude-agent-acp"),
+};
+
+pub const CODEX: AcpPreset = AcpPreset {
+    id: "codex",
+    command: "codex-acp",
+    args: &[],
+    npx_package: Some("@agentclientprotocol/codex-acp"),
+};
+
+pub const PRESETS: &[AcpPreset] = &[AGY, CLAUDE, CODEX];
 
 pub fn presets() -> &'static [AcpPreset] {
     PRESETS
+}
+
+pub fn find_preset(id: &str) -> Option<AcpPreset> {
+    let target = id.trim();
+    PRESETS
+        .iter()
+        .copied()
+        .find(|preset| preset.id.eq_ignore_ascii_case(target))
+}
+
+pub fn preset_for_harness(harness: &str) -> Option<AcpPreset> {
+    let rest = harness.trim().strip_prefix("acp:")?;
+    find_preset(rest)
 }
 
 #[cfg(test)]
@@ -48,8 +77,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_holds_only_agy() {
-        assert_eq!(presets(), &[AGY]);
+    fn catalog_includes_agy_claude_and_codex() {
+        assert_eq!(presets(), &[AGY, CLAUDE, CODEX]);
+        assert_eq!(find_preset("agy"), Some(AGY));
+        assert_eq!(find_preset("Claude"), Some(CLAUDE));
+        assert_eq!(find_preset("codex"), Some(CODEX));
+        assert_eq!(preset_for_harness("acp:claude"), Some(CLAUDE));
+        assert_eq!(preset_for_harness("acp:codex"), Some(CODEX));
+        assert_eq!(preset_for_harness("native"), None);
     }
 
     #[test]

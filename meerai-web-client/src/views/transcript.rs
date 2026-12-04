@@ -144,7 +144,7 @@ pub(super) fn TranscriptScroll(
         <div class="transcript-shell">
             <section id=id class="transcript" role="log" aria-live="polite" on:scroll=move |ev| {
                 let el: web_sys::HtmlElement = event_target(&ev);
-                show_jump_latest.set(el.scroll_height() - el.scroll_top() - el.client_height() > 180);
+                show_jump_latest.set(el.scroll_height() - el.scroll_top() - el.client_height() > 80);
                 if let Some(handler) = on_scroll { handler.run(()); }
             }>
                 <div class="transcript-inner conversation-column">{children()}</div>

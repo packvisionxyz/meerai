@@ -19,6 +19,7 @@ pub enum CredentialKind {
     Webhook,
     Mcp,
     Telegram,
+    Env,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +110,7 @@ pub enum Credential {
     Webhook(String),
     Mcp(McpCredential),
     Telegram(String),
+    Env(String),
 }
 
 impl Credential {
@@ -119,41 +121,67 @@ impl Credential {
             Self::Webhook(_) => CredentialKind::Webhook,
             Self::Mcp(_) => CredentialKind::Mcp,
             Self::Telegram(_) => CredentialKind::Telegram,
+            Self::Env(_) => CredentialKind::Env,
         }
     }
 
     pub fn api_key(&self) -> Option<&str> {
         match self {
             Self::ApiKey(key) => Some(key),
-            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) => None,
+            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) | Self::Env(_) => {
+                None
+            }
         }
     }
 
     pub fn oauth(&self) -> Option<&OAuthCredential> {
         match self {
             Self::OAuth(credential) => Some(credential),
-            Self::ApiKey(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) => None,
+            Self::ApiKey(_)
+            | Self::Webhook(_)
+            | Self::Mcp(_)
+            | Self::Telegram(_)
+            | Self::Env(_) => None,
         }
     }
 
     pub fn webhook(&self) -> Option<&str> {
         match self {
             Self::Webhook(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) | Self::Telegram(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) | Self::Telegram(_) | Self::Env(_) => {
+                None
+            }
         }
     }
 
     pub fn mcp(&self) -> Option<&McpCredential> {
         match self {
             Self::Mcp(credential) => Some(credential),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Telegram(_) => None,
+            Self::ApiKey(_)
+            | Self::OAuth(_)
+            | Self::Webhook(_)
+            | Self::Telegram(_)
+            | Self::Env(_) => None,
         }
     }
 
     pub fn telegram(&self) -> Option<&str> {
         match self {
             Self::Telegram(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Env(_) => {
+                None
+            }
+        }
+    }
+
+    pub fn env(&self) -> Option<&str> {
+        match self {
+            Self::Env(value) => Some(value),
+            Self::ApiKey(_)
+            | Self::OAuth(_)
+            | Self::Webhook(_)
+            | Self::Mcp(_)
+            | Self::Telegram(_) => None,
         }
     }
 }
@@ -182,6 +210,9 @@ pub trait SecretStore: Send + Sync {
             }
             Credential::Telegram(_) => {
                 anyhow::bail!("this credential store cannot persist Telegram credentials")
+            }
+            Credential::Env(_) => {
+                anyhow::bail!("this credential store cannot persist env variables")
             }
         }
     }
@@ -289,6 +320,12 @@ impl SecretStore for MemorySecretStore {
                     anyhow::bail!("Telegram bot token cannot be empty");
                 }
                 Credential::Telegram(trimmed.to_string())
+            }
+            Credential::Env(value) => {
+                if value.is_empty() {
+                    anyhow::bail!("environment variable value cannot be empty");
+                }
+                Credential::Env(value.clone())
             }
             Credential::Mcp(mcp) => {
                 mcp.validate()?;

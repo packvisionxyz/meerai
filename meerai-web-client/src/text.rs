@@ -8,6 +8,7 @@ pub enum UiEffect {
     Focus(String),
     ScrollToBottom(String),
     ScrollToBottomIfNear(String),
+    SyncJumpLatest(String),
     ScrollIntoView(String),
     SetTitle(String),
     OpenUrl(String),
@@ -42,6 +43,10 @@ impl UiEffects {
 
     pub fn scroll_to_bottom_if_near(&mut self, id: &str) {
         self.push(UiEffect::ScrollToBottomIfNear(id.to_owned()));
+    }
+
+    pub fn sync_jump_latest(&mut self, id: &str) {
+        self.push(UiEffect::SyncJumpLatest(id.to_owned()));
     }
 
     pub fn scroll_into_view(&mut self, id: &str) {

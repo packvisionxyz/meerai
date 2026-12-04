@@ -1,9 +1,10 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use meerai_web_protocol::hub::{
-    AnswerQuestionRequest, DecideApprovalRequest, DecidePermissionRequest, HubApprovalDecision,
-    HubGrantScope, HubPermissionRequestDto, HubPermissionRequestStatus, HubQuestionAnswerDto,
-    InboxItemDto, InboxItemKind,
+    AnswerQuestionRequest, DecideApprovalRequest, DecideHubEnvRequest, DecidePermissionRequest,
+    HubApprovalDecision, HubEnvRequestDto, HubEnvRequestStatus, HubGrantScope,
+    HubPermissionRequestDto, HubPermissionRequestStatus, HubQuestionAnswerDto, InboxItemDto,
+    InboxItemKind, ProvideHubEnvRequest,
 };
 
 use crate::state::{
@@ -20,6 +21,7 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                 latest_broken_orchestrator_run(&s.hub),
                 s.hub.inbox.clone(),
                 s.hub.permission_requests.clone(),
+                s.hub.env_requests.clone(),
                 s.hub.notifications.clone(),
             )
         })
@@ -30,12 +32,12 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
             <div class="hub-section-head">
                 <div>
                     <h3>"Ops & Alerts"</h3>
-                    <p class="hub-muted">"Resolve session recovery, parked approvals, permission requests, questions, and notifications."</p>
+                    <p class="hub-muted">"Resolve session recovery, parked approvals, permission requests, env requests, questions, and notifications."</p>
                 </div>
             </div>
 
             {move || {
-                let (recovery, inbox, perm_requests, notifications) = inbox_memo.get();
+                let (recovery, inbox, perm_requests, env_requests, notifications) = inbox_memo.get();
                 let open_perms: Vec<_> = perm_requests
                     .into_iter()
                     .filter(|r| {
@@ -43,6 +45,17 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                             r.status,
                             HubPermissionRequestStatus::Escalated
                                 | HubPermissionRequestStatus::PendingOrchestrator
+                        )
+                    })
+                    .collect();
+                let open_envs: Vec<_> = env_requests
+                    .into_iter()
+                    .filter(|r| {
+                        matches!(
+                            r.status,
+                            HubEnvRequestStatus::PendingUser
+                                | HubEnvRequestStatus::Escalated
+                                | HubEnvRequestStatus::PendingOrchestrator
                         )
                     })
                     .collect();
@@ -125,6 +138,15 @@ pub fn HubInboxView(store: StoreHandle) -> impl IntoView {
                         } else {
                             open_perms.into_iter().map(|req| {
                                 render_permission_request(store, req)
+                            }).collect_view().into_any()
+                        }}
+
+                        <h4>{format!("Env requests ({})", open_envs.len())}</h4>
+                        {if open_envs.is_empty() {
+                            view! { <div class="hub-empty">"No pending env value or access requests."</div> }.into_any()
+                        } else {
+                            open_envs.into_iter().map(|req| {
+                                render_env_request(store, req)
                             }).collect_view().into_any()
                         }}
 
@@ -327,6 +349,267 @@ pub(super) fn render_permission_request(
                                     granted_level: None,
                                     note,
                                     resume_worker: true,
+                                },
+                            );
+                        }
+                    }
+                >
+                    "Deny"
+                </button>
+                {req.session_id.clone().filter(|sid| {
+                    !sid.trim().is_empty()
+                        && store.with(|s| s.hub.session.session_id.as_deref() != Some(sid.as_str()))
+                }).map(|sid| view! {
+                    <button
+                        type="button"
+                        class="btn small hub-action-end"
+                        title="Inspect worker thread in Chat"
+                        on:click=move |_| {
+                            let target = sid.clone();
+                            store.update(|s| open_hub_session(s, target.clone()));
+                            if let Some(transport) = crate::transport::current() {
+                                transport.hub_fetch_session_events(target, None);
+                            }
+                        }
+                    >
+                        "Inspect"
+                    </button>
+                })}
+            </div>
+        </article>
+    }
+    .into_any()
+}
+
+pub(super) fn render_env_request(store: StoreHandle, req: HubEnvRequestDto) -> AnyView {
+    let needs_value = req.status == HubEnvRequestStatus::PendingUser;
+    let is_escalated = req.status == HubEnvRequestStatus::Escalated;
+    let status_label = match req.status {
+        HubEnvRequestStatus::PendingUser => "awaiting user value",
+        HubEnvRequestStatus::PendingOrchestrator => "awaiting orchestrator",
+        HubEnvRequestStatus::Escalated => "escalated to operator",
+        HubEnvRequestStatus::Approved => "approved",
+        HubEnvRequestStatus::Denied => "denied",
+    };
+
+    let id_val = req.id.clone();
+    let id_sec = req.id.clone();
+    let id_note = req.id.clone();
+    let id_save = req.id.clone();
+    let id_approve = req.id.clone();
+    let id_deny = req.id.clone();
+
+    let default_secret = req.is_secret;
+    let val_text = store.with(|s| {
+        s.hub
+            .env_prompt_values
+            .get(&req.id)
+            .map(|b| b.text.clone())
+            .unwrap_or_default()
+    });
+    let note_text = store.with(|s| {
+        s.hub
+            .env_prompt_notes
+            .get(&req.id)
+            .map(|b| b.text.clone())
+            .unwrap_or_default()
+    });
+    let is_secret = store.with(|s| {
+        s.hub
+            .env_prompt_secrets
+            .get(&req.id)
+            .copied()
+            .unwrap_or(default_secret)
+    });
+
+    view! {
+        <article class="hub-card">
+            <div class="hub-card-head">
+                <div>
+                    <strong>{req.worker_name}</strong>
+                    <span class="hub-badge info">{req.kind.label()}</span>
+                    <span class="hub-badge" class:warn=needs_value || is_escalated>{status_label}</span>
+                </div>
+                <span class="hub-muted">{req.workspace}</span>
+            </div>
+            <div class="hub-card-title">
+                <code>{req.key.clone()}</code>
+                {(req.target_agent_id.is_some()).then(|| view! {
+                    <span class="hub-muted">" (grant access on save)"</span>
+                })}
+            </div>
+            {(!req.reason.trim().is_empty()).then(|| {
+                let reason_txt = req.reason.clone();
+                view! { <p class="hub-card-desc">{reason_txt}</p> }
+            })}
+            {(!req.description.trim().is_empty() && req.description != req.reason).then(|| view! {
+                <div class="hub-card-meta"><span>{req.description}</span></div>
+            })}
+
+            {if needs_value {
+                view! {
+                    <div class="hub-card-fields">
+                        <input
+                            type={
+                                let id_sec_type = id_sec.clone();
+                                move || {
+                                    let sec = store.with(|s| {
+                                        s.hub
+                                            .env_prompt_secrets
+                                            .get(&id_sec_type)
+                                            .copied()
+                                            .unwrap_or(default_secret)
+                                    });
+                                    if sec { "password" } else { "text" }
+                                }
+                            }
+                            class="input"
+                            placeholder=format!("Enter value for {}...", req.key)
+                            prop:value=val_text
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                store.update(|s| {
+                                    s.hub
+                                        .env_prompt_values
+                                        .entry(id_val.clone())
+                                        .or_insert_with(|| crate::text::TextBuffer::new(""))
+                                        .replace_text(v);
+                                });
+                            }
+                        />
+                        <label class="hub-checkbox-row">
+                            <input
+                                type="checkbox"
+                                prop:checked=is_secret
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    store.update(|s| {
+                                        s.hub.env_prompt_secrets.insert(id_sec.clone(), checked);
+                                    });
+                                }
+                            />
+                            <span>"Secret (mask in UI, inject as $VAR in shell only)"</span>
+                        </label>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="hub-card-meta">
+                        <span>"Value is already encrypted in Hub vault; approving grants this worker access."</span>
+                    </div>
+                }.into_any()
+            }}
+
+            <input
+                type="text"
+                class="input"
+                placeholder="Optional note..."
+                prop:value=note_text
+                on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    store.update(|s| {
+                        s.hub
+                            .env_prompt_notes
+                            .entry(id_note.clone())
+                            .or_insert_with(|| crate::text::TextBuffer::new(""))
+                            .replace_text(v);
+                    });
+                }
+            />
+
+            <div class="hub-card-actions">
+                {if needs_value {
+                    view! {
+                        <button
+                            type="button"
+                            class="btn small primary"
+                            on:click=move |_| {
+                                let (val, sec, note) = store.with(|s| {
+                                    let val = s
+                                        .hub
+                                        .env_prompt_values
+                                        .get(&id_save)
+                                        .map(|b| b.text.clone())
+                                        .unwrap_or_default();
+                                    let sec = s
+                                        .hub
+                                        .env_prompt_secrets
+                                        .get(&id_save)
+                                        .copied()
+                                        .unwrap_or(default_secret);
+                                    let note = s
+                                        .hub
+                                        .env_prompt_notes
+                                        .get(&id_save)
+                                        .map(|b| b.text.trim().to_owned())
+                                        .filter(|t| !t.is_empty());
+                                    (val, sec, note)
+                                });
+                                if val.is_empty() {
+                                    store.update(|s| s.hub.error = Some("Env value cannot be empty".to_owned()));
+                                    return;
+                                }
+                                if let Some(transport) = crate::transport::current() {
+                                    transport.hub_provide_env_request(
+                                        id_save.clone(),
+                                        ProvideHubEnvRequest {
+                                            value: val,
+                                            is_secret: Some(sec),
+                                            grant_to_worker: true,
+                                            note,
+                                        },
+                                    );
+                                }
+                            }
+                        >
+                            "Save & Approve"
+                        </button>
+                    }.into_any()
+                } else {
+                    view! {
+                        <button
+                            type="button"
+                            class="btn small primary"
+                            on:click=move |_| {
+                                let note = store.with(|s| {
+                                    s.hub
+                                        .env_prompt_notes
+                                        .get(&id_approve)
+                                        .map(|b| b.text.trim().to_owned())
+                                        .filter(|t| !t.is_empty())
+                                });
+                                if let Some(transport) = crate::transport::current() {
+                                    transport.hub_decide_env_request(
+                                        id_approve.clone(),
+                                        DecideHubEnvRequest {
+                                            approve: true,
+                                            note,
+                                        },
+                                    );
+                                }
+                            }
+                        >
+                            "Approve"
+                        </button>
+                    }.into_any()
+                }}
+                <button
+                    type="button"
+                    class="btn small danger"
+                    on:click=move |_| {
+                        let note = store.with(|s| {
+                            s.hub
+                                .env_prompt_notes
+                                .get(&id_deny)
+                                .map(|b| b.text.trim().to_owned())
+                                .filter(|t| !t.is_empty())
+                        });
+                        if let Some(transport) = crate::transport::current() {
+                            transport.hub_decide_env_request(
+                                id_deny.clone(),
+                                DecideHubEnvRequest {
+                                    approve: false,
+                                    note,
                                 },
                             );
                         }

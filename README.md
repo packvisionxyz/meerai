@@ -1220,6 +1220,7 @@ OS sandboxing on Windows hosts.
 - [docs/harness-internals.md](docs/harness-internals.md) — implementation reference: crate layout, configuration, turn-loop internals, TUI internals, and known traps
 - [docs/tui-design.md](docs/tui-design.md) — modal TUI design, keybindings, pickers, diff review, and async Rust rendering architecture
 - [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai web`): host registry, parity HTTP/SSE API, `web.lock`, and the Leptos DOM client (Agent + Hub modes) behind `--features web`
+- [docs/browser-ui-react-plan.md](docs/browser-ui-react-plan.md) — proposed React transcript pilot, verification checklist, and migration gates
 - [docs/acp.md](docs/acp.md) — Agent Client Protocol: the landed `agy` client (M13), the planned `meerai acp` editor surface (M14), and the trust boundary
 - [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai web` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
 - [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and per-workspace Telegram Bot bridge

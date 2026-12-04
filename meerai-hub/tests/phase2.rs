@@ -1403,3 +1403,99 @@ async fn bounded_live_window_and_paginated_replay() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn cancel_stale_approval_and_finished_run_do_not_conflict() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-stale-cancel");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("stale.db")).unwrap();
+    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store,
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+    let _ = register_ws(&engine, &ws, "orch-stale");
+    let agent = create_worker(
+        &engine,
+        &ws,
+        "stale-worker",
+        HubToolProfile::Full,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run = engine
+        .runner()
+        .run_manual(&agent.id, "trigger approval".to_string())
+        .await
+        .unwrap();
+    let w = wait_for_worker(&opener, &run.session_id).await;
+    let _ = w.cmd_rx.lock().await.recv().await.unwrap();
+    let tx = w.event_tx.as_ref().unwrap();
+    let req_id = RequestId::from_raw("apr-stale-1");
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t-stale"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::ApprovalRequested {
+        request: ApprovalRequest {
+            request_id: req_id.clone(),
+            turn_id: TurnId::from("t-stale"),
+            kind: ApprovalKind::ToolCall,
+            preview: ApprovalPreview {
+                title: "shell: echo hi".into(),
+                detail: "code-shell".into(),
+            },
+            effect: None,
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Parked).await;
+
+    opener.push_event(
+        &run.session_id,
+        1,
+        SessionEvent::ApprovalRequested {
+            request_id: req_id.clone(),
+            kind: ApprovalKind::ToolCall,
+            preview: ApprovalPreview {
+                title: "shell: echo hi".into(),
+                detail: "code-shell".into(),
+            },
+        },
+    );
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from("t-stale"),
+        reason: TurnEndReason::Failed {
+            error: "step failed".into(),
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Failed).await;
+
+    let res = engine
+        .runner()
+        .decide_inbox_approval(
+            &run.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Cancel,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(res.resolved);
+
+    let stopped = engine.runner().stop_run(&run.id).unwrap();
+    assert_eq!(stopped.state, HubRunState::Failed);
+
+    engine.shutdown();
+}

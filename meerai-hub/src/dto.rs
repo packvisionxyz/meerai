@@ -847,6 +847,8 @@ pub struct WorkspaceCatalogDto {
     #[serde(default)]
     pub tools: Vec<WorkspaceToolItemDto>,
     #[serde(default)]
+    pub env_vars: Vec<WorkspaceEnvEntryDto>,
+    #[serde(default)]
     pub external_dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub warnings: Vec<String>,
@@ -1204,6 +1206,51 @@ fn default_context_window_tokens() -> u64 {
 
 fn default_live_window_entries() -> usize {
     500
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceEnvEntryDto {
+    pub key: String,
+    #[serde(default)]
+    pub description: String,
+    pub is_secret: bool,
+    pub is_set: bool,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SetWorkspaceEnvRequest {
+    pub workspace: String,
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_secret: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DeleteWorkspaceEnvRequest {
+    pub workspace: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ProvideHubEnvRequest {
+    pub value: String,
+    #[serde(default)]
+    pub is_secret: Option<bool>,
+    #[serde(default = "default_true")]
+    pub grant_to_worker: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DecideHubEnvRequest {
+    pub approve: bool,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 pub(crate) fn deserialize_double_option<'de, T, D>(

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -29,6 +30,28 @@ pub enum SandboxPolicy {
     Unrestricted,
 }
 
+#[derive(Clone)]
+pub struct SharedEnvResolver(Arc<dyn Fn() -> BTreeMap<String, String> + Send + Sync>);
+
+impl SharedEnvResolver {
+    pub fn new<F>(resolver: F) -> Self
+    where
+        F: Fn() -> BTreeMap<String, String> + Send + Sync + 'static,
+    {
+        Self(Arc::new(resolver))
+    }
+
+    pub fn resolve(&self) -> BTreeMap<String, String> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for SharedEnvResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedEnvResolver").finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldCommand {
     pub program: String,
@@ -36,6 +59,7 @@ pub struct WorldCommand {
     pub cwd: PathBuf,
     pub removed_env_vars: Vec<String>,
     pub env_allowlist: Option<Vec<String>>,
+    pub injected_env: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -338,6 +362,9 @@ async fn run_command(
     scrub_command_env(&mut cmd, &command.removed_env_vars);
     for var in &command.removed_env_vars {
         cmd.env_remove(var);
+    }
+    for (key, value) in &command.injected_env {
+        cmd.env(key, value);
     }
     #[cfg(unix)]
     unsafe {
@@ -802,6 +829,7 @@ mod tests {
             cwd: PathBuf::from("/workspace"),
             removed_env_vars: Vec::new(),
             env_allowlist: None,
+            injected_env: BTreeMap::new(),
         };
 
         let write_args = bwrap_args_with_sensitive(
@@ -903,6 +931,7 @@ mod tests {
             cwd: ws.path().to_path_buf(),
             removed_env_vars: Vec::new(),
             env_allowlist: None,
+            injected_env: BTreeMap::new(),
         };
         let args = bwrap_args(&write_policy, &cmd);
         let bind_idx = args.iter().position(|a| a == "--bind").unwrap();
@@ -956,6 +985,7 @@ mod tests {
                         cwd: dir.path().to_path_buf(),
                         removed_env_vars: vec!["MY_CUSTOM_VAR".to_string()],
                         env_allowlist: None,
+                        injected_env: BTreeMap::new(),
                     },
                     &SandboxPolicy::Unrestricted,
                     Duration::from_secs(5),
@@ -970,6 +1000,41 @@ mod tests {
                 WorldExecOutcome::TimedOut => panic!("unexpected timeout"),
             }
 
+            let mut injected = BTreeMap::new();
+            injected.insert(
+                "GEMINI_API_KEY".to_string(),
+                "worker-gemini-123".to_string(),
+            );
+            injected.insert("META_PAGE_ID".to_string(), "112334973863341".to_string());
+            let injected_outcome = world
+                .spawn_command(
+                    &WorldCommand {
+                        program: "sh".to_string(),
+                        args: vec![
+                            "-c".to_string(),
+                            "printf '%s:%s:%s' \"${OPENAI_API_KEY:-NONE}\" \"${GEMINI_API_KEY:-NONE}\" \"${META_PAGE_ID:-NONE}\"".to_string(),
+                        ],
+                        cwd: dir.path().to_path_buf(),
+                        removed_env_vars: Vec::new(),
+                        env_allowlist: Some(strict_env_allowlist()),
+                        injected_env: injected,
+                    },
+                    &SandboxPolicy::Unrestricted,
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            match injected_outcome {
+                WorldExecOutcome::Output(out) => {
+                    assert!(out.status.success());
+                    assert_eq!(
+                        String::from_utf8_lossy(&out.stdout),
+                        "NONE:worker-gemini-123:112334973863341"
+                    );
+                }
+                WorldExecOutcome::TimedOut => panic!("unexpected timeout"),
+            }
+
             let timed_out = world
                 .spawn_command(
                     &WorldCommand {
@@ -978,6 +1043,7 @@ mod tests {
                         cwd: dir.path().to_path_buf(),
                         removed_env_vars: Vec::new(),
                         env_allowlist: None,
+                        injected_env: BTreeMap::new(),
                     },
                     &SandboxPolicy::Unrestricted,
                     Duration::from_millis(80),

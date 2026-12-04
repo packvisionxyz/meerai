@@ -98,7 +98,11 @@ pub fn build_orchestrator_runtime_context(
     );
     let _ = writeln!(
         out,
-        "- When coding work is needed, ask the user (via question-ask or chat) whether to use an ACP agent (agy, claude, or others; acp-run supports agy directly when installed) or create a dedicated coding worker (hub-agent_create / hub-assign with template=implementer or custom specs)."
+        "- When coding work is needed, create or reuse a coding worker (`hub-agent_create` / `hub-assign` with `template=implementer` or custom specs); the `implementer` worker handles direct coding or delegates and manages ACP coding agents (`agy`, `claude`, `codex`) via `acp-run`."
+    );
+    let _ = writeln!(
+        out,
+        "- For per-worker env vars/secrets: use `hub-env_list` to inspect keys, `hub-env_set` to prompt the user for values in the Hub vault, and `hub-decide_env_request` to approve/deny worker `hub-env_get` access requests (secrets are injected as `$VAR` into the granted worker's shell/tools without leaking into logs)."
     );
 
     let _ = writeln!(out, "[Tasks]");

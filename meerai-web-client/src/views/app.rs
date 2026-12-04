@@ -6,7 +6,7 @@ use meerai_web_protocol::{ApprovalModeDto, SessionStatus};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use crate::state::{ConnectionState, SlashCommandSpec};
+use crate::state::{AppState, ConnectionState, SlashCommandSpec};
 use crate::store::StoreHandle;
 use crate::theme::{BrowserTheme, UiTheme};
 
@@ -21,6 +21,56 @@ pub fn BrandMark() -> impl IntoView {
     }
 }
 
+const TOAST_AUTO_HIDE_MS: i32 = 4200;
+
+fn install_toast_auto_hide<K>(
+    store: StoreHandle,
+    key_fn: fn(&AppState) -> Option<K>,
+    matches_expected: fn(&AppState, &K) -> bool,
+    clear: fn(&mut AppState),
+) where
+    K: Clone + PartialEq + Send + Sync + 'static,
+{
+    let timer: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
+    let timer_cleanup = timer.clone();
+    let key = Memo::new(move |_| store.with(key_fn));
+    Effect::new(move |_| {
+        let current = key.get();
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        if let Ok(mut guard) = timer.lock()
+            && let Some(prev) = guard.take()
+        {
+            window.clear_timeout_with_handle(prev);
+        }
+        if let Some(expected) = current {
+            let cb = Closure::once_into_js(move || {
+                store.update(|s| {
+                    if matches_expected(s, &expected) {
+                        clear(s);
+                    }
+                });
+            });
+            if let Some(func) = cb.dyn_ref::<js_sys::Function>()
+                && let Ok(id) = window
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(func, TOAST_AUTO_HIDE_MS)
+                && let Ok(mut guard) = timer.lock()
+            {
+                *guard = Some(id);
+            }
+        }
+    });
+    on_cleanup(move || {
+        if let Ok(mut guard) = timer_cleanup.lock()
+            && let Some(id) = guard.take()
+            && let Some(window) = web_sys::window()
+        {
+            window.clear_timeout_with_handle(id);
+        }
+    });
+}
+
 #[component]
 pub fn App(store: StoreHandle) -> impl IntoView {
     sessions::setup(store);
@@ -29,81 +79,34 @@ pub fn App(store: StoreHandle) -> impl IntoView {
     });
     on_cleanup(move || listener.remove());
 
-    let notice_timer: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
-    let notice_timer_cleanup = notice_timer.clone();
-    let notice_key = Memo::new(move |_| store.with(|s| (s.notice_seq, s.status_notice.is_some())));
-    Effect::new(move |_| {
-        let (seq, has_notice) = notice_key.get();
-        if let Some(window) = web_sys::window() {
-            if let Ok(mut guard) = notice_timer.lock()
-                && let Some(prev) = guard.take()
-            {
-                window.clear_timeout_with_handle(prev);
-            }
-            if has_notice {
-                let cb = Closure::once_into_js(move || {
-                    store.update(|s| {
-                        if s.notice_seq == seq {
-                            s.status_notice = None;
-                        }
-                    });
-                });
-                if let Some(func) = cb.dyn_ref::<js_sys::Function>()
-                    && let Ok(id) =
-                        window.set_timeout_with_callback_and_timeout_and_arguments_0(func, 4200)
-                    && let Ok(mut guard) = notice_timer.lock()
-                {
-                    *guard = Some(id);
-                }
-            }
-        }
-    });
-    on_cleanup(move || {
-        if let Ok(mut guard) = notice_timer_cleanup.lock()
-            && let Some(id) = guard.take()
-            && let Some(window) = web_sys::window()
-        {
-            window.clear_timeout_with_handle(id);
-        }
-    });
-
-    let hub_notice_timer: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
-    let hub_notice_timer_cleanup = hub_notice_timer.clone();
-    let hub_notice_key = Memo::new(move |_| store.with(|s| s.hub.notice.clone()));
-    Effect::new(move |_| {
-        let notice = hub_notice_key.get();
-        if let Some(window) = web_sys::window() {
-            if let Ok(mut guard) = hub_notice_timer.lock()
-                && let Some(prev) = guard.take()
-            {
-                window.clear_timeout_with_handle(prev);
-            }
-            if let Some(expected) = notice {
-                let cb = Closure::once_into_js(move || {
-                    store.update(|s| {
-                        if s.hub.notice.as_deref() == Some(expected.as_str()) {
-                            s.hub.notice = None;
-                        }
-                    });
-                });
-                if let Some(func) = cb.dyn_ref::<js_sys::Function>()
-                    && let Ok(id) =
-                        window.set_timeout_with_callback_and_timeout_and_arguments_0(func, 4200)
-                    && let Ok(mut guard) = hub_notice_timer.lock()
-                {
-                    *guard = Some(id);
-                }
-            }
-        }
-    });
-    on_cleanup(move || {
-        if let Ok(mut guard) = hub_notice_timer_cleanup.lock()
-            && let Some(id) = guard.take()
-            && let Some(window) = web_sys::window()
-        {
-            window.clear_timeout_with_handle(id);
-        }
-    });
+    install_toast_auto_hide(
+        store,
+        |s| {
+            s.status_notice
+                .as_ref()
+                .map(|msg| (s.notice_seq, msg.clone()))
+        },
+        |s, (seq, msg)| s.notice_seq == *seq && s.status_notice.as_deref() == Some(msg.as_str()),
+        |s| s.status_notice = None,
+    );
+    install_toast_auto_hide(
+        store,
+        |s| s.error_banner.clone(),
+        |s, expected| s.error_banner.as_deref() == Some(expected.as_str()),
+        |s| s.error_banner = None,
+    );
+    install_toast_auto_hide(
+        store,
+        |s| s.hub.notice.clone(),
+        |s, expected| s.hub.notice.as_deref() == Some(expected.as_str()),
+        |s| s.hub.notice = None,
+    );
+    install_toast_auto_hide(
+        store,
+        |s| s.hub.error.clone(),
+        |s, expected| s.hub.error.as_deref() == Some(expected.as_str()),
+        |s| s.hub.error = None,
+    );
 
     let theme = RwSignal::new(BrowserTheme::load());
     provide_context(theme);

@@ -130,9 +130,20 @@ fn apply_effect(effect: UiEffect) {
                 {
                     let distance =
                         element.scroll_height() - element.scroll_top() - element.client_height();
-                    if distance <= 160 {
+                    if distance <= 80 {
                         scroll_transcript_and_reasoning_to_bottom(&element);
                     }
+                }
+            });
+        }
+        UiEffect::SyncJumpLatest(id) => {
+            after_frame(move || {
+                if let Some(element) = web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|document| document.get_element_by_id(&id))
+                    && let Ok(ev) = web_sys::Event::new("scroll")
+                {
+                    let _ = element.dispatch_event(&ev);
                 }
             });
         }

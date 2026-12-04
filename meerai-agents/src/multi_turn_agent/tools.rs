@@ -2242,11 +2242,12 @@ async fn run_tool_from(
         .ok_or_else(|| unknown_tool_error(tools, name))?;
 
     let max_attempts = max_retries.max(1);
-    let effective_timeout = if name.starts_with("subagent-") {
-        None
-    } else {
-        timeout_ms
-    };
+    let effective_timeout =
+        if name.starts_with("subagent-") || matches!(name, "hub-env_get" | "hub-env_set") {
+            None
+        } else {
+            timeout_ms
+        };
 
     for attempt in 1..=max_attempts {
         if cancel.is_cancelled() {

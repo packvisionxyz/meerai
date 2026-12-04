@@ -1,12 +1,12 @@
 use leptos::prelude::*;
 use meerai_web_protocol::hub::{
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, HubDirPermissionDto,
-    HubWorkspaceDirDto, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    UpdateWorkspaceDirsRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
-    WorkspaceToolCategory, WorkspaceToolEffect,
+    HubWorkspaceDirDto, SetWorkspaceEnvRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WorkspaceToolCategory, WorkspaceToolEffect,
 };
 
-use crate::state::{model_combo_options, parse_command_args};
+use crate::state::{HubConfirmAction, model_combo_options, open_hub_confirm, parse_command_args};
 use crate::store::StoreHandle;
 use crate::views::combobox::AutocompleteSelect;
 
@@ -288,6 +288,234 @@ pub fn HubWorkspaceToolsCard(store: StoreHandle) -> impl IntoView {
                                 </div>
                             }.into_any(),
                             _ => view! { <div class="hub-empty">"No tools found."</div> }.into_any(),
+                        }}
+                    </>
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+pub fn HubWorkspaceEnvCard(store: StoreHandle) -> impl IntoView {
+    let env_memo = Memo::new(move |_| {
+        store.with(|s| {
+            (
+                s.hub.selected_workspace.clone().unwrap_or_default(),
+                s.hub.workspace_catalog.clone(),
+                s.hub.settings.env_form.clone(),
+            )
+        })
+    });
+
+    view! {
+        <div class="hub-card hub-settings-card">
+            <div class="hub-settings-card-head">
+                <div class="hub-settings-card-title-group">
+                    <div class="hub-settings-card-title">
+                        <h4>"Environment Variables & Vault"</h4>
+                        <span class="hub-badge">"Encrypted SQLite vault · per-worker grants"</span>
+                        {move || env_memo.get().1.as_ref().map(|cat| {
+                            view! { <span class="hub-badge">{format!("{} configured", cat.env_vars.len())}</span> }
+                        })}
+                    </div>
+                    <p class="hub-settings-card-desc">
+                        "Store workspace API tokens and IDs in the encrypted Hub vault. Values stay hidden and are injected as $VAR only into workers explicitly granted access."
+                    </p>
+                </div>
+                <div class="hub-settings-card-actions">
+                    <button
+                        type="button"
+                        class=move || if env_memo.get().2.open { "btn small" } else { "btn small primary" }
+                        on:click=move |_| store.update(|s| {
+                            let open = !s.hub.settings.env_form.open;
+                            s.hub.settings.env_form = Default::default();
+                            s.hub.settings.env_form.open = open;
+                        })
+                    >
+                        {move || if env_memo.get().2.open { "Close" } else { "+ Set env var" }}
+                    </button>
+                </div>
+            </div>
+
+            {move || {
+                let (ws, catalog, form) = env_memo.get();
+                let ws_save = ws.clone();
+                view! {
+                    <>
+                        {form.open.then(|| view! {
+                            <div class="hub-settings-form">
+                                {form.error.clone().map(|err| view! {
+                                    <div class="hub-banner error">{err}</div>
+                                })}
+                                <div class="hub-grid-2">
+                                    <div>
+                                        <label class="hub-label">"Variable name"</label>
+                                        <input
+                                            type="text"
+                                            class="input"
+                                            placeholder="META_SYSTEM_USER_TOKEN"
+                                            prop:value=form.key.text.clone()
+                                            on:input=move |ev| {
+                                                let v = event_target_value(&ev);
+                                                store.update(|s| {
+                                                    s.hub.settings.env_form.key.replace_text(v);
+                                                    s.hub.settings.env_form.error = None;
+                                                });
+                                            }
+                                        />
+                                    </div>
+                                    <div>
+                                        <label class="hub-label">"Value"</label>
+                                        <input
+                                            type=if form.is_secret { "password" } else { "text" }
+                                            class="input"
+                                            placeholder="Enter value..."
+                                            prop:value=form.value.text.clone()
+                                            on:input=move |ev| {
+                                                let v = event_target_value(&ev);
+                                                store.update(|s| {
+                                                    s.hub.settings.env_form.value.replace_text(v);
+                                                    s.hub.settings.env_form.error = None;
+                                                });
+                                            }
+                                        />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="hub-label">"Description (optional)"</label>
+                                    <input
+                                        type="text"
+                                        class="input"
+                                        placeholder="What this token or ID is for..."
+                                        prop:value=form.description.text.clone()
+                                        on:input=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            store.update(|s| s.hub.settings.env_form.description.replace_text(v));
+                                        }
+                                    />
+                                </div>
+                                <label class="hub-checkbox-row">
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=form.is_secret
+                                        on:change=move |ev| {
+                                            let checked = event_target_checked(&ev);
+                                            store.update(|s| s.hub.settings.env_form.is_secret = checked);
+                                        }
+                                    />
+                                    <span>"Secret (redact from chat/tool output; inject as $VAR in shell only)"</span>
+                                </label>
+                                <div class="hub-card-actions">
+                                    <button
+                                        type="button"
+                                        class="btn small primary"
+                                        disabled=form.busy || ws_save.is_empty()
+                                        on:click=move |_| {
+                                            let (key, value, desc, is_sec) = store.with(|s| {
+                                                let f = &s.hub.settings.env_form;
+                                                (
+                                                    f.key.text.trim().to_ascii_uppercase(),
+                                                    f.value.text.clone(),
+                                                    f.description.text.trim().to_owned(),
+                                                    f.is_secret,
+                                                )
+                                            });
+                                            if key.is_empty() || value.is_empty() {
+                                                store.update(|s| {
+                                                    s.hub.settings.env_form.error =
+                                                        Some("Variable name and value are required.".to_owned());
+                                                });
+                                                return;
+                                            }
+                                            if let Some(t) = crate::transport::current() {
+                                                t.hub_set_workspace_env(SetWorkspaceEnvRequest {
+                                                    workspace: ws_save.clone(),
+                                                    key,
+                                                    value,
+                                                    description: (!desc.is_empty()).then_some(desc),
+                                                    is_secret: Some(is_sec),
+                                                });
+                                            }
+                                        }
+                                    >
+                                        {if form.busy { "Saving..." } else { "Save to vault" }}
+                                    </button>
+                                </div>
+                            </div>
+                        })}
+                        {match catalog {
+                            Some(cat) if !cat.env_vars.is_empty() => view! {
+                                <div class="hub-settings-list scrollable">
+                                    {cat.env_vars.into_iter().map(|entry| {
+                                        let key_disp = entry.key.clone();
+                                        let key_edit = entry.key.clone();
+                                        let key_del = entry.key.clone();
+                                        let desc_edit = entry.description.clone();
+                                        let is_secret = entry.is_secret;
+                                        let ws_d = ws.clone();
+                                        view! {
+                                            <div class="hub-catalog-row">
+                                                <div class="hub-catalog-row-main">
+                                                    <div class="hub-picker-title-row">
+                                                        <strong><code>{key_disp}</code></strong>
+                                                        <span class=if is_secret { "hub-badge warn" } else { "hub-badge" }>
+                                                            {if is_secret { "Secret" } else { "Plain" }}
+                                                        </span>
+                                                        <span class=if entry.is_set { "hub-badge ok" } else { "hub-badge" }>
+                                                            {if entry.is_set { "Stored" } else { "Unset" }}
+                                                        </span>
+                                                    </div>
+                                                    {(!entry.description.is_empty()).then(|| view! {
+                                                        <span class="hub-muted">{entry.description}</span>
+                                                    })}
+                                                </div>
+                                                <div class="hub-row-actions">
+                                                    <button
+                                                        type="button"
+                                                        class="btn small"
+                                                        on:click=move |_| {
+                                                            let k = key_edit.clone();
+                                                            let d = desc_edit.clone();
+                                                            store.update(|s| {
+                                                                let f = &mut s.hub.settings.env_form;
+                                                                f.open = true;
+                                                                f.key.replace_text(k);
+                                                                f.value.replace_text("");
+                                                                f.description.replace_text(d);
+                                                                f.is_secret = is_secret;
+                                                                f.error = None;
+                                                            });
+                                                        }
+                                                    >
+                                                        "Update"
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="btn small danger"
+                                                        on:click=move |_| {
+                                                            let ws_c = ws_d.clone();
+                                                            let key_c = key_del.clone();
+                                                            store.update(|s| {
+                                                                open_hub_confirm(
+                                                                    s,
+                                                                    HubConfirmAction::DeleteWorkspaceEnv {
+                                                                        workspace: ws_c,
+                                                                        key: key_c,
+                                                                    },
+                                                                );
+                                                            });
+                                                        }
+                                                    >
+                                                        "Delete"
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_any(),
+                            _ => view! { <div class="hub-empty">"No environment variables stored for this workspace yet."</div> }.into_any(),
                         }}
                     </>
                 }

@@ -53,14 +53,31 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
     // Break SessionHost <-> HubRunner reference cycle with a Weak handle populated once the engine boots.
     let runner_slot: Arc<OnceLock<Weak<HubRunner>>> = Arc::new(OnceLock::new());
     let factory_slot = Arc::clone(&runner_slot);
-    let hub_toolset_factory = Arc::new(move |agent_id: &str| -> Option<Box<dyn Toolset>> {
-        let runner = factory_slot.get()?.upgrade()?;
-        let agent = runner.store().hub().get_agent(agent_id).ok().flatten()?;
-        match agent.role {
-            HubAgentRole::Orchestrator => Some(Box::new(HubManagerToolset::new(runner, agent.id))),
-            HubAgentRole::Worker => Some(Box::new(HubWorkerToolset::new(runner, agent.id, None))),
-        }
-    });
+    let hub_toolset_factory = Arc::new(
+        move |agent_id: &str, session_id: Option<&str>| -> Option<Box<dyn Toolset>> {
+            let runner = factory_slot.get()?.upgrade()?;
+            let agent = runner.store().hub().get_agent(agent_id).ok().flatten()?;
+            let sid = session_id.map(ToOwned::to_owned);
+            match agent.role {
+                HubAgentRole::Orchestrator => Some(Box::new(HubManagerToolset::with_session(
+                    runner, agent.id, sid,
+                ))),
+                HubAgentRole::Worker => {
+                    Some(Box::new(HubWorkerToolset::new(runner, agent.id, sid)))
+                }
+            }
+        },
+    );
+    let env_slot = Arc::clone(&runner_slot);
+    let hub_env_resolver_factory = Arc::new(
+        move |agent_id: &str| -> Option<meerai_tools::SharedEnvResolver> {
+            let runner = env_slot.get()?.upgrade()?;
+            let aid = agent_id.to_string();
+            Some(meerai_tools::SharedEnvResolver::new(move || {
+                runner.resolve_agent_env_map(&aid)
+            }))
+        },
+    );
 
     let profile = boot_profile_runtime(ProfileBootConfig {
         profile: RuntimeProfile::Hub,
@@ -74,6 +91,7 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
         agent_model: None,
         shared_routing: Some(shared_routing),
         hub_toolset_factory: Some(hub_toolset_factory),
+        hub_env_resolver_factory: Some(hub_env_resolver_factory),
     })
     .await?;
 
@@ -217,6 +235,7 @@ mod tests {
             agent_model: None,
             shared_routing: None,
             hub_toolset_factory: None,
+            hub_env_resolver_factory: None,
         })
         .await
         .unwrap();

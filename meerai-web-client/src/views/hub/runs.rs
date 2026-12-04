@@ -264,6 +264,7 @@ fn render_run_row(
     let parked = run.parked_reason.map(|r| match r {
         HubParkedReason::Approval => "approval",
         HubParkedReason::Question => "question",
+        HubParkedReason::Env => "env",
     });
 
     view! {

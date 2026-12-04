@@ -1,5 +1,7 @@
 use super::*;
-use meerai_web_protocol::hub::{CleanupWorkspaceRequest, HubAgentRole, HubCleanupScope};
+use meerai_web_protocol::hub::{
+    CleanupWorkspaceRequest, DeleteWorkspaceEnvRequest, HubAgentRole, HubCleanupScope,
+};
 
 use crate::state::{HubConfirmAction, close_hub_confirm};
 
@@ -35,6 +37,9 @@ pub(super) fn HubConfirmModal(store: StoreHandle) -> impl IntoView {
         }) => "Clear finished runs?".to_owned(),
         Some(HubConfirmAction::ResetWorkspace { .. }) => "Reset workspace runtime?".to_owned(),
         Some(HubConfirmAction::RemoveWorkspace { .. }) => "Delete workspace from Hub?".to_owned(),
+        Some(HubConfirmAction::DeleteWorkspaceEnv { key, .. }) => {
+            format!("Delete env variable “{key}”?")
+        }
         None => "Confirm action".to_owned(),
     };
 
@@ -97,6 +102,11 @@ pub(super) fn HubConfirmModal(store: StoreHandle) -> impl IntoView {
                     "Project files and git history on disk are never touched.".to_owned(),
                     Some(path),
                 ),
+                HubConfirmAction::DeleteWorkspaceEnv { workspace, key } => (
+                    format!("Remove “{key}” from this workspace's encrypted Hub vault."),
+                    "Granted workers will no longer receive this variable in their shell or custom tools.".to_owned(),
+                    Some(workspace),
+                ),
             };
             view! {
                 <div class="hub-confirm-body">
@@ -138,6 +148,7 @@ pub(super) fn HubConfirmModal(store: StoreHandle) -> impl IntoView {
                 } => "Clear finished runs",
                 HubConfirmAction::ResetWorkspace { .. } => "Reset workspace",
                 HubConfirmAction::RemoveWorkspace { .. } => "Delete workspace",
+                HubConfirmAction::DeleteWorkspaceEnv { .. } => "Delete env var",
             };
             view! {
                 <>
@@ -182,6 +193,12 @@ pub(super) fn HubConfirmModal(store: StoreHandle) -> impl IntoView {
                                     }
                                     HubConfirmAction::RemoveWorkspace { path } => {
                                         t.hub_delete_workspace(path);
+                                    }
+                                    HubConfirmAction::DeleteWorkspaceEnv { workspace, key } => {
+                                        t.hub_delete_workspace_env(DeleteWorkspaceEnvRequest {
+                                            workspace,
+                                            key,
+                                        });
                                     }
                                 }
                             }

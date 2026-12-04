@@ -3,6 +3,7 @@ mod hub;
 mod config;
 mod db;
 mod files;
+mod hub_env;
 mod hub_permissions;
 mod hub_telegram;
 mod memory;
@@ -21,8 +22,12 @@ pub use hub::{
     HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubRun,
     NewHubTask, NewHubTrigger, new_hub_thread_key,
 };
+pub use hub_env::{
+    HubEnvEntry, HubEnvRequest, HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry,
+    NewHubEnvRequest,
+};
 pub use hub_permissions::{
-    HubAgentCapabilities, HubDirAccess, HubDirGrant, HubMcpGrant, HubPermissionLevel,
+    HubAgentCapabilities, HubDirAccess, HubDirGrant, HubEnvGrant, HubMcpGrant, HubPermissionLevel,
     HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus, HubSubagentGrant,
     HubToolGrant, NewHubPermissionRequest,
 };

@@ -101,6 +101,7 @@ pub enum HubRunState {
 pub enum HubParkedReason {
     Approval,
     Question,
+    Env,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -278,6 +279,12 @@ pub struct HubToolGrant {
     pub permission: HubPermissionLevel,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubEnvGrant {
+    pub name: String,
+    pub permission: HubPermissionLevel,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAgentCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -288,6 +295,8 @@ pub struct HubAgentCapabilities {
     pub subagents: Vec<HubSubagentGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<HubToolGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<HubEnvGrant>,
 }
 
 impl HubAgentCapabilities {
@@ -296,6 +305,7 @@ impl HubAgentCapabilities {
             && self.working_dirs.is_empty()
             && self.subagents.is_empty()
             && self.tools.is_empty()
+            && self.env_vars.is_empty()
     }
 }
 
@@ -355,6 +365,101 @@ pub struct DecidePermissionRequest {
     pub note: Option<String>,
     #[serde(default = "default_true")]
     pub resume_worker: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubEnvRequestKind {
+    RequestAccess,
+    ProvideValue,
+    ProvideAndGrant,
+}
+
+impl HubEnvRequestKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RequestAccess => "Access request",
+            Self::ProvideValue => "Value needed",
+            Self::ProvideAndGrant => "Value + grant needed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubEnvRequestStatus {
+    PendingOrchestrator,
+    PendingUser,
+    Escalated,
+    Approved,
+    Denied,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubEnvRequestDto {
+    pub id: String,
+    pub workspace: String,
+    pub worker_id: String,
+    pub worker_name: String,
+    pub session_id: Option<String>,
+    pub key: String,
+    #[serde(default)]
+    pub description: String,
+    pub is_secret: bool,
+    pub kind: HubEnvRequestKind,
+    #[serde(default)]
+    pub reason: String,
+    pub status: HubEnvRequestStatus,
+    pub target_agent_id: Option<String>,
+    pub decision_note: Option<String>,
+    pub decided_by: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceEnvEntryDto {
+    pub key: String,
+    #[serde(default)]
+    pub description: String,
+    pub is_secret: bool,
+    pub is_set: bool,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetWorkspaceEnvRequest {
+    pub workspace: String,
+    pub key: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_secret: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceEnvRequest {
+    pub workspace: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvideHubEnvRequest {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_secret: Option<bool>,
+    #[serde(default = "default_true")]
+    pub grant_to_worker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideHubEnvRequest {
+    pub approve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1175,6 +1280,8 @@ pub struct WorkspaceCatalogDto {
     pub subagents: Vec<WorkspaceSubagentItemDto>,
     #[serde(default)]
     pub tools: Vec<WorkspaceToolItemDto>,
+    #[serde(default)]
+    pub env_vars: Vec<WorkspaceEnvEntryDto>,
     #[serde(default)]
     pub external_dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]

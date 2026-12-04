@@ -1,14 +1,14 @@
 use super::*;
 use meerai_web_protocol::hub::{
-    HubDirAccess, HubDirGrant, HubDirPermissionDto, HubMcpGrant, HubPermissionLevel,
+    HubDirAccess, HubDirGrant, HubDirPermissionDto, HubEnvGrant, HubMcpGrant, HubPermissionLevel,
     HubSubagentGrant, HubToolGrant, TrustState, TrustTargetKind, TrustWorkspaceRequest,
     WorkspaceCatalogDto, WorkspaceMcpAuthStatus, WorkspaceToolCategory,
 };
 
 use crate::state::{
     HubCapabilityPickerKind, HubTab, close_capability_picker, close_hub_agent_form,
-    filter_catalog_external_dirs, filter_catalog_mcps, filter_catalog_subagents,
-    filter_catalog_tools, mcp_auth_status_label, select_hub_tab,
+    filter_catalog_env_vars, filter_catalog_external_dirs, filter_catalog_mcps,
+    filter_catalog_subagents, filter_catalog_tools, mcp_auth_status_label, select_hub_tab,
 };
 
 #[component]
@@ -34,6 +34,7 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
                 s.hub.agent_form.mcp_servers.clone(),
                 s.hub.agent_form.subagents.clone(),
                 s.hub.agent_form.tools.clone(),
+                s.hub.agent_form.env_vars.clone(),
                 s.hub.agent_form.working_dirs.clone(),
             )
         })
@@ -50,6 +51,7 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
             sel_mcps,
             sel_subagents,
             sel_tools,
+            sel_envs,
             sel_dirs,
         ) = picker_memo.get();
         let Some(kind) = maybe_kind else {
@@ -58,6 +60,9 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
         let ws_refresh = ws_path.clone();
         let ws_trust = ws_path.clone();
         let subtitle = match kind {
+            HubCapabilityPickerKind::Env => {
+                "Workspace environment variables stored in Hub vault. Granting one injects $VAR into this agent's shell and custom tools."
+            }
             HubCapabilityPickerKind::ExternalDir => {
                 "Directories outside the root workspace where workers store data or temporary scripts. Never scanned for discovery."
             }
@@ -152,6 +157,7 @@ pub(super) fn HubCapabilityPickerModal(store: StoreHandle) -> impl IntoView {
                                 &sel_mcps,
                                 &sel_subagents,
                                 &sel_tools,
+                                &sel_envs,
                                 &sel_dirs,
                             ),
                         }}
@@ -214,6 +220,7 @@ fn render_picker_list(
     sel_mcps: &[HubMcpGrant],
     sel_subagents: &[HubSubagentGrant],
     sel_tools: &[HubToolGrant],
+    sel_envs: &[HubEnvGrant],
     sel_dirs: &[HubDirGrant],
 ) -> AnyView {
     match kind {
@@ -395,6 +402,68 @@ fn render_picker_list(
                                                 } else {
                                                     s.hub.agent_form.tools.push(HubToolGrant {
                                                         tool: target,
+                                                        permission: HubPermissionLevel::Allow,
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    >
+                                        {if is_selected { "Remove" } else { "Add" }}
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+            }.into_any()
+        }
+        HubCapabilityPickerKind::Env => {
+            let items = filter_catalog_env_vars(catalog, query);
+            if items.is_empty() {
+                return empty_catalog_cta(store, kind);
+            }
+            view! {
+                <div class="hub-picker-list">
+                    {items.into_iter().map(|entry| {
+                        let name = entry.key.clone();
+                        let selected = sel_envs.iter().find(|g| g.name == name);
+                        let is_selected = selected.is_some();
+                        let current_level = selected.map(|g| g.permission).unwrap_or(HubPermissionLevel::Allow);
+                        let n_toggle = name.clone();
+                        let n_lvl = name.clone();
+                        view! {
+                            <div class="hub-picker-row">
+                                <div class="hub-picker-info">
+                                    <div class="hub-picker-title-row">
+                                        <strong><code>{name}</code></strong>
+                                        <span class=if entry.is_secret { "hub-badge warn" } else { "hub-badge" }>
+                                            {if entry.is_secret { "Secret" } else { "Plain" }}
+                                        </span>
+                                    </div>
+                                    {(!entry.description.is_empty()).then(|| view! {
+                                        <span class="hub-muted">{entry.description.clone()}</span>
+                                    })}
+                                </div>
+                                <div class="hub-picker-actions">
+                                    {is_selected.then(|| permission_select(current_level, move |lvl| {
+                                        let target = n_lvl.clone();
+                                        store.update(|s| {
+                                            if let Some(g) = s.hub.agent_form.env_vars.iter_mut().find(|g| g.name == target) {
+                                                g.permission = lvl;
+                                            }
+                                        });
+                                    }))}
+                                    <button
+                                        type="button"
+                                        class=if is_selected { "btn small danger" } else { "btn small primary" }
+                                        on:click=move |_| {
+                                            let target = n_toggle.clone();
+                                            store.update(|s| {
+                                                if let Some(pos) = s.hub.agent_form.env_vars.iter().position(|g| g.name == target) {
+                                                    s.hub.agent_form.env_vars.remove(pos);
+                                                } else {
+                                                    s.hub.agent_form.env_vars.push(HubEnvGrant {
+                                                        name: target,
                                                         permission: HubPermissionLevel::Allow,
                                                     });
                                                 }

@@ -55,10 +55,14 @@ const TOOL_CHECKPOINT_LIST: &str = "hub-checkpoint_list";
 const TOOL_CHECKPOINT_DIFF: &str = "hub-checkpoint_diff";
 const TOOL_CHECKPOINT_RESTORE: &str = "hub-checkpoint_restore";
 const TOOL_SUGGEST_TOOL: &str = "hub-suggest_tool";
+const TOOL_ENV_SET: &str = "hub-env_set";
+const TOOL_ENV_LIST: &str = "hub-env_list";
+const TOOL_DECIDE_ENV_REQUEST: &str = "hub-decide_env_request";
 
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
     orchestrator_id: String,
+    session_id: Option<String>,
 }
 
 impl HubManagerToolset {
@@ -66,6 +70,19 @@ impl HubManagerToolset {
         Self {
             runner,
             orchestrator_id,
+            session_id: None,
+        }
+    }
+
+    pub fn with_session(
+        runner: Arc<HubRunner>,
+        orchestrator_id: String,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            runner,
+            orchestrator_id,
+            session_id,
         }
     }
 
@@ -882,6 +899,66 @@ impl HubManagerToolset {
         json_out(&updated)
     }
 
+    async fn handle_env_list(&self) -> Result<ToolOutput, ToolError> {
+        let orch = self.load_orchestrator()?;
+        let entries = self
+            .runner
+            .list_workspace_env(&orch.workspace)
+            .map_err(hub_err)?;
+        json_out(&entries)
+    }
+
+    async fn handle_env_set(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            key: String,
+            #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
+            is_secret: Option<bool>,
+            #[serde(default)]
+            target_agent_id: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let outcome = self
+            .runner
+            .request_env_set_from_agent(
+                &orch.id,
+                self.session_id.as_deref(),
+                req.key,
+                req.description.unwrap_or_default(),
+                req.is_secret,
+                req.target_agent_id,
+            )
+            .await
+            .map_err(hub_err)?;
+        if outcome.status == "denied" {
+            let text = serde_json::to_string_pretty(&outcome)
+                .map_err(|e| tool_err(format!("serialize tool output failed: {e}")))?;
+            Ok(ToolOutput::Fail(text))
+        } else {
+            json_out(&outcome)
+        }
+    }
+
+    async fn handle_decide_env_request(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            request_id: String,
+            decision: PermissionDecisionAction,
+            #[serde(default)]
+            note: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let updated = self
+            .runner
+            .decide_env_request_as_orchestrator(&orch.id, &req.request_id, req.decision, req.note)
+            .map_err(hub_err)?;
+        json_out(&updated)
+    }
+
     async fn handle_stop(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
@@ -1236,6 +1313,21 @@ impl Toolset for HubManagerToolset {
                 "Check host/workspace tool availability and generate setup suggestions (and optional operator alert) to inform the user about installing runtimes (nodejs, uv, nvm), MCP servers (such as browse from https://github.com/anomalyco/browse), or choosing ACP (agy, claude, or others) vs. creating a dedicated coding worker.",
                 serde_json::json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"string"},"description":"Tool, runtime, MCP, or coding keywords to check/suggest (e.g. nodejs, uv, nvm, browse, coding, acp, or all)."},"reason":{"type":"string","description":"Why this tool or setup is needed."},"notify_user":{"type":"boolean","description":"Emit a Hub operator notification in addition to returning user-facing instructions."}}}),
             ),
+            def(
+                TOOL_ENV_LIST,
+                "List configured workspace environment variable metadata (key, description, is_secret, is_set) without returning stored secret values.",
+                serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_ENV_SET,
+                "Prompt the human operator to enter or update a workspace environment variable or secret in the encrypted Hub vault (optionally granting it to a specific worker).",
+                serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name matching [A-Z_][A-Z0-9_]*."},"description":{"type":"string","description":"User-facing explanation of what value to provide."},"is_secret":{"type":"boolean","description":"Whether to treat the value as secret (masked in UI and redacted from chat output)."},"target_agent_id":{"type":"string","description":"Optional worker ID to grant access to once the value is set."}},"required":["key"]}),
+            ),
+            def(
+                TOOL_DECIDE_ENV_REQUEST,
+                "Approve (grant), deny, or escalate (ask_user) a worker environment-variable access request.",
+                serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"note":{"type":"string"}},"required":["request_id","decision"]}),
+            ),
         ]
     }
 
@@ -1266,6 +1358,9 @@ impl Toolset for HubManagerToolset {
                 | TOOL_CHECKPOINT_DIFF
                 | TOOL_CHECKPOINT_RESTORE
                 | TOOL_SUGGEST_TOOL
+                | TOOL_ENV_LIST
+                | TOOL_ENV_SET
+                | TOOL_DECIDE_ENV_REQUEST
         )
     }
 
@@ -1277,7 +1372,8 @@ impl Toolset for HubManagerToolset {
             | TOOL_LIST_PERMISSION_REQUESTS
             | TOOL_CHECKPOINT_LIST
             | TOOL_CHECKPOINT_DIFF
-            | TOOL_SUGGEST_TOOL => EffectClass::Read,
+            | TOOL_SUGGEST_TOOL
+            | TOOL_ENV_LIST => EffectClass::Read,
             TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
             _ => EffectClass::Write,
         }
@@ -1314,6 +1410,9 @@ impl Toolset for HubManagerToolset {
             TOOL_CHECKPOINT_DIFF => self.handle_checkpoint_diff(args).await,
             TOOL_CHECKPOINT_RESTORE => self.handle_checkpoint_restore(args).await,
             TOOL_SUGGEST_TOOL => self.handle_suggest_tool(args).await,
+            TOOL_ENV_LIST => self.handle_env_list().await,
+            TOOL_ENV_SET => self.handle_env_set(args).await,
+            TOOL_DECIDE_ENV_REQUEST => self.handle_decide_env_request(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }

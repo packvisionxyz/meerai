@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 9),
+            ("user_version", 10),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "9");
+        assert_eq!(version, "10");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -83,6 +83,8 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_env_requests",
+        "hub_env_entries",
         "hub_telegram_items",
         "hub_telegram_state",
         "hub_webhook_dedup",
@@ -115,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -132,6 +134,8 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_env_requests",
+        "hub_env_entries",
         "hub_telegram_items",
         "hub_telegram_state",
         "hub_webhook_dedup",
@@ -163,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -179,6 +183,8 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_env_requests",
+        "hub_env_entries",
         "hub_telegram_items",
         "hub_telegram_state",
         "hub_webhook_dedup",
@@ -205,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -712,10 +718,12 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         })?;
         drop(store);
 
-        // Simulate a v8 database with hub_notifications table before opening at head (v9).
+        // Simulate a v8 database with hub_notifications table before opening at head.
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS hub_notifications (
+            "DROP TABLE IF EXISTS hub_env_requests;
+            DROP TABLE IF EXISTS hub_env_entries;
+            CREATE TABLE IF NOT EXISTS hub_notifications (
                 id TEXT PRIMARY KEY NOT NULL,
                 workspace TEXT NOT NULL
             );
@@ -1012,6 +1020,8 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_env_requests",
+        "hub_env_entries",
         "hub_telegram_items",
         "hub_telegram_state",
         "hub_webhook_dedup",
@@ -1053,7 +1063,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1249,6 +1259,8 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
     drop(Store::open(&path)?);
     let conn = Connection::open(&path)?;
     for table in [
+        "hub_env_requests",
+        "hub_env_entries",
         "hub_telegram_items",
         "hub_telegram_state",
         "hub_webhook_dedup",
@@ -1667,5 +1679,70 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
     assert!(hub.delete_task(&task.id)?);
     assert!(hub.get_task(&task.id)?.is_none());
     assert!(hub.get_run(&done_run.id)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> {
+    use meerai_store::{HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry, NewHubEnvRequest};
+
+    let dir = TempDir::new()?;
+    let path = dir.path().join("v10.db");
+    drop(Store::open(&path)?);
+
+    // Simulate a v9 database upgrading to v10.
+    let conn = Connection::open(&path)?;
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS hub_env_requests;
+         DROP TABLE IF EXISTS hub_env_entries;",
+    )?;
+    conn.pragma_update(None, "user_version", 9)?;
+    conn.execute(
+        "UPDATE meta SET value = '9' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+
+    let store = Store::open(&path)?;
+    let hub = store.hub();
+    let entry = hub.upsert_env_entry(&NewHubEnvEntry {
+        workspace: "/tmp/env-ws".to_string(),
+        key: "GEMINI_API_KEY".to_string(),
+        description: "Google AI Studio key".to_string(),
+        is_secret: true,
+    })?;
+    assert_eq!(entry.key, "GEMINI_API_KEY");
+    assert!(entry.is_secret);
+    assert_eq!(hub.list_env_entries("/tmp/env-ws")?.len(), 1);
+
+    let req = hub.create_env_request(&NewHubEnvRequest {
+        workspace: "/tmp/env-ws".to_string(),
+        worker_id: "w-1".to_string(),
+        worker_name: "worker".to_string(),
+        session_id: Some("ses-1".to_string()),
+        key: "GEMINI_API_KEY".to_string(),
+        description: "Google AI Studio key".to_string(),
+        is_secret: true,
+        kind: HubEnvRequestKind::ProvideAndGrant,
+        reason: "Need Gemini key".to_string(),
+        status: HubEnvRequestStatus::PendingUser,
+        target_agent_id: Some("w-1".to_string()),
+    })?;
+    assert_eq!(req.status, HubEnvRequestStatus::PendingUser);
+
+    let updated = hub
+        .update_env_request(
+            &req.id,
+            HubEnvRequestStatus::Approved,
+            None,
+            Some("provided"),
+            Some("operator"),
+        )?
+        .expect("updated request");
+    assert_eq!(updated.status, HubEnvRequestStatus::Approved);
+    assert_eq!(updated.decided_by.as_deref(), Some("operator"));
+
+    assert!(hub.delete_env_entry("/tmp/env-ws", "GEMINI_API_KEY")?);
+    assert!(hub.list_env_entries("/tmp/env-ws")?.is_empty());
     Ok(())
 }

@@ -99,6 +99,8 @@ pub struct HubRunner {
     pub(crate) pending_mcp_oauth: Arc<
         tokio::sync::Mutex<HashMap<(String, String), crate::workspace_catalog::PendingOAuthState>>,
     >,
+    pub(crate) env_waiters:
+        Mutex<HashMap<String, tokio::sync::oneshot::Sender<crate::env::EnvWaitDecision>>>,
 }
 
 impl HubRunner {
@@ -212,6 +214,7 @@ impl HubRunner {
             webhook_dedup_locks: Mutex::new(HashMap::new()),
             webhook_auth_failures: Mutex::new(VecDeque::new()),
             pending_mcp_oauth: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            env_waiters: Mutex::new(HashMap::new()),
         });
         let bridge =
             HubTelegramBridge::start(Arc::downgrade(&runner), telegram_api, telegram_enabled);
@@ -2502,26 +2505,33 @@ impl HubRunner {
             _ => None,
         };
 
-        let is_live_pending = self.registry.session_detail(&sid).is_some_and(|detail| {
+        let live_pending = self.registry.session_detail(&sid).and_then(|detail| {
             detail
                 .pending_approvals
-                .iter()
-                .any(|item| item.request_id == req_id)
+                .into_iter()
+                .find(|item| item.request_id == req_id)
         });
 
-        if is_live_pending {
-            self.supervisor
-                .queue_parked_input(&sid, ParkedInput::Approval(req_id, req.decision, scope))?;
-            let _ = hub.resolve_pending_telegram_items_by_request(
-                HubTelegramItemKind::Approval,
-                session_id,
-                request_id,
-                HubTelegramItemStatus::Resolved,
-            );
-            return Ok(InboxActionResponse {
-                resolved: false,
-                rerun: None,
-            });
+        if live_pending.is_some() && self.supervisor.active_run_id(&sid).is_some() {
+            match self.supervisor.queue_parked_input(
+                &sid,
+                ParkedInput::Approval(req_id.clone(), req.decision.clone(), scope),
+            ) {
+                Ok(()) => {
+                    let _ = hub.resolve_pending_telegram_items_by_request(
+                        HubTelegramItemKind::Approval,
+                        session_id,
+                        request_id,
+                        HubTelegramItemStatus::Resolved,
+                    );
+                    return Ok(InboxActionResponse {
+                        resolved: false,
+                        rerun: None,
+                    });
+                }
+                Err(HubError::Conflict(msg)) if msg == "the run is no longer active" => {}
+                Err(err) => return Err(err),
+            }
         }
 
         let logged = self
@@ -2529,22 +2539,29 @@ impl HubRunner {
             .read_session_events(&sid)
             .await
             .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
-        let pending = unresolved_inputs_from_events(&logged)
+        let logged_pending = unresolved_inputs_from_events(&logged)
             .approvals
             .into_iter()
-            .find(|item| item.request_id == req_id)
+            .find(|item| item.request_id == req_id);
+        let preview_title = logged_pending
+            .as_ref()
+            .map(|item| item.preview.title.clone())
+            .or_else(|| live_pending.as_ref().map(|item| item.preview.title.clone()))
             .ok_or_else(|| HubError::NotFound(format!("approval {request_id} is not pending")))?;
 
-        self.opener
-            .append_session_event(
-                &sid,
-                SessionEvent::ApprovalDecided {
-                    request_id: req_id,
-                    decision: req.decision.clone(),
-                    scope,
-                },
-            )
-            .await?;
+        if logged_pending.is_some() {
+            self.opener
+                .append_session_event(
+                    &sid,
+                    SessionEvent::ApprovalDecided {
+                        request_id: req_id.clone(),
+                        decision: req.decision.clone(),
+                        scope,
+                    },
+                )
+                .await?;
+        }
+        let _ = self.registry.resolve_stale_approval(&sid, &req_id);
 
         let rerun = if req.rerun
             && matches!(
@@ -2559,8 +2576,7 @@ impl HubRunner {
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| {
                     format!(
-                        "Approval granted for: {}. Please continue the interrupted task.",
-                        pending.preview.title
+                        "Approval granted for: {preview_title}. Please continue the interrupted task."
                     )
                 });
             Some(self.submit_session_prompt(session_id, prompt).await?)
@@ -2603,19 +2619,26 @@ impl HubRunner {
                 .any(|item| item.request_id == req_id)
         });
 
-        if is_live_pending {
-            self.supervisor
-                .queue_parked_input(&sid, ParkedInput::Question(req_id, req.answers))?;
-            let _ = hub.resolve_pending_telegram_items_by_request(
-                HubTelegramItemKind::Question,
-                session_id,
-                request_id,
-                HubTelegramItemStatus::Resolved,
-            );
-            return Ok(InboxActionResponse {
-                resolved: false,
-                rerun: None,
-            });
+        if is_live_pending && self.supervisor.active_run_id(&sid).is_some() {
+            match self.supervisor.queue_parked_input(
+                &sid,
+                ParkedInput::Question(req_id.clone(), req.answers.clone()),
+            ) {
+                Ok(()) => {
+                    let _ = hub.resolve_pending_telegram_items_by_request(
+                        HubTelegramItemKind::Question,
+                        session_id,
+                        request_id,
+                        HubTelegramItemStatus::Resolved,
+                    );
+                    return Ok(InboxActionResponse {
+                        resolved: false,
+                        rerun: None,
+                    });
+                }
+                Err(HubError::Conflict(msg)) if msg == "the run is no longer active" => {}
+                Err(err) => return Err(err),
+            }
         }
 
         let logged = self
@@ -2623,25 +2646,30 @@ impl HubRunner {
             .read_session_events(&sid)
             .await
             .map_err(|err| HubError::NotFound(format!("session {session_id}: {err}")))?;
-        let exists = unresolved_inputs_from_events(&logged)
+        let logged_pending = unresolved_inputs_from_events(&logged)
             .questions
             .iter()
             .any(|item| item.request_id == req_id);
-        if !exists {
+        if !logged_pending && !is_live_pending {
             return Err(HubError::NotFound(format!(
                 "question {request_id} is not pending"
             )));
         }
 
-        self.opener
-            .append_session_event(
-                &sid,
-                SessionEvent::QuestionAnswered {
-                    request_id: req_id,
-                    answers: req.answers.clone(),
-                },
-            )
-            .await?;
+        if logged_pending {
+            self.opener
+                .append_session_event(
+                    &sid,
+                    SessionEvent::QuestionAnswered {
+                        request_id: req_id.clone(),
+                        answers: req.answers.clone(),
+                    },
+                )
+                .await?;
+        }
+        let _ = self
+            .registry
+            .resolve_stale_question(&sid, &req_id, req.answers.clone());
 
         let rerun = if req.rerun && req.answers.is_some() {
             let prompt = req

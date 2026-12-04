@@ -109,6 +109,7 @@ impl CodeTools {
             cwd: cwd.clone(),
             removed_env_vars: self.sensitive_env_vars().to_vec(),
             env_allowlist: self.strict_env().then(crate::world::strict_env_allowlist),
+            injected_env: self.resolve_injected_env(),
         };
 
         let mut writable_roots = Vec::with_capacity(self.writable_roots().len() + 1);

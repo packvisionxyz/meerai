@@ -980,7 +980,7 @@ policies, or tools on the same spine.
 | M10 | Retrieval v2/v3 | `repo_map`, LSP stdio tools, `search_as_code`, opt-in post-edit diagnostics | Implemented |
 | M11 | Security & supply chain | Guards, sensitive blocks, sandbox, keychain, redaction, screening, budgets, retention, CI audit, threat model, conditional signing | Implemented (signing secrets operator-configured; Windows host guards) |
 | M12 | Agents & skills discovery | Read-only `.agents`/`.claude` discovery, progressive skill loading via `skill-load`, mentions | Implemented (tool/permission mapping planned) |
-| M13 | ACP client | `meerai-acp` bridge, `AcpWorker`, `--acp`/`/acp`/`acp doctor`, `session/load` resume, `acp-run` | Implemented for `agy` (other presets planned) |
+| M13 | ACP client | `meerai-acp` bridge (`agy`, `claude`, `codex` presets), `AcpWorker`, `--acp`/`/acp`/`acp doctor`, `session/load` resume, `acp-run` | Implemented for `agy`, `claude`, `codex` (OpenCode/M14 planned) |
 | M14 | ACP agent | `meerai acp` on stdio for editors | Planned (compatibility kit + editor smoke) |
 | M15 | OpenAI plan usage | Sign in with ChatGPT (`chatgpt.tokens.use.direct`), plan request profile, account model catalog | Implemented (live provider spike and multi-account planned) |
 

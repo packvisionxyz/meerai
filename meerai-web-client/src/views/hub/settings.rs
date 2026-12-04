@@ -9,7 +9,8 @@ use crate::store::StoreHandle;
 
 use super::directory::HubDirectoryView;
 use super::workspace_items::{
-    HubWorkspaceExternalDirsCard, HubWorkspaceSubagentsCard, HubWorkspaceToolsCard,
+    HubWorkspaceEnvCard, HubWorkspaceExternalDirsCard, HubWorkspaceSubagentsCard,
+    HubWorkspaceToolsCard,
 };
 use super::workspace_mcp::HubWorkspaceMcpCard;
 use super::workspace_models::HubWorkspaceModelsCard;
@@ -430,6 +431,7 @@ fn workspace_body(store: StoreHandle) -> AnyView {
                         <HubWorkspaceTelegramCard store=store />
                         <HubWorkspaceSubagentsCard store=store />
                         <HubWorkspaceToolsCard store=store />
+                        <HubWorkspaceEnvCard store=store />
                         <HubWorkspaceExternalDirsCard store=store />
                         <HubDirectoryView store=store />
                     </>

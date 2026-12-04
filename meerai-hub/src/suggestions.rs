@@ -94,14 +94,14 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         id: "coding",
-        name: "Coding execution (ACP agent or dedicated coding worker)",
+        name: "Coding execution (implementer worker + ACP agents)",
         category: SuggestionCategory::CodingAgent,
         aliases: &[
             "coding", "code", "acp", "agy", "claude", "codex", "opencode", "worker",
         ],
         source_url: None,
-        install_hint: "Ask the user whether to delegate coding via ACP (`agy` via `acp-run`, or `claude` / another coding agent) or create a dedicated coding worker (`hub-agent_create` / `hub-assign` with `template: \"implementer\"`).",
-        usage_note: "Use `acp-run` when an ACP preset such as `agy` is chosen and available; otherwise create a dedicated coding worker for the repository.",
+        install_hint: "Delegate coding to an `implementer` worker (`hub-agent_create` / `hub-assign` with `template: \"implementer\"`). That implementer can edit directly or drive and manage ACP coding agents (`agy`, `claude`, `codex`) via `acp-run` (requiring `claude-agent-acp` / `codex-acp` or `npx` for Claude/Codex).",
+        usage_note: "`acp-run` supports `agy`, `claude`, and `codex` presets; the `implementer` worker chooses and manages direct coding vs ACP delegation.",
     },
 ];
 
@@ -191,11 +191,12 @@ pub(crate) fn build_tool_suggestions_with_env(
 
     let coding_question_hint = matched_ids.contains(&"coding").then(|| CodingQuestionHint {
         header: "Coding agent".to_string(),
-        question: "How would you like me to handle coding work in this workspace?".to_string(),
+        question: "How should the implementer handle coding work in this workspace?".to_string(),
         options: vec![
+            "Implement directly".to_string(),
             "Use ACP (agy)".to_string(),
-            "Use ACP (claude / other)".to_string(),
-            "Create a dedicated coding worker".to_string(),
+            "Use ACP (claude)".to_string(),
+            "Use ACP (codex)".to_string(),
         ],
     });
 
@@ -347,7 +348,14 @@ fn check_browse_mcp(workspace: &Path) -> (bool, String) {
 
 fn check_coding_agents(path_env: Option<&std::ffi::OsStr>) -> (bool, String) {
     let mut found = Vec::new();
-    for bin in ["agy", "claude", "codex", "opencode"] {
+    for bin in [
+        "agy",
+        "claude-agent-acp",
+        "codex-acp",
+        "claude",
+        "codex",
+        "npx",
+    ] {
         if find_binary_in_path(bin, path_env).is_some() {
             found.push(bin);
         }
@@ -355,13 +363,13 @@ fn check_coding_agents(path_env: Option<&std::ffi::OsStr>) -> (bool, String) {
     if found.is_empty() {
         (
             false,
-            "no external coding CLI (agy, claude, codex, opencode) found on PATH; can ask user or create a dedicated coding worker".to_string(),
+            "no ACP binaries (agy, claude-agent-acp, codex-acp, npx) found on PATH; implementer workers can still code directly or install node/ACP adapters".to_string(),
         )
     } else {
         (
             true,
             format!(
-                "detected on PATH: {}; `acp-run` supports `agy` directly, or ask user before creating a dedicated coding worker",
+                "detected on PATH: {}; `acp-run` supports `agy`, `claude`, and `codex` (managed by `implementer` workers)",
                 found.join(", ")
             ),
         )
@@ -492,7 +500,8 @@ mod tests {
             .unwrap();
         assert!(coding.install_hint.contains("agy"));
         assert!(coding.install_hint.contains("claude"));
-        assert!(coding.install_hint.contains("dedicated coding worker"));
+        assert!(coding.install_hint.contains("codex"));
+        assert!(coding.install_hint.contains("implementer"));
         assert!(report.coding_question_hint.is_some());
     }
 

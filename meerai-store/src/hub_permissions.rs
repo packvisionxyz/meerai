@@ -84,6 +84,12 @@ pub struct HubToolGrant {
     pub permission: HubPermissionLevel,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubEnvGrant {
+    pub name: String,
+    pub permission: HubPermissionLevel,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAgentCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -94,6 +100,8 @@ pub struct HubAgentCapabilities {
     pub subagents: Vec<HubSubagentGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<HubToolGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<HubEnvGrant>,
 }
 
 impl HubAgentCapabilities {
@@ -102,6 +110,7 @@ impl HubAgentCapabilities {
             && self.working_dirs.is_empty()
             && self.subagents.is_empty()
             && self.tools.is_empty()
+            && self.env_vars.is_empty()
     }
 }
 

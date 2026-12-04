@@ -55,7 +55,10 @@ mod opener;
 
 pub const FALLBACK_PROVIDER: &str = "opencode-go";
 
-pub type HubToolsetFactory = Arc<dyn Fn(&str) -> Option<Box<dyn Toolset>> + Send + Sync>;
+pub type HubToolsetFactory =
+    Arc<dyn Fn(&str, Option<&str>) -> Option<Box<dyn Toolset>> + Send + Sync>;
+pub type HubEnvResolverFactory =
+    Arc<dyn Fn(&str) -> Option<meerai_tools::SharedEnvResolver> + Send + Sync>;
 
 pub fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key)
@@ -212,6 +215,7 @@ pub struct SessionHost {
     pub mcp: Arc<tokio::sync::Mutex<BTreeMap<PathBuf, McpRegistry>>>,
     pub shared_routing: Option<Arc<RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
+    pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
 }
 
 impl SessionHost {
@@ -784,13 +788,19 @@ impl SessionHost {
             .unwrap_or(false);
 
         let custom_writable_roots = writable_roots.clone();
-        let code_tools = CodeTools::new(workspace_root.clone())
+        let hub_env_resolver = agent_id
+            .as_deref()
+            .and_then(|aid| self.hub_env_resolver_factory.as_ref().and_then(|f| f(aid)));
+        let mut code_tools = CodeTools::new(workspace_root.clone())
             .with_writable_roots(writable_roots)
             .with_readable_roots(readable_roots.clone())
             .with_sensitive_env_vars(self.sensitive_env_vars.clone())
             .with_execution_world(self.execution_world.clone())
             .with_require_sandbox(require_for_shell)
             .with_strict_env(strict_env);
+        if let Some(resolver) = hub_env_resolver.clone() {
+            code_tools = code_tools.with_env_resolver(resolver);
+        }
         let repo_map =
             RepoMapToolset::new(workspace_root.clone()).with_readable_roots(readable_roots.clone());
         let lsp = LspToolset::new(workspace_root.clone()).with_readable_roots(readable_roots);
@@ -799,6 +809,9 @@ impl SessionHost {
             .with_execution_world(self.execution_world.clone())
             .with_require_sandbox(require_for_scripts)
             .with_strict_env(strict_env);
+        if let Some(resolver) = hub_env_resolver.clone() {
+            sac = sac.with_env_resolver(resolver);
+        }
         if let Some(runtime) = self.script_runtime {
             sac = sac.with_runtime(runtime);
         }
@@ -830,13 +843,16 @@ impl SessionHost {
             initial_tools.push(Box::new(SkillToolset::new(effective_skills)));
         }
         if let (Some(aid), Some(factory)) = (agent_id.as_deref(), self.hub_toolset_factory.as_ref())
-            && let Some(hub_tools) = factory(aid)
+            && let Some(hub_tools) = factory(aid, Some(session.id().as_str()))
         {
             initial_tools.push(hub_tools);
         }
         if !effective_read_only
-            && !is_hub_worker
             && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
+            && (!is_hub_worker
+                || effective_caps
+                    .as_ref()
+                    .is_some_and(acp_tool_granted_by_caps))
         {
             initial_tools.push(Box::new(
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
@@ -870,7 +886,7 @@ impl SessionHost {
                     })
                     .collect();
                 if !allowed_custom.is_empty() {
-                    initial_tools.push(Box::new(CustomWorkspaceToolset::new(
+                    let mut custom_toolset = CustomWorkspaceToolset::new(
                         workspace_root.clone(),
                         custom_writable_roots,
                         self.execution_world.clone(),
@@ -878,7 +894,11 @@ impl SessionHost {
                         require_for_shell,
                         strict_env,
                         allowed_custom,
-                    )));
+                    );
+                    if let Some(resolver) = hub_env_resolver.clone() {
+                        custom_toolset = custom_toolset.with_env_resolver(resolver);
+                    }
+                    initial_tools.push(Box::new(custom_toolset));
                 }
             }
         }
@@ -1365,6 +1385,22 @@ fn resolve_subagent_access(
         return Some(None);
     }
     (!allowed.is_empty()).then_some(Some(allowed))
+}
+
+fn acp_tool_granted_by_caps(caps: &HubAgentCapabilities) -> bool {
+    for grant in caps.tools.iter().rev() {
+        let pattern = grant.tool.trim();
+        if !crate::toolsets::matches_tool_pattern(pattern, "acp-run") {
+            continue;
+        }
+        if grant.permission == HubPermissionLevel::Deny {
+            return false;
+        }
+        if pattern == "acp-run" || pattern.starts_with("acp-") {
+            return true;
+        }
+    }
+    false
 }
 
 fn custom_tool_granted_by_caps(caps: &HubAgentCapabilities, runtime_name: &str) -> bool {

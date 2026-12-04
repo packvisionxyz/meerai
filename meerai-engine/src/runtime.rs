@@ -24,8 +24,8 @@ use meerai_tools::detect_execution_world;
 use meerai_tools::search_as_code::ScriptRuntime;
 
 use crate::host::{
-    FALLBACK_PROVIDER, HubToolsetFactory, SessionHost, non_empty_env, pick_model,
-    resolve_approval_mode,
+    FALLBACK_PROVIDER, HubEnvResolverFactory, HubToolsetFactory, SessionHost, non_empty_env,
+    pick_model, resolve_approval_mode,
 };
 use crate::streamer::ProviderStreamer;
 use crate::toolsets::load_definitions_for_paths;
@@ -42,6 +42,7 @@ pub struct ProfileBootConfig {
     pub agent_model: Option<String>,
     pub shared_routing: Option<Arc<meerai_agents::RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
+    pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
 }
 
 pub struct ProfileRuntime {
@@ -237,6 +238,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         mcp: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
         shared_routing: cfg.shared_routing,
         hub_toolset_factory: cfg.hub_toolset_factory,
+        hub_env_resolver_factory: cfg.hub_env_resolver_factory,
     });
 
     Ok(ProfileRuntime {
@@ -287,6 +289,7 @@ mod tests {
             agent_model: None,
             shared_routing: None,
             hub_toolset_factory: None,
+            hub_env_resolver_factory: None,
         })
         .await
         .unwrap();
@@ -303,6 +306,7 @@ mod tests {
             agent_model: None,
             shared_routing: None,
             hub_toolset_factory: None,
+            hub_env_resolver_factory: None,
         })
         .await
         .unwrap();

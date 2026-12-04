@@ -199,6 +199,7 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
                             permission: HubPermissionLevel::Ask,
                         },
                     ],
+                    env_vars: Vec::new(),
                 })),
                 ..Default::default()
             },
@@ -827,6 +828,218 @@ async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
             .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))
             .map(|t| t.permission),
         Some(HubPermissionLevel::Allow)
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn hub_env_set_get_orchestrator_decision_and_worker_isolation() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("env-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let store = Store::open(tmp.path().join("hub.db")).unwrap();
+    let engine = new_engine(tmp.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "env-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let create_worker = |name: &'static str| {
+        let orch_tools = &orch_tools;
+        async move {
+            let out = orch_tools
+                .invoke(
+                    "hub-agent_create",
+                    &serde_json::json!({
+                        "name": name,
+                        "template": "implementer"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            serde_json::from_str::<HubAgent>(&ok_text(out)).unwrap()
+        }
+    };
+    let w_ads = create_worker("ads-worker").await;
+    let w_other = create_worker("other-worker").await;
+
+    // 1. Worker calls hub-env_set for a secret token; it pauses until the user submits a value.
+    let w_ads_tools = HubWorkerToolset::new(Arc::clone(&runner), w_ads.id.clone(), None);
+    let set_handle = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        let worker_id = w_ads.id.clone();
+        async move {
+            let tools = HubWorkerToolset::new(runner, worker_id, None);
+            tools
+                .invoke(
+                    "hub-env_set",
+                    &serde_json::json!({
+                        "key": "META_SYSTEM_USER_TOKEN",
+                        "description": "System user token for Meta Graph API",
+                        "is_secret": true
+                    })
+                    .to_string(),
+                )
+                .await
+        }
+    });
+
+    let mut env_req_id = None;
+    for _ in 0..40 {
+        let list = runner.list_env_requests(Some(&ws_canon), None).unwrap();
+        if let Some(req) = list.into_iter().find(|r| r.key == "META_SYSTEM_USER_TOKEN") {
+            env_req_id = Some(req.id);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let env_req_id = env_req_id.expect("pending user env_set request");
+
+    runner
+        .provide_env_request(
+            &env_req_id,
+            meerai_hub::ProvideHubEnvRequest {
+                value: "EAAG_super_secret_token".into(),
+                is_secret: Some(true),
+                grant_to_worker: true,
+                note: Some("provided by user".into()),
+            },
+        )
+        .unwrap();
+
+    let set_res = ok_text(set_handle.await.unwrap().unwrap());
+    let set_json: serde_json::Value = serde_json::from_str(&set_res).unwrap();
+    assert_eq!(set_json["status"], "set");
+    assert_eq!(set_json["is_secret"], true);
+    assert_eq!(set_json["granted"], true);
+    assert!(!set_res.contains("EAAG_super_secret_token"));
+
+    // 2. Worker calls hub-env_get on the granted secret: returns redacted placeholder, injects in shell.
+    let get_secret_res = ok_text(
+        w_ads_tools
+            .invoke(
+                "hub-env_get",
+                &serde_json::json!({ "key": "META_SYSTEM_USER_TOKEN" }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    let get_secret_json: serde_json::Value = serde_json::from_str(&get_secret_res).unwrap();
+    assert_eq!(get_secret_json["status"], "available");
+    assert_eq!(get_secret_json["is_secret"], true);
+    assert_eq!(get_secret_json["injected_in_shell"], true);
+    assert!(get_secret_json["value"].is_null());
+    assert!(!get_secret_res.contains("EAAG_super_secret_token"));
+
+    // 3. Operator stores a non-secret Page ID directly via Workspace Env Settings; worker requests access.
+    runner
+        .set_workspace_env(meerai_hub::SetWorkspaceEnvRequest {
+            workspace: ws_canon.clone(),
+            key: "META_PAGE_ID".into(),
+            value: "112334973863341".into(),
+            description: Some("Meta Page ID".into()),
+            is_secret: Some(false),
+        })
+        .unwrap();
+
+    let get_page_handle = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        let worker_id = w_ads.id.clone();
+        async move {
+            let tools = HubWorkerToolset::new(runner, worker_id, None);
+            tools
+                .invoke(
+                    "hub-env_get",
+                    &serde_json::json!({
+                        "key": "META_PAGE_ID",
+                        "reason": "Need Page ID for webhook test"
+                    })
+                    .to_string(),
+                )
+                .await
+        }
+    });
+
+    let mut page_req_id = None;
+    for _ in 0..40 {
+        let list = runner.list_env_requests(Some(&ws_canon), None).unwrap();
+        if let Some(req) = list.into_iter().find(|r| r.key == "META_PAGE_ID") {
+            page_req_id = Some(req.id);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let page_req_id = page_req_id.expect("pending orchestrator env_get request");
+
+    // Orchestrator grants META_PAGE_ID to ads-worker; sibling worker remains ungranted.
+    let decide_out = orch_tools
+        .invoke(
+            "hub-decide_env_request",
+            &serde_json::json!({
+                "request_id": page_req_id,
+                "decision": "grant",
+                "note": "approved for ads task"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let decide_json: serde_json::Value = serde_json::from_str(&ok_text(decide_out)).unwrap();
+    assert_eq!(decide_json["status"], "approved");
+
+    let page_res = ok_text(get_page_handle.await.unwrap().unwrap());
+    let page_json: serde_json::Value = serde_json::from_str(&page_res).unwrap();
+    assert_eq!(page_json["status"], "available");
+    assert_eq!(page_json["is_secret"], false);
+    assert_eq!(page_json["value"], "112334973863341");
+
+    // Verify per-worker shell env isolation.
+    let ads_env = runner.resolve_agent_env_map(&w_ads.id);
+    assert_eq!(
+        ads_env.get("META_SYSTEM_USER_TOKEN").map(String::as_str),
+        Some("EAAG_super_secret_token")
+    );
+    assert_eq!(
+        ads_env.get("META_PAGE_ID").map(String::as_str),
+        Some("112334973863341")
+    );
+    assert!(runner.resolve_agent_env_map(&w_other.id).is_empty());
+
+    // Delete cleans up both metadata and vault secret.
+    assert!(
+        runner
+            .delete_workspace_env(meerai_hub::DeleteWorkspaceEnvRequest {
+                workspace: ws_canon.clone(),
+                key: "META_SYSTEM_USER_TOKEN".into(),
+            })
+            .unwrap()
+    );
+    let ads_env_after = runner.resolve_agent_env_map(&w_ads.id);
+    assert!(!ads_env_after.contains_key("META_SYSTEM_USER_TOKEN"));
+    assert_eq!(
+        ads_env_after.get("META_PAGE_ID").map(String::as_str),
+        Some("112334973863341")
     );
 
     engine.shutdown();

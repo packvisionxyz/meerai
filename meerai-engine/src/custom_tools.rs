@@ -10,7 +10,8 @@ use meerai_core::{
     Toolset,
 };
 use meerai_tools::world::{
-    ExecutionWorld, SandboxPolicy, WorldCommand, WorldExecOutcome, strict_env_allowlist,
+    ExecutionWorld, SandboxPolicy, SharedEnvResolver, WorldCommand, WorldExecOutcome,
+    strict_env_allowlist,
 };
 
 const MAX_OUTPUT_CHARS: usize = 64 * 1024;
@@ -22,6 +23,7 @@ pub struct CustomWorkspaceToolset {
     sensitive_env_vars: Vec<String>,
     require_sandbox: bool,
     strict_env: bool,
+    env_resolver: Option<SharedEnvResolver>,
     tools: Vec<CustomWorkspaceTool>,
 }
 
@@ -43,8 +45,14 @@ impl CustomWorkspaceToolset {
             sensitive_env_vars,
             require_sandbox,
             strict_env,
+            env_resolver: None,
             tools: enabled,
         }
+    }
+
+    pub fn with_env_resolver(mut self, resolver: SharedEnvResolver) -> Self {
+        self.env_resolver = Some(resolver);
+        self
     }
 
     fn find_tool(&self, fn_name: &str) -> Option<&CustomWorkspaceTool> {
@@ -128,6 +136,11 @@ impl Toolset for CustomWorkspaceToolset {
             cwd: self.workspace_root.clone(),
             removed_env_vars: sensitive_env_names(&self.sensitive_env_vars),
             env_allowlist: self.strict_env.then(strict_env_allowlist),
+            injected_env: self
+                .env_resolver
+                .as_ref()
+                .map(SharedEnvResolver::resolve)
+                .unwrap_or_default(),
         };
         let policy = match tool.effect {
             CustomToolEffect::Read => SandboxPolicy::ReadOnly {

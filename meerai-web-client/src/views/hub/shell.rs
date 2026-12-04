@@ -247,7 +247,8 @@ fn refresh_for_tab(store: StoreHandle, tab: HubTab) {
         HubTab::Ops => {
             let ws = store.with(|s| s.hub.selected_workspace.clone());
             transport.hub_fetch_inbox(ws.clone());
-            transport.hub_fetch_permission_requests(ws);
+            transport.hub_fetch_permission_requests(ws.clone());
+            transport.hub_fetch_env_requests(ws);
             transport.hub_fetch_notifications();
         }
         HubTab::Settings => {

@@ -1297,6 +1297,7 @@ fn flush_pending_deltas(handle: StoreHandle, delta_queue: &Rc<RefCell<DeltaQueue
         }
         std::mem::take(&mut guard.items)
     };
+    let near_bottom_before = crate::store::is_scroll_near_bottom("messages", 80);
     handle.update_with_effects(move |state, tx| {
         let active_id = state.active_session_id.clone();
         let mut touched_active = false;
@@ -1320,7 +1321,11 @@ fn flush_pending_deltas(handle: StoreHandle, delta_queue: &Rc<RefCell<DeltaQueue
             let _ = apply_view_event(state, ev);
         }
         if touched_active {
-            tx.scroll_to_bottom_if_near("messages");
+            if near_bottom_before {
+                tx.scroll_to_bottom("messages");
+            } else {
+                tx.sync_jump_latest("messages");
+            }
         }
     });
 }
@@ -1437,10 +1442,16 @@ fn open_event_stream(
 
         let is_disconnect = matches!(view_event, ViewEvent::HostDisconnected);
         let is_resync = matches!(view_event, ViewEvent::ResyncRequired);
-        let should_scroll = matches!(
-            view_event,
-            ViewEvent::UserPromptSubmitted { .. } | ViewEvent::EntryCompleted { .. }
-        );
+        let is_user_prompt = matches!(view_event, ViewEvent::UserPromptSubmitted { .. });
+        let should_scroll = is_user_prompt
+            || matches!(
+                view_event,
+                ViewEvent::EntryCompleted { .. }
+                    | ViewEvent::ApprovalRequested { .. }
+                    | ViewEvent::QuestionAsked { .. }
+            );
+        let near_bottom_before =
+            should_scroll && crate::store::is_scroll_near_bottom("messages", 80);
         if is_disconnect && let Some(es) = msg_slot.borrow_mut().source.take() {
             es.close();
         }
@@ -1468,7 +1479,11 @@ fn open_event_stream(
             }
             sync_title(state, tx);
             if should_scroll {
-                tx.scroll_to_bottom_if_near("messages");
+                if is_user_prompt || near_bottom_before {
+                    tx.scroll_to_bottom("messages");
+                } else {
+                    tx.sync_jump_latest("messages");
+                }
             }
         });
         if let Some((session_id, path)) = switch_slot.borrow_mut().take() {
@@ -1553,7 +1568,7 @@ fn switch_workspace_via(handle: StoreHandle, session_id: String, path: String) {
             }
             Err(error) => {
                 handle.update(|state| {
-                    state.status_notice = Some(format!("Could not change workspace: {error}"));
+                    set_status_notice(state, format!("Could not change workspace: {error}"));
                 });
             }
         }
@@ -1575,14 +1590,16 @@ fn create_session_at_via(handle: StoreHandle, path: String) {
                 }
                 Err(error) => {
                     handle.update(|state| {
-                        state.status_notice =
-                            Some(format!("Could not open a session there: {error}"));
+                        set_status_notice(
+                            state,
+                            format!("Could not open a session there: {error}"),
+                        );
                     });
                 }
             },
             Err(error) => {
                 handle.update(|state| {
-                    state.status_notice = Some(format!("Could not open a session there: {error}"));
+                    set_status_notice(state, format!("Could not open a session there: {error}"));
                 });
             }
         }

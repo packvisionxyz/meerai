@@ -40,8 +40,10 @@ and tokio channels.
 
 Public surface (`meerai-acp/src/{lib,client,events,worker}.rs`):
 
-- `AcpPreset { id, command, args }` with the `AGY` constant (`agy acp`) and
-  a `presets()` catalog. `agy` is the only preset.
+- `AcpPreset { id, command, args, npx_package }` with `AGY` (`agy acp`),
+  `CLAUDE` (`claude-agent-acp`, `npx -y @agentclientprotocol/claude-agent-acp`
+  fallback), and `CODEX` (`codex-acp`, `npx -y @agentclientprotocol/codex-acp`
+  fallback) in the `presets()` catalog (plus `find_preset` / `preset_for_harness`).
 - `connect(preset, cwd)` / `connect_with`: spawn via `AcpAgent::from_args`,
   drive the SDK connection future as a normal tokio task, run `initialize`
   with `ProtocolVersion::V1`, then `session/new` (or `session/load`). The
@@ -81,7 +83,8 @@ internal to it. No `unstable_*` SDK feature is enabled.
 `AcpWorker` dual-writes every turn into the local session log, so transcript
 replay, titles, and pruning keep working:
 
-- `SessionMeta` carries `harness: "acp:agy"` and `remote_session_id`
+- `SessionMeta` carries `harness: "acp:<preset>"` (e.g. `acp:agy`,
+  `acp:claude`, `acp:codex`) and `remote_session_id`
   (`Session::set_remote_session`).
 - Turn lifecycle maps to `TurnStarted`/`UserMessage`/`AssistantMessage`/
   `TurnEnded`; tool calls and results are logged; approvals are logged as
@@ -173,12 +176,13 @@ line is planned (§3).
 
 ### 2.8 Delegated `acp-run`
 
-The top-level native agent can call `acp-run` with
-`{"agent":"agy","task":"..."}` (`meerai-agents/src/acp_subagent.rs`). An
-optional `name` gives the run a display label and names the child session.
-The tool:
+The top-level native agent (and Hub `implementer` workers with `Full`
+tool profile and `acp-*` grant) can call `acp-run` with
+`{"agent":"agy"|"claude"|"codex","task":"..."}`
+(`meerai-agents/src/acp_subagent.rs`). An optional `name` gives the run a display
+label and names the child session. The tool:
 
-- creates a child session (`parent_session_id`, `harness: acp:agy`,
+- creates a child session (`parent_session_id`, `harness: acp:<preset>`,
   `remote_session_id`) that appears under the parent; the nested TUI view
   loads from the child log;
 - sends one prompt, forwards `session/request_permission` to the parent
@@ -188,9 +192,12 @@ The tool:
   timeout it cancels, drains for 2 s, and quits the adapter;
 - performs **no** token, grant, or budget rollup (unlike `subagent-run`).
 
-Registration is top-level only: native subagents and ACP children never
-see the tool. Policy tier is `External`: `plan` denies it, `ask` asks,
-`auto` allows. The external agent still has its own tools and policy.
+Registration is enabled on top-level native sessions and Hub `implementer`
+workers (or workers with `HubToolProfile::Full` and an `acp-*` / `acp-run`
+capability grant); native subagents and ACP children never see the tool. Policy
+tier is `External`: `plan` denies it, `ask` asks, `auto` allows (in Hub `Auto`
+mode `implementer` inherits `Allow`, while `Ask` prompts). The external agent
+still has its own tools and policy.
 
 ### 2.9 Tests
 
@@ -216,7 +223,7 @@ for the tab command, badge, and header.
 | --- | --- | --- |
 | User preset catalog (`acp.yml`) | `~/.config/meerai/acp.yml` presets (`command`, `args`, `label`, `env` with `${VAR\|default}` expansion). User config only; a project `acp` block must be ignored so a repository cannot launch a process. Unknown presets fail with the known list | Config design |
 | OpenCode preset | `opencode acp` (official, ACP v1, ndjson over stdio). Proven reachable in the P0 spike | Preset catalog |
-| Gemini / Claude / Codex presets | `gemini --experimental-acp` (flag spelling to verify), `claude-agent-acp` (npm adapter), `codex-acp`; later Cursor, Copilot, Qwen, Kimi, Kiro, Goose, Augment, OpenHands | Preset catalog; one preset each, no code change |
+| OpenCode / Gemini presets | `opencode acp`, `gemini --experimental-acp` (flag spelling to verify); later Cursor, Copilot, Qwen, Kimi, Kiro, Goose, Augment, OpenHands | Preset catalog; one preset each, no code change |
 | Usage surfacing | Feed `usage_update.used`/`.size` to the statusline and print `usage: context=<used>/<size> (reported by <harness>)` in headless ACP runs. `usage_update.cost` stays ignored; meerai does not report USD for ACP | Worker wiring (`AcpEvent::Usage` exists and is discarded today) |
 | Resume recap | When the agent cannot `session/load`, send a short labeled recap built from the last turns instead of silently starting fresh | Prompt design |
 | Stderr log file | Move the tail to `<session-dir>/acp-stderr.log`, passed through `redact_text` before writing | Redaction seam |

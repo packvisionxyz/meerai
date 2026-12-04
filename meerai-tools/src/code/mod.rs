@@ -43,6 +43,7 @@ pub struct CodeTools {
     execution_world: Arc<dyn ExecutionWorld>,
     require_sandbox: bool,
     strict_env: bool,
+    env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
 impl CodeTools {
@@ -58,6 +59,7 @@ impl CodeTools {
             execution_world: Arc::new(HostWorld::new()),
             require_sandbox: false,
             strict_env: false,
+            env_resolver: None,
         }
     }
 
@@ -111,6 +113,18 @@ impl CodeTools {
 
     pub fn strict_env(&self) -> bool {
         self.strict_env
+    }
+
+    pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {
+        self.env_resolver = Some(resolver);
+        self
+    }
+
+    pub(crate) fn resolve_injected_env(&self) -> std::collections::BTreeMap<String, String> {
+        self.env_resolver
+            .as_ref()
+            .map(crate::world::SharedEnvResolver::resolve)
+            .unwrap_or_default()
     }
 
     fn is_allowed(&self, tool: &str) -> bool {

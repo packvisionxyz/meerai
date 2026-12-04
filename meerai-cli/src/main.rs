@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Result, bail};
-use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, spawn_acp_worker};
+use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, preset_for_harness, spawn_acp_worker};
 use meerai_agents::HookEngine;
 use meerai_agents::spawn_worker;
 #[cfg(test)]
@@ -603,7 +603,8 @@ async fn main() -> Result<()> {
     };
 
     let stored = session.meta();
-    let session_is_acp = stored.harness.as_deref() == Some("acp:agy");
+    let stored_acp_preset = stored.harness.as_deref().and_then(preset_for_harness);
+    let session_is_acp = stored_acp_preset.is_some();
     if !session_is_acp {
         if !explicit_provider
             && let Some(provider) = stored
@@ -820,13 +821,14 @@ async fn main() -> Result<()> {
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
         shared_routing: None,
         hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
     });
 
     if let Some(prompt) = cli.prompt {
         if use_acp {
             let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
                 session,
-                preset: AGY,
+                preset: stored_acp_preset.unwrap_or(AGY),
                 cwd: workspace_root.clone(),
                 start: acp_start,
             });
@@ -855,7 +857,7 @@ async fn main() -> Result<()> {
 
     #[cfg(any(feature = "tui", feature = "web"))]
     let opened = if use_acp {
-        host.build_acp_opened_session(session, acp_start)?
+        host.build_acp_opened_session(session, stored_acp_preset.unwrap_or(AGY), acp_start)?
     } else {
         let meta = session.meta();
         let events = session.events();
@@ -1003,7 +1005,7 @@ struct CliAcpSpawner;
 
 #[cfg(test)]
 impl AcpSpawner for CliAcpSpawner {
-    fn spawn(&self, session: Session, cwd: PathBuf) -> AcpChild {
+    fn spawn(&self, _agent: &str, session: Session, cwd: PathBuf) -> AcpChild {
         let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
             session,
             preset: AGY,

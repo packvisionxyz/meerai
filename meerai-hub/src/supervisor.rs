@@ -48,6 +48,7 @@ struct QueuedRun {
 pub(crate) enum ParkedInput {
     Approval(RequestId, ApprovalDecision, Option<GrantScope>),
     Question(RequestId, Option<Vec<QuestionAnswer>>),
+    EnvResume(tokio::sync::oneshot::Sender<()>),
 }
 
 struct ActiveRunState {
@@ -77,6 +78,7 @@ struct ActiveRunState {
     parked: bool,
     notified_parked_reason: Option<HubParkedReason>,
     pending_input: Option<ParkedInput>,
+    env_wait_requests: std::collections::HashSet<String>,
     budget_exceeded: Option<String>,
     deadline_exceeded: bool,
 }
@@ -889,6 +891,7 @@ impl HubSupervisor {
                     parked: false,
                     notified_parked_reason: None,
                     pending_input: None,
+                    env_wait_requests: std::collections::HashSet::new(),
                     budget_exceeded: None,
                     deadline_exceeded: false,
                 },
@@ -1100,6 +1103,50 @@ impl HubSupervisor {
         self.dispatch_notify.notify_one();
     }
 
+    pub(crate) fn park_for_env(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+        request_id: &str,
+        detail: String,
+    ) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(active) = state.active.get_mut(session_id)
+        {
+            active.env_wait_requests.insert(request_id.to_owned());
+        }
+        self.park_active_run(session_id, HubParkedReason::Env, Some(detail));
+    }
+
+    pub(crate) fn release_env_wait(
+        &self,
+        session_id: &SessionId,
+        request_id: &str,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let mut state = self.state.lock().ok()?;
+        let active = state.active.get_mut(session_id)?;
+        active.env_wait_requests.remove(request_id);
+        if !active.env_wait_requests.is_empty() || !active.parked {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        active.pending_input = Some(ParkedInput::EnvResume(tx));
+        self.dispatch_notify.notify_one();
+        Some(rx)
+    }
+
+    pub(crate) fn abandon_env_wait(&self, session_id: &SessionId, request_id: &str) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(active) = state.active.get_mut(session_id)
+        {
+            active.env_wait_requests.remove(request_id);
+            if active.env_wait_requests.is_empty() && active.parked {
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                active.pending_input = Some(ParkedInput::EnvResume(tx));
+                self.dispatch_notify.notify_one();
+            }
+        }
+    }
+
     pub(crate) fn queue_parked_input(
         &self,
         session_id: &SessionId,
@@ -1171,8 +1218,15 @@ impl HubSupervisor {
                 ParkedInput::Question(id, answers) => {
                     self.registry.answer_question(&sid, id, answers)
                 }
+                ParkedInput::EnvResume(tx) => {
+                    let _ = tx.send(());
+                    Ok(())
+                }
             };
             if sent.is_err() {
+                if let Some(active) = state.active.get_mut(&sid) {
+                    active.parked = false;
+                }
                 self.emit_sse(HubSseEvent::InboxUpdated);
                 continue;
             }
@@ -1351,6 +1405,7 @@ impl HubSupervisor {
         if let Some(handle) = active.deadline_task.take() {
             handle.abort();
         }
+        self.registry.clear_pending_inputs(session_id);
         drop(active.write_guard.take());
         drop(active.active_permit.take());
 
@@ -1429,6 +1484,7 @@ impl HubSupervisor {
             if let Some(handle) = active.deadline_task.take() {
                 handle.abort();
             }
+            self.registry.clear_pending_inputs(session_id);
             drop(active.write_guard.take());
             drop(active.active_permit.take());
 
@@ -1783,9 +1839,32 @@ impl HubSupervisor {
                 .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")));
         }
 
-        Err(HubError::Conflict(format!(
-            "run {run_id} is neither queued nor active"
-        )))
+        let existing = self
+            .store
+            .hub()
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        if matches!(
+            existing.state,
+            HubRunState::Queued | HubRunState::Running | HubRunState::Parked
+        ) {
+            let updated = self
+                .store
+                .hub()
+                .update_run_state(
+                    run_id,
+                    HubRunState::Cancelled,
+                    None,
+                    None,
+                    Some("cancelled by operator or orchestrator"),
+                )?
+                .unwrap_or(existing);
+            self.emit_sse(HubSseEvent::RunUpdated {
+                run: updated.clone(),
+            });
+            return Ok(updated);
+        }
+        Ok(existing)
     }
 
     pub fn list_notifications(&self) -> Vec<HubNotificationDto> {
