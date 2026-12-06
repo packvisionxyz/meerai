@@ -30,6 +30,7 @@ import type {
   ExportBlueprintResponse,
   GenerateInstructionsRequest,
   GenerateInstructionsResponse,
+  HubAgentActivityDto,
   HubAgentDto,
   HubAgentThreadsResponse,
   HubEnvRequestDto,
@@ -240,6 +241,17 @@ export function fetchWorkerTemplates(
 ): Promise<WorkerTemplateDto[]> {
   return apiRequest<WorkerTemplateDto[]>(
     "/api/hub/worker-templates",
+    opts(fetchImpl),
+  )
+}
+
+export function fetchHubActivity(
+  workspace?: string,
+  fetchImpl?: FetchImpl,
+): Promise<HubAgentActivityDto[]> {
+  const qs = workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""
+  return apiRequest<HubAgentActivityDto[]>(
+    `/api/hub/activity${qs}`,
     opts(fetchImpl),
   )
 }

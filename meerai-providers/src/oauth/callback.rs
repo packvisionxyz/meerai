@@ -227,53 +227,13 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
             Some((key, value)) => (key, value),
             None => (pair, ""),
         };
+        use meerai_core::text::percent_decode_form;
+
         params
-            .entry(percent_decode(key))
-            .or_insert_with(|| percent_decode(value));
+            .entry(percent_decode_form(key))
+            .or_insert_with(|| percent_decode_form(value));
     }
     params
-}
-
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' if index + 2 < bytes.len() => {
-                let high = hex_value(bytes[index + 1]);
-                let low = hex_value(bytes[index + 2]);
-                match (high, low) {
-                    (Some(high), Some(low)) => {
-                        out.push(high * 16 + low);
-                        index += 3;
-                    }
-                    _ => {
-                        out.push(b'%');
-                        index += 1;
-                    }
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            other => {
-                out.push(other);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

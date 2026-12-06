@@ -69,6 +69,20 @@ const AGENT = {
   updated_at_ms: 1,
 }
 
+const WORKER_BUILDER = {
+  ...AGENT,
+  id: "w-1",
+  name: "builder",
+  role: "worker",
+}
+
+const WORKER_REVIEWER = {
+  ...AGENT,
+  id: "w-2",
+  name: "reviewer",
+  role: "worker",
+}
+
 describe("HubFlow", () => {
   const fetchSpy = vi.fn()
 
@@ -155,8 +169,65 @@ describe("HubFlow", () => {
           { status: 200 },
         )
       }
+      if (url.startsWith("/api/hub/agents/w-1/threads")) {
+        return new Response(
+          JSON.stringify({
+            agent_id: "w-1",
+            threads: [
+              {
+                session_id: "hs-w1",
+                agent_id: "w-1",
+                title: "Builder Thread",
+                created_at_ms: 1,
+                updated_at_ms: 2,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith("/api/hub/agents/w-2/threads")) {
+        return new Response(
+          JSON.stringify({
+            agent_id: "w-2",
+            threads: [],
+          }),
+          { status: 200 },
+        )
+      }
       if (url.startsWith("/api/hub/agents"))
-        return new Response(JSON.stringify([AGENT]), { status: 200 })
+        return new Response(
+          JSON.stringify([AGENT, WORKER_BUILDER, WORKER_REVIEWER]),
+          { status: 200 },
+        )
+      if (url.startsWith("/api/hub/sessions/hs-w1/events")) {
+        return new Response(
+          JSON.stringify({
+            session_id: "hs-w1",
+            live: true,
+            status: "idle",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            entries: [
+              {
+                type: "assistant",
+                data: {
+                  id: "w-msg-1",
+                  text: "worker hello",
+                  reasoning: "",
+                  atMs: 3,
+                },
+              },
+            ],
+            streaming_text: "",
+            streaming_reasoning: "",
+            total_entries: 1,
+            has_more: false,
+            next_before: null,
+          }),
+          { status: 200 },
+        )
+      }
       if (url.startsWith("/api/hub/sessions/hs-1/events")) {
         const before20 = url.includes("before=20")
         return new Response(
@@ -434,7 +505,27 @@ describe("HubFlow", () => {
 
     expect(screen.queryByLabelText("Session mode")).toBeNull()
     expect(screen.queryByLabelText("Session effort")).toBeNull()
-    expect(screen.getByLabelText("Select Hub agent")).toBeTruthy()
+    expect(screen.queryByLabelText("Select Hub agent")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "Chat with builder" }))
+    await waitFor(() => {
+      expect(screen.getByText("worker hello")).toBeTruthy()
+    })
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch chat to reviewer" }),
+    )
+    await waitFor(() => {
+      expect(screen.getByText("Start a chat with reviewer")).toBeTruthy()
+      expect(screen.queryByText("worker hello")).toBeNull()
+    })
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Chat with orchestrator" }),
+    )
+    await waitFor(() => {
+      expect(screen.getByText("latest hello")).toBeTruthy()
+    })
     expect(
       screen.getByRole("button", { name: "Model: claude-sonnet-4" }),
     ).toBeTruthy()

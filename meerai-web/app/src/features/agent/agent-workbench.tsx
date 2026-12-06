@@ -1,6 +1,6 @@
 import { ActivityIcon, TerminalIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 
 import { ErrorBanner } from "@/components/error-banner.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
@@ -54,6 +54,7 @@ export function AgentWorkbench() {
   const dispatchAgent = useAgentStore((s) => s.dispatch)
   const wb = useWorkbenchStore((s) => s.wb)
   const dispatchWb = useWorkbenchStore((s) => s.dispatch)
+  const [submitScrollSeq, setSubmitScrollSeq] = useState(0)
 
   const activeSession = activeSessionOf(agent)
   const activeSessionId = agent.activeSessionId
@@ -163,6 +164,7 @@ export function AgentWorkbench() {
             tab={activeTab}
             connection={agent.connection}
             pendingSubmit={activePendingSubmit}
+            scrollToBottomSignal={submitScrollSeq}
             onToggleExpand={(sid, target, id) =>
               dispatchAgent({
                 type: "toggleExpand",
@@ -304,16 +306,19 @@ export function AgentWorkbench() {
             })
           }}
           onSubmit={(text) => {
+            setSubmitScrollSeq((n) => n + 1)
             void submitComposerText(draftKey, text, activeAttachments)
           }}
           onSteer={(text, queueId) => {
-            if (activeSessionId)
+            if (activeSessionId) {
+              setSubmitScrollSeq((n) => n + 1)
               void steerQueuedOrDraft(
                 activeSessionId,
                 text,
                 queueId,
                 queueId ? [] : activeAttachments,
               )
+            }
           }}
           onStop={() => {
             if (activeSessionId) void cancelSession(activeSessionId)

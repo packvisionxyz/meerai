@@ -10,13 +10,17 @@ import {
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
+  type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type WheelEvent,
 } from "react"
 
 import type {
@@ -56,7 +60,6 @@ import {
   ConversationItem,
   ConversationScrollButton,
   NEAR_BOTTOM_THRESHOLD_PX,
-  useMessageScroller,
 } from "./ai-elements/conversation.tsx"
 import {
   Message,
@@ -87,6 +90,8 @@ interface SavedScrollPosition {
   atBottom: boolean
 }
 
+const STREAMING_REASONING_ID = "__streaming__"
+
 const sessionScrollPositions = new Map<string, SavedScrollPosition>()
 
 export function clearSessionScrollPosition(sessionId: string): void {
@@ -114,6 +119,7 @@ export interface TranscriptScrollProps {
   onFork?: (turnId: string) => void
   onSelectSuggestion?: (prompt: string) => void
   pendingSubmit?: string | null
+  scrollToBottomSignal?: number
 }
 
 const STARTER_SUGGESTIONS: ReadonlyArray<{ title: string; prompt: string }> = [
@@ -140,13 +146,17 @@ function formatClock(atMs: number): { short: string; full: string } {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate()
+  const time = date.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
   const short = sameDay
-    ? date.toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      })
-    : date.toLocaleDateString([], { month: "short", day: "numeric" })
+    ? time
+    : `${date.toLocaleDateString([], {
+        month: "short",
+        day: "numeric",
+      })}, ${time}`
   return { short, full }
 }
 
@@ -574,190 +584,286 @@ function renderBlock(
   }
 }
 
-function TranscriptScrollSync({
-  sessionId,
-  hasContent,
-  savedOnMount,
-  viewportRef,
-  restoreSettledRef,
-  userInteractedRef,
-  onRestoreComplete,
-}: {
-  sessionId: string | null
-  hasContent: boolean
-  savedOnMount: SavedScrollPosition | undefined
-  viewportRef: RefObject<HTMLDivElement | null>
-  restoreSettledRef: RefObject<boolean>
-  userInteractedRef: RefObject<boolean>
-  onRestoreComplete: () => void
-}) {
-  const { scrollToEnd } = useMessageScroller()
-  const appliedRef = useRef(false)
-  const initialPinActiveRef = useRef(false)
-
-  useEffect(() => {
-    const viewport = viewportRef.current
-    if (!viewport) return
-    const markInteracted = () => {
-      userInteractedRef.current = true
-      initialPinActiveRef.current = false
-      restoreSettledRef.current = true
-    }
-    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
-        markInteracted()
-      }
-    }
-    viewport.addEventListener("wheel", markInteracted, { passive: true })
-    viewport.addEventListener("touchmove", markInteracted, { passive: true })
-    viewport.addEventListener("pointerdown", markInteracted, { passive: true })
-    viewport.addEventListener("keydown", handleKeyDown)
-    return () => {
-      viewport.removeEventListener("wheel", markInteracted)
-      viewport.removeEventListener("touchmove", markInteracted)
-      viewport.removeEventListener("pointerdown", markInteracted)
-      viewport.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [viewportRef, restoreSettledRef, userInteractedRef])
-
-  useLayoutEffect(() => {
-    if (!sessionId || !hasContent || appliedRef.current) return
-    const viewport = viewportRef.current
-    if (!viewport) return
-
-    appliedRef.current = true
-    let frameId = 0
-    let settleTimer = 0
-    let resizeObserver: ResizeObserver | null = null
-
-    if (savedOnMount && !savedOnMount.atBottom) {
-      viewport.scrollTop = savedOnMount.scrollTop
-      frameId = window.requestAnimationFrame(() => {
-        if (!userInteractedRef.current && viewport.isConnected) {
-          viewport.scrollTop = savedOnMount.scrollTop
-          viewport.dispatchEvent(new Event("scroll"))
-        }
-        restoreSettledRef.current = true
-        onRestoreComplete()
-      })
-    } else {
-      initialPinActiveRef.current = true
-      const pinToBottom = () => {
-        if (
-          userInteractedRef.current ||
-          !initialPinActiveRef.current ||
-          !viewport.isConnected
-        ) {
-          return
-        }
-        const maxTop = Math.max(
-          0,
-          viewport.scrollHeight - viewport.clientHeight,
-        )
-        viewport.scrollTop = maxTop
-        scrollToEnd({ behavior: "auto" })
-        sessionScrollPositions.set(sessionId, {
-          scrollTop: viewport.scrollTop,
-          atBottom: true,
-        })
-      }
-
-      pinToBottom()
-      frameId = window.requestAnimationFrame(() => {
-        pinToBottom()
-        restoreSettledRef.current = true
-      })
-
-      const contentEl = viewport.firstElementChild
-      if (typeof ResizeObserver !== "undefined" && contentEl) {
-        resizeObserver = new ResizeObserver(() => {
-          pinToBottom()
-        })
-        resizeObserver.observe(contentEl)
-      }
-      settleTimer = window.setTimeout(() => {
-        initialPinActiveRef.current = false
-        resizeObserver?.disconnect()
-        resizeObserver = null
-      }, 300)
-    }
-
-    return () => {
-      initialPinActiveRef.current = false
-      if (frameId) window.cancelAnimationFrame(frameId)
-      if (settleTimer) window.clearTimeout(settleTimer)
-      resizeObserver?.disconnect()
-    }
-  }, [
-    sessionId,
-    hasContent,
-    savedOnMount,
-    viewportRef,
-    restoreSettledRef,
-    userInteractedRef,
-    scrollToEnd,
-    onRestoreComplete,
-  ])
-
-  return null
-}
-
 function TranscriptScrollContainer({
   sessionId,
   hasContent,
+  blockCount,
+  firstBlockKey,
+  lastBlockKey,
+  entriesVersion,
+  streamingLen,
+  pendingSubmit,
+  scrollToBottomSignal,
   children,
 }: {
   sessionId: string | null
   hasContent: boolean
+  blockCount: number
+  firstBlockKey: string | null
+  lastBlockKey: string | null
+  entriesVersion: number
+  streamingLen: number
+  pendingSubmit: string | null
+  scrollToBottomSignal?: number
   children: (props: {
     viewportRef: RefObject<HTMLDivElement | null>
+    contentRef: RefObject<HTMLDivElement | null>
     onViewportScroll: () => void
+    onViewportWheel: (e: WheelEvent<HTMLDivElement>) => void
+    onViewportTouchMove: () => void
+    onViewportPointerDown: (e: PointerEvent<HTMLDivElement>) => void
+    onViewportKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void
   }) => ReactNode
 }) {
+  const signal = scrollToBottomSignal ?? 0
   const [savedOnMount] = useState<SavedScrollPosition | undefined>(() =>
     sessionId ? sessionScrollPositions.get(sessionId) : undefined,
   )
-  const shouldRestore = Boolean(savedOnMount && !savedOnMount.atBottom)
-  const [autoScroll, setAutoScroll] = useState(!shouldRestore)
-  const viewportRef = useRef<HTMLDivElement | null>(null)
-  const restoreSettledRef = useRef(false)
-  const userInteractedRef = useRef(false)
+  const [showScrollButton, setShowScrollButton] = useState(false)
+  const [prevSignal, setPrevSignal] = useState(signal)
+  if (signal !== prevSignal) {
+    setPrevSignal(signal)
+    setShowScrollButton(false)
+  }
 
-  const handleViewportScroll = () => {
-    if (!sessionId || !hasContent || !restoreSettledRef.current) return
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const initializedRef = useRef(false)
+  const pinnedToBottomRef = useRef(!savedOnMount || savedOnMount.atBottom)
+  const userScrollGestureRef = useRef(false)
+  const handledSignalRef = useRef(signal)
+  const prevLayoutRef = useRef<{
+    firstBlockKey: string | null
+    blockCount: number
+    scrollHeight: number
+  }>({
+    firstBlockKey: null,
+    blockCount: 0,
+    scrollHeight: 0,
+  })
+
+  const pinViewportToBottom = useCallback(
+    (viewport: HTMLDivElement, behavior: ScrollBehavior = "auto") => {
+      const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      pinnedToBottomRef.current = true
+      if (behavior === "smooth") {
+        viewport.scrollTo({ top: maxTop, behavior: "smooth" })
+      } else {
+        viewport.scrollTop = maxTop
+      }
+      if (sessionId) {
+        sessionScrollPositions.set(sessionId, {
+          scrollTop: maxTop,
+          atBottom: true,
+        })
+      }
+      prevLayoutRef.current.scrollHeight = viewport.scrollHeight
+    },
+    [sessionId],
+  )
+
+  useLayoutEffect(() => {
+    if (!sessionId || !hasContent || initializedRef.current) return
     const viewport = viewportRef.current
     if (!viewport) return
-    const distanceFromBottom =
-      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-    const atBottom = distanceFromBottom <= NEAR_BOTTOM_THRESHOLD_PX
-    if (!atBottom && !userInteractedRef.current) {
+
+    initializedRef.current = true
+    let frameId = 0
+
+    if (savedOnMount && !savedOnMount.atBottom) {
+      pinnedToBottomRef.current = false
+      viewport.scrollTop = savedOnMount.scrollTop
+      frameId = window.requestAnimationFrame(() => {
+        if (!viewport.isConnected) return
+        if (!userScrollGestureRef.current) {
+          viewport.scrollTop = savedOnMount.scrollTop
+        }
+        prevLayoutRef.current.scrollHeight = viewport.scrollHeight
+        const distance = Math.max(
+          0,
+          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
+        )
+        setShowScrollButton(distance > NEAR_BOTTOM_THRESHOLD_PX)
+      })
+    } else {
+      pinViewportToBottom(viewport, "auto")
+      frameId = window.requestAnimationFrame(() => {
+        if (!viewport.isConnected) return
+        if (pinnedToBottomRef.current && !userScrollGestureRef.current) {
+          pinViewportToBottom(viewport, "auto")
+        }
+      })
+    }
+
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId)
+    }
+  }, [sessionId, hasContent, savedOnMount, pinViewportToBottom])
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport || !hasContent || !initializedRef.current) return
+
+    const prev = prevLayoutRef.current
+    const isPrepend =
+      !pinnedToBottomRef.current &&
+      prev.firstBlockKey !== null &&
+      firstBlockKey !== null &&
+      firstBlockKey !== prev.firstBlockKey &&
+      blockCount > prev.blockCount
+
+    if (isPrepend) {
+      const delta = viewport.scrollHeight - prev.scrollHeight
+      if (delta > 0) {
+        viewport.scrollTop += delta
+        if (sessionId) {
+          sessionScrollPositions.set(sessionId, {
+            scrollTop: viewport.scrollTop,
+            atBottom: false,
+          })
+        }
+      }
+    } else if (pinnedToBottomRef.current && !userScrollGestureRef.current) {
+      pinViewportToBottom(viewport, "auto")
+    }
+
+    prevLayoutRef.current = {
+      firstBlockKey,
+      blockCount,
+      scrollHeight: viewport.scrollHeight,
+    }
+  }, [
+    sessionId,
+    hasContent,
+    blockCount,
+    firstBlockKey,
+    lastBlockKey,
+    entriesVersion,
+    streamingLen,
+    pendingSubmit,
+    pinViewportToBottom,
+  ])
+
+  useLayoutEffect(() => {
+    const currentSignal = scrollToBottomSignal ?? 0
+    if (currentSignal === handledSignalRef.current) return
+    handledSignalRef.current = currentSignal
+    userScrollGestureRef.current = false
+    pinnedToBottomRef.current = true
+    const viewport = viewportRef.current
+    if (viewport) {
+      pinViewportToBottom(viewport, "auto")
+    }
+  }, [scrollToBottomSignal, sessionId, pinViewportToBottom])
+
+  useEffect(() => {
+    if (!sessionId || !hasContent || typeof ResizeObserver === "undefined") {
       return
     }
-    if (atBottom) {
-      userInteractedRef.current = false
+    const viewport = viewportRef.current
+    const contentEl = contentRef.current
+    if (!viewport) return
+
+    const handleResize = () => {
+      if (!initializedRef.current || !viewport.isConnected) return
+      if (pinnedToBottomRef.current && !userScrollGestureRef.current) {
+        pinViewportToBottom(viewport, "auto")
+        return
+      }
+      prevLayoutRef.current.scrollHeight = viewport.scrollHeight
+      const distance = Math.max(
+        0,
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
+      )
+      setShowScrollButton(distance > NEAR_BOTTOM_THRESHOLD_PX)
     }
-    sessionScrollPositions.set(sessionId, {
-      scrollTop: viewport.scrollTop,
-      atBottom,
-    })
+
+    const observer = new ResizeObserver(handleResize)
+    observer.observe(viewport)
+    if (contentEl) {
+      observer.observe(contentEl)
+    }
+    return () => {
+      observer.disconnect()
+    }
+  }, [sessionId, hasContent, pinViewportToBottom])
+
+  const handleViewportWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY > 0) return
+    userScrollGestureRef.current = true
+    if (e.deltaY < 0) {
+      pinnedToBottomRef.current = false
+    }
+  }
+
+  const handleViewportTouchMove = () => {
+    userScrollGestureRef.current = true
+  }
+
+  const handleViewportPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.target === viewportRef.current) {
+      userScrollGestureRef.current = true
+    }
+  }
+
+  const handleViewportKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+      userScrollGestureRef.current = true
+      pinnedToBottomRef.current = false
+    }
+  }
+
+  const handleViewportScroll = () => {
+    if (!sessionId || !hasContent || !initializedRef.current) return
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const distance = Math.max(
+      0,
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
+    )
+    const atBottom = distance <= NEAR_BOTTOM_THRESHOLD_PX
+    prevLayoutRef.current.scrollHeight = viewport.scrollHeight
+    if (atBottom) {
+      pinnedToBottomRef.current = true
+      userScrollGestureRef.current = false
+      setShowScrollButton(false)
+      sessionScrollPositions.set(sessionId, {
+        scrollTop: viewport.scrollTop,
+        atBottom: true,
+      })
+    } else if (userScrollGestureRef.current || !pinnedToBottomRef.current) {
+      pinnedToBottomRef.current = false
+      setShowScrollButton(true)
+      sessionScrollPositions.set(sessionId, {
+        scrollTop: viewport.scrollTop,
+        atBottom: false,
+      })
+    }
+  }
+
+  const handleScrollButtonClick = () => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    userScrollGestureRef.current = false
+    setShowScrollButton(false)
+    pinViewportToBottom(viewport, "smooth")
   }
 
   return (
-    <Conversation
-      autoScroll={autoScroll}
-      defaultScrollPosition={shouldRestore ? "start" : "end"}
-    >
-      {children({ viewportRef, onViewportScroll: handleViewportScroll })}
-      <TranscriptScrollSync
-        sessionId={sessionId}
-        hasContent={hasContent}
-        savedOnMount={savedOnMount}
-        viewportRef={viewportRef}
-        restoreSettledRef={restoreSettledRef}
-        userInteractedRef={userInteractedRef}
-        onRestoreComplete={() => setAutoScroll(true)}
+    <Conversation>
+      {children({
+        viewportRef,
+        contentRef,
+        onViewportScroll: handleViewportScroll,
+        onViewportWheel: handleViewportWheel,
+        onViewportTouchMove: handleViewportTouchMove,
+        onViewportPointerDown: handleViewportPointerDown,
+        onViewportKeyDown: handleViewportKeyDown,
+      })}
+      <ConversationScrollButton
+        visible={hasContent && showScrollButton}
+        onClick={handleScrollButtonClick}
       />
-      <ConversationScrollButton />
     </Conversation>
   )
 }
@@ -773,10 +879,12 @@ export function TranscriptScroll({
   onFork,
   onSelectSuggestion,
   pendingSubmit,
+  scrollToBottomSignal,
 }: TranscriptScrollProps) {
+  const entries = tab?.entries
   const blocks = useMemo(
-    () => (tab ? groupTranscriptBlocks(tab.entries) : []),
-    [tab],
+    () => (entries ? groupTranscriptBlocks(entries) : []),
+    [entries],
   )
 
   const lastAssistantIndexes = useMemo(() => {
@@ -794,24 +902,47 @@ export function TranscriptScroll({
     return lastSet
   }, [blocks])
 
-  const hasLiveStream = Boolean(
-    tab && (tab.streamingText.length > 0 || tab.streamingReasoning.length > 0),
-  )
+  const streamingLen =
+    (tab?.streamingText.length ?? 0) + (tab?.streamingReasoning.length ?? 0)
+  const hasLiveStream = streamingLen > 0
   const hasContent = Boolean(
     tab?.hydrated &&
     (blocks.length > 0 || hasLiveStream || Boolean(pendingSubmit)),
   )
+  const firstBlockKey = blocks.length > 0 ? blockKey(blocks[0], 0) : null
+  const lastBlockKey =
+    blocks.length > 0 ? blockKey(blocks[blocks.length - 1], blocks.length - 1) : null
 
   return (
     <TranscriptScrollContainer
-      key={`${sessionId ?? "__none__"}:${hasContent ? "ready" : "empty"}`}
+      key={sessionId ?? "__none__"}
       sessionId={sessionId}
       hasContent={hasContent}
+      blockCount={blocks.length}
+      firstBlockKey={firstBlockKey}
+      lastBlockKey={lastBlockKey}
+      entriesVersion={tab?.entriesVersion ?? 0}
+      streamingLen={streamingLen}
+      pendingSubmit={pendingSubmit ?? null}
+      scrollToBottomSignal={scrollToBottomSignal}
     >
-      {({ viewportRef, onViewportScroll }) => (
+      {({
+        viewportRef,
+        contentRef,
+        onViewportScroll,
+        onViewportWheel,
+        onViewportTouchMove,
+        onViewportPointerDown,
+        onViewportKeyDown,
+      }) => (
         <ConversationContent
           viewportRef={viewportRef}
+          contentRef={contentRef}
           onViewportScroll={onViewportScroll}
+          onViewportWheel={onViewportWheel}
+          onViewportTouchMove={onViewportTouchMove}
+          onViewportPointerDown={onViewportPointerDown}
+          onViewportKeyDown={onViewportKeyDown}
         >
           {(!tab && connection !== "connected") ||
           (tab &&
@@ -851,7 +982,6 @@ export function TranscriptScroll({
                 <ConversationItem
                   key={blockKey(block, index)}
                   messageId={blockKey(block, index)}
-                  scrollAnchor={block.type === "user"}
                 >
                   {renderBlock(
                     block,
@@ -894,7 +1024,19 @@ export function TranscriptScroll({
                       </StatusBadge>
                     </MessageHeader>
                     {tab.streamingReasoning.length > 0 && (
-                      <Reasoning open onOpenChange={() => {}} className="mb-1">
+                      <Reasoning
+                        open={Boolean(
+                          tab.expandedReasoning[STREAMING_REASONING_ID],
+                        )}
+                        onOpenChange={() =>
+                          onToggleExpand(
+                            sessionId ?? "",
+                            "reasoning",
+                            STREAMING_REASONING_ID,
+                          )
+                        }
+                        className="mb-1"
+                      >
                         <ReasoningTrigger isStreaming />
                         <ReasoningContent>
                           <Markdown

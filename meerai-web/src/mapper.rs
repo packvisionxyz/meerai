@@ -110,7 +110,7 @@ pub fn map_detail(detail: LiveSessionDetail) -> SessionDetailDto {
     }
 }
 
-fn map_loop(state: meerai_session::LoopState) -> LoopDto {
+pub(crate) fn map_loop(state: meerai_session::LoopState) -> LoopDto {
     LoopDto {
         objective: state.objective,
         done_when: state.done_when,

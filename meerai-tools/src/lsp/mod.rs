@@ -877,7 +877,7 @@ while True:
                 "python3",
                 vec![mock_script.to_string_lossy().into_owned()],
             )
-            .with_timeout_override(Duration::from_secs(1));
+            .with_timeout_override(Duration::from_millis(150));
 
         let started = Instant::now();
         let refs_run = toolset
@@ -963,7 +963,7 @@ time.sleep(30)
         let script_arg = mock_script.to_string_lossy().into_owned();
         let toolset = LspToolset::new(root)
             .with_server_override("rs", "python3", vec![script_arg.clone()])
-            .with_timeout_override(Duration::from_secs(1));
+            .with_timeout_override(Duration::from_millis(150));
 
         let started = Instant::now();
         let diag_run = toolset

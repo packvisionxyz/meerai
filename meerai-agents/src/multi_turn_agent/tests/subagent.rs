@@ -33,10 +33,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[allow(unused_imports)]
 use tokio::sync::{Barrier, Notify};
 
-#[test]
-fn subagent_turn_budget_reserves_a_parent_margin() {
+#[tokio::test(start_paused = true)]
+async fn subagent_turn_budget_reserves_a_parent_margin() {
     use crate::subagent::{SUBAGENT_TURN_DEADLINE_MARGIN_SECS, child_turn_secs};
 
+    let earlier = Instant::now();
+    tokio::time::advance(Duration::from_secs(30)).await;
     let now = Instant::now();
     assert_eq!(child_turn_secs(None, now), 0);
     assert_eq!(
@@ -51,7 +53,7 @@ fn subagent_turn_budget_reserves_a_parent_margin() {
         1
     );
     assert_eq!(child_turn_secs(Some(now), now), 1);
-    assert_eq!(child_turn_secs(Some(now - Duration::from_secs(30)), now), 1);
+    assert_eq!(child_turn_secs(Some(earlier), now), 1);
 }
 
 struct BarrierStreamer {
@@ -1305,7 +1307,7 @@ async fn acp_run_ignores_single_tool_timeout_ms() {
     assert_eq!(tool_out.as_deref(), Some("slow acp finished"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn subagent_turn_deadline_stops_child_before_the_parent_budget() {
     use crate::subagent::SubagentToolset;
 

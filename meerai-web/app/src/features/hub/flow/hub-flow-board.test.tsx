@@ -9,9 +9,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
+  HubAgentActivityDto,
   HubAgentDto,
   HubRunDto,
-  HubTriggerDto,
+  HubTaskDto,
   WorkspaceCatalogDto,
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
@@ -37,7 +38,7 @@ const WORKSPACE: WorkspaceOverviewDto = {
     has_settings_yml: false,
     has_config_jsonc: false,
     agent_definitions: [],
-    skills: [],
+    skills: ["code-review"],
     mcp_trust: "trusted",
     hooks_trust: "absent",
     tools_trust: "absent",
@@ -65,7 +66,7 @@ const ORCH: HubAgentDto = {
   permissions_yaml: null,
   capabilities: null,
   workspace_isolation: "shared_lock",
-  notify_manager: "on_exception",
+  notify_manager: "always",
   run_deadline_secs: 600,
   max_cost_usd: null,
   cost_window: "daily",
@@ -83,21 +84,24 @@ const WORKER: HubAgentDto = {
   role: "worker",
   approval_mode: "ask",
   tool_profile: "content",
+  capabilities: {
+    subagents: [{ agent_type: "research", permission: "ask" }],
+  },
 }
 
-const TRIGGERS: HubTriggerDto[] = [
+const TASKS: HubTaskDto[] = [
   {
-    id: "trig-1",
-    agent_id: "orch-1",
-    kind: "schedule",
-    spec: "0 * * * *",
-    timezone: "UTC",
-    auth_mode: "bearer",
-    prompt: "Check build",
-    enabled: true,
-    next_fire_ms: 5000,
+    id: "task-1",
+    workspace: WS_PATH,
+    orchestrator_id: "orch-1",
+    title: "Build dashboard",
+    goal: "Create Lucid board",
+    status: "in_progress",
+    assigned_agent_id: "worker-1",
+    active_run_id: "run-1",
+    summary: null,
     created_at_ms: 1,
-    updated_at_ms: 1,
+    updated_at_ms: 2,
   },
 ]
 
@@ -131,31 +135,7 @@ const CATALOG: WorkspaceCatalogDto = {
     last_error: null,
     last_poll_at_ms: null,
   },
-  mcp_servers: [
-    {
-      name: "github",
-      transport: "stdio",
-      enabled: true,
-      read_only: false,
-      timeout_ms: 30000,
-      source: ".mcp.json",
-      command: "npx",
-      args: [],
-      env_keys: [],
-      url: null,
-      header_keys: [],
-      auth_kind: "none",
-      auth_header: null,
-      auth_env_keys: [],
-      oauth_client_id: null,
-      oauth_scopes: [],
-      oauth_authorization_url: null,
-      oauth_token_url: null,
-      auth_status: "ready",
-      auth_detail: null,
-      tools: ["list_issues"],
-    },
-  ],
+  mcp_servers: [],
   subagents: [
     {
       id: "research",
@@ -170,7 +150,15 @@ const CATALOG: WorkspaceCatalogDto = {
     },
   ],
   tools: [],
-  env_vars: [],
+  env_vars: [
+    {
+      key: "API_SECRET",
+      description: "API secret token",
+      is_secret: true,
+      is_set: true,
+      updated_at_ms: 10,
+    },
+  ],
   external_dirs: [],
   warnings: [],
 }
@@ -217,9 +205,61 @@ describe("HubFlowBoard", () => {
           { status: 200 },
         )
       }
-      if (url.startsWith("/api/hub/triggers/trig-1/update")) {
+      if (url.startsWith("/api/hub/agents/worker-1/threads")) {
         return new Response(
-          JSON.stringify({ ...TRIGGERS[0], agent_id: "worker-1" }),
+          JSON.stringify({
+            agent_id: "worker-1",
+            threads: [
+              {
+                session_id: "ses-w1",
+                agent_id: "worker-1",
+                title: "Build dashboard",
+                created_at_ms: 1,
+                updated_at_ms: 2,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith("/api/hub/sessions/ses-w1/events")) {
+        return new Response(
+          JSON.stringify({
+            session_id: "ses-w1",
+            live: false,
+            status: "idle",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            entries: [
+              {
+                type: "assistant",
+                data: {
+                  id: "a1",
+                  text: "Implemented Lucid board cards.",
+                  reasoning: "",
+                  atMs: 5,
+                },
+              },
+            ],
+            streaming_text: "",
+            streaming_reasoning: "",
+            total_entries: 1,
+            has_more: false,
+            next_before: null,
+            active_tool: null,
+            loop_state: {
+              objective: "Deliver Lucid board",
+              doneWhen: ["All tests green"],
+              constraints: [],
+              items: [
+                { id: 1, text: "Design cards", status: "done" },
+                { id: 2, text: "Verify tests", status: "open" },
+              ],
+              phase: "act",
+              rounds: 1,
+              turns: 1,
+            },
+          }),
           { status: 200 },
         )
       }
@@ -254,27 +294,115 @@ describe("HubFlowBoard", () => {
     vi.unstubAllGlobals()
   })
 
-  it("switches to Outline, inspects trigger to rewire, grants resource, and exports blueprint", async () => {
+  it("renders Env Note without graph env nodes, inspects worker plan/setup, and exports blueprint", async () => {
+    const activities: Record<string, HubAgentActivityDto> = {
+      "worker-1": {
+        agent_id: "worker-1",
+        workspace: WS_PATH,
+        session_id: "ses-w1",
+        kind: "working",
+        summary: "Building board UI",
+        updated_at_ms: 100,
+      },
+    }
+
     render(
       <HubFlowBoard
         workspace={WORKSPACE}
         agents={[ORCH, WORKER]}
         runs={[] as HubRunDto[]}
-        triggers={TRIGGERS}
+        tasks={TASKS}
+        triggers={[]}
         inbox={[]}
         permissionRequests={[]}
         envRequests={[]}
-        links={[]}
         catalog={CATALOG}
+        templates={[]}
+        activitiesByAgent={activities}
+        sessionViews={{
+          "ses-w1": {
+            sessionId: "ses-w1",
+            live: false,
+            status: "idle",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            approvalMode: null,
+            effort: null,
+            temperature: null,
+            entries: [
+              {
+                type: "assistant",
+                data: {
+                  id: "a1",
+                  text: "Implemented Lucid board cards.",
+                  reasoning: "",
+                  atMs: 5,
+                },
+              },
+            ],
+            entriesVersion: 1,
+            streamingText: "",
+            streamingReasoning: "",
+            totalEntries: 1,
+            hasMore: false,
+            nextBefore: null,
+            activeTool: null,
+            loopState: {
+              objective: "Deliver Lucid board",
+              doneWhen: ["All tests green"],
+              constraints: [],
+              items: [
+                { id: 1, text: "Design cards", status: "done" },
+                { id: 2, text: "Verify tests", status: "open" },
+              ],
+              phase: "act",
+              rounds: 1,
+              turns: 1,
+            },
+            expandedDigests: {},
+            expandedTools: {},
+            expandedReasoning: {},
+            expandedErrors: {},
+            expandedSubagents: {},
+          },
+        }}
+        threadsByAgent={{}}
         onOpenChat={vi.fn()}
+        onOpenSession={vi.fn()}
         onOpenAgentForm={vi.fn()}
-        onOpenTriggerForm={vi.fn()}
-        onOpenTrust={vi.fn()}
+        onOpenOps={vi.fn()}
         onOpenWorkspaceSettings={vi.fn()}
+        onInspectSession={vi.fn()}
+        onSessionEventsLoaded={vi.fn()}
+        onThreadsLoaded={vi.fn()}
+        onCatalogUpdated={vi.fn()}
         onRefresh={onRefresh}
         onError={onError}
       />,
     )
+
+    expect(screen.getByTestId("flow-env-note")).toBeTruthy()
+    expect(screen.getByText("API_SECRET")).toBeTruthy()
+    expect(screen.queryByTestId("flow-node-env:API_SECRET")).toBeNull()
+    expect(screen.queryByTestId("flow-node-subagent:builder:research")).toBeNull()
+
+    fireEvent.click(screen.getByLabelText("Show subagents for builder"))
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("flow-node-subagent:builder:research"),
+      ).toBeTruthy()
+      expect(screen.getByLabelText("Hide subagents for builder")).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByLabelText("Permissions and skills for builder"))
+    await waitFor(() => {
+      expect(screen.getByText("Worker · builder")).toBeTruthy()
+      expect(screen.getByText("Permissions & execution")).toBeTruthy()
+      expect(screen.getByText("code-review")).toBeTruthy()
+      expect(
+        screen.getByLabelText("Subagent research permission"),
+      ).toBeTruthy()
+    })
 
     fireEvent.click(screen.getByText("Outline"))
     await waitFor(() => {
@@ -283,34 +411,23 @@ describe("HubFlowBoard", () => {
       ).toBeTruthy()
     })
 
-    fireEvent.click(screen.getByText("Cron 0 * * * *"))
-    const targetSelect = screen.getByLabelText("Target agent")
-    fireEvent.click(targetSelect)
-    const workerOption = await screen.findByRole("option", {
-      name: "builder (worker)",
-    })
-    fireEvent.pointerDown(workerOption)
-    fireEvent.click(workerOption)
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/hub/triggers/trig-1/update",
-        expect.objectContaining({
-          method: "POST",
-          body: JSON.stringify({ agent_id: "worker-1" }),
-        }),
-      )
-    })
-
     fireEvent.click(screen.getByText("builder", { selector: "div" }))
-    const grantSelect = screen.getByLabelText("Grant subagent or resource")
-    fireEvent.click(grantSelect)
-    const mcpOption = await screen.findByRole("option", {
-      name: "[mcp] github",
+    await waitFor(() => {
+      expect(screen.getByText("Worker · builder")).toBeTruthy()
     })
-    fireEvent.pointerDown(mcpOption)
-    fireEvent.click(mcpOption)
-    fireEvent.click(screen.getByText("Connect"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Plan" }))
+    await waitFor(() => {
+      expect(screen.getByText("Deliver Lucid board")).toBeTruthy()
+      expect(screen.getByText("Design cards")).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Setup" }))
+    const subSelect = screen.getByLabelText("Subagent research permission")
+    fireEvent.click(subSelect)
+    const allowOpt = await screen.findByRole("option", { name: "allow" })
+    fireEvent.pointerDown(allowOpt)
+    fireEvent.click(allowOpt)
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(

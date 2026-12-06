@@ -8,8 +8,10 @@ import {
   WorkflowSquareIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
 
+import type { HubSessionEventsResponse } from "@/protocol/generated/HubSessionEventsResponse.ts"
+import type { HubThreadSummaryDto } from "@/protocol/generated/HubThreadSummaryDto.ts"
 import type { HubTab } from "@/state/hub-reducer.ts"
 
 import { EmptyPanel } from "@/components/empty-panel.tsx"
@@ -61,6 +63,8 @@ export function HubShell() {
       getSelectedWorkspace: () => useHubStore.getState().hub.selectedWorkspace,
       getActiveChatSessionId: () =>
         useHubStore.getState().hub.activeChatSessionId,
+      getInspectedSessionId: () =>
+        useHubStore.getState().hub.inspectedSessionId,
     })
     streamRef.current = stream
     void stream.start()
@@ -107,15 +111,56 @@ export function HubShell() {
         .length
     : 0
 
+  const handleInspectSession = useCallback(
+    (sessionId: string | null) =>
+      dispatchHub({ type: "setInspectedSessionId", sessionId }),
+    [dispatchHub],
+  )
+  const handleSessionEventsLoaded = useCallback(
+    (response: HubSessionEventsResponse) =>
+      dispatchHub({
+        type: "applySessionEvents",
+        response,
+        mode: "replace",
+      }),
+    [dispatchHub],
+  )
+  const handleThreadsLoaded = useCallback(
+    (agentId: string, threads: HubThreadSummaryDto[]) =>
+      dispatchHub({ type: "setAgentThreads", agentId, threads }),
+    [dispatchHub],
+  )
+  const handleRefresh = useCallback(
+    () => void streamRef.current?.bootstrap(),
+    [],
+  )
+  const handleBoardError = useCallback(
+    (message: string) => dispatchHub({ type: "setError", message }),
+    [dispatchHub],
+  )
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <HubWorkspaceRail
         open={hub.railOpen}
         workspaces={hub.workspaces}
         selectedWorkspace={wsPath}
+        agents={hub.agents}
+        runs={hub.runs}
+        activitiesByAgent={hub.activitiesByAgent}
+        inbox={hub.inbox}
+        permissionRequests={hub.permissionRequests}
+        envRequests={hub.envRequests}
+        activeChatAgentId={hub.activeChatAgentId}
+        isChatActive={hub.displayMode === "classic" && hub.activeTab === "chat"}
         onSelectWorkspace={(ws) =>
           dispatchHub({ type: "selectWorkspace", workspace: ws })
         }
+        onSelectAgent={(agentId) => {
+          dispatchHub({ type: "selectChatAgent", agentId })
+          dispatchHub({ type: "setDisplayMode", mode: "classic" })
+          dispatchHub({ type: "setActiveTab", tab: "chat" })
+        }}
         onCreateWorkspace={() =>
           dispatchHub({ type: "openModal", modal: { kind: "createWorkspace" } })
         }
@@ -398,44 +443,52 @@ export function HubShell() {
             workspace={selectedWs}
             agents={hub.agents}
             runs={hub.runs}
+            tasks={hub.tasks}
             triggers={hub.triggers}
             inbox={hub.inbox}
             permissionRequests={hub.permissionRequests}
             envRequests={hub.envRequests}
-            links={hub.workspaceLinks}
             catalog={catalog}
+            templates={hub.workerTemplates}
+            activitiesByAgent={hub.activitiesByAgent}
+            sessionViews={hub.sessionViews}
+            threadsByAgent={hub.threadsByAgent}
             onOpenChat={(agentId) => {
-              const sid = hub.runs.find(
-                (r) => r.agent_id === agentId,
-              )?.session_id
-              if (sid) dispatchHub({ type: "openChatSession", sessionId: sid })
+              dispatchHub({ type: "selectChatAgent", agentId })
               dispatchHub({ type: "setDisplayMode", mode: "classic" })
               dispatchHub({ type: "setActiveTab", tab: "chat" })
             }}
-            onOpenAgentForm={(agent) =>
+            onOpenSession={(sessionId) => {
+              dispatchHub({ type: "openChatSession", sessionId })
+              dispatchHub({ type: "setDisplayMode", mode: "classic" })
+              dispatchHub({ type: "setActiveTab", tab: "chat" })
+            }}
+            onOpenAgentForm={(agent, template) =>
               dispatchHub({
                 type: "openModal",
-                modal: { kind: "agentForm", workspace: wsPath, agent },
+                modal: { kind: "agentForm", workspace: wsPath, agent, template },
               })
             }
-            onOpenTriggerForm={() =>
-              dispatchHub({
-                type: "openModal",
-                modal: { kind: "triggerForm", workspace: wsPath },
-              })
-            }
-            onOpenTrust={() =>
-              dispatchHub({
-                type: "openModal",
-                modal: { kind: "trustReview", workspace: selectedWs },
-              })
-            }
+            onOpenOps={() => {
+              dispatchHub({ type: "setDisplayMode", mode: "classic" })
+              dispatchHub({ type: "setActiveTab", tab: "ops" })
+            }}
             onOpenWorkspaceSettings={() => {
               dispatchHub({ type: "setDisplayMode", mode: "classic" })
               dispatchHub({ type: "setActiveTab", tab: "workspace" })
             }}
-            onRefresh={() => void streamRef.current?.bootstrap()}
-            onError={(message) => dispatchHub({ type: "setError", message })}
+            onInspectSession={handleInspectSession}
+            onSessionEventsLoaded={handleSessionEventsLoaded}
+            onThreadsLoaded={handleThreadsLoaded}
+            onCatalogUpdated={(nextCat) =>
+              dispatchHub({
+                type: "setWorkspaceCatalog",
+                workspace: wsPath,
+                catalog: nextCat,
+              })
+            }
+            onRefresh={handleRefresh}
+            onError={handleBoardError}
           />
         ) : hub.activeTab === "chat" ? (
           <HubChatView
@@ -460,10 +513,7 @@ export function HubShell() {
             agents={hub.agents}
             templates={hub.workerTemplates}
             onOpenChat={(agent) => {
-              const sid = hub.runs.find(
-                (r) => r.agent_id === agent.id,
-              )?.session_id
-              if (sid) dispatchHub({ type: "openChatSession", sessionId: sid })
+              dispatchHub({ type: "selectChatAgent", agentId: agent.id })
               dispatchHub({ type: "setActiveTab", tab: "chat" })
             }}
             onConfigureAgent={(agent) =>

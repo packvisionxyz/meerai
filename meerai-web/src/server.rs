@@ -18,8 +18,8 @@ use meerai_agents::{AgentCommand, TurnId};
 use meerai_host::diff::{build_file_diff, list_git_changes, stage_file, unstage_file};
 use meerai_host::search::{
     SearchMatch, SearchMode, build_search_preview, discover_workspace_dirs,
-    discover_workspace_files, resolve_attachment_path, resolve_preview_path, search_content,
-    search_files,
+    discover_workspace_files, resolve_attached_image_path, resolve_attachment_path,
+    resolve_preview_path, search_content, search_files,
 };
 use meerai_host::{
     ChatGptLoginStatus, HostAction, HostActionContext, HostError, LocalWorkspace, ProjectMemory,

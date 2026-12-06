@@ -1,122 +1,18 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use meerai_agents::{
     AgentCommand, AgentEvent, ItemDelta, ItemId, SessionItem, TurnEndReason, TurnId,
 };
-use meerai_common::secrets::MemorySecretStore;
-use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
-use meerai_hub::{
-    HubEngine, HubEngineConfig, HubRuntimeConfig, RegisterWorkspaceRequest, TrustState,
-};
-use meerai_policy::ApprovalMode;
-use meerai_session::{SessionId, SessionSummary};
+use meerai_hub::{HubEngine, HubRuntimeConfig, RegisterWorkspaceRequest, TrustState};
 use meerai_store::{HubRunState, Store};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
 
-struct FakeWorkerHandle {
-    session_id: SessionId,
-    cmd_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<AgentCommand>>>,
-    event_tx: mpsc::UnboundedSender<AgentEvent>,
-}
-
-struct FakeOpener {
-    store: Store,
-    next_id: Mutex<u64>,
-    workers: Mutex<Vec<FakeWorkerHandle>>,
-}
-
-impl FakeOpener {
-    fn new(store: Store) -> Self {
-        Self {
-            store,
-            next_id: Mutex::new(1),
-            workers: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn take_last_worker(&self) -> Option<FakeWorkerHandle> {
-        self.workers.lock().unwrap().pop()
-    }
-}
-
-#[async_trait]
-impl SessionOpener for FakeOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("open_session not needed for {id}")
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("create_session_at expected")
-    }
-
-    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
-        assert!(cwd.is_dir(), "{cwd:?} must be a directory");
-        let mut guard = self.next_id.lock().unwrap();
-        let seq = *guard;
-        *guard += 1;
-        let session_id = SessionId::from_raw(format!("hub-ses-{seq}"));
-        let cwd_str = cwd.to_string_lossy().to_string();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 1, 1)",
-                rusqlite::params![session_id.as_str(), cwd_str, cwd_str],
-            )?;
-            Ok(())
-        })?;
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self.workers.lock().unwrap().push(FakeWorkerHandle {
-            session_id: session_id.clone(),
-            cmd_rx: Arc::new(tokio::sync::Mutex::new(cmd_rx)),
-            event_tx,
-        });
-        Ok(OpenedSession {
-            session_id,
-            title: None,
-            backend: Backend::Native,
-            provider: "openai".to_string(),
-            model: "gpt-4o".to_string(),
-            approval_mode: ApprovalMode::Ask,
-            transient: false,
-            effort: None,
-            temperature: None,
-            events: Vec::new(),
-            cmd_tx,
-            event_rx,
-        })
-    }
-
-    async fn fork_session(&self, id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("fork_session not needed for {id}")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
+use super::common::{FakeOpener, start_engine};
 
 fn new_engine(dir: &Path, store: Store, opener: Arc<FakeOpener>) -> HubEngine {
-    HubEngine::new(
-        HubEngineConfig {
-            config_dir: None,
-            data_dir: Some(dir.to_path_buf()),
-            runtime: HubRuntimeConfig::default(),
-        },
-        store,
-        opener,
-        SessionRegistry::new(),
-        Arc::new(MemorySecretStore::new()),
-    )
-    .unwrap()
+    start_engine(dir, HubRuntimeConfig::default(), store, opener)
 }
 
 #[tokio::test]
@@ -180,29 +76,24 @@ async fn ac_1_2_and_1_3_manual_run_moves_to_done_and_exposes_live_events() {
 
     let turn_id = TurnId::from("turn-1");
     let item_id = ItemId::from("item-1");
-    worker
-        .event_tx
-        .send(AgentEvent::TurnStarted {
-            turn_id: turn_id.clone(),
-            model: "gpt-4o".into(),
-        })
-        .unwrap();
-    worker
-        .event_tx
-        .send(AgentEvent::ItemStarted {
-            item: SessionItem::AgentMessage {
-                id: item_id.clone(),
-                text: String::new(),
-            },
-        })
-        .unwrap();
-    worker
-        .event_tx
-        .send(AgentEvent::ItemDelta {
-            item_id: item_id.clone(),
-            delta: ItemDelta::AgentText("Sales up 12%".into()),
-        })
-        .unwrap();
+    let tx = worker.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: turn_id.clone(),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::ItemStarted {
+        item: SessionItem::AgentMessage {
+            id: item_id.clone(),
+            text: String::new(),
+        },
+    })
+    .unwrap();
+    tx.send(AgentEvent::ItemDelta {
+        item_id: item_id.clone(),
+        delta: ItemDelta::AgentText("Sales up 12%".into()),
+    })
+    .unwrap();
 
     let runs = store.hub().list_runs(None, None, 50).unwrap();
     assert_eq!(runs.len(), 1);
@@ -217,22 +108,18 @@ async fn ac_1_2_and_1_3_manual_run_moves_to_done_and_exposes_live_events() {
         session_view.streaming_text.contains("Sales up 12%") || !session_view.entries.is_empty()
     );
 
-    worker
-        .event_tx
-        .send(AgentEvent::ItemCompleted {
-            item: SessionItem::AgentMessage {
-                id: item_id,
-                text: "Sales up 12%".into(),
-            },
-        })
-        .unwrap();
-    worker
-        .event_tx
-        .send(AgentEvent::TurnCompleted {
-            turn_id,
-            reason: TurnEndReason::Completed,
-        })
-        .unwrap();
+    tx.send(AgentEvent::ItemCompleted {
+        item: SessionItem::AgentMessage {
+            id: item_id,
+            text: "Sales up 12%".into(),
+        },
+    })
+    .unwrap();
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id,
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
 
     let mut settled = false;
     for _ in 0..40 {

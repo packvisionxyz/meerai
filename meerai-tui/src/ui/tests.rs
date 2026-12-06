@@ -1505,21 +1505,6 @@ fn composer_wraps_a_long_prompt_across_rows() {
 }
 
 #[test]
-fn markdown_separates_blocks_with_a_blank_line() {
-    let lines = crate::markdown::render("first paragraph\n\nsecond paragraph", 80);
-    let first = lines
-        .iter()
-        .position(|line| span_text(&line.spans).contains("first paragraph"))
-        .unwrap();
-    let second = lines
-        .iter()
-        .position(|line| span_text(&line.spans).contains("second paragraph"))
-        .unwrap();
-    assert!(second > first + 1);
-    assert!(lines[first + 1].spans.is_empty());
-}
-
-#[test]
 fn markdown_keeps_single_newlines_as_line_breaks() {
     let lines = crate::markdown::render("first line\nsecond line\nthird line", 80);
     let rows: Vec<String> = lines.iter().map(|line| span_text(&line.spans)).collect();

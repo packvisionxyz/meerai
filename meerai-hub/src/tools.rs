@@ -6,7 +6,7 @@ use meerai_core::env::now_millis;
 use meerai_core::{
     EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
 };
-use meerai_session::QuestionAnswer;
+use meerai_session::{QuestionAnswer, SessionId};
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess,
     HubDirGrant, HubNotifyMode, HubPermissionRequestStatus, HubRunState, HubTaskStatus,
@@ -702,9 +702,20 @@ impl HubManagerToolset {
             ));
         };
 
+        let parent_run_id = self.session_id.as_deref().and_then(|sid| {
+            self.runner
+                .supervisor()
+                .active_run_id(&SessionId::from(sid))
+        });
         let run = self
             .runner
-            .run_manual(&target.id, req.prompt)
+            .run_delegated(
+                &target.id,
+                req.prompt,
+                req.task_id.clone(),
+                parent_run_id,
+                Some(orch.id),
+            )
             .await
             .map_err(hub_err)?;
         if let Some(tid) = req.task_id.as_deref() {

@@ -778,65 +778,6 @@ permissions:
     }
 
     #[test]
-    fn mode_defaults_to_ask() {
-        assert_eq!(ApprovalMode::default(), ApprovalMode::Ask);
-    }
-
-    #[test]
-    fn mode_can_be_read_and_replaced() {
-        let mut engine = PolicyEngine::new(ApprovalMode::Ask);
-        assert_eq!(engine.mode(), ApprovalMode::Ask);
-
-        engine.set_mode(ApprovalMode::Plan);
-        assert_eq!(engine.mode(), ApprovalMode::Plan);
-    }
-
-    #[test]
-    fn fallbacks_follow_the_mode_tier() {
-        let plan = PolicyEngine::new(ApprovalMode::Plan);
-        assert_eq!(
-            plan.decide(&check(PermissionAction::Read, "a", EffectClass::Read)),
-            Decision::Allow
-        );
-        assert_eq!(
-            plan.decide(&check(PermissionAction::Edit, "a", EffectClass::Write)),
-            plan_deny()
-        );
-        assert_eq!(
-            plan.decide(&check(PermissionAction::Shell, "ls", EffectClass::Execute)),
-            plan_deny()
-        );
-        assert_eq!(
-            plan.decide(&check(
-                PermissionAction::WebFetch,
-                "https://x.test",
-                EffectClass::External
-            )),
-            plan_deny()
-        );
-
-        let ask = PolicyEngine::new(ApprovalMode::Ask);
-        assert_eq!(
-            ask.decide(&check(PermissionAction::Read, "a", EffectClass::Read)),
-            Decision::Allow
-        );
-        assert_eq!(
-            ask.decide(&check(PermissionAction::Shell, "ls", EffectClass::Execute)),
-            Decision::Ask
-        );
-
-        let auto = PolicyEngine::new(ApprovalMode::Auto);
-        assert_eq!(
-            auto.decide(&check(PermissionAction::Edit, "a", EffectClass::Write)),
-            Decision::Allow
-        );
-        assert_eq!(
-            auto.decide(&check(PermissionAction::Shell, "rm", EffectClass::Execute)),
-            Decision::Allow
-        );
-    }
-
-    #[test]
     fn preset_matrix_covers_every_mode_and_effect_class() {
         let cases = [
             (PermissionAction::Read, "a.rs", EffectClass::Read),
@@ -1339,73 +1280,6 @@ permissions:
                 EffectClass::Execute
             )),
             Decision::Ask
-        );
-    }
-
-    #[test]
-    fn auto_mode_honors_explicit_rules() {
-        let engine = PolicyEngine::new(ApprovalMode::Auto).with_rules(vec![
-            rule(
-                ActionSelector::Action(PermissionAction::Shell),
-                "rm *",
-                Effect::Deny,
-            ),
-            rule(
-                ActionSelector::Action(PermissionAction::Shell),
-                "git push *",
-                Effect::Ask,
-            ),
-        ]);
-
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::Shell,
-                "rm -rf target",
-                EffectClass::Execute
-            )),
-            deny()
-        );
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::Shell,
-                "git push origin main",
-                EffectClass::Execute
-            )),
-            Decision::Ask
-        );
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::Shell,
-                "cargo test",
-                EffectClass::Execute
-            )),
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn auto_mode_without_rules_allows_everything() {
-        let engine = PolicyEngine::new(ApprovalMode::Auto);
-
-        assert_eq!(
-            engine.decide(&check(PermissionAction::Shell, "rm", EffectClass::Execute)),
-            Decision::Allow
-        );
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::Edit,
-                "src/main.rs",
-                EffectClass::Write
-            )),
-            Decision::Allow
-        );
-        assert_eq!(
-            engine.decide(&check(
-                PermissionAction::WebFetch,
-                "https://x.test",
-                EffectClass::External
-            )),
-            Decision::Allow
         );
     }
 

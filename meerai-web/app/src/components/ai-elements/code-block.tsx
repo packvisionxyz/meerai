@@ -69,7 +69,7 @@ export const CodeBlock = memo(function CodeBlock({
       size="sm"
       className="bg-surface border-border my-2.5 rounded-xl border ring-0"
     >
-      <CodeBlockHeader className="border-border/60 bg-surface-subtle/60 border-b px-3.5 py-2">
+      <CodeBlockHeader className="border-border/60 bg-surface-subtle/60 border-b py-2">
         <CodeBlockTitle className="text-muted-foreground text-2xs flex items-center gap-1.5 font-mono font-normal">
           <HugeiconsIcon
             icon={FileScriptIcon}
@@ -113,10 +113,7 @@ export const CodeBlock = memo(function CodeBlock({
           </Button>
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent
-        wrap={wrap}
-        className="px-3.5 py-2.5 text-xs leading-relaxed"
-      >
+      <CodeBlockContent wrap={wrap} className="text-xs leading-relaxed">
         {resolvedTokens.map((tok, index) => {
           const cls = tokenClass(tok.kind)
           return cls ? (

@@ -1,202 +1,25 @@
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use meerai_agents::{AgentCommand, AgentEvent, TurnEndReason, TurnId};
 use meerai_common::providers::{ProviderCatalog, format_auth_list};
 use meerai_common::secrets::SecretStore;
-use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
-    CreateAgentRequest, CreateTriggerRequest, HubEngine, HubEngineConfig, HubError,
-    HubRuntimeConfig, RegisterWorkspaceRequest, ToolProfileSpec, TriggerCreatedResponse,
-    WorkspaceOverviewDto, compute_hmac_sha256_hex, webhook_vault_key,
+    CreateTriggerRequest, HubEngine, HubError, ToolProfileSpec, TriggerCreatedResponse,
+    compute_hmac_sha256_hex, webhook_vault_key,
 };
-use meerai_policy::ApprovalMode;
-use meerai_providers::secrets::{VaultResetCounts, VaultSecretStore};
-use meerai_session::{LoggedEvent, Seq, SessionEvent, SessionId, SessionSummary};
+use meerai_providers::secrets::VaultResetCounts;
 use meerai_store::{
-    HubAgent, HubAgentRole, HubNotifyMode, HubRun, HubRunOrigin, HubRunState, HubToolProfile,
-    HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, Store,
+    HubAgent, HubNotifyMode, HubRun, HubRunOrigin, HubRunState, HubToolProfile, HubTriggerKind,
+    HubWebhookAuthMode, Store,
 };
 use tempfile::TempDir;
-use tokio::sync::mpsc;
-use zeroize::Zeroizing;
 
-struct FakeWorkerHandle {
-    cmd_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<AgentCommand>>>,
-    event_tx: Option<mpsc::UnboundedSender<AgentEvent>>,
-}
-
-struct FakeOpener {
-    store: Store,
-    next_id: Mutex<u64>,
-    next_seq: Mutex<u64>,
-    events: Mutex<HashMap<String, Vec<LoggedEvent>>>,
-    workers: Mutex<HashMap<String, Vec<FakeWorkerHandle>>>,
-}
-
-impl FakeOpener {
-    fn new(store: Store) -> Self {
-        Self {
-            store,
-            next_id: Mutex::new(1),
-            next_seq: Mutex::new(1),
-            events: Mutex::new(HashMap::new()),
-            workers: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn push_event(&self, session_id: &str, ts_ms: u64, event: SessionEvent) {
-        let mut seq_guard = self.next_seq.lock().unwrap();
-        let seq = Seq(*seq_guard);
-        *seq_guard += 1;
-        drop(seq_guard);
-        self.events
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(LoggedEvent { ts_ms, seq, event });
-    }
-
-    fn events_for(&self, session_id: &str) -> Vec<LoggedEvent> {
-        self.events
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn pop_worker(&self, session_id: &str) -> Option<FakeWorkerHandle> {
-        self.workers
-            .lock()
-            .unwrap()
-            .get_mut(session_id)
-            .and_then(|list| {
-                if list.is_empty() {
-                    None
-                } else {
-                    Some(list.remove(0))
-                }
-            })
-    }
-
-    fn spawn_opened_for(&self, session_id: SessionId) -> OpenedSession {
-        let events = self.events_for(session_id.as_str());
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self.workers
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(FakeWorkerHandle {
-                cmd_rx: Arc::new(tokio::sync::Mutex::new(cmd_rx)),
-                event_tx: Some(event_tx),
-            });
-        OpenedSession {
-            session_id,
-            title: None,
-            backend: Backend::Native,
-            provider: "openai".to_string(),
-            model: "gpt-4o".to_string(),
-            approval_mode: ApprovalMode::Ask,
-            transient: false,
-            effort: None,
-            temperature: None,
-            events,
-            cmd_tx,
-            event_rx,
-        }
-    }
-}
-
-#[async_trait]
-impl SessionOpener for FakeOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
-        Ok(self.spawn_opened_for(id.clone()))
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("create_session_at expected")
-    }
-
-    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
-        let mut guard = self.next_id.lock().unwrap();
-        let seq = *guard;
-        *guard += 1;
-        drop(guard);
-        let session_id = SessionId::from_raw(format!("hub-ses-{seq}"));
-        let cwd_str = cwd.to_string_lossy().to_string();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 1, 1)",
-                rusqlite::params![session_id.as_str(), cwd_str, cwd_str],
-            )?;
-            Ok(())
-        })?;
-        Ok(self.spawn_opened_for(session_id))
-    }
-
-    async fn open_hub_session(
-        &self,
-        id: &SessionId,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.open_session(id).await
-    }
-
-    async fn create_hub_session(
-        &self,
-        cwd: &Path,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.create_session_at(cwd).await
-    }
-
-    async fn read_session_events(&self, id: &SessionId) -> anyhow::Result<Vec<LoggedEvent>> {
-        Ok(self.events_for(id.as_str()))
-    }
-
-    async fn append_session_event(
-        &self,
-        id: &SessionId,
-        event: SessionEvent,
-    ) -> anyhow::Result<()> {
-        self.push_event(id.as_str(), 1_000, event);
-        Ok(())
-    }
-
-    async fn fork_session(&self, id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("fork_session not needed for {id}")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
-
-fn engine_cfg(dir: &Path) -> HubEngineConfig {
-    HubEngineConfig {
-        data_dir: Some(dir.to_path_buf()),
-        config_dir: None,
-        runtime: HubRuntimeConfig {
-            scheduler_enabled: false,
-            max_concurrent_runs: 4,
-            ..Default::default()
-        },
-    }
-}
+use super::common::{
+    FakeOpener, create_worker_with, default_runtime, memory_vault, register_ws,
+    start_engine_with_secrets, wait_for_run_state, wait_for_worker, worker_req,
+};
 
 fn start_engine(
     dir: &Path,
@@ -204,27 +27,7 @@ fn start_engine(
     opener: Arc<FakeOpener>,
     secrets: Arc<dyn SecretStore>,
 ) -> HubEngine {
-    HubEngine::new(
-        engine_cfg(dir),
-        store,
-        opener,
-        SessionRegistry::new(),
-        secrets,
-    )
-    .unwrap()
-}
-
-fn register_ws(engine: &HubEngine, ws: &Path, orch_name: &str) -> WorkspaceOverviewDto {
-    engine
-        .runner()
-        .register_workspace(RegisterWorkspaceRequest {
-            path: ws.to_string_lossy().to_string(),
-            orchestrator_name: Some(orch_name.into()),
-            create_orchestrator: true,
-            model: None,
-            provider: None,
-        })
-        .unwrap()
+    start_engine_with_secrets(dir, default_runtime(), store, opener, secrets)
 }
 
 fn create_worker(
@@ -236,59 +39,12 @@ fn create_worker(
     max_concurrency: Option<u32>,
     model: Option<&str>,
 ) -> HubAgent {
-    engine
-        .runner()
-        .create_agent(CreateAgentRequest {
-            name: name.into(),
-            workspace: ws.to_string_lossy().to_string(),
-            role: HubAgentRole::Worker,
-            agent_definition: None,
-            instructions: None,
-            provider: None,
-            model: model.map(str::to_string),
-            approval_mode: "ask".into(),
-            tool_profile: profile,
-            allowed_tools: None,
-            permissions_yaml: None,
-            capabilities: None,
-            workspace_isolation: HubWorkspaceIsolation::SharedLock,
-            notify_manager,
-            run_deadline_secs: 300,
-            max_cost_usd: None,
-            cost_window: None,
-            max_concurrency,
-            effort: None,
-            temperature: None,
-        })
-        .unwrap()
-}
-
-async fn wait_for_worker(opener: &FakeOpener, session_id: &str) -> FakeWorkerHandle {
-    for _ in 0..80 {
-        if let Some(w) = opener.pop_worker(session_id) {
-            return w;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("worker for {session_id} was not opened");
-}
-
-async fn wait_for_run_state(engine: &HubEngine, run_id: &str, expected: HubRunState) -> HubRun {
-    for _ in 0..80 {
-        let runs = engine
-            .runner()
-            .store()
-            .hub()
-            .list_runs(None, None, 200)
-            .unwrap();
-        if let Some(run) = runs.into_iter().find(|r| r.id == run_id)
-            && run.state == expected
-        {
-            return run;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("run {run_id} did not reach {expected:?}");
+    let mut req = worker_req(ws, name);
+    req.tool_profile = profile;
+    req.notify_manager = notify_manager;
+    req.max_concurrency = max_concurrency;
+    req.model = model.map(str::to_string);
+    create_worker_with(engine, req)
 }
 
 fn create_webhook(
@@ -317,10 +73,7 @@ async fn ac_4_1_valid_bearer_and_hmac_webhooks_return_immediately_with_run_id() 
     let ws = dir.path().join("biz-wh-1");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("store.db")).unwrap();
-    let vault = Arc::new(VaultSecretStore::with_passphrase(
-        store.clone(),
-        Zeroizing::new("vault-pass-4-1".into()),
-    ));
+    let vault = memory_vault(store.clone());
     let opener = Arc::new(FakeOpener::new(store.clone()));
     let engine = start_engine(dir.path(), store, opener.clone(), vault);
 
@@ -419,10 +172,7 @@ async fn ac_4_2_invalid_or_revoked_token_returns_unauthorized_logs_without_secre
     let ws = dir.path().join("biz-wh-2");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("store.db")).unwrap();
-    let vault = Arc::new(VaultSecretStore::with_passphrase(
-        store.clone(),
-        Zeroizing::new("vault-pass-4-2".into()),
-    ));
+    let vault = memory_vault(store.clone());
     vault.set_key("openai", "sk-openai-visible-only").unwrap();
     let opener = Arc::new(FakeOpener::new(store.clone()));
     let engine = start_engine(dir.path(), store.clone(), opener, vault.clone());
@@ -556,10 +306,7 @@ async fn ac_4_3_webhook_body_overrides_for_model_mode_workspace_permissions_are_
     std::fs::create_dir_all(&ws).unwrap();
     let canonical_ws = meerai_hub::canonicalize_workspace(&ws).unwrap();
     let store = Store::open(dir.path().join("store.db")).unwrap();
-    let vault = Arc::new(VaultSecretStore::with_passphrase(
-        store.clone(),
-        Zeroizing::new("vault-pass-4-3".into()),
-    ));
+    let vault = memory_vault(store.clone());
     let opener = Arc::new(FakeOpener::new(store.clone()));
     let engine = start_engine(dir.path(), store.clone(), opener.clone(), vault);
 
@@ -641,10 +388,7 @@ async fn ac_4_4_support_worker_keyed_threads_run_concurrently_screen_injection_a
     let ws = dir.path().join("biz-fb-support");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("store.db")).unwrap();
-    let vault = Arc::new(VaultSecretStore::with_passphrase(
-        store.clone(),
-        Zeroizing::new("vault-pass-4-4".into()),
-    ));
+    let vault = memory_vault(store.clone());
     let opener = Arc::new(FakeOpener::new(store.clone()));
     let engine = start_engine(dir.path(), store.clone(), opener.clone(), vault);
 

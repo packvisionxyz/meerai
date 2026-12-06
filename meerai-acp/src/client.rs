@@ -116,41 +116,23 @@ enum Command {
     Shutdown,
 }
 
-fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let paths = path_env?;
-    for dir in std::env::split_paths(paths) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{name}.{ext}"));
-                if with_ext.is_file() {
-                    return Some(with_ext);
-                }
-            }
-        }
-    }
-    None
-}
-
 fn resolve_command_args_with_path(
     preset: AcpPreset,
     path_env: Option<&std::ffi::OsStr>,
 ) -> Vec<String> {
-    if find_binary_in_path(preset.command, path_env).is_some() {
+    if meerai_core::env::find_binary_in_path(preset.command, path_env).is_some() {
         let mut out = Vec::with_capacity(1 + preset.args.len());
         out.push(preset.command.to_string());
         out.extend(preset.args.iter().map(|arg| (*arg).to_string()));
         return out;
     }
-    if preset.id == "claude" && find_binary_in_path("claude-code-acp", path_env).is_some() {
+    if preset.id == "claude"
+        && meerai_core::env::find_binary_in_path("claude-code-acp", path_env).is_some()
+    {
         return vec!["claude-code-acp".to_string()];
     }
     if let Some(pkg) = preset.npx_package
-        && find_binary_in_path("npx", path_env).is_some()
+        && meerai_core::env::find_binary_in_path("npx", path_env).is_some()
     {
         return vec!["npx".to_string(), "-y".to_string(), pkg.to_string()];
     }

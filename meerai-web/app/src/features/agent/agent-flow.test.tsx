@@ -392,6 +392,38 @@ describe("AgentFlow", () => {
     })
   })
 
+  it("surfaces an attachment notice returned with the prompt response", async () => {
+    const toast = await import("sonner")
+    const warning = vi.spyOn(toast.toast, "warning").mockImplementation(() => "")
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith("/prompt")) {
+        return new Response(
+          JSON.stringify({
+            accepted: true,
+            sessionId: "sess-1",
+            attachmentNotices: ["Attached image shot.png was not sent: the file was not found."],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    })
+    useAgentStore.getState().dispatch({ type: "applySnapshot", snapshot: makeSnapshot() })
+    mountWorkbench()
+
+    const textarea = screen.getByLabelText("Prompt composer")
+    fireEvent.change(textarea, { target: { value: "look at this" } })
+    fireEvent.keyDown(textarea, { key: "Enter" })
+
+    await waitFor(() => {
+      expect(warning).toHaveBeenCalledWith(
+        "Attached image shot.png was not sent: the file was not found.",
+      )
+    })
+    warning.mockRestore()
+  })
+
   it("queues prompts while running and drains FIFO when session turns idle", async () => {
     useAgentStore
       .getState()

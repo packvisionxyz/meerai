@@ -1,22 +1,39 @@
 import {
+  Add01Icon,
+  Alert02Icon,
   Cancel01Icon,
-  Delete02Icon,
   MessageSquareIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
-  ShieldCheckIcon,
+  SentIcon,
+  SquareIcon,
+  Tick02Icon,
   Unlink01Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type {
+  HubAgentActivityDto,
   HubAgentDto,
+  HubEnvRequestDto,
+  HubPermissionLevel,
+  HubPermissionRequestDto,
+  HubRunDto,
+  HubSessionEventsResponse,
+  HubTaskDto,
+  HubTaskStatus,
+  HubThreadSummaryDto,
   HubTriggerDto,
+  InboxItemDto,
+  UpsertTaskRequest,
   WorkspaceCatalogDto,
 } from "@/protocol/generated"
+import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 
+import { SegmentedControl } from "@/components/segmented-control.tsx"
+import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
@@ -27,431 +44,1096 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select.tsx"
-import { Textarea } from "@/components/ui/textarea.tsx"
+import { cn } from "@/lib/utils.ts"
+import * as hubApi from "@/transport/hub-api.ts"
 
-const EMPTY_VALUE = "__default__"
+import type { FlowEdgeItem, FlowGraph, FlowNodeItem } from "./projection.ts"
 
-import type {
-  FlowEdgeItem,
-  FlowEdgePermission,
-  FlowGraph,
-  FlowNodeItem,
-  FlowResourceCategory,
-} from "./projection.ts"
+type InspectorTab = "ongoing" | "plan" | "done" | "setup"
+const OFF_VALUE = "__off__"
+const TASK_STATUSES: ReadonlyArray<HubTaskStatus> = [
+  "open",
+  "in_progress",
+  "blocked",
+  "done",
+  "cancelled",
+]
 
 export interface FlowInspectorProps {
+  workspace: string
+  workspaceSkills?: ReadonlyArray<string>
+  tabRequest?: { tab: InspectorTab; seq: number }
   graph: FlowGraph
   selectedNode: FlowNodeItem | null
   selectedEdge: FlowEdgeItem | null
   agents: HubAgentDto[]
+  runs: HubRunDto[]
+  tasks: HubTaskDto[]
   triggers: HubTriggerDto[]
+  inbox: InboxItemDto[]
+  permissionRequests: HubPermissionRequestDto[]
+  envRequests: HubEnvRequestDto[]
   catalog: WorkspaceCatalogDto | null
+  activitiesByAgent: Record<string, HubAgentActivityDto>
+  sessionViews: Record<string, HubSessionViewState>
+  threadsByAgent: Record<string, HubThreadSummaryDto[]>
   busy: boolean
   onClose: () => void
   onOpenChat: (agentId: string) => void
-  onRunAgent: (agentId: string) => void
+  onOpenSession: (sessionId: string) => void
   onEditAgent: (agent: HubAgentDto) => void
   onTogglePauseAgent: (agent: HubAgentDto) => void
-  onRewireTrigger: (triggerId: string, targetAgentId: string) => void
-  onSaveTriggerDetails: (
-    triggerId: string,
-    patch: { prompt?: string; spec?: string; timezone?: string | null },
-  ) => void
-  onToggleTrigger: (trigger: HubTriggerDto) => void
-  onDeleteTrigger: (trigger: HubTriggerDto) => void
-  onGrantCapability: (
+  onRunPrompt: (agentId: string, prompt: string) => Promise<void>
+  onSteerRun: (runId: string, steer: string) => Promise<void>
+  onStopRun: (runId: string) => Promise<void>
+  onContinueRun: (runId: string) => Promise<void>
+  onUpsertTask: (req: UpsertTaskRequest) => Promise<void>
+  onSetSubagentPermission: (
     agentId: string,
-    category: FlowResourceCategory,
-    resourceKey: string,
-    permission: FlowEdgePermission,
-  ) => void
-  onRemoveCapability: (
-    agentId: string,
-    category: FlowResourceCategory,
-    resourceKey: string,
-  ) => void
-  onOpenTrust: () => void
+    agentType: string,
+    permission: HubPermissionLevel | null,
+  ) => Promise<void>
+  onInspectSession: (sessionId: string | null) => void
+  onSessionEventsLoaded: (resp: HubSessionEventsResponse) => void
+  onThreadsLoaded: (agentId: string, threads: HubThreadSummaryDto[]) => void
+  onOpenOps: () => void
   onOpenWorkspaceSettings: () => void
 }
 
-function AgentInspector({
-  node,
-  agent,
-  graph,
-  busy,
-  onOpenChat,
-  onRunAgent,
-  onEditAgent,
-  onTogglePauseAgent,
-  onGrantCapability,
-}: {
-  node: FlowNodeItem
-  agent: HubAgentDto
-  graph: FlowGraph
-  busy: boolean
-  onOpenChat: (agentId: string) => void
-  onRunAgent: (agentId: string) => void
-  onEditAgent: (agent: HubAgentDto) => void
-  onTogglePauseAgent: (agent: HubAgentDto) => void
-  onGrantCapability: FlowInspectorProps["onGrantCapability"]
-}) {
-  const [selectedGrantKey, setSelectedGrantKey] = useState("")
-  const existingKeys = new Set(
-    graph.edges
-      .filter(
-        (e) => e.source === node.id && e.resourceCategory && e.resourceKey,
-      )
-      .map((e) => `${e.resourceCategory}:${e.resourceKey}`),
-  )
-  const availableResources = graph.nodes.filter(
-    (n) =>
-      n.resourceCategory &&
-      n.resourceKey &&
-      !existingKeys.has(`${n.resourceCategory}:${n.resourceKey}`),
-  )
-
-  return (
-    <div className="space-y-3">
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-foreground text-md font-semibold">
-            {agent.name}
-          </span>
-          <Badge variant="outline">{agent.role}</Badge>
-        </div>
-        <p className="text-muted-foreground text-xs">
-          {[agent.provider, agent.model].filter(Boolean).join("/") ||
-            "workspace default"}{" "}
-          · {agent.approval_mode}
-        </p>
-        {node.costUsd > 0 && (
-          <p className="text-muted-foreground text-2xs">
-            Recorded spend: ${node.costUsd.toFixed(4)}
-          </p>
-        )}
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        <Button type="button" size="xs" onClick={() => onOpenChat(agent.id)}>
-          <HugeiconsIcon
-            icon={MessageSquareIcon}
-            strokeWidth={2}
-            className="size-3"
-            aria-hidden="true"
-          />
-          <span>Open chat</span>
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={busy || agent.state === "paused"}
-          onClick={() => onRunAgent(agent.id)}
-        >
-          <HugeiconsIcon
-            icon={PlayIcon}
-            strokeWidth={2}
-            className="size-3"
-            aria-hidden="true"
-          />
-          <span>Run now</span>
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={() => onEditAgent(agent)}
-        >
-          <HugeiconsIcon
-            icon={PencilIcon}
-            strokeWidth={2}
-            className="size-3"
-            aria-hidden="true"
-          />
-          <span>Configure</span>
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={busy}
-          onClick={() => onTogglePauseAgent(agent)}
-        >
-          {agent.state === "paused" ? (
-            <>
-              <HugeiconsIcon
-                icon={PlayIcon}
-                strokeWidth={2}
-                className="size-3"
-                aria-hidden="true"
-              />
-              <span>Resume</span>
-            </>
-          ) : (
-            <>
-              <HugeiconsIcon
-                icon={PauseIcon}
-                strokeWidth={2}
-                className="size-3"
-                aria-hidden="true"
-              />
-              <span>Pause</span>
-            </>
-          )}
-        </Button>
-      </div>
-
-      {availableResources.length > 0 && (
-        <div className="border-border space-y-1.5 border-t pt-3">
-          <label
-            htmlFor="inspector-grant-resource"
-            className="text-muted-foreground text-2xs block font-medium"
-          >
-            Grant subagent or resource
-          </label>
-          <div className="flex gap-1.5">
-            <Select
-              value={selectedGrantKey || EMPTY_VALUE}
-              onValueChange={(v) =>
-                setSelectedGrantKey(!v || v === EMPTY_VALUE ? "" : v)
-              }
-            >
-              <SelectTrigger
-                id="inspector-grant-resource"
-                className="min-w-0 flex-1"
-              >
-                <SelectValue>
-                  {(() => {
-                    const matched = availableResources.find(
-                      (res) =>
-                        `${res.resourceCategory}|${res.resourceKey}` ===
-                        selectedGrantKey,
-                    )
-                    return matched
-                      ? `[${matched.resourceCategory}] ${matched.title}`
-                      : "Select target…"
-                  })()}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                <SelectItem value={EMPTY_VALUE}>Select target…</SelectItem>
-                {availableResources.map((res) => (
-                  <SelectItem
-                    key={res.id}
-                    value={`${res.resourceCategory}|${res.resourceKey}`}
-                  >
-                    [{res.resourceCategory}] {res.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              type="button"
-              size="sm"
-              disabled={busy || !selectedGrantKey}
-              onClick={() => {
-                const sep = selectedGrantKey.indexOf("|")
-                if (sep <= 0) return
-                const category = selectedGrantKey.slice(
-                  0,
-                  sep,
-                ) as FlowResourceCategory
-                const key = selectedGrantKey.slice(sep + 1)
-                onGrantCapability(
-                  agent.id,
-                  category,
-                  key,
-                  category === "dir" ? "read" : "ask",
-                )
-                setSelectedGrantKey("")
-              }}
-            >
-              Connect
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
-  )
+function statusTone(status: FlowNodeItem["status"]) {
+  switch (status) {
+    case "running":
+      return "success" as const
+    case "blocked":
+    case "paused":
+      return "warning" as const
+    case "error":
+      return "destructive" as const
+    default:
+      return "secondary" as const
+  }
 }
 
-function TriggerInspector({
-  trigger,
-  agents,
+function AgentInspector({
+  workspace,
+  workspaceSkills,
+  tabRequest,
+  node,
+  agent,
+  runs,
+  tasks,
+  triggers,
+  inbox,
+  permissionRequests,
+  envRequests,
+  catalog,
+  activity,
+  sessionViews,
+  threadsByAgent,
   busy,
-  onRewireTrigger,
-  onSaveTriggerDetails,
-  onToggleTrigger,
-  onDeleteTrigger,
+  onOpenChat,
+  onOpenSession,
+  onEditAgent,
+  onTogglePauseAgent,
+  onRunPrompt,
+  onSteerRun,
+  onStopRun,
+  onContinueRun,
+  onUpsertTask,
+  onSetSubagentPermission,
+  onInspectSession,
+  onSessionEventsLoaded,
+  onThreadsLoaded,
+  onOpenOps,
+  onOpenWorkspaceSettings,
 }: {
-  trigger: HubTriggerDto
-  agents: HubAgentDto[]
+  workspace: string
+  workspaceSkills?: ReadonlyArray<string>
+  tabRequest?: { tab: InspectorTab; seq: number }
+  node: FlowNodeItem
+  agent: HubAgentDto
+  runs: HubRunDto[]
+  tasks: HubTaskDto[]
+  triggers: HubTriggerDto[]
+  inbox: InboxItemDto[]
+  permissionRequests: HubPermissionRequestDto[]
+  envRequests: HubEnvRequestDto[]
+  catalog: WorkspaceCatalogDto | null
+  activity?: HubAgentActivityDto
+  sessionViews: Record<string, HubSessionViewState>
+  threadsByAgent: Record<string, HubThreadSummaryDto[]>
   busy: boolean
-  onRewireTrigger: FlowInspectorProps["onRewireTrigger"]
-  onSaveTriggerDetails: FlowInspectorProps["onSaveTriggerDetails"]
-  onToggleTrigger: FlowInspectorProps["onToggleTrigger"]
-  onDeleteTrigger: FlowInspectorProps["onDeleteTrigger"]
+  onOpenChat: (agentId: string) => void
+  onOpenSession: (sessionId: string) => void
+  onEditAgent: (agent: HubAgentDto) => void
+  onTogglePauseAgent: (agent: HubAgentDto) => void
+  onRunPrompt: (agentId: string, prompt: string) => Promise<void>
+  onSteerRun: (runId: string, steer: string) => Promise<void>
+  onStopRun: (runId: string) => Promise<void>
+  onContinueRun: (runId: string) => Promise<void>
+  onUpsertTask: (req: UpsertTaskRequest) => Promise<void>
+  onSetSubagentPermission: (
+    agentId: string,
+    agentType: string,
+    permission: HubPermissionLevel | null,
+  ) => Promise<void>
+  onInspectSession: (sessionId: string | null) => void
+  onSessionEventsLoaded: (resp: HubSessionEventsResponse) => void
+  onThreadsLoaded: (agentId: string, threads: HubThreadSummaryDto[]) => void
+  onOpenOps: () => void
+  onOpenWorkspaceSettings: () => void
 }) {
-  const [prompt, setPrompt] = useState(trigger.prompt)
-  const [spec, setSpec] = useState(trigger.spec)
-  const [timezone, setTimezone] = useState(trigger.timezone ?? "")
+  const [tab, setTab] = useState<InspectorTab>(tabRequest?.tab ?? "ongoing")
+  const [prevTabSeq, setPrevTabSeq] = useState(tabRequest?.seq ?? 0)
+  const [promptInput, setPromptInput] = useState("")
+  const [steerInput, setSteerInput] = useState("")
+  const [newTaskTitle, setNewTaskTitle] = useState("")
+  const [sending, setSending] = useState(false)
+
+  if (tabRequest && tabRequest.seq !== prevTabSeq) {
+    setPrevTabSeq(tabRequest.seq)
+    setTab(tabRequest.tab)
+  }
+
+  const agentRuns = useMemo(
+    () =>
+      runs
+        .filter((r) => r.agent_id === agent.id)
+        .sort((a, b) => b.started_at_ms - a.started_at_ms),
+    [agent.id, runs],
+  )
+  const latestRunSessionId = agentRuns[0]?.session_id ?? null
+  const threads = threadsByAgent[agent.id] ?? []
+  const activeSessionId =
+    activity?.session_id ??
+    threads[0]?.session_id ??
+    latestRunSessionId ??
+    null
+  const sessionView = activeSessionId
+    ? (sessionViews[activeSessionId] ?? null)
+    : null
 
   useEffect(() => {
-    setPrompt(trigger.prompt)
-    setSpec(trigger.spec)
-    setTimezone(trigger.timezone ?? "")
-  }, [trigger])
+    let cancelled = false
+    void hubApi
+      .fetchAgentThreads(agent.id)
+      .then((res) => {
+        if (cancelled) return
+        onThreadsLoaded(agent.id, res.threads)
+        const sid =
+          activity?.session_id ??
+          res.threads[0]?.session_id ??
+          latestRunSessionId
+        if (sid) {
+          onInspectSession(sid)
+          return hubApi.fetchHubSessionEvents(sid, null, 80).then((ev) => {
+            if (!cancelled) onSessionEventsLoaded(ev)
+          })
+        }
+        onInspectSession(null)
+        return undefined
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [agent.id, latestRunSessionId])
+
+  useEffect(() => {
+    if (!activeSessionId) return
+    onInspectSession(activeSessionId)
+  }, [activeSessionId, onInspectSession])
+
+  const agentTasks = useMemo(() => {
+    const wsTasks = tasks.filter((t) => t.workspace === workspace)
+    if (agent.role === "orchestrator") return wsTasks
+    return wsTasks.filter((t) => t.assigned_agent_id === agent.id)
+  }, [agent.id, agent.role, tasks, workspace])
+
+  const activeRuns = agentRuns.filter(
+    (r) =>
+      r.state === "running" || r.state === "queued" || r.state === "parked",
+  )
+  const primaryActiveRun =
+    activeRuns.find((r) => r.state === "running") ?? activeRuns[0] ?? null
+  const finishedRuns = agentRuns.filter(
+    (r) =>
+      r.state !== "running" && r.state !== "queued" && r.state !== "parked",
+  )
+
+  const ongoingTasks = agentTasks.filter(
+    (t) => t.status === "open" || t.status === "in_progress" || t.status === "blocked",
+  )
+  const doneTasks = agentTasks.filter((t) => t.status === "done")
+
+  const pendingInbox = inbox.filter((i) => i.agent_id === agent.id)
+  const pendingPerms = permissionRequests.filter(
+    (p) =>
+      p.worker_id === agent.id &&
+      (p.status === "pending_orchestrator" || p.status === "escalated"),
+  )
+  const pendingEnvs = envRequests.filter(
+    (e) =>
+      e.worker_id === agent.id &&
+      (e.status === "pending_orchestrator" ||
+        e.status === "pending_user" ||
+        e.status === "escalated"),
+  )
+
+  const entries = sessionView?.entries ?? []
+  const runningSubagents = entries.filter(
+    (e) => e.type === "subagent" && e.data.status === "running",
+  )
+  const recentOutputs = entries
+    .filter(
+      (e): e is Extract<typeof e, { type: "assistant" }> =>
+        e.type === "assistant" && e.data.text.trim().length > 0,
+    )
+    .slice(-5)
+    .reverse()
+
+  const loopState = sessionView?.loopState ?? null
+  const loopDoneCount =
+    loopState?.items.filter((it) => it.status === "done").length ?? 0
+  const loopTotal = loopState?.items.length ?? 0
+
+  const grantedSubagentMap = new Map(
+    (agent.capabilities?.subagents ?? []).map((s) => [
+      s.agent_type,
+      s.permission,
+    ]),
+  )
+  const subagentOptions = useMemo(() => {
+    const ids = new Set<string>()
+    for (const s of catalog?.subagents ?? []) ids.add(s.id)
+    for (const g of agent.capabilities?.subagents ?? []) ids.add(g.agent_type)
+    return [...ids].sort()
+  }, [agent.capabilities?.subagents, catalog?.subagents])
+
+  const agentTriggers = triggers.filter((t) => t.agent_id === agent.id)
+
+  const handleSendPrompt = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const text = promptInput.trim()
+    if (!text || sending || agent.state === "paused") return
+    setSending(true)
+    try {
+      await onRunPrompt(agent.id, text)
+      setPromptInput("")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleSendSteer = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const text = steerInput.trim()
+    if (!text || !primaryActiveRun || sending) return
+    setSending(true)
+    try {
+      await onSteerRun(primaryActiveRun.id, text)
+      setSteerInput("")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleAddTask = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const title = newTaskTitle.trim()
+    if (!title || sending) return
+    setSending(true)
+    try {
+      await onUpsertTask({
+        id: null,
+        workspace,
+        title,
+        goal: title,
+        status: "open",
+        assigned_agent_id: agent.role === "worker" ? agent.id : null,
+        active_run_id: null,
+        summary: null,
+      })
+      setNewTaskTitle("")
+    } finally {
+      setSending(false)
+    }
+  }
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-foreground text-md font-semibold">
-          {trigger.kind === "webhook" ? "Webhook trigger" : "Schedule trigger"}
-        </span>
-        <Badge variant="outline">
-          {trigger.enabled ? "enabled" : "disabled"}
-        </Badge>
-      </div>
-
-      <div className="space-y-1">
-        <label
-          htmlFor="inspector-trigger-agent"
-          className="text-muted-foreground text-2xs block font-medium"
-        >
-          Target agent
-        </label>
-        <Select
-          value={trigger.agent_id}
-          disabled={busy}
-          onValueChange={(v) => {
-            if (v) onRewireTrigger(trigger.id, v)
-          }}
-        >
-          <SelectTrigger id="inspector-trigger-agent" className="w-full">
-            <SelectValue>
-              {(() => {
-                const matched = agents.find((a) => a.id === trigger.agent_id)
-                return matched
-                  ? `${matched.name} (${matched.role})`
-                  : trigger.agent_id
-              })()}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent alignItemWithTrigger={false}>
-            {agents.map((a) => (
-              <SelectItem key={a.id} value={a.id}>
-                {a.name} ({a.role})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {trigger.kind === "schedule" && (
-        <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-1">
-            <label
-              htmlFor="inspector-trigger-spec"
-              className="text-muted-foreground text-2xs block font-medium"
-            >
-              Cron / interval
-            </label>
-            <Input
-              id="inspector-trigger-spec"
-              value={spec}
-              onChange={(e) => setSpec(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label
-              htmlFor="inspector-trigger-tz"
-              className="text-muted-foreground text-2xs block font-medium"
-            >
-              Timezone
-            </label>
-            <Input
-              id="inspector-trigger-tz"
-              value={timezone}
-              placeholder="UTC"
-              onChange={(e) => setTimezone(e.target.value)}
-            />
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-foreground text-md truncate font-semibold">
+            {agent.name}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <Badge variant={agent.role === "orchestrator" ? "default" : "outline"}>
+              {agent.role === "orchestrator" ? "CEO" : "worker"}
+            </Badge>
+            <StatusBadge tone={statusTone(node.status)}>
+              {node.status}
+            </StatusBadge>
           </div>
         </div>
-      )}
+        <p className="text-muted-foreground text-2xs">
+          {[agent.provider, agent.model].filter(Boolean).join("/") ||
+            "workspace default"}
+          {node.costUsd > 0 ? ` · $${node.costUsd.toFixed(4)}` : ""}
+        </p>
 
-      <div className="space-y-1">
-        <label
-          htmlFor="inspector-trigger-prompt"
-          className="text-muted-foreground text-2xs block font-medium"
-        >
-          Prompt template
-        </label>
-        <Textarea
-          id="inspector-trigger-prompt"
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          rows={3}
-          className="text-xs"
-        />
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          <Button type="button" size="xs" onClick={() => onOpenChat(agent.id)}>
+            <HugeiconsIcon
+              icon={MessageSquareIcon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>Chat</span>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => onEditAgent(agent)}
+          >
+            <HugeiconsIcon
+              icon={PencilIcon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>Configure</span>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onTogglePauseAgent(agent)}
+          >
+            <HugeiconsIcon
+              icon={agent.state === "paused" ? PlayIcon : PauseIcon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>{agent.state === "paused" ? "Resume" : "Pause"}</span>
+          </Button>
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
+      <form onSubmit={(e) => void handleSendPrompt(e)} className="flex gap-1.5">
+        <Input
+          aria-label={
+            agent.role === "orchestrator"
+              ? "Order or message CEO"
+              : `Delegate to ${agent.name}`
+          }
+          value={promptInput}
+          onChange={(e) => setPromptInput(e.target.value)}
+          placeholder={
+            agent.role === "orchestrator"
+              ? "Give order or ask CEO…"
+              : `Send task to ${agent.name}…`
+          }
+          disabled={agent.state === "paused"}
+        />
         <Button
-          type="button"
+          type="submit"
           size="xs"
-          disabled={busy}
-          onClick={() =>
-            onSaveTriggerDetails(trigger.id, {
-              prompt,
-              ...(trigger.kind === "schedule"
-                ? { spec, timezone: timezone.trim() || null }
-                : {}),
-            })
+          disabled={
+            busy || sending || agent.state === "paused" || !promptInput.trim()
           }
         >
-          Save trigger
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={busy}
-          onClick={() => onToggleTrigger(trigger)}
-        >
-          {trigger.enabled ? "Disable" : "Enable"}
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="destructive"
-          disabled={busy}
-          onClick={() => onDeleteTrigger(trigger)}
-        >
           <HugeiconsIcon
-            icon={Delete02Icon}
+            icon={SentIcon}
             strokeWidth={2}
             className="size-3"
             aria-hidden="true"
           />
-          <span>Delete</span>
+          <span>Send</span>
         </Button>
-      </div>
+      </form>
+
+      {(primaryActiveRun ||
+        sessionView?.activeTool ||
+        sessionView?.streamingText ||
+        sessionView?.streamingReasoning ||
+        (activity && activity.kind !== "idle")) && (
+        <div className="border-border bg-surface-subtle space-y-2 rounded-xl border p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-foreground text-2xs font-semibold">
+              {sessionView?.activeTool
+                ? `Running ${sessionView.activeTool}`
+                : activity?.kind === "thinking"
+                  ? "Thinking"
+                  : primaryActiveRun
+                    ? `Active run (${primaryActiveRun.state})`
+                    : "Live activity"}
+            </span>
+            {primaryActiveRun && (
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => void onStopRun(primaryActiveRun.id)}
+              >
+                <HugeiconsIcon
+                  icon={SquareIcon}
+                  strokeWidth={2}
+                  className="size-2.5"
+                  aria-hidden="true"
+                />
+                <span>Stop</span>
+              </Button>
+            )}
+          </div>
+          {(sessionView?.streamingReasoning ||
+            sessionView?.streamingText ||
+            activity?.summary) && (
+            <p className="text-muted-foreground text-2xs line-clamp-3 leading-relaxed">
+              {sessionView?.streamingText ||
+                sessionView?.streamingReasoning ||
+                activity?.summary}
+            </p>
+          )}
+          {primaryActiveRun?.state === "running" && (
+            <form
+              onSubmit={(e) => void handleSendSteer(e)}
+              className="flex gap-1.5"
+            >
+              <Input
+                aria-label="Steer running worker"
+                value={steerInput}
+                onChange={(e) => setSteerInput(e.target.value)}
+                placeholder="Steer mid-turn…"
+                className="h-6 text-xs"
+              />
+              <Button
+                type="submit"
+                size="xs"
+                variant="outline"
+                disabled={busy || sending || !steerInput.trim()}
+              >
+                Steer
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
+
+      <SegmentedControl
+        ariaLabel="Worker inspector section"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "ongoing", label: `Ongoing (${activeRuns.length + ongoingTasks.length})` },
+          { value: "plan", label: "Plan" },
+          { value: "done", label: `Done (${doneTasks.length})` },
+          { value: "setup", label: "Setup" },
+        ]}
+      />
+
+      {tab === "ongoing" && (
+        <div className="space-y-3">
+          {(pendingInbox.length > 0 ||
+            pendingPerms.length > 0 ||
+            pendingEnvs.length > 0) && (
+            <div className="border-warning/40 bg-status-warning-bg space-y-1.5 rounded-xl border p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-warning flex items-center gap-1 text-xs font-semibold">
+                  <HugeiconsIcon
+                    icon={Alert02Icon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Waiting (
+                    {pendingInbox.length +
+                      pendingPerms.length +
+                      pendingEnvs.length}
+                    )
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onOpenOps}
+                >
+                  Open Ops
+                </Button>
+              </div>
+              {pendingInbox.map((item) => (
+                <div
+                  key={`${item.session_id}:${item.request_id}`}
+                  className="text-2xs text-foreground truncate"
+                >
+                  {item.questions?.[0]?.question ||
+                    item.preview?.title ||
+                    item.kind}
+                </div>
+              ))}
+              {pendingPerms.map((p) => (
+                <div key={p.id} className="text-2xs text-foreground truncate">
+                  Permission {p.kind}: {p.target} ({p.requested_level})
+                </div>
+              ))}
+              {pendingEnvs.map((ev) => (
+                <div key={ev.id} className="text-2xs text-foreground truncate">
+                  Env {ev.key}: {ev.reason || ev.status}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {runningSubagents.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-muted-foreground text-2xs font-semibold uppercase">
+                Active subagents
+              </div>
+              {runningSubagents.map((entry) => {
+                if (entry.type !== "subagent") return null
+                return (
+                  <div
+                    key={entry.data.id}
+                    className="border-border bg-background rounded-lg border p-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{entry.data.agent}</span>
+                      <StatusBadge tone="info">{entry.data.status}</StatusBadge>
+                    </div>
+                    {entry.data.name && (
+                      <p className="text-muted-foreground text-2xs mt-0.5 truncate">
+                        {entry.data.name}
+                      </p>
+                    )}
+                    {entry.data.activeTool && (
+                      <p className="text-faint text-3xs mt-0.5 font-mono">
+                        tool: {entry.data.activeTool}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Active runs ({activeRuns.length})
+            </div>
+            {activeRuns.length === 0 ? (
+              <p className="text-muted-foreground text-2xs">
+                No active runs right now.
+              </p>
+            ) : (
+              activeRuns.map((run) => (
+                <div
+                  key={run.id}
+                  className="border-border bg-background space-y-1 rounded-lg border p-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusBadge
+                      tone={run.state === "parked" ? "warning" : "info"}
+                    >
+                      {run.state}
+                      {run.parked_reason ? ` (${run.parked_reason})` : ""}
+                    </StatusBadge>
+                    <div className="flex items-center gap-1">
+                      <Badge variant="outline" className="text-3xs">
+                        {run.origin}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => onOpenSession(run.session_id)}
+                      >
+                        Thread
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-muted-foreground text-2xs line-clamp-2">
+                    {run.prompt}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Ongoing tasks ({ongoingTasks.length})
+            </div>
+            {ongoingTasks.length === 0 ? (
+              <p className="text-muted-foreground text-2xs">
+                No open tasks assigned.
+              </p>
+            ) : (
+              ongoingTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="border-border bg-background flex items-center justify-between gap-2 rounded-lg border p-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-foreground truncate font-medium">
+                      {task.title}
+                    </div>
+                    {task.goal && task.goal !== task.title && (
+                      <div className="text-muted-foreground text-2xs truncate">
+                        {task.goal}
+                      </div>
+                    )}
+                  </div>
+                  <Select
+                    value={task.status}
+                    onValueChange={(next) => {
+                      if (!next) return
+                      void onUpsertTask({
+                        id: task.id,
+                        workspace: task.workspace,
+                        title: task.title,
+                        goal: task.goal,
+                        status: next as HubTaskStatus,
+                        assigned_agent_id: task.assigned_agent_id,
+                        active_run_id: task.active_run_id,
+                        summary: task.summary,
+                      })
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label={`Status for ${task.title}`}
+                      className="h-6 w-26 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent alignItemWithTrigger={false}>
+                      {TASK_STATUSES.map((st) => (
+                        <SelectItem key={st} value={st}>
+                          {st}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "plan" && (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground text-2xs font-semibold uppercase">
+                Active Loop Plan
+              </span>
+              {loopState && (
+                <Badge variant="outline" className="text-3xs">
+                  phase: {loopState.phase} · {loopDoneCount}/{loopTotal}
+                </Badge>
+              )}
+            </div>
+            {!loopState ? (
+              <p className="text-muted-foreground text-2xs">
+                No loop plan recorded on this thread yet.
+              </p>
+            ) : (
+              <div className="border-border bg-background space-y-2 rounded-xl border p-2.5 text-xs">
+                {loopState.objective && (
+                  <div className="text-foreground font-semibold">
+                    {loopState.objective}
+                  </div>
+                )}
+                {loopState.doneWhen.length > 0 && (
+                  <div className="text-muted-foreground text-2xs space-y-0.5">
+                    <div className="font-medium">Done when:</div>
+                    {loopState.doneWhen.map((d, i) => (
+                      <div key={i} className="truncate">
+                        • {d}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="space-y-1">
+                  {loopState.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="border-border/60 bg-card flex items-start gap-2 rounded-lg border px-2 py-1.5"
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border text-3xs",
+                          item.status === "done"
+                            ? "border-success/50 bg-status-success-bg text-success"
+                            : item.status === "failed"
+                              ? "border-destructive/50 bg-status-error-bg text-destructive"
+                              : "border-border text-muted-foreground",
+                        )}
+                      >
+                        {item.status === "done" ? (
+                          <HugeiconsIcon
+                            icon={Tick02Icon}
+                            strokeWidth={2.5}
+                            className="size-2.5"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          item.id
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={cn(
+                            "text-2xs leading-snug",
+                            item.status === "done"
+                              ? "text-muted-foreground line-through"
+                              : "text-foreground",
+                          )}
+                        >
+                          {item.text}
+                        </div>
+                        {item.observation && (
+                          <div className="text-faint text-3xs mt-0.5 line-clamp-2">
+                            {item.observation}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="border-border space-y-2 border-t pt-3">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              {agent.role === "orchestrator"
+                ? `Workspace tasks (${agentTasks.length})`
+                : `Assigned tasks (${agentTasks.length})`}
+            </div>
+            <form
+              onSubmit={(e) => void handleAddTask(e)}
+              className="flex gap-1.5"
+            >
+              <Input
+                aria-label="New task title"
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="Add task to plan…"
+                className="h-7 text-xs"
+              />
+              <Button
+                type="submit"
+                size="xs"
+                variant="outline"
+                disabled={busy || sending || !newTaskTitle.trim()}
+              >
+                <HugeiconsIcon
+                  icon={Add01Icon}
+                  strokeWidth={2}
+                  className="size-3"
+                  aria-hidden="true"
+                />
+                <span>Add</span>
+              </Button>
+            </form>
+            {agentTasks.map((task) => (
+              <div
+                key={task.id}
+                className="border-border bg-background flex items-center justify-between gap-2 rounded-lg border p-2 text-xs"
+              >
+                <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                <Badge variant="outline" className="text-3xs shrink-0">
+                  {task.status}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "done" && (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Completed tasks ({doneTasks.length})
+            </div>
+            {doneTasks.length === 0 ? (
+              <p className="text-muted-foreground text-2xs">
+                No completed tasks yet.
+              </p>
+            ) : (
+              doneTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="border-border bg-background space-y-0.5 rounded-lg border p-2 text-xs"
+                >
+                  <div className="text-foreground font-medium">
+                    {task.title}
+                  </div>
+                  {task.summary && (
+                    <p className="text-muted-foreground text-2xs line-clamp-2">
+                      {task.summary}
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Recent deliverables
+            </div>
+            {recentOutputs.length === 0 ? (
+              <p className="text-muted-foreground text-2xs">
+                No output messages recorded on this thread.
+              </p>
+            ) : (
+              recentOutputs.map((entry) => (
+                <div
+                  key={entry.data.id}
+                  className="border-border bg-background text-muted-foreground text-2xs rounded-lg border p-2 leading-relaxed"
+                >
+                  <p className="line-clamp-4 whitespace-pre-wrap">
+                    {entry.data.text}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Run history ({finishedRuns.length})
+            </div>
+            {finishedRuns.slice(0, 8).map((run) => (
+              <div
+                key={run.id}
+                className="border-border bg-background space-y-1 rounded-lg border p-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <StatusBadge
+                    tone={run.state === "done" ? "success" : "destructive"}
+                  >
+                    {run.state}
+                  </StatusBadge>
+                  <div className="flex items-center gap-1">
+                    {run.est_cost_usd != null && (
+                      <span className="text-faint text-3xs font-mono">
+                        ${run.est_cost_usd.toFixed(4)}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void onContinueRun(run.id)}
+                    >
+                      Continue
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onOpenSession(run.session_id)}
+                    >
+                      Thread
+                    </Button>
+                  </div>
+                </div>
+                <p className="text-muted-foreground text-2xs line-clamp-2">
+                  {run.error || run.prompt}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "setup" && (
+        <div className="space-y-3">
+          <div className="border-border bg-surface-subtle space-y-1.5 rounded-xl border p-2.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Permissions & execution
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <Badge variant="secondary" className="text-3xs">
+                profile: {agent.tool_profile}
+              </Badge>
+              <Badge variant="outline" className="text-3xs">
+                approval: {agent.approval_mode}
+              </Badge>
+              <Badge variant="outline" className="text-3xs">
+                isolation: {agent.workspace_isolation}
+              </Badge>
+              <Badge variant="outline" className="text-3xs">
+                notify: {agent.notify_manager}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Managed subagents
+            </div>
+            {subagentOptions.length === 0 ? (
+              <p className="text-muted-foreground text-2xs">
+                No subagents discovered in workspace.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {subagentOptions.map((subId) => {
+                  const perm = grantedSubagentMap.get(subId) ?? OFF_VALUE
+                  const cat = catalog?.subagents.find((s) => s.id === subId)
+                  return (
+                    <div
+                      key={subId}
+                      className="border-border bg-background flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-foreground truncate font-medium">
+                          {subId}
+                        </div>
+                        {cat?.description && (
+                          <div className="text-muted-foreground text-3xs truncate">
+                            {cat.description}
+                          </div>
+                        )}
+                      </div>
+                      <Select
+                        value={perm}
+                        disabled={busy}
+                        onValueChange={(next) => {
+                          if (!next) return
+                          void onSetSubagentPermission(
+                            agent.id,
+                            subId,
+                            next === OFF_VALUE
+                              ? null
+                              : (next as HubPermissionLevel),
+                          )
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label={`Subagent ${subId} permission`}
+                          className="h-6 w-22 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false}>
+                          <SelectItem value={OFF_VALUE}>off</SelectItem>
+                          <SelectItem value="allow">allow</SelectItem>
+                          <SelectItem value="ask">ask</SelectItem>
+                          <SelectItem value="deny">deny</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="border-border space-y-2 border-t pt-3">
+            <div className="text-muted-foreground text-2xs font-semibold uppercase">
+              Skills & capabilities
+            </div>
+            {(workspaceSkills ?? []).length > 0 && (
+              <div className="space-y-1">
+                <div className="text-muted-foreground text-3xs font-medium">
+                  Workspace skills
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(workspaceSkills ?? []).map((skill) => (
+                    <Badge key={skill} variant="secondary" className="text-3xs">
+                      {skill}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1">
+              {(agent.capabilities?.mcp_servers ?? []).map((m) => (
+                <Badge key={m.server} variant="outline" className="text-3xs">
+                  mcp:{m.server} ({m.permission})
+                </Badge>
+              ))}
+              {(agent.capabilities?.tools ?? []).map((t) => (
+                <Badge key={t.tool} variant="outline" className="text-3xs">
+                  tool:{t.tool} ({t.permission})
+                </Badge>
+              ))}
+              {(agent.capabilities?.working_dirs ?? []).map((d) => (
+                <Badge key={d.path} variant="outline" className="text-3xs">
+                  dir:{d.path.split("/").pop() || d.path} ({d.permission})
+                </Badge>
+              ))}
+              {(agent.capabilities?.env_vars ?? []).map((ev) => (
+                <Badge key={ev.name} variant="outline" className="text-3xs">
+                  env:{ev.name} ({ev.permission})
+                </Badge>
+              ))}
+              {agentTriggers.map((tr) => (
+                <Badge key={tr.id} variant="secondary" className="text-3xs">
+                  {tr.kind}:{tr.spec}
+                </Badge>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => onEditAgent(agent)}
+              >
+                Edit full agent settings
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={onOpenWorkspaceSettings}
+              >
+                Workspace settings
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
 export function FlowInspector(props: FlowInspectorProps) {
   const {
+    workspace,
     selectedNode,
     selectedEdge,
     agents,
+    runs,
+    tasks,
     triggers,
+    inbox,
+    permissionRequests,
+    envRequests,
     catalog,
-    graph,
+    activitiesByAgent,
+    sessionViews,
+    threadsByAgent,
     busy,
     onClose,
   } = props
-  const [targetAgentId, setTargetAgentId] = useState("")
+
+  const [delegatePrompt, setDelegatePrompt] = useState("")
+  const [sending, setSending] = useState(false)
 
   if (!selectedNode && !selectedEdge) {
     return null
@@ -463,19 +1145,36 @@ export function FlowInspector(props: FlowInspectorProps) {
     selectedNode.agentId !== undefined
       ? agents.find((a) => a.id === selectedNode.agentId)
       : undefined
-  const matchedTrigger =
-    selectedNode?.kind === "trigger" && selectedNode.triggerId !== undefined
-      ? triggers.find((t) => t.id === selectedNode.triggerId)
+
+  const subagentOwner =
+    selectedNode?.kind === "subagent" && selectedNode.parentAgentId
+      ? agents.find((a) => a.id === selectedNode.parentAgentId)
       : undefined
+  const subagentCat =
+    selectedNode?.kind === "subagent" && selectedNode.resourceKey
+      ? catalog?.subagents.find((s) => s.id === selectedNode.resourceKey)
+      : undefined
+  const subagentPerm: string =
+    subagentOwner && selectedNode?.resourceKey
+      ? (subagentOwner.capabilities?.subagents?.find(
+          (s) => s.agent_type === selectedNode.resourceKey,
+        )?.permission ?? "allow")
+      : "allow"
 
   return (
     <aside
       aria-label="Workflow inspector"
-      className="border-border bg-card flex w-80 shrink-0 flex-col border-l"
+      className="border-border bg-card flex w-90 shrink-0 flex-col border-l"
     >
       <div className="border-border flex items-center justify-between border-b px-3 py-2">
         <span className="text-foreground text-xs font-semibold">
-          {selectedEdge ? "Connection" : "Inspector"}
+          {selectedEdge
+            ? `${selectedEdge.fromLabel} → ${selectedEdge.toLabel}`
+            : selectedNode?.kind === "subagent"
+              ? `Subagent · ${selectedNode.title}`
+              : matchedAgent
+                ? `${matchedAgent.role === "orchestrator" ? "CEO" : "Worker"} · ${matchedAgent.name}`
+                : "Inspector"}
         </span>
         <Button
           type="button"
@@ -496,236 +1195,210 @@ export function FlowInspector(props: FlowInspectorProps) {
       <div className="flex-1 overflow-y-auto p-3">
         {selectedEdge ? (
           <div className="space-y-3">
-            <div>
-              <div className="text-foreground text-xs font-semibold">
-                {selectedEdge.kind}
+            <div className="flex items-center justify-between gap-2">
+              <Badge variant="outline">{selectedEdge.kind}</Badge>
+              <Badge variant="secondary">{selectedEdge.bubbleKind}</Badge>
+            </div>
+            <div className="border-border bg-background rounded-xl border p-2.5 text-xs">
+              <div className="text-muted-foreground text-2xs mb-1 font-medium">
+                {selectedEdge.fromLabel} → {selectedEdge.toLabel}
               </div>
-              <div className="text-muted-foreground text-2xs mt-0.5">
-                {selectedEdge.source} → {selectedEdge.target}
-              </div>
+              <p className="text-foreground whitespace-pre-wrap">
+                {selectedEdge.bubbleText || "No active message"}
+              </p>
             </div>
 
-            {selectedEdge.deletable &&
-            selectedEdge.agentId &&
-            selectedEdge.resourceCategory &&
-            selectedEdge.resourceKey ? (
-              <>
-                <div className="space-y-1">
-                  <label
-                    htmlFor="edge-permission-select"
-                    className="text-muted-foreground text-2xs block font-medium"
+            {selectedEdge.kind === "manages" && selectedEdge.targetAgentId && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const text = delegatePrompt.trim()
+                  if (!text || !selectedEdge.targetAgentId || sending) return
+                  setSending(true)
+                  void props
+                    .onRunPrompt(selectedEdge.targetAgentId, text)
+                    .then(() => setDelegatePrompt(""))
+                    .finally(() => setSending(false))
+                }}
+                className="space-y-2"
+              >
+                <label
+                  htmlFor="edge-delegate-input"
+                  className="text-muted-foreground text-2xs block font-medium"
+                >
+                  Delegate task to {selectedEdge.toLabel}
+                </label>
+                <div className="flex gap-1.5">
+                  <Input
+                    id="edge-delegate-input"
+                    value={delegatePrompt}
+                    onChange={(e) => setDelegatePrompt(e.target.value)}
+                    placeholder="Send delegation prompt…"
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    disabled={busy || sending || !delegatePrompt.trim()}
                   >
-                    Permission policy
-                  </label>
-                  <Select
-                    value={selectedEdge.permission ?? "ask"}
+                    Send
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {selectedEdge.deletable &&
+              selectedEdge.agentId &&
+              selectedEdge.resourceKey && (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="edge-permission-select"
+                      className="text-muted-foreground text-2xs block font-medium"
+                    >
+                      Subagent permission
+                    </label>
+                    <Select
+                      value={selectedEdge.permission ?? "ask"}
+                      disabled={busy}
+                      onValueChange={(v) => {
+                        if (
+                          !v ||
+                          !selectedEdge.agentId ||
+                          !selectedEdge.resourceKey
+                        )
+                          return
+                        void props.onSetSubagentPermission(
+                          selectedEdge.agentId,
+                          selectedEdge.resourceKey,
+                          v as HubPermissionLevel,
+                        )
+                      }}
+                    >
+                      <SelectTrigger
+                        id="edge-permission-select"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="allow">allow</SelectItem>
+                        <SelectItem value="ask">ask</SelectItem>
+                        <SelectItem value="deny">deny</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive"
                     disabled={busy}
-                    onValueChange={(v) => {
-                      if (
-                        !v ||
-                        !selectedEdge.agentId ||
-                        !selectedEdge.resourceCategory ||
-                        !selectedEdge.resourceKey
-                      ) {
+                    onClick={() => {
+                      if (!selectedEdge.agentId || !selectedEdge.resourceKey)
                         return
-                      }
-                      props.onGrantCapability(
+                      void props.onSetSubagentPermission(
                         selectedEdge.agentId,
-                        selectedEdge.resourceCategory,
                         selectedEdge.resourceKey,
-                        v as FlowEdgePermission,
+                        null,
                       )
                     }}
                   >
-                    <SelectTrigger
-                      id="edge-permission-select"
-                      className="w-full"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      {selectedEdge.resourceCategory === "dir" ? (
-                        <>
-                          <SelectItem value="none">none</SelectItem>
-                          <SelectItem value="read">read</SelectItem>
-                          <SelectItem value="read_write">read_write</SelectItem>
-                        </>
-                      ) : (
-                        <>
-                          <SelectItem value="allow">allow</SelectItem>
-                          <SelectItem value="ask">ask</SelectItem>
-                          <SelectItem value="deny">deny</SelectItem>
-                        </>
-                      )}
-                    </SelectContent>
-                  </Select>
+                    <HugeiconsIcon
+                      icon={Unlink01Icon}
+                      strokeWidth={2}
+                      className="size-3"
+                      aria-hidden="true"
+                    />
+                    <span>Remove subagent</span>
+                  </Button>
                 </div>
-
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="destructive"
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      selectedEdge.agentId &&
-                      selectedEdge.resourceCategory &&
-                      selectedEdge.resourceKey
-                    ) {
-                      props.onRemoveCapability(
-                        selectedEdge.agentId,
-                        selectedEdge.resourceCategory,
-                        selectedEdge.resourceKey,
-                      )
-                    }
-                  }}
-                >
-                  <HugeiconsIcon
-                    icon={Unlink01Icon}
-                    strokeWidth={2}
-                    className="size-3"
-                    aria-hidden="true"
-                  />
-                  <span>Disconnect grant</span>
-                </Button>
-              </>
-            ) : (
-              <p className="text-muted-foreground text-xs">
-                {selectedEdge.kind === "manages"
-                  ? "Orchestrators automatically delegate to active workers in this workspace."
-                  : selectedEdge.kind === "trigger"
-                    ? "Drag the trigger handle to another agent or edit the trigger to rewire."
-                    : "Core workspace channel managed by workspace settings."}
-              </p>
-            )}
+              )}
           </div>
         ) : matchedAgent && selectedNode ? (
           <AgentInspector
+            workspace={workspace}
+            workspaceSkills={props.workspaceSkills}
+            tabRequest={props.tabRequest}
             node={selectedNode}
             agent={matchedAgent}
-            graph={graph}
+            runs={runs}
+            tasks={tasks}
+            triggers={triggers}
+            inbox={inbox}
+            permissionRequests={permissionRequests}
+            envRequests={envRequests}
+            catalog={catalog}
+            activity={activitiesByAgent[matchedAgent.id]}
+            sessionViews={sessionViews}
+            threadsByAgent={threadsByAgent}
             busy={busy}
             onOpenChat={props.onOpenChat}
-            onRunAgent={props.onRunAgent}
+            onOpenSession={props.onOpenSession}
             onEditAgent={props.onEditAgent}
             onTogglePauseAgent={props.onTogglePauseAgent}
-            onGrantCapability={props.onGrantCapability}
+            onRunPrompt={props.onRunPrompt}
+            onSteerRun={props.onSteerRun}
+            onStopRun={props.onStopRun}
+            onContinueRun={props.onContinueRun}
+            onUpsertTask={props.onUpsertTask}
+            onSetSubagentPermission={props.onSetSubagentPermission}
+            onInspectSession={props.onInspectSession}
+            onSessionEventsLoaded={props.onSessionEventsLoaded}
+            onThreadsLoaded={props.onThreadsLoaded}
+            onOpenOps={props.onOpenOps}
+            onOpenWorkspaceSettings={props.onOpenWorkspaceSettings}
           />
-        ) : matchedTrigger ? (
-          <TriggerInspector
-            trigger={matchedTrigger}
-            agents={agents}
-            busy={busy}
-            onRewireTrigger={props.onRewireTrigger}
-            onSaveTriggerDetails={props.onSaveTriggerDetails}
-            onToggleTrigger={props.onToggleTrigger}
-            onDeleteTrigger={props.onDeleteTrigger}
-          />
-        ) : selectedNode ? (
+        ) : selectedNode?.kind === "subagent" &&
+          subagentOwner &&
+          selectedNode.resourceKey ? (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-foreground text-md truncate font-semibold">
                 {selectedNode.title}
               </span>
-              {selectedNode.badge && (
-                <Badge variant="outline">{selectedNode.badge}</Badge>
-              )}
+              <Badge variant="secondary">
+                {subagentCat?.read_only ? "read-only" : "subagent"}
+              </Badge>
             </div>
             <p className="text-muted-foreground text-xs">
-              {selectedNode.subtitle}
+              {subagentCat?.description ?? selectedNode.subtitle}
             </p>
-
-            {selectedNode.kind === "telegram" &&
-              catalog?.telegram.trust_state !== "trusted" && (
-                <Button type="button" size="xs" onClick={props.onOpenTrust}>
-                  <HugeiconsIcon
-                    icon={ShieldCheckIcon}
-                    strokeWidth={2}
-                    className="size-3"
-                    aria-hidden="true"
-                  />
-                  <span>Review Telegram trust</span>
-                </Button>
-              )}
-
-            {selectedNode.resourceCategory &&
-              selectedNode.resourceKey &&
-              agents.length > 0 && (
-                <div className="border-border space-y-1.5 border-t pt-3">
-                  <label
-                    htmlFor="inspector-grant-agent"
-                    className="text-muted-foreground text-2xs block font-medium"
-                  >
-                    Grant to agent
-                  </label>
-                  <div className="flex gap-1.5">
-                    <Select
-                      value={targetAgentId || EMPTY_VALUE}
-                      onValueChange={(v) =>
-                        setTargetAgentId(!v || v === EMPTY_VALUE ? "" : v)
-                      }
-                    >
-                      <SelectTrigger
-                        id="inspector-grant-agent"
-                        className="min-w-0 flex-1"
-                      >
-                        <SelectValue>
-                          {(() => {
-                            const matched = agents.find(
-                              (a) => a.id === targetAgentId,
-                            )
-                            return matched
-                              ? `${matched.name} (${matched.role})`
-                              : "Choose agent…"
-                          })()}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectItem value={EMPTY_VALUE}>
-                          Choose agent…
-                        </SelectItem>
-                        {agents.map((a) => (
-                          <SelectItem key={a.id} value={a.id}>
-                            {a.name} ({a.role})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      type="button"
-                      size="xs"
-                      disabled={busy || !targetAgentId}
-                      onClick={() => {
-                        if (
-                          !selectedNode.resourceCategory ||
-                          !selectedNode.resourceKey
-                        )
-                          return
-                        props.onGrantCapability(
-                          targetAgentId,
-                          selectedNode.resourceCategory,
-                          selectedNode.resourceKey,
-                          selectedNode.resourceCategory === "dir"
-                            ? "read"
-                            : "ask",
-                        )
-                        setTargetAgentId("")
-                      }}
-                    >
-                      Grant
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={props.onOpenWorkspaceSettings}
-            >
-              Open workspace settings
-            </Button>
+            <div className="text-2xs text-muted-foreground">
+              Managed by{" "}
+              <span className="text-foreground font-semibold">
+                {subagentOwner.name}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="subagent-node-permission"
+                className="text-muted-foreground text-2xs block font-medium"
+              >
+                Permission
+              </label>
+              <Select
+                value={subagentPerm}
+                disabled={busy}
+                onValueChange={(v) => {
+                  if (!v || !selectedNode.resourceKey) return
+                  void props.onSetSubagentPermission(
+                    subagentOwner.id,
+                    selectedNode.resourceKey,
+                    v === OFF_VALUE ? null : (v as HubPermissionLevel),
+                  )
+                }}
+              >
+                <SelectTrigger id="subagent-node-permission" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectItem value={OFF_VALUE}>off</SelectItem>
+                  <SelectItem value="allow">allow</SelectItem>
+                  <SelectItem value="ask">ask</SelectItem>
+                  <SelectItem value="deny">deny</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         ) : null}
       </div>

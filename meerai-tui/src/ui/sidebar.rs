@@ -17,7 +17,7 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
     let (key_badge, key_color) = key_status_style(&key_status);
     let field =
         |name: &str| Span::styled(format!("{name:<10}"), Style::default().fg(theme::p().muted));
-    let workspace = display_workspace(&app.workspace_root);
+    let workspace = meerai_core::env::display_path(&app.workspace_root);
     let section_style = Style::default()
         .fg(theme::p().text)
         .add_modifier(Modifier::BOLD);
@@ -395,16 +395,6 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         Line::from(vec![field("memory"), value(memory)]),
         Line::from(vec![field("tools"), value(tools)]),
     ]
-}
-
-fn display_workspace(path: &std::path::Path) -> String {
-    let raw = path.display().to_string();
-    if let Some(home) = meerai_core::env::home_dir()
-        && let Some(rest) = raw.strip_prefix(&home.display().to_string())
-    {
-        return format!("~{rest}");
-    }
-    raw
 }
 
 pub(super) fn render_sidebar_changes(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {

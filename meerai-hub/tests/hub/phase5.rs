@@ -1,242 +1,37 @@
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use meerai_agents::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ItemId, QuestionRequest,
     RewindScope, SessionItem, TurnEndReason, TurnId,
 };
 use meerai_common::secrets::MemorySecretStore;
-use meerai_core::{ApprovalPreview, EffectClass, ToolOutput, Toolset};
-use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
+use meerai_core::{ApprovalPreview, EffectClass, Toolset};
+use meerai_host::SessionRegistry;
 use meerai_hub::{
-    ContinueRunRequest, CreateAgentRequest, DeleteWorkspaceLinkRequest, HubEngine, HubEngineConfig,
-    HubError, HubManagerToolset, HubRuntimeConfig, InboxItemKind, RegisterWorkspaceRequest,
-    WorkspaceLinkRequest, WorkspaceOverviewDto,
+    ContinueRunRequest, CreateAgentRequest, DeleteWorkspaceLinkRequest, HubError,
+    HubManagerToolset, HubRuntimeConfig, InboxItemKind, RegisterWorkspaceRequest,
+    WorkspaceLinkRequest,
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::{
-    ApprovalKind, CompactionId, ContentBlock, InputSource, LoggedEvent, QuestionPrompt, RequestId,
-    Seq, SeqRange, SessionEvent, SessionId, SessionSummary, TurnTrigger,
+    ApprovalKind, CompactionId, ContentBlock, InputSource, QuestionPrompt, RequestId, Seq,
+    SeqRange, SessionEvent, TurnTrigger,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubNotifyMode, HubRun, HubRunOrigin, HubRunState, HubTask,
-    HubTaskStatus, HubToolProfile, HubTrigger, HubWorkspaceIsolation, Store, UsageEntry,
+    HubAgent, HubAgentRole, HubNotifyMode, HubRunOrigin, HubRunState, HubTask, HubTaskStatus,
+    HubToolProfile, HubTrigger, HubWorkspaceIsolation, Store, UsageEntry,
 };
 use tempfile::TempDir;
-use tokio::sync::mpsc;
 
-struct FakeWorkerHandle {
-    cmd_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<AgentCommand>>>,
-    event_tx: Option<mpsc::UnboundedSender<AgentEvent>>,
-}
-
-struct FakeOpener {
-    store: Store,
-    next_id: Mutex<u64>,
-    next_seq: Mutex<u64>,
-    events: Mutex<HashMap<String, Vec<LoggedEvent>>>,
-    workers: Mutex<HashMap<String, Vec<FakeWorkerHandle>>>,
-}
-
-impl FakeOpener {
-    fn new(store: Store) -> Self {
-        Self {
-            store,
-            next_id: Mutex::new(1),
-            next_seq: Mutex::new(1),
-            events: Mutex::new(HashMap::new()),
-            workers: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn push_event(&self, session_id: &str, ts_ms: u64, event: SessionEvent) {
-        let mut seq_guard = self.next_seq.lock().unwrap();
-        let seq = Seq(*seq_guard);
-        *seq_guard += 1;
-        drop(seq_guard);
-        self.events
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(LoggedEvent { ts_ms, seq, event });
-    }
-
-    fn events_for(&self, session_id: &str) -> Vec<LoggedEvent> {
-        self.events
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn pop_worker(&self, session_id: &str) -> Option<FakeWorkerHandle> {
-        self.workers
-            .lock()
-            .unwrap()
-            .get_mut(session_id)
-            .and_then(|list| {
-                if list.is_empty() {
-                    None
-                } else {
-                    Some(list.remove(0))
-                }
-            })
-    }
-
-    fn spawn_opened_for(&self, session_id: SessionId) -> OpenedSession {
-        let events = self.events_for(session_id.as_str());
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self.workers
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(FakeWorkerHandle {
-                cmd_rx: Arc::new(tokio::sync::Mutex::new(cmd_rx)),
-                event_tx: Some(event_tx),
-            });
-        OpenedSession {
-            session_id,
-            title: None,
-            backend: Backend::Native,
-            provider: "openai".to_string(),
-            model: "gpt-4o".to_string(),
-            approval_mode: ApprovalMode::Ask,
-            transient: false,
-            effort: None,
-            temperature: None,
-            events,
-            cmd_tx,
-            event_rx,
-        }
-    }
-}
-
-#[async_trait]
-impl SessionOpener for FakeOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
-        Ok(self.spawn_opened_for(id.clone()))
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("create_session_at expected")
-    }
-
-    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
-        let mut guard = self.next_id.lock().unwrap();
-        let seq = *guard;
-        *guard += 1;
-        drop(guard);
-        let session_id = SessionId::from_raw(format!("hub-ses-{seq}"));
-        let cwd_str = cwd.to_string_lossy().to_string();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 1, 1)",
-                rusqlite::params![session_id.as_str(), cwd_str, cwd_str],
-            )?;
-            Ok(())
-        })?;
-        Ok(self.spawn_opened_for(session_id))
-    }
-
-    async fn open_hub_session(
-        &self,
-        id: &SessionId,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.open_session(id).await
-    }
-
-    async fn create_hub_session(
-        &self,
-        cwd: &Path,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.create_session_at(cwd).await
-    }
-
-    async fn read_session_events(&self, id: &SessionId) -> anyhow::Result<Vec<LoggedEvent>> {
-        Ok(self.events_for(id.as_str()))
-    }
-
-    async fn append_session_event(
-        &self,
-        id: &SessionId,
-        event: SessionEvent,
-    ) -> anyhow::Result<()> {
-        self.push_event(id.as_str(), 1_000, event);
-        Ok(())
-    }
-
-    async fn fork_session(&self, id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("fork_session not needed for {id}")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
-
-fn engine_cfg(dir: &Path, runtime: HubRuntimeConfig) -> HubEngineConfig {
-    HubEngineConfig {
-        data_dir: Some(dir.to_path_buf()),
-        config_dir: None,
-        runtime,
-    }
-}
-
-fn start_engine(
-    dir: &Path,
-    runtime: HubRuntimeConfig,
-    store: Store,
-    opener: Arc<FakeOpener>,
-) -> HubEngine {
-    HubEngine::new(
-        engine_cfg(dir, runtime),
-        store,
-        opener,
-        SessionRegistry::new(),
-        Arc::new(MemorySecretStore::default()),
-    )
-    .unwrap()
-}
-
-fn default_runtime() -> HubRuntimeConfig {
-    HubRuntimeConfig {
-        scheduler_enabled: false,
-        max_concurrent_runs: 4,
-        ..Default::default()
-    }
-}
-
-fn register_ws(engine: &HubEngine, ws: &Path, orch_name: &str) -> WorkspaceOverviewDto {
-    engine
-        .runner()
-        .register_workspace(RegisterWorkspaceRequest {
-            path: ws.to_string_lossy().to_string(),
-            orchestrator_name: Some(orch_name.into()),
-            create_orchestrator: true,
-            model: None,
-            provider: None,
-        })
-        .unwrap()
-}
+use super::common::{
+    FakeOpener, create_worker_with, default_runtime, next_cmd, register_ws, start_engine,
+    tool_json, trigger_manual_run, wait_for_run_state, wait_for_worker, worker_req,
+};
 
 fn create_worker(
-    engine: &HubEngine,
+    engine: &meerai_hub::HubEngine,
     ws: &Path,
     name: &str,
     approval_mode: &str,
@@ -244,82 +39,12 @@ fn create_worker(
     notify_manager: HubNotifyMode,
     max_cost_usd: Option<f64>,
 ) -> HubAgent {
-    engine
-        .runner()
-        .create_agent(CreateAgentRequest {
-            name: name.into(),
-            workspace: ws.to_string_lossy().to_string(),
-            role: HubAgentRole::Worker,
-            agent_definition: None,
-            instructions: None,
-            provider: None,
-            model: None,
-            approval_mode: approval_mode.into(),
-            tool_profile: profile,
-            allowed_tools: None,
-            permissions_yaml: None,
-            capabilities: None,
-            workspace_isolation: HubWorkspaceIsolation::SharedLock,
-            notify_manager,
-            run_deadline_secs: 300,
-            max_cost_usd,
-            cost_window: None,
-            max_concurrency: None,
-            effort: None,
-            temperature: None,
-        })
-        .unwrap()
-}
-
-async fn trigger_manual_run(engine: &HubEngine, agent_id: &str, prompt: &str) -> HubRun {
-    engine
-        .runner()
-        .run_manual(agent_id, prompt.into())
-        .await
-        .unwrap()
-}
-
-async fn wait_for_worker(opener: &FakeOpener, session_id: &str) -> FakeWorkerHandle {
-    for _ in 0..80 {
-        if let Some(w) = opener.pop_worker(session_id) {
-            return w;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("worker for {session_id} was not opened");
-}
-
-async fn wait_for_run_state(engine: &HubEngine, run_id: &str, expected: HubRunState) -> HubRun {
-    for _ in 0..80 {
-        let runs = engine
-            .runner()
-            .store()
-            .hub()
-            .list_runs(None, None, 200)
-            .unwrap();
-        if let Some(run) = runs.into_iter().find(|r| r.id == run_id)
-            && run.state == expected
-        {
-            return run;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("run {run_id} did not reach {expected:?}");
-}
-
-fn tool_json<T: serde::de::DeserializeOwned>(out: ToolOutput) -> T {
-    match out {
-        ToolOutput::Text(text) => serde_json::from_str(&text).unwrap(),
-        other => panic!("expected ToolOutput::Text, got {other:?}"),
-    }
-}
-
-async fn next_cmd(handle: &FakeWorkerHandle) -> AgentCommand {
-    let mut rx = handle.cmd_rx.lock().await;
-    tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("timed out waiting for AgentCommand")
-        .expect("cmd channel closed")
+    let mut req = worker_req(ws, name);
+    req.approval_mode = approval_mode.into();
+    req.tool_profile = profile;
+    req.notify_manager = notify_manager;
+    req.max_cost_usd = max_cost_usd;
+    create_worker_with(engine, req)
 }
 
 #[tokio::test]

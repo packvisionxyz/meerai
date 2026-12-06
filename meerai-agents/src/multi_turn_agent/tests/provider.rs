@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[allow(unused_imports)]
 use tokio::sync::{Barrier, Notify};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn transient_provider_error_is_retried_and_logged() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Error("connection reset by peer".to_string()),
@@ -65,7 +65,7 @@ async fn transient_provider_error_is_retried_and_logged() {
     assert_eq!(attempts, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn partial_stream_failure_discards_output_and_retries() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::EventsThenError(
@@ -209,7 +209,7 @@ async fn provider_auth_error_is_not_retried() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn transient_provider_failure_marks_the_turn_retryable() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Error("network timeout".to_string()),
@@ -255,7 +255,7 @@ async fn transient_provider_failure_marks_the_turn_retryable() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn empty_provider_stream_is_retried_and_recovers() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Events(vec![ChatStreamEvent::End(StreamEnd::default())]),
@@ -293,7 +293,7 @@ async fn empty_provider_stream_is_retried_and_recovers() {
     assert!(attempts[0].contains("events=1"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn empty_provider_stream_fails_as_transient_after_max_attempts() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Events(vec![ChatStreamEvent::End(StreamEnd::default())]),
@@ -344,7 +344,7 @@ async fn empty_provider_stream_fails_as_transient_after_max_attempts() {
     )));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn empty_provider_stream_reports_provider_and_stop_reason() {
     let end = || StreamEnd {
         captured_stop_reason: Some(StopReason::Completed("STOP".to_string())),

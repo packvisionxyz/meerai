@@ -1037,15 +1037,16 @@ fn cumulative_metrics_from_usage(usage: Option<&Usage>) -> TurnMetricsSnapshot {
         tokens_per_sec: None,
     }
 }
-fn replay_entry_to_live(
+pub fn replay_entry_to_live(
     entry: ReplayEntry,
-    turn_iter: &mut impl Iterator<Item = Option<TurnId>>,
-    state: &mut RegistryState,
+    next_id: impl FnOnce() -> String,
+    turn_id: Option<TurnId>,
+    include_edit_diff: bool,
 ) -> LiveEntry {
     match entry {
         ReplayEntry::User { text, at_ms } => LiveEntry::User {
-            id: state.next_entry_id(),
-            turn_id: turn_iter.next().flatten(),
+            id: next_id(),
+            turn_id,
             text,
             at_ms,
             source: None,
@@ -1055,13 +1056,15 @@ fn replay_entry_to_live(
             reasoning,
             at_ms,
         } => LiveEntry::Assistant {
-            id: state.next_entry_id(),
+            id: next_id(),
             text,
             reasoning,
             at_ms,
         },
         ReplayEntry::ToolCall(tc) => {
-            let edit_diff = tool_edit_diff(&tc.name, &tc.args, tc.output.as_deref());
+            let edit_diff = include_edit_diff
+                .then(|| tool_edit_diff(&tc.name, &tc.args, tc.output.as_deref()))
+                .flatten();
             LiveEntry::ToolCall {
                 id: tc.call_id,
                 name: tc.name,
@@ -1093,12 +1096,12 @@ fn replay_entry_to_live(
             resolved: q.resolved,
         },
         ReplayEntry::System { text } => LiveEntry::System {
-            id: state.next_entry_id(),
+            id: next_id(),
             text,
         },
     }
 }
-fn replay_status_str(status: ToolCallStatus) -> &'static str {
+pub fn replay_status_str(status: ToolCallStatus) -> &'static str {
     match status {
         ToolCallStatus::Proposed => "proposed",
         ToolCallStatus::Running => "running",

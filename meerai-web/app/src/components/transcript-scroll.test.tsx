@@ -56,9 +56,10 @@ function mockViewportMetrics(
   }: { scrollHeight?: number; clientHeight?: number } = {},
 ) {
   let currentScrollTop = 0
+  let currentScrollHeight = scrollHeight
   Object.defineProperty(el, "scrollHeight", {
     configurable: true,
-    get: () => scrollHeight,
+    get: () => currentScrollHeight,
   })
   Object.defineProperty(el, "clientHeight", {
     configurable: true,
@@ -75,6 +76,11 @@ function mockViewportMetrics(
     const top = typeof arg === "number" ? (y ?? 0) : (arg?.top ?? 0)
     currentScrollTop = top
   }) as typeof el.scrollTo
+  return {
+    setScrollHeight(next: number) {
+      currentScrollHeight = next
+    },
+  }
 }
 
 describe("TranscriptScroll session scroll retention", () => {
@@ -255,5 +261,348 @@ describe("TranscriptScroll session scroll retention", () => {
     await waitFor(() => {
       expect(viewport.scrollTop).toBe(320)
     })
+  })
+
+  it("stays pinned at bottom when pendingSubmit transitions to a real user entry", () => {
+    const tab = makeTab("sess-1", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        pendingSubmit="Follow up"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(800)
+
+    const nextTab: SessionTabState = {
+      ...tab,
+      entriesVersion: tab.entriesVersion + 1,
+      entries: [
+        ...tab.entries,
+        {
+          type: "user",
+          data: {
+            id: "sess-1-u2",
+            turnId: "sess-1-t2",
+            text: "Follow up",
+            atMs: 1_200,
+            source: "user",
+          },
+        },
+      ],
+    }
+    metrics.setScrollHeight(1320)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={nextTab}
+        connection="connected"
+        pendingSubmit={null}
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(920)
+  })
+
+  it("stays pinned at bottom through streaming and replacement with final assistant entry", () => {
+    const baseTab = makeTab("sess-1", true)
+    const streamingTab: SessionTabState = {
+      ...baseTab,
+      streamingItemId: "hub-stream",
+      streamingText: "Working...",
+    }
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={streamingTab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1400,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(1000)
+
+    metrics.setScrollHeight(1500)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={{
+          ...streamingTab,
+          streamingText: "Working... more output",
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(1100)
+
+    metrics.setScrollHeight(1560)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={{
+          ...baseTab,
+          entriesVersion: baseTab.entriesVersion + 1,
+          entries: [
+            ...baseTab.entries,
+            {
+              type: "assistant",
+              data: {
+                id: "sess-1-a2",
+                text: "Working... done.",
+                reasoning: "",
+                atMs: 1_300,
+              },
+            },
+          ],
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(1160)
+  })
+
+  it("keeps scroll position pinned or preserved when entry IDs are replaced cleanly", () => {
+    const replayTab = makeTab("replay", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-replace"
+        tab={replayTab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(800)
+
+    metrics.setScrollHeight(1280)
+    const liveTab = makeTab("live", true)
+    liveTab.entriesVersion = 2
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-replace"
+        tab={liveTab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(880)
+
+    fireEvent.wheel(viewport, { deltaY: -120 })
+    viewport.scrollTop = 250
+    fireEvent.scroll(viewport)
+
+    metrics.setScrollHeight(1360)
+    const liveTab2 = makeTab("live-2", true)
+    liveTab2.entriesVersion = 3
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-replace"
+        tab={liveTab2}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(250)
+  })
+
+  it("does not unpin when scrolling downward at the bottom", () => {
+    const tab = makeTab("sess-1", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(800)
+
+    fireEvent.wheel(viewport, { deltaY: 120 })
+
+    metrics.setScrollHeight(1450)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={{
+          ...tab,
+          entriesVersion: tab.entriesVersion + 1,
+          entries: [
+            ...tab.entries,
+            {
+              type: "assistant",
+              data: {
+                id: "sess-1-a2",
+                text: "Next message",
+                reasoning: "",
+                atMs: 1_200,
+              },
+            },
+          ],
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(1050)
+  })
+
+  it("shows scroll button when scrolled up and jumps to bottom on submit signal or button click", () => {
+    const tab = makeTab("sess-1", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        scrollToBottomSignal={0}
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1400,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(1000)
+
+    const scrollBtn = screen.getByLabelText("Scroll to bottom")
+    expect(scrollBtn.getAttribute("aria-hidden")).toBe("true")
+
+    fireEvent.wheel(viewport, { deltaY: -120 })
+    viewport.scrollTop = 300
+    fireEvent.scroll(viewport)
+    expect(scrollBtn.getAttribute("aria-hidden")).toBe("false")
+
+    metrics.setScrollHeight(1650)
+    const nextTab: SessionTabState = {
+      ...tab,
+      entriesVersion: tab.entriesVersion + 1,
+      entries: [
+        ...tab.entries,
+        {
+          type: "assistant",
+          data: {
+            id: "sess-1-a2",
+            text: "Incoming reply",
+            reasoning: "",
+            atMs: 1_300,
+          },
+        },
+      ],
+    }
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={nextTab}
+        connection="connected"
+        scrollToBottomSignal={0}
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(300)
+
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={nextTab}
+        connection="connected"
+        scrollToBottomSignal={1}
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(1250)
+    expect(scrollBtn.getAttribute("aria-hidden")).toBe("true")
+
+    fireEvent.wheel(viewport, { deltaY: -120 })
+    viewport.scrollTop = 400
+    fireEvent.scroll(viewport)
+    expect(scrollBtn.getAttribute("aria-hidden")).toBe("false")
+
+    fireEvent.click(scrollBtn)
+    expect(viewport.scrollTop).toBe(1250)
+    expect(scrollBtn.getAttribute("aria-hidden")).toBe("true")
+  })
+
+  it("shifts scrollTop to preserve reading position when older entries are prepended", () => {
+    const tab = makeTab("late", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-prepend"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1400,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(1000)
+
+    fireEvent.wheel(viewport, { deltaY: -120 })
+    viewport.scrollTop = 300
+    fireEvent.scroll(viewport)
+
+    const olderTab = makeTab("early", true)
+    metrics.setScrollHeight(1900)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-prepend"
+        tab={{
+          ...tab,
+          entriesVersion: tab.entriesVersion + 1,
+          entries: [...olderTab.entries, ...tab.entries],
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    expect(viewport.scrollTop).toBe(800)
   })
 })

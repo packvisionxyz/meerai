@@ -1,115 +1,137 @@
 import type { BoardNodePosition } from "@/protocol/generated"
 
-import type { FlowEdgeItem, FlowLane, FlowNodeItem } from "./projection"
+import type { FlowEdgeItem, FlowNodeItem } from "./projection.ts"
 
-export const LANE_ORDER: FlowLane[] = [
-  "inputs",
-  "manager",
-  "workers",
-  "subagents",
-  "resources",
-]
+export const WORKSPACE_ENV_NOTE_NODE_ID = "note:workspace-env"
 
-export const LANE_LABELS: Record<FlowLane, string> = {
-  links: "Linked Workspaces",
-  inputs: "Inputs",
-  manager: "Manager",
-  workers: "Workers",
-  subagents: "Subagents",
-  resources: "Resources",
+export const DEFAULT_ENV_NOTE_POSITION: BoardNodePosition = {
+  x: 24,
+  y: 36,
 }
 
-export const LANE_X: Record<FlowLane, number> = {
-  links: 360,
-  inputs: 40,
-  manager: 360,
-  workers: 680,
-  subagents: 1000,
-  resources: 1320,
-}
-
-const NODE_VERTICAL_STEP = 124
-const TOP_ROW_Y = 24
-const MAIN_TOP_WITH_LINKS = 124
-const MAIN_TOP_WITHOUT_LINKS = 32
+const CEO_Y = 36
+const WORKER_Y = 210
+const WORKER_X_STEP = 280
+const WORKER_ROW_GAP = 200
+const WORKER_ROW_GAP_WITH_SUBAGENTS = 310
+const SUBAGENT_Y_OFFSET = 148
+const SUBAGENT_X_STEP = 160
+const MAX_WORKERS_PER_ROW = 4
+const WORKER_START_X = 330
+const CARD_WIDTH = 224
+const SUBAGENT_CARD_WIDTH = 144
 
 export interface LayoutResult {
   visibleNodes: FlowNodeItem[]
   positions: Record<string, BoardNodePosition>
 }
 
-function barycenterOrder(
-  laneNodes: FlowNodeItem[],
-  neighborPositions: Map<string, number>,
-  edges: FlowEdgeItem[],
-): FlowNodeItem[] {
-  const indexMap = new Map<string, number>()
-  laneNodes.forEach((n, idx) => indexMap.set(n.id, idx))
-
-  return [...laneNodes].sort((a, b) => {
-    const score = (node: FlowNodeItem): number => {
-      const linked = edges.filter(
-        (e) => e.target === node.id || e.source === node.id,
-      )
-      let sum = 0
-      let count = 0
-      for (const edge of linked) {
-        const peerId = edge.source === node.id ? edge.target : edge.source
-        const y = neighborPositions.get(peerId)
-        if (typeof y === "number") {
-          sum += y
-          count += 1
-        }
-      }
-      if (count > 0) return sum / count
-      return (indexMap.get(node.id) ?? 0) * NODE_VERTICAL_STEP
-    }
-    const diff = score(a) - score(b)
-    if (Math.abs(diff) > 0.01) return diff
-    return a.title.localeCompare(b.title)
-  })
-}
-
-export function computeFiveLaneLayout(
+export function computeOrgBoardLayout(
   nodes: FlowNodeItem[],
-  edges: FlowEdgeItem[],
+  _edges: FlowEdgeItem[],
   savedPositions: Record<string, BoardNodePosition>,
-  collapsedLanes: string[],
   options: { forceTidy?: boolean } = {},
 ): LayoutResult {
-  const collapsed = new Set(collapsedLanes)
-  const visibleNodes = nodes.filter((n) => !collapsed.has(n.lane))
-  const hasLinks = visibleNodes.some((n) => n.lane === "links")
-  const startY = hasLinks ? MAIN_TOP_WITH_LINKS : MAIN_TOP_WITHOUT_LINKS
   const forceTidy = options.forceTidy ?? false
-
-  const computedY = new Map<string, number>()
   const positions: Record<string, BoardNodePosition> = {}
 
-  const linkNodes = visibleNodes
-    .filter((n) => n.lane === "links")
+  const managers = nodes.filter((n) => n.kind === "orchestrator")
+  const workers = nodes
+    .filter((n) => n.kind === "worker")
     .sort((a, b) => a.title.localeCompare(b.title))
-  linkNodes.forEach((node, idx) => {
+  const subagents = nodes.filter((n) => n.kind === "subagent")
+
+  const subsByOwner = new Map<string, FlowNodeItem[]>()
+  for (const sub of subagents) {
+    const owner = sub.parentAgentName ?? ""
+    const list = subsByOwner.get(owner) ?? []
+    list.push(sub)
+    subsByOwner.set(owner, list)
+  }
+
+  const rows: Array<{
+    items: Array<{ node: FlowNodeItem; slotWidth: number }>
+    totalWidth: number
+    hasExpandedSubs: boolean
+  }> = []
+
+  for (let i = 0; i < workers.length; i += MAX_WORKERS_PER_ROW) {
+    const slice = workers.slice(i, i + MAX_WORKERS_PER_ROW)
+    let totalWidth = 0
+    let hasExpandedSubs = false
+    const items = slice.map((worker) => {
+      const subCount = subsByOwner.get(worker.title)?.length ?? 0
+      if (subCount > 0) hasExpandedSubs = true
+      const slotWidth = Math.max(WORKER_X_STEP, subCount * SUBAGENT_X_STEP + 24)
+      totalWidth += slotWidth
+      return { node: worker, slotWidth }
+    })
+    rows.push({ items, totalWidth, hasExpandedSubs })
+  }
+
+  const widestRowSpan = Math.max(
+    WORKER_X_STEP,
+    ...rows.map((r) => r.totalWidth),
+  )
+  const centerX = WORKER_START_X + widestRowSpan / 2
+
+  const managerTotalWidth = Math.max(1, managers.length) * WORKER_X_STEP
+  const managerStartX = centerX - managerTotalWidth / 2
+  managers.forEach((node, idx) => {
     const saved = !forceTidy ? savedPositions[node.id] : undefined
-    const pos = saved ?? { x: LANE_X.links + idx * 260, y: TOP_ROW_Y }
-    positions[node.id] = pos
-    computedY.set(node.id, pos.y)
+    positions[node.id] = saved ?? {
+      x: managerStartX + idx * WORKER_X_STEP + (WORKER_X_STEP - CARD_WIDTH) / 2,
+      y: CEO_Y,
+    }
   })
 
-  for (const lane of LANE_ORDER) {
-    const rawLaneNodes = visibleNodes.filter((n) => n.lane === lane)
-    const ordered = barycenterOrder(rawLaneNodes, computedY, edges)
-    ordered.forEach((node, idx) => {
+  let currentY = WORKER_Y
+  for (const row of rows) {
+    let cursorX = centerX - row.totalWidth / 2
+    for (const { node, slotWidth } of row.items) {
       const saved = !forceTidy ? savedPositions[node.id] : undefined
-      const defaultPos = {
-        x: LANE_X[lane],
-        y: startY + idx * NODE_VERTICAL_STEP,
+      positions[node.id] = saved ?? {
+        x: cursorX + (slotWidth - CARD_WIDTH) / 2,
+        y: currentY,
       }
-      const pos = saved ?? defaultPos
-      positions[node.id] = pos
-      computedY.set(node.id, pos.y)
+      cursorX += slotWidth
+    }
+    currentY += row.hasExpandedSubs
+      ? WORKER_ROW_GAP_WITH_SUBAGENTS
+      : WORKER_ROW_GAP
+  }
+
+  const managerNames = new Set(managers.map((m) => m.title))
+  for (const [ownerName, ownerSubs] of subsByOwner.entries()) {
+    const ownerPos = positions[`agent:${ownerName}`] ?? {
+      x: centerX - CARD_WIDTH / 2,
+      y: WORKER_Y,
+    }
+    const sorted = [...ownerSubs].sort((a, b) => a.title.localeCompare(b.title))
+    if (managerNames.has(ownerName)) {
+      sorted.forEach((sub, idx) => {
+        const saved = !forceTidy ? savedPositions[sub.id] : undefined
+        positions[sub.id] = saved ?? {
+          x: ownerPos.x + WORKER_X_STEP + idx * SUBAGENT_X_STEP,
+          y: ownerPos.y + 8,
+        }
+      })
+      continue
+    }
+    const fanTotalWidth =
+      (sorted.length - 1) * SUBAGENT_X_STEP + SUBAGENT_CARD_WIDTH
+    const startX = ownerPos.x + CARD_WIDTH / 2 - fanTotalWidth / 2
+    sorted.forEach((sub, idx) => {
+      const saved = !forceTidy ? savedPositions[sub.id] : undefined
+      positions[sub.id] = saved ?? {
+        x: startX + idx * SUBAGENT_X_STEP,
+        y: ownerPos.y + SUBAGENT_Y_OFFSET,
+      }
     })
   }
 
-  return { visibleNodes, positions }
+  return {
+    visibleNodes: nodes,
+    positions,
+  }
 }

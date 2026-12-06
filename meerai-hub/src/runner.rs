@@ -2,13 +2,14 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use meerai_agents::{TurnId, screen::screen_untrusted_text};
+use meerai_agents::{TurnEndReason, TurnId, screen::screen_untrusted_text};
 use meerai_common::definitions::load_workspace_only_definitions;
 use meerai_common::secrets::{Credential, MemorySecretStore, SecretStore};
 use meerai_common::settings::{AppSettings, EffortLevel, Temperature, load_user_settings};
 use meerai_core::env::now_millis;
 use meerai_host::{
     LiveEntry, PromptSourceKind, RegistryEventKind, SessionOpener, SessionRegistry, SessionStatus,
+    replay_entry_to_live,
 };
 use meerai_policy::{
     ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionAction,
@@ -16,7 +17,7 @@ use meerai_policy::{
 };
 use meerai_session::{
     ApprovalDecision, GrantScope, RequestId, SessionEvent, SessionId,
-    replay::{ReplayEntry, ToolCallStatus, replay_from_events, unresolved_inputs_from_events},
+    replay::{ReplayEntry, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
@@ -46,14 +47,14 @@ use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse,
     ClearWorkspaceTelegramTokenRequest, ContinueRunRequest, CreateAgentRequest,
     CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
-    DeleteWorkspaceLinkRequest, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
-    InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
-    RegisterWorkspaceRequest, SaveWorkspaceTelegramRequest, SessionEventsResponse,
-    TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, TriggerCreatedResponse,
-    TrustTargetKind, UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
-    UpdateWorkspaceNetworkRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse,
-    WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
-    WorkspaceTelegramStatusDto,
+    DeleteWorkspaceLinkRequest, HubActivityKind, HubAgentActivityDto, HubMessageDirection,
+    HubNotificationDto, HubRuntimeConfig, HubSseEvent, InboxActionResponse, InboxItemDto,
+    InboxItemKind, PermissionDecisionAction, RegisterWorkspaceRequest,
+    SaveWorkspaceTelegramRequest, SessionEventsResponse, TestWorkspaceTelegramRequest,
+    TestWorkspaceTelegramResponse, TriggerCreatedResponse, TrustTargetKind, UpdateAgentRequest,
+    UpdateTriggerRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceNetworkRequest,
+    UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
+    WorkspaceCatalogDto, WorkspaceLinkRequest, WorkspaceOverviewDto, WorkspaceTelegramStatusDto,
 };
 use crate::error::HubError;
 use crate::permissions::{
@@ -63,7 +64,9 @@ use crate::permissions::{
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::HubScheduler;
-use crate::supervisor::{HubSupervisor, ParkedInput, check_agent_and_workspace_budget};
+use crate::supervisor::{
+    HubSupervisor, ParkedInput, check_agent_and_workspace_budget, collapse_snippet,
+};
 use crate::telegram::{HubTelegramBridge, TelegramApi};
 use crate::telegram_config::{
     WorkspaceTelegramConfig, has_stored_telegram_token, load_workspace_telegram_config,
@@ -359,31 +362,314 @@ impl HubRunner {
         let _ = self.sse_tx.send(event);
     }
 
+    pub fn list_activity(
+        &self,
+        workspace: Option<&str>,
+    ) -> Result<Vec<HubAgentActivityDto>, HubError> {
+        let ws = workspace.map(canonicalize_or_normalize).transpose()?;
+        let mut items: HashMap<String, HubAgentActivityDto> = self
+            .supervisor
+            .list_activity(ws.as_deref())
+            .into_iter()
+            .map(|a| (a.agent_id.clone(), a))
+            .collect();
+        let hub = self.store.hub();
+        for summary in self.registry.snapshot().sessions {
+            let sid = summary.session_id.as_str();
+            let Ok(Some(owner_id)) = hub.session_owner(sid) else {
+                continue;
+            };
+            if items.contains_key(&owner_id) {
+                continue;
+            }
+            let Ok(Some(agent)) = hub.get_agent(&owner_id) else {
+                continue;
+            };
+            if ws.as_deref().is_some_and(|w| agent.workspace != w) {
+                continue;
+            }
+            let kind = match summary.status {
+                SessionStatus::Running => HubActivityKind::Working,
+                SessionStatus::WaitingApproval | SessionStatus::WaitingQuestion => {
+                    HubActivityKind::Waiting
+                }
+                SessionStatus::Idle => HubActivityKind::Idle,
+            };
+            let text = summary
+                .active_tool
+                .as_deref()
+                .map(|t| format!("Running {t}"))
+                .unwrap_or_default();
+            items.insert(
+                agent.id.clone(),
+                HubAgentActivityDto {
+                    agent_id: agent.id,
+                    workspace: agent.workspace,
+                    session_id: sid.to_string(),
+                    kind,
+                    summary: text,
+                    active_tool: summary.active_tool,
+                    active_subagent: None,
+                    peer_agent_id: None,
+                    direction: None,
+                    updated_at_ms: now_millis(),
+                },
+            );
+        }
+        let mut out: Vec<HubAgentActivityDto> = items.into_values().collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+        Ok(out)
+    }
+
     fn spawn_registry_forwarder(self: &Arc<Self>) {
         let registry = Arc::clone(&self.registry);
         let sse_tx = self.sse_tx.clone();
+        let store = self.store.clone();
+        let supervisor = Arc::clone(&self.supervisor);
         let meerai_host::SubscribeResult::Replay { mut rx, .. } = registry.subscribe(None) else {
             return;
         };
         tokio::spawn(async move {
+            let mut owner_cache: HashMap<String, (String, String, HubAgentRole)> = HashMap::new();
+            let mut orch_cache: HashMap<String, Option<String>> = HashMap::new();
+            let mut last_delta_ms: HashMap<String, u64> = HashMap::new();
             loop {
                 match rx.recv().await {
                     Ok(ev) => {
-                        let session_id = match &ev.kind {
+                        let now = now_millis();
+                        let (session_id, is_delta) = match &ev.kind {
+                            RegistryEventKind::TextDelta { session_id, .. }
+                            | RegistryEventKind::ReasoningDelta { session_id, .. } => {
+                                (Some(session_id.clone()), true)
+                            }
                             RegistryEventKind::EntryCompleted { session_id, .. }
                             | RegistryEventKind::EntryUpdated { session_id, .. }
-                            | RegistryEventKind::TextDelta { session_id, .. }
-                            | RegistryEventKind::ReasoningDelta { session_id, .. }
+                            | RegistryEventKind::LoopUpdated { session_id, .. }
                             | RegistryEventKind::TurnCompleted { session_id, .. } => {
-                                Some(session_id.to_string())
+                                (Some(session_id.clone()), false)
                             }
                             RegistryEventKind::SessionUpdated { session } => {
-                                Some(session.session_id.to_string())
+                                (Some(session.session_id.clone()), false)
                             }
+                            _ => (None, false),
+                        };
+                        let Some(sid) = session_id else {
+                            continue;
+                        };
+                        let sid_str = sid.to_string();
+                        if is_delta {
+                            let prev = last_delta_ms.get(&sid_str).copied().unwrap_or(0);
+                            if now.saturating_sub(prev) < 250 {
+                                continue;
+                            }
+                            last_delta_ms.insert(sid_str.clone(), now);
+                        } else if matches!(ev.kind, RegistryEventKind::TurnCompleted { .. }) {
+                            last_delta_ms.remove(&sid_str);
+                        }
+
+                        let _ = sse_tx.send(HubSseEvent::SessionUpdated {
+                            session_id: sid_str.clone(),
+                        });
+
+                        let owner = if let Some(cached) = owner_cache.get(&sid_str) {
+                            Some(cached.clone())
+                        } else if let Ok(Some(owner_id)) = store.hub().session_owner(&sid_str)
+                            && let Ok(Some(agent)) = store.hub().get_agent(&owner_id)
+                        {
+                            let entry = (agent.id, agent.workspace, agent.role);
+                            owner_cache.insert(sid_str.clone(), entry.clone());
+                            Some(entry)
+                        } else {
+                            None
+                        };
+                        let Some((agent_id, workspace, role)) = owner else {
+                            continue;
+                        };
+                        let orch_id = if role == HubAgentRole::Worker {
+                            if let Some(cached) = orch_cache.get(&workspace) {
+                                cached.clone()
+                            } else {
+                                let found = store
+                                    .hub()
+                                    .active_orchestrator_for_workspace(&workspace)
+                                    .ok()
+                                    .flatten()
+                                    .map(|o| o.id);
+                                orch_cache.insert(workspace.clone(), found.clone());
+                                found
+                            }
+                        } else {
+                            None
+                        };
+
+                        let activity = match &ev.kind {
+                            RegistryEventKind::ReasoningDelta { .. } => {
+                                let text = registry
+                                    .session_detail(&sid)
+                                    .map(|d| tail_snippet(&d.streaming_reasoning, 120))
+                                    .unwrap_or_default();
+                                (!text.is_empty()).then_some(HubAgentActivityDto {
+                                    agent_id,
+                                    workspace,
+                                    session_id: sid_str,
+                                    kind: HubActivityKind::Thinking,
+                                    summary: text,
+                                    active_tool: None,
+                                    active_subagent: None,
+                                    peer_agent_id: orch_id,
+                                    direction: Some(HubMessageDirection::Internal),
+                                    updated_at_ms: now,
+                                })
+                            }
+                            RegistryEventKind::TextDelta { .. } => {
+                                let text = registry
+                                    .session_detail(&sid)
+                                    .map(|d| tail_snippet(&d.streaming_text, 120))
+                                    .unwrap_or_default();
+                                (!text.is_empty()).then(|| HubAgentActivityDto {
+                                    agent_id,
+                                    workspace,
+                                    session_id: sid_str,
+                                    kind: HubActivityKind::Inform,
+                                    summary: text,
+                                    active_tool: None,
+                                    active_subagent: None,
+                                    peer_agent_id: orch_id,
+                                    direction: (role == HubAgentRole::Worker)
+                                        .then_some(HubMessageDirection::ToManager),
+                                    updated_at_ms: now,
+                                })
+                            }
+                            RegistryEventKind::LoopUpdated { state, .. } => {
+                                Some(HubAgentActivityDto {
+                                    agent_id,
+                                    workspace,
+                                    session_id: sid_str,
+                                    kind: HubActivityKind::Working,
+                                    summary: format!(
+                                        "Plan: {}",
+                                        collapse_snippet(
+                                            state.objective.as_deref().unwrap_or("updated"),
+                                            100
+                                        )
+                                    ),
+                                    active_tool: None,
+                                    active_subagent: None,
+                                    peer_agent_id: None,
+                                    direction: Some(HubMessageDirection::Internal),
+                                    updated_at_ms: now,
+                                })
+                            }
+                            RegistryEventKind::EntryUpdated { entry, .. }
+                            | RegistryEventKind::EntryCompleted { entry, .. } => match entry {
+                                LiveEntry::ToolCall { name, status, .. } if status == "running" => {
+                                    Some(HubAgentActivityDto {
+                                        agent_id,
+                                        workspace,
+                                        session_id: sid_str,
+                                        kind: HubActivityKind::Working,
+                                        summary: format!("Running {name}"),
+                                        active_tool: Some(name.clone()),
+                                        active_subagent: None,
+                                        peer_agent_id: None,
+                                        direction: Some(HubMessageDirection::Internal),
+                                        updated_at_ms: now,
+                                    })
+                                }
+                                LiveEntry::Subagent {
+                                    name,
+                                    agent: sub_name,
+                                    status,
+                                    active_tool,
+                                    ..
+                                } if status == "running" => Some(HubAgentActivityDto {
+                                    agent_id,
+                                    workspace,
+                                    session_id: sid_str,
+                                    kind: HubActivityKind::Working,
+                                    summary: name
+                                        .as_deref()
+                                        .map(|n| {
+                                            format!(
+                                                "Subagent {sub_name}: {}",
+                                                collapse_snippet(n, 80)
+                                            )
+                                        })
+                                        .unwrap_or_else(|| format!("Subagent {sub_name}")),
+                                    active_tool: active_tool.clone(),
+                                    active_subagent: Some(sub_name.clone()),
+                                    peer_agent_id: None,
+                                    direction: Some(HubMessageDirection::Internal),
+                                    updated_at_ms: now,
+                                }),
+                                LiveEntry::Assistant { text, .. }
+                                    if matches!(
+                                        ev.kind,
+                                        RegistryEventKind::EntryCompleted { .. }
+                                    ) =>
+                                {
+                                    let snippet = collapse_snippet(text, 120);
+                                    (!snippet.is_empty()).then(|| HubAgentActivityDto {
+                                        agent_id,
+                                        workspace,
+                                        session_id: sid_str,
+                                        kind: HubActivityKind::Inform,
+                                        summary: snippet,
+                                        active_tool: None,
+                                        active_subagent: None,
+                                        peer_agent_id: orch_id,
+                                        direction: (role == HubAgentRole::Worker)
+                                            .then_some(HubMessageDirection::ToManager),
+                                        updated_at_ms: now,
+                                    })
+                                }
+                                _ => None,
+                            },
+                            RegistryEventKind::TurnCompleted { reason, .. } => match reason {
+                                TurnEndReason::Failed { error } => Some(HubAgentActivityDto {
+                                    agent_id,
+                                    workspace,
+                                    session_id: sid_str,
+                                    kind: HubActivityKind::Error,
+                                    summary: collapse_snippet(error, 120),
+                                    active_tool: None,
+                                    active_subagent: None,
+                                    peer_agent_id: orch_id,
+                                    direction: (role == HubAgentRole::Worker)
+                                        .then_some(HubMessageDirection::ToManager),
+                                    updated_at_ms: now,
+                                }),
+                                _ => {
+                                    let summary = registry
+                                        .session_detail(&sid)
+                                        .and_then(|d| {
+                                            d.entries.iter().rev().find_map(|e| match e {
+                                                LiveEntry::Assistant { text, .. } => {
+                                                    let s = collapse_snippet(text, 120);
+                                                    (!s.is_empty()).then_some(s)
+                                                }
+                                                _ => None,
+                                            })
+                                        })
+                                        .unwrap_or_default();
+                                    Some(HubAgentActivityDto {
+                                        agent_id,
+                                        workspace,
+                                        session_id: sid_str,
+                                        kind: HubActivityKind::Idle,
+                                        summary,
+                                        active_tool: None,
+                                        active_subagent: None,
+                                        peer_agent_id: orch_id,
+                                        direction: None,
+                                        updated_at_ms: now,
+                                    })
+                                }
+                            },
                             _ => None,
                         };
-                        if let Some(session_id) = session_id {
-                            let _ = sse_tx.send(HubSseEvent::SessionUpdated { session_id });
+                        if let Some(act) = activity {
+                            supervisor.emit_activity(act);
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -2581,6 +2867,59 @@ impl HubRunner {
             .await
     }
 
+    pub async fn run_delegated(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        task_id: Option<String>,
+        parent_run_id: Option<String>,
+        orchestrator_id: Option<String>,
+    ) -> Result<HubRun, HubError> {
+        if prompt.trim().is_empty() {
+            return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        let hub = self.store.hub();
+        let agent = hub
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
+        let session_id = self.ensure_session_for_agent(&agent, None).await?;
+        if hub.thread_title(session_id.as_str())?.is_none() {
+            let title = title_from_prompt(&prompt);
+            let _ = hub.set_thread_title_if_empty(session_id.as_str(), &title);
+        }
+        let run = self.supervisor.enqueue_run_with_details(
+            &agent,
+            session_id.clone(),
+            prompt.clone(),
+            Vec::new(),
+            HubRunOrigin::Manual,
+            None,
+            task_id,
+            parent_run_id,
+            0,
+        )?;
+        self.supervisor.emit_activity(HubAgentActivityDto {
+            agent_id: agent.id,
+            workspace: agent.workspace,
+            session_id: session_id.to_string(),
+            kind: HubActivityKind::Working,
+            summary: collapse_snippet(&prompt, 120),
+            active_tool: None,
+            active_subagent: None,
+            peer_agent_id: orchestrator_id,
+            direction: Some(HubMessageDirection::ToWorker),
+            updated_at_ms: now_millis(),
+        });
+        Ok(run)
+    }
+
     pub async fn run_manual_with_attachments(
         &self,
         agent_id: &str,
@@ -3058,6 +3397,8 @@ impl HubRunner {
                 total_entries,
                 has_more,
                 next_before,
+                active_tool: detail.summary.active_tool,
+                loop_state: detail.loop_state,
             });
         }
         let logged = self
@@ -3069,9 +3410,15 @@ impl HubRunner {
         let mut all_entries: Vec<LiveEntry> = replayed
             .into_iter()
             .enumerate()
-            .map(|(idx, entry)| replay_entry_to_live(idx, entry))
+            .map(|(idx, entry)| {
+                replay_entry_to_live(entry, || format!("replay-{idx}"), None, false)
+            })
             .collect();
         tag_replayed_hub_entries(&mut all_entries, &session_runs);
+        let loop_state = live_detail
+            .as_ref()
+            .and_then(|d| d.loop_state.clone())
+            .or_else(|| meerai_session::last_loop(&logged));
         let total_entries = all_entries.len();
         let end = before.unwrap_or(total_entries).min(total_entries);
         let start = end.saturating_sub(page_limit);
@@ -3097,11 +3444,14 @@ impl HubRunner {
                 .map(|d| d.streaming_text.clone())
                 .unwrap_or_default(),
             streaming_reasoning: live_detail
-                .map(|d| d.streaming_reasoning)
+                .as_ref()
+                .map(|d| d.streaming_reasoning.clone())
                 .unwrap_or_default(),
             total_entries,
             has_more,
             next_before,
+            active_tool: live_detail.and_then(|d| d.summary.active_tool),
+            loop_state,
         })
     }
 
@@ -3923,6 +4273,17 @@ fn mode_within(requested: ApprovalMode, ceiling: ApprovalMode) -> bool {
     rank(requested) <= rank(ceiling)
 }
 
+fn tail_snippet(text: &str, max_chars: usize) -> String {
+    let collapsed = collapse_snippet(text, usize::MAX);
+    let total = collapsed.chars().count();
+    if total <= max_chars {
+        return collapsed;
+    }
+    let skip = total.saturating_sub(max_chars.saturating_sub(1));
+    let tail: String = collapsed.chars().skip(skip).collect();
+    format!("…{tail}")
+}
+
 pub(crate) fn title_from_prompt(prompt: &str) -> String {
     let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut title = String::new();
@@ -3993,59 +4354,6 @@ fn is_read_only_tool_name(name: &str) -> bool {
     )
 }
 
-fn replay_entry_to_live(idx: usize, entry: ReplayEntry) -> LiveEntry {
-    let id = format!("replay-{idx}");
-    match entry {
-        ReplayEntry::User { text, at_ms } => LiveEntry::User {
-            id,
-            turn_id: None,
-            text,
-            at_ms,
-            source: None,
-        },
-        ReplayEntry::Assistant {
-            text,
-            reasoning,
-            at_ms,
-        } => LiveEntry::Assistant {
-            id,
-            text,
-            reasoning,
-            at_ms,
-        },
-        ReplayEntry::ToolCall(tc) => LiveEntry::ToolCall {
-            id: tc.call_id,
-            name: tc.name,
-            args: tc.args,
-            status: replay_status_str(tc.status).to_string(),
-            output: tc.output,
-            edit_diff: None,
-        },
-        ReplayEntry::Subagent(sub) => LiveEntry::Subagent {
-            id: sub.id,
-            name: sub.name,
-            agent: sub.agent,
-            status: replay_status_str(sub.status).to_string(),
-            report: sub.report,
-            child_session_id: sub.child_session_id,
-            model: None,
-            approval_mode: ApprovalMode::Ask.label().to_string(),
-            steps_used: 0,
-            max_steps: 0,
-            usage: Default::default(),
-            est_cost_usd: None,
-            active_tool: None,
-        },
-        ReplayEntry::Question(q) => LiveEntry::Question {
-            id: q.request_id,
-            questions: q.questions,
-            answers: q.answers,
-            resolved: q.resolved,
-        },
-        ReplayEntry::System { text } => LiveEntry::System { id, text },
-    }
-}
-
 fn tag_replayed_hub_entries(entries: &mut [LiveEntry], runs: &[HubRun]) {
     for entry in entries.iter_mut() {
         let LiveEntry::User { text, source, .. } = entry else {
@@ -4076,17 +4384,6 @@ fn tag_replayed_hub_entries(entries: &mut [LiveEntry], runs: &[HubRun]) {
         {
             *source = Some(PromptSourceKind::Chain);
         }
-    }
-}
-
-fn replay_status_str(status: ToolCallStatus) -> &'static str {
-    match status {
-        ToolCallStatus::Proposed => "proposed",
-        ToolCallStatus::Running => "running",
-        ToolCallStatus::Succeeded => "succeeded",
-        ToolCallStatus::Failed => "failed",
-        ToolCallStatus::Stopped => "stopped",
-        ToolCallStatus::Cancelled => "cancelled",
     }
 }
 

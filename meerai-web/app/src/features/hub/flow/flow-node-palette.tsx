@@ -1,12 +1,13 @@
 import {
   Add01Icon,
   BotIcon,
-  ClockIcon,
   FrameIcon,
   Settings02Icon,
   StickyNote01Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
+
+import type { WorkerTemplateDto } from "@/protocol/generated"
 
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -18,16 +19,16 @@ import {
 } from "@/components/ui/dropdown-menu.tsx"
 
 export interface FlowNodePaletteProps {
-  onAddWorker: () => void
-  onAddTrigger: () => void
+  templates: ReadonlyArray<WorkerTemplateDto>
+  onAddWorker: (template?: WorkerTemplateDto) => void
   onAddNote: () => void
   onAddGroup: () => void
   onOpenWorkspaceSettings: () => void
 }
 
 export function FlowNodePalette({
+  templates,
   onAddWorker,
-  onAddTrigger,
   onAddNote,
   onAddGroup,
   onOpenWorkspaceSettings,
@@ -48,24 +49,26 @@ export function FlowNodePalette({
         }
       />
       <DropdownMenuContent align="start">
-        <DropdownMenuItem onSelect={onAddWorker}>
+        <DropdownMenuItem onSelect={() => onAddWorker(undefined)}>
           <HugeiconsIcon
             icon={BotIcon}
             strokeWidth={2}
             className="size-3.5"
             aria-hidden="true"
           />
-          <span>Worker agent</span>
+          <span>Custom worker</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onAddTrigger}>
-          <HugeiconsIcon
-            icon={ClockIcon}
-            strokeWidth={2}
-            className="size-3.5"
-            aria-hidden="true"
-          />
-          <span>Cron / Webhook trigger</span>
-        </DropdownMenuItem>
+        {templates.map((tpl) => (
+          <DropdownMenuItem key={tpl.id} onSelect={() => onAddWorker(tpl)}>
+            <HugeiconsIcon
+              icon={BotIcon}
+              strokeWidth={2}
+              className="size-3.5 opacity-70"
+              aria-hidden="true"
+            />
+            <span>Worker: {tpl.title}</span>
+          </DropdownMenuItem>
+        ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onAddNote}>
           <HugeiconsIcon
@@ -93,7 +96,7 @@ export function FlowNodePalette({
             className="size-3.5"
             aria-hidden="true"
           />
-          <span>MCP / Env / Telegram settings</span>
+          <span>Workspace settings</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -45,3 +45,63 @@ pub fn truncate_single_line(text: &str, max_chars: usize) -> String {
         single
     }
 }
+
+fn percent_decode_bytes(input: &str, plus_as_space: bool, strict: bool) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let high = bytes.get(index + 1).and_then(|b| (*b as char).to_digit(16));
+                let low = bytes.get(index + 2).and_then(|b| (*b as char).to_digit(16));
+                match (high, low) {
+                    (Some(h), Some(l)) => {
+                        out.push(((h << 4) | l) as u8);
+                        index += 3;
+                    }
+                    _ if strict => return None,
+                    _ => {
+                        out.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+pub fn percent_decode_strict(input: &str) -> Option<String> {
+    let bytes = percent_decode_bytes(input, false, true)?;
+    String::from_utf8(bytes).ok()
+}
+
+pub fn percent_decode_form(input: &str) -> String {
+    let bytes = percent_decode_bytes(input, true, false).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_handles_strict_and_form_inputs() {
+        assert_eq!(
+            percent_decode_strict("https%3A%2F%2Fexample.com%2Fa%3Fb%3D1"),
+            Some("https://example.com/a?b=1".to_string())
+        );
+        assert_eq!(percent_decode_strict("100%"), None);
+        assert_eq!(percent_decode_strict("%zz"), None);
+        assert_eq!(percent_decode_form("a%2Bb+c%zz"), "a+b c%zz");
+    }
+}

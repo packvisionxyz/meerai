@@ -93,3 +93,23 @@ pub fn resolve_lexical_subpath(root: &Path, raw: &str) -> Option<PathBuf> {
     }
     resolved.starts_with(root).then_some(resolved)
 }
+
+pub fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let paths = path_env?;
+    for dir in std::env::split_paths(paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{name}.{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+    None
+}

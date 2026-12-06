@@ -44,7 +44,7 @@ because that commit changes only version lines.
 7. `cargo check -p meerai-tui --no-default-features`
 8. `rustup target add wasm32-unknown-unknown`
 9. `cargo check -p meerai-web-core --target wasm32-unknown-unknown`
-10. Build `meerai-web-core` (`python3 scripts/build-web.py --core-only`), then run `pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build` in `meerai-web/app`
+10. Set up `pnpm` 12 + Node 24, run `python3 scripts/build-web.py` (compiles `meerai-web-core` release Wasm, runs `meerai-web-bindgen`, enforces Wasm and bundle gzip budgets, runs `pnpm install --frozen-lockfile --prefer-offline`, `pnpm typecheck`, and `vite build`), then run `pnpm test` in `meerai-web/app`
 11. `cargo test --workspace`
 
 `audit` runs `EmbarkStudios/cargo-deny-action@v2` (`--all-features`, `deny.toml`) on every push to

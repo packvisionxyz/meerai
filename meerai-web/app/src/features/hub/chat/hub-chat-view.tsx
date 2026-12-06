@@ -3,6 +3,7 @@ import {
   BotIcon,
   Cancel01Icon,
   ChevronUpIcon,
+  ShieldCheckIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -28,21 +29,28 @@ import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyPanel } from "@/components/empty-panel.tsx"
 import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
-import { TranscriptScroll } from "@/components/transcript-scroll.tsx"
+import {
+  clearSessionScrollPosition,
+  TranscriptScroll,
+} from "@/components/transcript-scroll.tsx"
+import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
 import { collectPromptAttachments } from "@/lib/mentions.ts"
 import { cn } from "@/lib/utils.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 import * as hubApi from "@/transport/hub-api.ts"
+
+import { type AgentChatStatus, buildAgentRoster } from "./agent-roster.ts"
+
+const PILL_DOT: Record<AgentChatStatus, string> = {
+  idle: "bg-muted-foreground/70",
+  running: "bg-success animate-pulse",
+  blocked: "bg-warning",
+  paused: "bg-warning/70",
+  error: "bg-destructive",
+}
 
 const MODE_ORDER: ReadonlyArray<ApprovalModeDto> = ["ask", "auto", "plan"]
 
@@ -104,7 +112,7 @@ function toTranscriptTab(
       sessionCacheCreationTokens: 0,
     },
     context: null,
-    loopState: null,
+    loopState: view.loopState,
     expandedDigests: view.expandedDigests,
     expandedTools: view.expandedTools,
     expandedReasoning: view.expandedReasoning,
@@ -128,7 +136,6 @@ export function HubChatView({
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
 
-  const [selectedAgentId, setSelectedAgentId] = useState("")
   const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null)
   const [editingQueueRun, setEditingQueueRun] = useState<HubRunDto | null>(null)
   const [editingQueuePrompt, setEditingQueuePrompt] = useState("")
@@ -138,56 +145,80 @@ export function HubChatView({
   const [submitting, setSubmitting] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false)
+  const [submitScrollSeq, setSubmitScrollSeq] = useState(0)
 
-  const wsAgents = useMemo(
+  const roster = useMemo(
     () =>
-      agents
-        .filter((a) => a.workspace === workspace)
-        .sort((a, b) =>
-          a.role === b.role
-            ? a.name.localeCompare(b.name)
-            : a.role === "orchestrator"
-              ? -1
-              : 1,
-        ),
-    [agents, workspace],
+      buildAgentRoster({
+        workspace,
+        agents,
+        runs,
+        activitiesByAgent: hub.activitiesByAgent,
+        inbox,
+        permissionRequests,
+        envRequests,
+      }),
+    [
+      workspace,
+      agents,
+      runs,
+      hub.activitiesByAgent,
+      inbox,
+      permissionRequests,
+      envRequests,
+    ],
   )
 
-  useEffect(() => {
-    const valid = wsAgents.some((a) => a.id === selectedAgentId)
-    if (!valid && wsAgents[0]) {
-      setSelectedAgentId(wsAgents[0].id)
-    }
-  }, [wsAgents, selectedAgentId])
+  const selectedEntry =
+    roster.find((entry) => entry.agent.id === hub.activeChatAgentId) ??
+    roster[0] ??
+    null
+  const selectedAgent = selectedEntry?.agent ?? null
+  const selectedAgentId = selectedAgent?.id ?? ""
 
   useEffect(() => {
     if (!selectedAgentId) return
+    if (!hub.activeChatAgentId && hub.activeChatSessionId) return
+    if (hub.activeChatAgentId !== selectedAgentId) {
+      dispatchHub({ type: "selectChatAgent", agentId: selectedAgentId })
+    }
+  }, [
+    selectedAgentId,
+    hub.activeChatAgentId,
+    hub.activeChatSessionId,
+    dispatchHub,
+  ])
+
+  useEffect(() => {
+    if (!selectedAgentId) return
+    let cancelled = false
     void hubApi
       .fetchAgentThreads(selectedAgentId)
       .then((res) => {
+        if (cancelled) return
         dispatchHub({
           type: "setAgentThreads",
           agentId: selectedAgentId,
           threads: res.threads,
         })
-        if (!hub.activeChatSessionId && res.threads[0]) {
-          dispatchHub({
-            type: "openChatSession",
-            sessionId: res.threads[0].session_id,
-          })
-        }
       })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [selectedAgentId, dispatchHub])
 
   const activeSessionId = hub.activeChatSessionId
   const activeView = activeSessionId
     ? (hub.sessionViews[activeSessionId] ?? null)
     : null
+  const transcriptTab = useMemo(
+    () => toTranscriptTab(activeView),
+    [activeView],
+  )
   const activeThreads: ReadonlyArray<HubThreadSummaryDto> = selectedAgentId
     ? (hub.threadsByAgent[selectedAgentId] ?? [])
     : []
-  const selectedAgent = wsAgents.find((a) => a.id === selectedAgentId) ?? null
   const isOrchestrator = selectedAgent?.role === "orchestrator"
 
   const effectiveProvider =
@@ -320,12 +351,17 @@ export function HubChatView({
 
   useEffect(() => {
     if (!activeSessionId) return
+    let cancelled = false
     void hubApi
       .fetchHubSessionEvents(activeSessionId, null, 100)
       .then((response) => {
+        if (cancelled) return
         dispatchHub({ type: "applySessionEvents", response, mode: "replace" })
       })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [activeSessionId, dispatchHub])
 
   const queuedRuns = useMemo(
@@ -333,9 +369,11 @@ export function HubChatView({
       runs.filter(
         (r) =>
           r.state === "queued" &&
-          (!activeSessionId || r.session_id === activeSessionId),
+          (activeSessionId
+            ? r.session_id === activeSessionId
+            : r.agent_id === selectedAgentId),
       ),
-    [runs, activeSessionId],
+    [runs, activeSessionId, selectedAgentId],
   )
 
   const pendingPermissions = useMemo(
@@ -424,6 +462,7 @@ export function HubChatView({
       attachments,
     )
     if ((!trimmed && mergedAttachments.length === 0) || submitting) return
+    setSubmitScrollSeq((n) => n + 1)
     setSubmitting(true)
     const prevDraft = draft
     const prevAttachments = [...attachments]
@@ -456,7 +495,11 @@ export function HubChatView({
             ? { attachments: mergedAttachments }
             : {}),
         })
-        dispatchHub({ type: "openChatSession", sessionId: started.session_id })
+        dispatchHub({
+          type: "openChatSession",
+          sessionId: started.session_id,
+          agentId: selectedAgentId,
+        })
         const threads = await hubApi.fetchAgentThreads(selectedAgentId)
         dispatchHub({
           type: "setAgentThreads",
@@ -487,12 +530,17 @@ export function HubChatView({
 
   const handleStartNewThread = async () => {
     if (!selectedAgentId) return
+    setSubmitScrollSeq((n) => n + 1)
     try {
       const started = await hubApi.runHubAgent(selectedAgentId, {
         prompt: "Start a fresh session thread and summarize readiness.",
         new_thread: true,
       })
-      dispatchHub({ type: "openChatSession", sessionId: started.session_id })
+      dispatchHub({
+        type: "openChatSession",
+        sessionId: started.session_id,
+        agentId: selectedAgentId,
+      })
       const threads = await hubApi.fetchAgentThreads(selectedAgentId)
       dispatchHub({
         type: "setAgentThreads",
@@ -511,47 +559,137 @@ export function HubChatView({
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="border-border bg-background/95 border-b backdrop-blur-sm">
-          <div className="flex items-center justify-center gap-2 px-3 pt-2 pb-1.5 sm:px-5">
-            <HugeiconsIcon
-              icon={BotIcon}
-              strokeWidth={2}
-              className="text-muted-foreground size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <Select
-              value={selectedAgentId}
-              onValueChange={(v) => {
-                if (v) setSelectedAgentId(v)
-              }}
+          {roster.length > 0 && (
+            <div
+              role="region"
+              aria-label="Quick agent switch"
+              className={cn(
+                "border-border/60 flex items-center gap-1 overflow-x-auto border-b px-3 py-1.5 text-xs sm:px-5",
+                hub.railOpen && "lg:hidden",
+              )}
             >
-              <SelectTrigger
-                size="sm"
-                aria-label="Select Hub agent"
-                className="max-w-80 min-w-50 rounded-full"
-              >
-                <SelectValue>
-                  {selectedAgent
-                    ? `${selectedAgent.name} (${selectedAgent.role})`
-                    : "Select agent"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                {wsAgents.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name} ({a.role})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {selectedAgent && selectedAgent.state !== "active" && (
-              <StatusBadge tone="warning" className="capitalize">
-                {selectedAgent.state}
-              </StatusBadge>
-            )}
-          </div>
+              {roster.map(({ agent, status, pendingCount }) => {
+                const selected = agent.id === selectedAgentId
+                const isCeo = agent.role === "orchestrator"
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    aria-label={`Switch chat to ${agent.name}`}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      dispatchHub({ type: "selectChatAgent", agentId: agent.id })
+                    }
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors",
+                      selected
+                        ? "border-primary/50 bg-surface-active text-foreground shadow-2xs"
+                        : "border-border/60 bg-card/60 text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                    )}
+                  >
+                    <HugeiconsIcon
+                      icon={isCeo ? ShieldCheckIcon : BotIcon}
+                      strokeWidth={2}
+                      className={cn(
+                        "size-3 shrink-0",
+                        isCeo ? "text-primary" : "text-muted-foreground",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="max-w-28 truncate font-medium">
+                      {agent.name}
+                    </span>
+                    {pendingCount > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="border-warning/40 bg-status-warning-bg text-warning text-3xs px-1 py-0 font-mono"
+                      >
+                        {pendingCount}
+                      </Badge>
+                    )}
+                    <span
+                      className={cn(
+                        "inline-block size-1.5 rounded-full",
+                        PILL_DOT[status],
+                      )}
+                    />
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {selectedAgent && (
+            <div className="mx-auto flex w-full max-w-[var(--thread-max)] items-center justify-between gap-2 px-3 pt-2.5 pb-1.5 text-xs sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <HugeiconsIcon
+                  icon={isOrchestrator ? ShieldCheckIcon : BotIcon}
+                  strokeWidth={2}
+                  className={cn(
+                    "size-4 shrink-0",
+                    isOrchestrator ? "text-primary" : "text-muted-foreground",
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="text-foreground truncate font-semibold">
+                  {selectedAgent.name}
+                </span>
+                <Badge
+                  variant={isOrchestrator ? "default" : "secondary"}
+                  className="text-3xs shrink-0"
+                >
+                  {isOrchestrator ? "CEO" : "worker"}
+                </Badge>
+                {selectedEntry &&
+                  (selectedEntry.status !== "idle" ||
+                    selectedAgent.state !== "active") && (
+                    <StatusBadge
+                      tone={
+                        selectedEntry.status === "running"
+                          ? "info"
+                          : selectedEntry.status === "error"
+                            ? "destructive"
+                            : "warning"
+                      }
+                      className="capitalize"
+                    >
+                      {selectedAgent.state !== "active"
+                        ? selectedAgent.state
+                        : selectedEntry.status}
+                    </StatusBadge>
+                  )}
+                {effectiveModel && (
+                  <span className="text-faint text-2xs hidden truncate font-mono sm:inline">
+                    {effectiveModel}
+                  </span>
+                )}
+              </div>
+
+              {activeSessionId && activeView && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  onClick={() =>
+                    void hubApi.compactHubSession(activeSessionId, {
+                      focus: null,
+                    })
+                  }
+                >
+                  Compact
+                </Button>
+              )}
+            </div>
+          )}
 
           <div className="mx-auto flex w-full max-w-[var(--thread-max)] items-center gap-1.5 overflow-x-auto px-3 pb-2 text-xs sm:px-5">
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              {activeThreads.length === 0 && (
+                <span className="text-muted-foreground text-2xs pr-1">
+                  No threads yet
+                </span>
+              )}
               {activeThreads.map((t) => {
                 const active = t.session_id === activeSessionId
                 return (
@@ -570,6 +708,7 @@ export function HubChatView({
                         dispatchHub({
                           type: "openChatSession",
                           sessionId: t.session_id,
+                          agentId: selectedAgentId,
                         })
                       }
                       className="truncate text-left font-medium"
@@ -608,22 +747,6 @@ export function HubChatView({
                 <span>Thread</span>
               </Button>
             </div>
-
-            {activeSessionId && activeView && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="text-muted-foreground hover:text-foreground shrink-0"
-                onClick={() =>
-                  void hubApi.compactHubSession(activeSessionId, {
-                    focus: null,
-                  })
-                }
-              >
-                Compact
-              </Button>
-            )}
           </div>
         </div>
 
@@ -647,24 +770,39 @@ export function HubChatView({
           </div>
         )}
 
-        <TranscriptScroll
-          sessionId={activeSessionId}
-          tab={toTranscriptTab(activeView)}
-          connection={hub.connection}
-          onToggleExpand={(sid, target, id) =>
-            dispatchHub({
-              type: "toggleSessionExpand",
-              sessionId: sid,
-              target,
-              id,
-            })
-          }
-          onCopy={(text) => {
-            if (typeof navigator !== "undefined" && navigator.clipboard) {
-              void navigator.clipboard.writeText(text).catch(() => {})
+        {!activeSessionId && selectedAgent ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <EmptyPanel
+              className="w-full max-w-md py-8"
+              title={`Start a chat with ${selectedAgent.name}`}
+              description={
+                isOrchestrator
+                  ? "Give your CEO an order or review workspace progress below."
+                  : `Send a direct message below or start a new thread with ${selectedAgent.name}.`
+              }
+            />
+          </div>
+        ) : (
+          <TranscriptScroll
+            sessionId={activeSessionId}
+            tab={transcriptTab}
+            connection={hub.connection}
+            scrollToBottomSignal={submitScrollSeq}
+            onToggleExpand={(sid, target, id) =>
+              dispatchHub({
+                type: "toggleSessionExpand",
+                sessionId: sid,
+                target,
+                id,
+              })
             }
-          }}
-        />
+            onCopy={(text) => {
+              if (typeof navigator !== "undefined" && navigator.clipboard) {
+                void navigator.clipboard.writeText(text).catch(() => {})
+              }
+            }}
+          />
+        )}
 
         {editingQueueRun && (
           <form
@@ -749,8 +887,12 @@ export function HubChatView({
           disabled={!selectedAgentId}
           placeholder={
             activeSessionId
-              ? "Send prompt to selected Hub session thread…"
-              : "Send prompt to start a thread with this Hub agent…"
+              ? selectedAgent
+                ? `Message ${selectedAgent.name}…`
+                : "Send prompt to selected Hub session thread…"
+              : selectedAgent
+                ? `Start a new thread with ${selectedAgent.name}…`
+                : "Send prompt to start a thread with this Hub agent…"
           }
           queue={queuedRuns.map((r) => ({ id: r.id, label: r.prompt }))}
           onSteerQueued={(idx) => {
@@ -1058,6 +1200,7 @@ export function HubChatView({
           const target = deleteThreadId
           setDeleteThreadId(null)
           void hubApi.deleteHubSession(target).then(() => {
+            clearSessionScrollPosition(target)
             dispatchHub({ type: "closeChatSession", sessionId: target })
             if (selectedAgentId) {
               void hubApi.fetchAgentThreads(selectedAgentId).then((res) =>

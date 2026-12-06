@@ -1,15 +1,11 @@
 import {
   BotIcon,
-  ClockIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CpuIcon,
-  FolderOpenIcon,
-  Key01Icon,
-  Link02Icon,
-  MessageSquareIcon,
-  Plug01Icon,
-  SentIcon,
-  ShieldAlertIcon,
-  WebhookIcon,
+  Settings02Icon,
+  ShieldCheckIcon,
+  SparklesIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -19,194 +15,132 @@ import { memo } from "react"
 import { Badge } from "@/components/ui/badge.tsx"
 import { cn } from "@/lib/utils.ts"
 
-import type {
-  FlowNodeItem,
-  FlowNodeKind,
-  FlowNodeStatus,
-} from "./projection.ts"
+import type { FlowNodeItem, FlowNodeStatus } from "./projection.ts"
 
 export interface FlowCardNodeData extends Record<string, unknown> {
   item: FlowNodeItem
   costTint: boolean
-  dimmed: boolean
+  onToggleSubagents?: (agentId: string) => void
+  onOpenSetup?: (agentId: string) => void
 }
 
 export type FlowCardNode = Node<FlowCardNodeData, "flowCard">
 
 const STATUS_DOT: Record<FlowNodeStatus, string> = {
   idle: "bg-muted-foreground",
-  running: "bg-success",
+  running: "bg-success animate-pulse",
   paused: "bg-warning",
   blocked: "bg-warning",
   error: "bg-destructive",
   disabled: "bg-faint",
-  untrusted: "bg-warning",
 }
 
 const STATUS_BORDER: Record<FlowNodeStatus, string> = {
   idle: "border-border",
-  running: "border-success/40",
-  paused: "border-warning/40",
-  blocked: "border-warning/40",
-  error: "border-destructive/40",
+  running: "border-success/60 shadow-sm",
+  paused: "border-warning/40 opacity-85",
+  blocked: "border-warning/60",
+  error: "border-destructive/60",
   disabled: "border-border opacity-70",
-  untrusted: "border-warning/40",
 }
 
-function NodeIcon({ kind }: { kind: FlowNodeKind }) {
-  switch (kind) {
-    case "chat":
-      return (
-        <HugeiconsIcon
-          icon={MessageSquareIcon}
-          strokeWidth={2}
-          className="text-primary size-4"
-          aria-hidden="true"
-        />
-      )
-    case "telegram":
-      return (
-        <HugeiconsIcon
-          icon={SentIcon}
-          strokeWidth={2}
-          className="text-info size-4"
-          aria-hidden="true"
-        />
-      )
-    case "trigger":
-      return (
-        <HugeiconsIcon
-          icon={ClockIcon}
-          strokeWidth={2}
-          className="text-info size-4"
-          aria-hidden="true"
-        />
-      )
-    case "orchestrator":
-      return (
-        <HugeiconsIcon
-          icon={ShieldAlertIcon}
-          strokeWidth={2}
-          className="text-primary size-4"
-          aria-hidden="true"
-        />
-      )
-    case "worker":
-      return (
-        <HugeiconsIcon
-          icon={BotIcon}
-          strokeWidth={2}
-          className="text-foreground size-4"
-          aria-hidden="true"
-        />
-      )
-    case "subagent":
-      return (
-        <HugeiconsIcon
-          icon={CpuIcon}
-          strokeWidth={2}
-          className="text-info size-4"
-          aria-hidden="true"
-        />
-      )
-    case "mcp":
-      return (
-        <HugeiconsIcon
-          icon={Plug01Icon}
-          strokeWidth={2}
-          className="text-primary size-4"
-          aria-hidden="true"
-        />
-      )
-    case "tool":
-      return (
-        <HugeiconsIcon
-          icon={Wrench01Icon}
-          strokeWidth={2}
-          className="text-foreground size-4"
-          aria-hidden="true"
-        />
-      )
-    case "dir":
-      return (
-        <HugeiconsIcon
-          icon={FolderOpenIcon}
-          strokeWidth={2}
-          className="text-warning size-4"
-          aria-hidden="true"
-        />
-      )
-    case "env":
-      return (
-        <HugeiconsIcon
-          icon={Key01Icon}
-          strokeWidth={2}
-          className="text-warning size-4"
-          aria-hidden="true"
-        />
-      )
-    case "link":
-      return (
-        <HugeiconsIcon
-          icon={Link02Icon}
-          strokeWidth={2}
-          className="text-info size-4"
-          aria-hidden="true"
-        />
-      )
+function activityLabel(item: FlowNodeItem): string | null {
+  if (item.activeTool) {
+    return `Tool: ${item.activeTool}`
   }
-}
-
-function TriggerOrKindIcon({ item }: { item: FlowNodeItem }) {
-  if (item.kind === "trigger" && item.subtitle === "webhook") {
-    return (
-      <HugeiconsIcon
-        icon={WebhookIcon}
-        strokeWidth={2}
-        className="text-info size-4"
-        aria-hidden="true"
-      />
-    )
+  if (item.liveSummary) {
+    if (item.liveActivityKind === "thinking") {
+      return `Thinking: ${item.liveSummary}`
+    }
+    return item.liveSummary
   }
-  return <NodeIcon kind={item.kind} />
+  if (item.currentTaskTitle && item.kind !== "subagent") {
+    return item.currentTaskTitle
+  }
+  return null
 }
 
 export const FlowNodeCard = memo(function FlowNodeCard({
   data,
   selected,
 }: NodeProps<FlowCardNode>) {
-  const { item, costTint, dimmed } = data
-  const acceptsInput =
-    item.kind === "orchestrator" ||
-    item.kind === "worker" ||
-    item.kind === "subagent" ||
-    item.kind === "mcp" ||
-    item.kind === "tool" ||
-    item.kind === "dir" ||
-    item.kind === "env" ||
-    item.kind === "link"
-  const emitsOutput =
-    item.kind === "chat" ||
-    item.kind === "telegram" ||
-    item.kind === "trigger" ||
-    item.kind === "orchestrator" ||
-    item.kind === "worker"
+  const { item, costTint, onToggleSubagents, onOpenSetup } = data
+  const isCeo = item.kind === "orchestrator"
+  const isSubagent = item.kind === "subagent"
+  const acceptsInput = item.kind === "worker" || item.kind === "subagent"
+  const emitsOutput = item.kind === "orchestrator" || item.kind === "worker"
+  const liveLine = activityLabel(item)
+
+  if (isSubagent) {
+    return (
+      <div
+        data-testid={`flow-node-${item.id}`}
+        className={cn(
+          "bg-card text-card-foreground w-36 rounded-xl border px-2.5 py-1.5 shadow-xs transition-all",
+          STATUS_BORDER[item.status],
+          selected && "ring-ring ring-2",
+        )}
+      >
+        <Handle
+          id="in"
+          type="target"
+          position={Position.Top}
+          aria-label={`Connect to ${item.title}`}
+          className="!border-card !bg-primary !size-2 !border-2"
+        />
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="border-info/30 bg-status-info-bg text-info flex size-5 shrink-0 items-center justify-center rounded-md border">
+              <HugeiconsIcon
+                icon={CpuIcon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+            </span>
+            <span className="text-foreground truncate text-xs font-medium">
+              {item.title}
+            </span>
+          </div>
+          <span
+            aria-label={`Status ${item.status}`}
+            title={item.status}
+            className={cn(
+              "inline-block size-2 shrink-0 rounded-full",
+              STATUS_DOT[item.status],
+            )}
+          />
+        </div>
+        {liveLine && (
+          <div className="border-success/30 bg-status-success-bg text-foreground text-3xs mt-1.5 flex items-center gap-1 rounded-md border px-1.5 py-0.5">
+            <HugeiconsIcon
+              icon={item.activeTool ? Wrench01Icon : SparklesIcon}
+              strokeWidth={2}
+              className="size-2.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="truncate">{liveLine}</span>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
       data-testid={`flow-node-${item.id}`}
       className={cn(
-        "bg-card text-card-foreground max-w-62 min-w-54 rounded-2xl border px-3.5 py-2.5 shadow-sm transition-opacity",
+        "bg-card text-card-foreground w-56 rounded-2xl border px-3 py-2.5 shadow-sm transition-all",
+        isCeo && "border-primary/60 bg-surface-subtle",
         STATUS_BORDER[item.status],
         selected && "ring-ring ring-2",
-        dimmed && "opacity-30",
       )}
     >
       {acceptsInput && (
         <Handle
           id="in"
           type="target"
-          position={Position.Left}
+          position={Position.Top}
           aria-label={`Connect to ${item.title}`}
           className="!border-card !bg-primary !size-2.5 !border-2"
         />
@@ -214,22 +148,44 @@ export const FlowNodeCard = memo(function FlowNodeCard({
 
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <TriggerOrKindIcon item={item} />
-          <span className="text-foreground truncate text-xs font-semibold">
-            {item.title}
+          <span
+            className={cn(
+              "flex size-6 shrink-0 items-center justify-center rounded-lg border",
+              isCeo
+                ? "border-primary/40 bg-primary/10 text-primary"
+                : "border-border bg-muted text-foreground",
+            )}
+          >
+            <HugeiconsIcon
+              icon={isCeo ? ShieldCheckIcon : BotIcon}
+              strokeWidth={2}
+              className="size-3.5"
+              aria-hidden="true"
+            />
           </span>
+          <div className="min-w-0">
+            <div className="text-foreground truncate text-xs font-semibold">
+              {item.title}
+            </div>
+            {item.subtitle && (
+              <div className="text-muted-foreground text-3xs truncate">
+                {item.subtitle}
+              </div>
+            )}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {item.pendingCount > 0 && (
             <Badge
               variant="outline"
-              className="border-warning/40 bg-status-warning-bg text-warning"
+              className="border-warning/40 bg-status-warning-bg text-warning text-3xs"
             >
               {item.pendingCount}
             </Badge>
           )}
           <span
             aria-label={`Status ${item.status}`}
+            title={item.status}
             className={cn(
               "inline-block size-2 rounded-full",
               STATUS_DOT[item.status],
@@ -238,28 +194,118 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         </div>
       </div>
 
-      <p className="text-muted-foreground text-2xs mt-1 truncate">
-        {item.subtitle}
-      </p>
+      {liveLine && (
+        <div
+          className={cn(
+            "text-3xs mt-2 flex items-center gap-1.5 rounded-lg border px-2 py-1",
+            item.status === "error"
+              ? "border-destructive/30 bg-status-error-bg text-destructive"
+              : item.status === "blocked"
+                ? "border-warning/30 bg-status-warning-bg text-warning"
+                : item.status === "running"
+                  ? "border-success/30 bg-status-success-bg text-foreground"
+                  : "border-border/70 bg-background/70 text-muted-foreground",
+          )}
+        >
+          <HugeiconsIcon
+            icon={item.activeTool ? Wrench01Icon : SparklesIcon}
+            strokeWidth={2}
+            className="size-2.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span className="truncate">{liveLine}</span>
+        </div>
+      )}
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-1">
-        {item.badge && (
-          <Badge variant="secondary" className="text-3xs">
-            {item.badge}
-          </Badge>
-        )}
-        {costTint && item.costUsd > 0 && (
-          <Badge
-            variant="outline"
-            className={cn(
-              "text-3xs",
-              item.costUsd >= 1
-                ? "border-warning/40 bg-status-warning-bg text-warning"
-                : "border-info/40 bg-status-info-bg text-info",
+      <div className="mt-2 flex items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {isCeo && item.badge && (
+            <Badge variant="default" className="text-3xs">
+              {item.badge}
+            </Badge>
+          )}
+          {(item.ongoingTaskCount > 0 || item.doneTaskCount > 0) && (
+            <Badge variant="outline" className="text-3xs tabular-nums">
+              {item.ongoingTaskCount} open · {item.doneTaskCount} done
+            </Badge>
+          )}
+          {costTint && item.costUsd > 0 && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-3xs tabular-nums",
+                item.costUsd >= 1
+                  ? "border-warning/40 bg-status-warning-bg text-warning"
+                  : "border-info/40 bg-status-info-bg text-info",
+              )}
+            >
+              ${item.costUsd.toFixed(2)}
+            </Badge>
+          )}
+        </div>
+
+        {item.agentId && (
+          <div className="nodrag nopan flex shrink-0 items-center gap-1">
+            {item.subagentCount > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (item.agentId) onToggleSubagents?.(item.agentId)
+                }}
+                aria-label={
+                  item.subagentsExpanded
+                    ? `Hide subagents for ${item.title}`
+                    : `Show subagents for ${item.title}`
+                }
+                aria-expanded={item.subagentsExpanded}
+                title={
+                  item.subagentsExpanded
+                    ? "Hide managed subagents"
+                    : "Show managed subagents"
+                }
+                className={cn(
+                  "text-3xs inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 transition-colors",
+                  item.subagentsExpanded
+                    ? "border-primary/50 bg-primary/10 text-foreground"
+                    : "border-border bg-background hover:bg-surface-hover text-muted-foreground",
+                )}
+              >
+                <HugeiconsIcon
+                  icon={CpuIcon}
+                  strokeWidth={2}
+                  className="size-2.5"
+                  aria-hidden="true"
+                />
+                <span>{item.subagentCount}</span>
+                <HugeiconsIcon
+                  icon={
+                    item.subagentsExpanded ? ChevronUpIcon : ChevronDownIcon
+                  }
+                  strokeWidth={2}
+                  className="size-2.5"
+                  aria-hidden="true"
+                />
+              </button>
             )}
-          >
-            ${item.costUsd.toFixed(2)}
-          </Badge>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                if (item.agentId) onOpenSetup?.(item.agentId)
+              }}
+              aria-label={`Permissions and skills for ${item.title}`}
+              title="Permissions, skills & setup"
+              className="border-border bg-background hover:bg-surface-hover text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full border transition-colors"
+            >
+              <HugeiconsIcon
+                icon={Settings02Icon}
+                strokeWidth={2}
+                className="size-2.5"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
         )}
       </div>
 
@@ -267,7 +313,7 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         <Handle
           id="out"
           type="source"
-          position={Position.Right}
+          position={Position.Bottom}
           aria-label={`Connect from ${item.title}`}
           className="!border-card !bg-primary !size-2.5 !border-2"
         />

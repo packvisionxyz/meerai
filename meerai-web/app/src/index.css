@@ -272,6 +272,18 @@
   font-size: 0.75rem;
 }
 
+[data-slot="trace-collapsible-content-inner"] .markdown .md-p {
+  margin: 0.35rem 0;
+}
+
+[data-slot="trace-collapsible-content-inner"] .markdown > :first-child {
+  margin-top: 0;
+}
+
+[data-slot="trace-collapsible-content-inner"] .markdown > :last-child {
+  margin-bottom: 0;
+}
+
 .md-p {
   margin: 0.5rem 0;
 }

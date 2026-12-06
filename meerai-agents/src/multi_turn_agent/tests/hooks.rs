@@ -126,7 +126,7 @@ async fn redacts_file_change_diff_text() {
     assert!(!changes[0].unified_diff.contains(LEAKED_TOKEN));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn redacts_failed_tool_dispatch_errors() {
     let streamer = Arc::new(FakeStreamer::new(vec![
         vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
@@ -597,11 +597,9 @@ async fn rewind_restores_files_captured_before_a_write() {
 #[cfg(unix)]
 #[tokio::test]
 async fn turn_failed_hook_receives_the_error() {
-    let streamer = Arc::new(FakeStreamer::with_script(vec![
-        ScriptedStream::Error("boom".to_string()),
-        ScriptedStream::Error("boom".to_string()),
-        ScriptedStream::Error("boom".to_string()),
-    ]));
+    let streamer = Arc::new(FakeStreamer::with_script(vec![ScriptedStream::Error(
+        "403 boom".to_string(),
+    )]));
     let session = memory_session();
     let dir = std::env::temp_dir().join(format!("meerai_turn_failed_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

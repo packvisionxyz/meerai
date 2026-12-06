@@ -1,12 +1,12 @@
 use std::net::IpAddr;
 
-use meerai_core::text::floor_char_boundary;
+use meerai_core::text::{floor_char_boundary, percent_decode_strict};
 use meerai_core::{ToolDefinition, ToolRun};
 use reqwest::Url;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use url::Host;
 
-use super::text::{html_to_text, percent_decode};
+use super::text::html_to_text;
 use super::{MAX_BODY_BYTES, MAX_OUTPUT_CHARS, WebTools};
 use crate::code::{failure_run, success_run};
 
@@ -426,7 +426,7 @@ pub(crate) fn decode_redirect_target(href: &str) -> Option<String> {
         parsed
             .query_pairs()
             .find(|(key, _)| key == "uddg")
-            .map(|(_, value)| percent_decode(&value).unwrap_or_else(|| value.into_owned()))?
+            .map(|(_, value)| percent_decode_strict(&value).unwrap_or_else(|| value.into_owned()))?
     } else {
         absolute
     };

@@ -630,7 +630,7 @@ impl SecretStore for VaultSecretStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -640,7 +640,7 @@ mod tests {
     use zeroize::Zeroizing;
 
     #[derive(Clone, Debug, Default)]
-    struct MemoryKeychain {
+    pub(crate) struct MemoryKeychain {
         items: Arc<Mutex<HashMap<(String, String), String>>>,
     }
 
@@ -794,10 +794,8 @@ mod tests {
     fn webhook_tokens_round_trip_hide_from_providers_and_report_reset_counts() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("vault.db")).unwrap();
-        let vault = VaultSecretStore::with_passphrase(
-            store.clone(),
-            Zeroizing::new("test passphrase".to_string()),
-        );
+        let vault =
+            VaultSecretStore::with_keychain(store.clone(), Box::new(MemoryKeychain::default()));
         vault.set_key("openai", "sk-test").unwrap();
         vault
             .write_credential("hub:webhook:trg-1", &Credential::Webhook("tok-1".into()))
@@ -909,10 +907,8 @@ mod tests {
     fn mcp_credentials_round_trip_encrypted_and_hide_from_providers() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("vault.db")).unwrap();
-        let vault = VaultSecretStore::with_passphrase(
-            store.clone(),
-            Zeroizing::new("mcp vault passphrase".to_string()),
-        );
+        let vault =
+            VaultSecretStore::with_keychain(store.clone(), Box::new(MemoryKeychain::default()));
         vault.set_key("openai", "sk-test").unwrap();
 
         let bearer = McpCredential::Bearer {
@@ -978,7 +974,8 @@ mod tests {
     #[test]
     fn vault_stores_telegram_tokens_apart_from_api_providers() {
         let store = Store::open(":memory:").unwrap();
-        let vault = VaultSecretStore::with_passphrase(store.clone(), Zeroizing::new("pass".into()));
+        let vault =
+            VaultSecretStore::with_keychain(store.clone(), Box::new(MemoryKeychain::default()));
         vault.set_key("openai", "sk-test").unwrap();
         vault
             .write_credential(

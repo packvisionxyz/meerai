@@ -1074,6 +1074,10 @@ pub struct HubSessionEventsResponse {
     pub has_more: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_state: Option<crate::LoopDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1879,6 +1883,46 @@ fn default_telegram_poll_timeout() -> u64 {
     25
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum HubActivityKind {
+    Idle,
+    Thinking,
+    Working,
+    Inform,
+    Waiting,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum HubMessageDirection {
+    ToWorker,
+    ToManager,
+    Internal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct HubAgentActivityDto {
+    pub agent_id: String,
+    pub workspace: String,
+    pub session_id: String,
+    pub kind: HubActivityKind,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_subagent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<HubMessageDirection>,
+    pub updated_at_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -1929,6 +1973,9 @@ pub enum HubSseEvent {
     InboxUpdated,
     SessionUpdated {
         session_id: String,
+    },
+    AgentActivity {
+        activity: HubAgentActivityDto,
     },
 }
 

@@ -55,14 +55,15 @@ pub use dto::{
     AnswerQuestionRequest, ApiErrorBody, BlueprintImportResponse, ClearNotificationsRequest,
     CompactSessionRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
     DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
-    EditQueuedRunRequest, HealthResponse, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
-    ImportBlueprintRequest, InboxActionResponse, InboxItemDto, InboxItemKind,
-    PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest,
-    RunStartedResponse, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
-    SessionEventsResponse, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
-    TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest,
-    UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
-    WorkspaceLinkRequest, WorkspaceOverviewDto,
+    EditQueuedRunRequest, HealthResponse, HubActivityKind, HubAgentActivityDto,
+    HubMessageDirection, HubNotificationDto, HubRuntimeConfig, HubSseEvent, ImportBlueprintRequest,
+    InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
+    RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest, RunStartedResponse,
+    SeedStarterWorkersRequest, SeedStarterWorkersResponse, SessionEventsResponse,
+    SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustTargetKind,
+    TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest, UpsertTaskRequest,
+    WebhookPayload, WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest,
+    WorkspaceOverviewDto,
 };
 pub use dto::{
     CleanupWorkspaceRequest, CleanupWorkspaceResponse, ClearWorkspaceTelegramTokenRequest,
@@ -113,8 +114,9 @@ pub use telegram_config::{
     workspace_telegram_trust_state,
 };
 pub use templates::{
-    DEFAULT_WORKER_TEMPLATES, WorkerTemplate, compose_template_instructions, default_worker_name,
-    default_worker_templates, find_worker_template,
+    DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, WorkerTemplate,
+    compose_template_instructions, default_worker_name, default_worker_templates,
+    find_worker_template,
 };
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};

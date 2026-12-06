@@ -243,9 +243,8 @@ mod tests {
 
     #[test]
     fn vault_refresh_preserves_changes_from_another_connection() {
-        use crate::secrets::VaultSecretStore;
+        use crate::secrets::{MemoryKeychain, VaultSecretStore};
         use meerai_store::Store;
-        use zeroize::Zeroizing;
 
         struct TestDir(std::path::PathBuf);
         impl Drop for TestDir {
@@ -256,10 +255,11 @@ mod tests {
 
         let id = crate::oauth::pkce::uuid_v4().unwrap();
         let dir = TestDir(std::env::temp_dir().join(format!("meerai-oauth-refresh-{id}")));
+        let keychain = MemoryKeychain::default();
         let open = || {
-            VaultSecretStore::with_passphrase(
+            VaultSecretStore::with_keychain(
                 Store::open(dir.0.join("vault.db")).unwrap(),
-                Zeroizing::new("test-only passphrase".into()),
+                Box::new(keychain.clone()),
             )
         };
         let first = open();

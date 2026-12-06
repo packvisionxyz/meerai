@@ -1,50 +1,15 @@
 use std::sync::Arc;
 
-use meerai_core::async_trait;
-use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
-use meerai_hub::{HubEngine, HubEngineConfig, HubRuntimeConfig};
-use meerai_session::{SessionId, SessionSummary, TurnId};
+use meerai_hub::{HubEngine, HubRuntimeConfig};
 use meerai_store::Store;
 use tempfile::TempDir;
 
-struct NullOpener;
-
-#[async_trait]
-impl SessionOpener for NullOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("no session in this test")
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("no session in this test")
-    }
-
-    async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("no session in this test")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
+use super::common::{FakeOpener, start_engine};
 
 fn engine(dir: &TempDir) -> HubEngine {
-    HubEngine::new(
-        HubEngineConfig {
-            config_dir: None,
-            data_dir: Some(dir.path().to_path_buf()),
-            runtime: HubRuntimeConfig::default(),
-        },
-        Store::open(dir.path().join("store.db")).expect("store"),
-        Arc::new(NullOpener),
-        SessionRegistry::new(),
-        Arc::new(meerai_common::secrets::MemorySecretStore::new()),
-    )
-    .expect("engine")
+    let store = Store::open(dir.path().join("store.db")).expect("store");
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    start_engine(dir.path(), HubRuntimeConfig::default(), store, opener)
 }
 
 #[tokio::test]

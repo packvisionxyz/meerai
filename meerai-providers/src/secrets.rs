@@ -10,6 +10,8 @@ mod keychain;
 mod vault;
 
 pub use keychain::{KeychainBackend, NativeKeychainBackend};
+#[cfg(test)]
+pub(crate) use vault::tests::MemoryKeychain;
 pub use vault::{VaultMode, VaultResetCounts, VaultSecretStore};
 
 pub fn default_secret_store(data_dir: Option<&Path>) -> Result<Arc<dyn SecretStore>> {

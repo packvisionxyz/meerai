@@ -348,11 +348,28 @@ fn request_and_response_round_trip() {
     let resp = SubmitPromptResponse {
         accepted: true,
         session_id: "sess-1".to_owned(),
+        attachment_notices: Vec::new(),
     };
     let resp_value = serde_json::to_value(&resp).unwrap();
     assert_eq!(resp_value["sessionId"], "sess-1");
+    assert!(
+        resp_value.get("attachmentNotices").is_none(),
+        "an empty notice list must stay off the wire"
+    );
     let decoded_resp: SubmitPromptResponse = serde_json::from_value(resp_value).unwrap();
     assert_eq!(decoded_resp, resp);
+
+    let legacy: SubmitPromptResponse =
+        serde_json::from_str(r#"{"accepted":true,"sessionId":"sess-1"}"#).unwrap();
+    assert!(legacy.attachment_notices.is_empty());
+
+    let with_notice = SubmitPromptResponse {
+        accepted: true,
+        session_id: "sess-1".to_owned(),
+        attachment_notices: vec!["shot.png was not sent".to_owned()],
+    };
+    let value = serde_json::to_value(&with_notice).unwrap();
+    assert_eq!(value["attachmentNotices"][0], "shot.png was not sent");
 
     let created = CreateSessionResponse {
         session: sample_summary(),
@@ -377,19 +394,26 @@ fn hub_session_events_serialize_provider_and_model() {
         total_entries: 0,
         has_more: false,
         next_before: None,
+        active_tool: Some("code-read_file".to_owned()),
+        loop_state: None,
     };
     let value = serde_json::to_value(&full).unwrap();
     assert_eq!(value["provider"], "qwen-cloud");
     assert_eq!(value["model"], "deepseek-v4.1-flash-1017");
+    assert_eq!(value["active_tool"], "code-read_file");
     let decoded: HubSessionEventsResponse = serde_json::from_value(value).unwrap();
     assert_eq!(decoded, full);
 
     let mut absent = full.clone();
     absent.provider = None;
     absent.model = None;
+    absent.active_tool = None;
+    absent.loop_state = None;
     let absent_value = serde_json::to_value(&absent).unwrap();
     assert!(absent_value.get("provider").is_none());
     assert!(absent_value.get("model").is_none());
+    assert!(absent_value.get("active_tool").is_none());
+    assert!(absent_value.get("loop_state").is_none());
 
     let legacy: HubSessionEventsResponse = serde_json::from_str(
         r#"{"session_id":"s","live":false,"status":"idle","entries":[],
@@ -398,6 +422,30 @@ fn hub_session_events_serialize_provider_and_model() {
     .unwrap();
     assert!(legacy.provider.is_none());
     assert!(legacy.model.is_none());
+    assert!(legacy.active_tool.is_none());
+    assert!(legacy.loop_state.is_none());
+}
+
+#[test]
+fn hub_sse_agent_activity_round_trip() {
+    use crate::hub::{HubActivityKind, HubAgentActivityDto, HubMessageDirection, HubSseEvent};
+    let ev = HubSseEvent::AgentActivity {
+        activity: HubAgentActivityDto {
+            agent_id: "worker-1".into(),
+            workspace: "/repo/demo".into(),
+            session_id: "ses-1".into(),
+            kind: HubActivityKind::Working,
+            summary: "Running tests".into(),
+            active_tool: Some("code-shell".into()),
+            active_subagent: None,
+            peer_agent_id: Some("orch-1".into()),
+            direction: Some(HubMessageDirection::ToWorker),
+            updated_at_ms: 42,
+        },
+    };
+    let json = serde_json::to_string(&ev).unwrap();
+    let decoded: HubSseEvent = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, ev);
 }
 
 #[test]

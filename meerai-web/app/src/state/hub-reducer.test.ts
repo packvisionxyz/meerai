@@ -64,6 +64,25 @@ const ORCHESTRATOR: HubAgentDto = {
   updated_at_ms: 1,
 }
 
+const WORKER_A: HubAgentDto = {
+  ...ORCHESTRATOR,
+  id: "w-1",
+  name: "builder",
+  role: "worker",
+}
+
+const WORKER_B: HubAgentDto = {
+  ...ORCHESTRATOR,
+  id: "w-2",
+  name: "reviewer",
+  role: "worker",
+}
+
+const WORKSPACE_B: WorkspaceOverviewDto = {
+  ...WORKSPACE,
+  workspace: "/repo/other",
+}
+
 describe("hubReducer", () => {
   it("bootstraps workspace and preserves selection when toggling display mode", () => {
     let state = createInitialHubState()
@@ -86,12 +105,120 @@ describe("hubReducer", () => {
     })
     expect(state.selectedWorkspace).toBe("/repo/hub-demo")
     expect(state.displayMode).toBe("classic")
+    expect(state.activeChatAgentId).toBe("orch-1")
 
     state = reduceHubState(state, { type: "setActiveTab", tab: "team" })
     state = reduceHubState(state, { type: "setDisplayMode", mode: "board" })
     expect(state.displayMode).toBe("board")
     expect(state.selectedWorkspace).toBe("/repo/hub-demo")
     expect(state.activeTab).toBe("team")
+  })
+
+  it("switches active chat agent and session cleanly without leaking stale sessions", () => {
+    let state = createInitialHubState()
+    state = reduceHubState(state, {
+      type: "applyBootstrap",
+      payload: {
+        status: null,
+        workspaces: [WORKSPACE, WORKSPACE_B],
+        agents: [ORCHESTRATOR, WORKER_A, WORKER_B],
+        runs: [
+          {
+            id: "run-w1",
+            agent_id: "w-1",
+            trigger_id: null,
+            task_id: null,
+            parent_run_id: null,
+            session_id: "hs-w1",
+            prompt: "Build feature",
+            origin: "manual",
+            state: "done",
+            parked_reason: null,
+            started_at_ms: 10,
+            ended_at_ms: 20,
+            last_event_at_ms: 20,
+            est_cost_usd: null,
+            error: null,
+          },
+        ],
+        tasks: [],
+        triggers: [],
+        inbox: [],
+        permissionRequests: [],
+        envRequests: [],
+        workspaceLinks: [],
+        notifications: [],
+        workerTemplates: [],
+      },
+    })
+
+    state = reduceHubState(state, {
+      type: "openChatSession",
+      sessionId: "hs-orch",
+      agentId: "orch-1",
+    })
+    expect(state.activeChatAgentId).toBe("orch-1")
+    expect(state.activeChatSessionId).toBe("hs-orch")
+
+    state = reduceHubState(state, { type: "selectChatAgent", agentId: "w-1" })
+    expect(state.activeChatAgentId).toBe("w-1")
+    expect(state.activeChatSessionId).toBe("hs-w1")
+
+    state = reduceHubState(state, { type: "selectChatAgent", agentId: "w-2" })
+    expect(state.activeChatAgentId).toBe("w-2")
+    expect(state.activeChatSessionId).toBeNull()
+
+    state = reduceHubState(state, {
+      type: "setAgentThreads",
+      agentId: "w-1",
+      threads: [
+        {
+          session_id: "hs-w1-extra",
+          agent_id: "w-1",
+          title: "Extra",
+          created_at_ms: 1,
+          updated_at_ms: 2,
+        },
+      ],
+    })
+    expect(state.activeChatAgentId).toBe("w-2")
+    expect(state.activeChatSessionId).toBeNull()
+
+    state = reduceHubState(state, {
+      type: "setAgentThreads",
+      agentId: "w-2",
+      threads: [
+        {
+          session_id: "hs-w2-1",
+          agent_id: "w-2",
+          title: "Review 1",
+          created_at_ms: 1,
+          updated_at_ms: 3,
+        },
+        {
+          session_id: "hs-w2-2",
+          agent_id: "w-2",
+          title: "Review 2",
+          created_at_ms: 1,
+          updated_at_ms: 2,
+        },
+      ],
+    })
+    expect(state.activeChatSessionId).toBe("hs-w2-1")
+
+    state = reduceHubState(state, {
+      type: "closeChatSession",
+      sessionId: "hs-w2-1",
+    })
+    expect(state.activeChatSessionId).toBe("hs-w2-2")
+
+    state = reduceHubState(state, {
+      type: "selectWorkspace",
+      workspace: "/repo/other",
+    })
+    expect(state.selectedWorkspace).toBe("/repo/other")
+    expect(state.activeChatAgentId).toBeNull()
+    expect(state.activeChatSessionId).toBeNull()
   })
 
   it("handles SSE agent, trigger, notification, and paginated chat events", () => {
@@ -145,6 +272,22 @@ describe("hubReducer", () => {
       total_entries: 2,
       has_more: true,
       next_before: 1,
+      active_tool: "code-read_file",
+      loop_state: {
+        objective: "Ship Hub board",
+        doneWhen: ["Board green"],
+        constraints: [],
+        items: [
+          {
+            id: 1,
+            text: "Add inspector",
+            status: "open",
+          },
+        ],
+        phase: "act",
+        rounds: 1,
+        turns: 1,
+      },
     }
     state = reduceHubState(state, {
       type: "applySessionEvents",
@@ -184,5 +327,169 @@ describe("hubReducer", () => {
       "u2",
     ])
     expect(state.sessionViews["hs-1"]?.hasMore).toBe(false)
+    expect(state.sessionViews["hs-1"]?.activeTool).toBe("code-read_file")
+    expect(state.sessionViews["hs-1"]?.loopState?.objective).toBe(
+      "Ship Hub board",
+    )
+
+    state = reduceHubState(state, {
+      type: "applyHubEvent",
+      event: {
+        type: "agent_activity",
+        data: {
+          activity: {
+            agent_id: "orch-1",
+            workspace: "/repo/hub-demo",
+            session_id: "hs-1",
+            kind: "thinking",
+            summary: "Planning next delegation",
+            updated_at_ms: 99,
+          },
+        },
+      },
+    })
+    expect(state.activitiesByAgent["orch-1"]?.summary).toBe(
+      "Planning next delegation",
+    )
+
+    state = reduceHubState(state, {
+      type: "setInspectedSessionId",
+      sessionId: "hs-1",
+    })
+    expect(state.inspectedSessionId).toBe("hs-1")
+  })
+
+  it("preserves prepended Hub entries across subsequent replace refreshes", () => {
+    let state = createInitialHubState()
+    const entry = (id: string, text: string) => ({
+      type: "user" as const,
+      data: { id, turnId: `t-${id}`, text, atMs: 1 },
+    })
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "replace",
+      response: {
+        session_id: "hs-page",
+        live: true,
+        status: "running",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("e3", "third"), entry("e4", "fourth")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 4,
+        has_more: true,
+        next_before: 2,
+      },
+    })
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "prepend",
+      response: {
+        session_id: "hs-page",
+        live: true,
+        status: "running",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("e2", "second")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 4,
+        has_more: true,
+        next_before: 1,
+      },
+    })
+    expect(
+      state.sessionViews["hs-page"]?.entries.map((e) => e.data.id),
+    ).toEqual(["e2", "e3", "e4"])
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "replace",
+      response: {
+        session_id: "hs-page",
+        live: true,
+        status: "running",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("e4", "fourth"), entry("e5", "fifth")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 5,
+        has_more: true,
+        next_before: 3,
+      },
+    })
+    expect(
+      state.sessionViews["hs-page"]?.entries.map((e) => e.data.id),
+    ).toEqual(["e2", "e3", "e4", "e5"])
+    expect(state.sessionViews["hs-page"]?.hasMore).toBe(true)
+    expect(state.sessionViews["hs-page"]?.nextBefore).toBe(1)
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "prepend",
+      response: {
+        session_id: "hs-page",
+        live: true,
+        status: "running",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("e1", "first")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 5,
+        has_more: false,
+        next_before: null,
+      },
+    })
+    expect(state.sessionViews["hs-page"]?.hasMore).toBe(false)
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "replace",
+      response: {
+        session_id: "hs-page",
+        live: true,
+        status: "idle",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("e5", "fifth"), entry("e6", "sixth")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 6,
+        has_more: true,
+        next_before: 4,
+      },
+    })
+    expect(
+      state.sessionViews["hs-page"]?.entries.map((e) => e.data.id),
+    ).toEqual(["e1", "e2", "e3", "e4", "e5", "e6"])
+    expect(state.sessionViews["hs-page"]?.hasMore).toBe(false)
+    expect(state.sessionViews["hs-page"]?.nextBefore).toBeNull()
+
+    state = reduceHubState(state, {
+      type: "applySessionEvents",
+      mode: "replace",
+      response: {
+        session_id: "hs-page",
+        live: false,
+        status: "idle",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        entries: [entry("replay-0", "fresh")],
+        streaming_text: "",
+        streaming_reasoning: "",
+        total_entries: 1,
+        has_more: false,
+        next_before: null,
+      },
+    })
+    expect(
+      state.sessionViews["hs-page"]?.entries.map((e) => e.data.id),
+    ).toEqual(["replay-0"])
+    expect(state.sessionViews["hs-page"]?.hasMore).toBe(false)
   })
 })

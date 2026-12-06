@@ -56,7 +56,12 @@ impl SessionRegistry {
         };
         let entries = replay
             .into_iter()
-            .map(|entry| replay_entry_to_live(entry, &mut turn_iter, &mut state))
+            .map(|entry| {
+                let turn_id = matches!(entry, ReplayEntry::User { .. })
+                    .then(|| turn_iter.next().flatten())
+                    .flatten();
+                replay_entry_to_live(entry, || state.next_entry_id(), turn_id, true)
+            })
             .collect();
 
         let mut record = SessionRecord {

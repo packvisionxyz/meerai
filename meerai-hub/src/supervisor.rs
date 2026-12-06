@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use meerai_agents::TurnEndReason;
 use meerai_core::env::now_millis;
-use meerai_host::{PromptSourceKind, SessionLifecycleEvent, SessionOpener, SessionRegistry};
+use meerai_host::{
+    LiveEntry, PromptSourceKind, SessionLifecycleEvent, SessionOpener, SessionRegistry,
+};
 use meerai_session::{
     ApprovalDecision, ContentBlock, GrantScope, InputSource, QuestionAnswer, RequestId,
     SessionEvent, SessionId,
@@ -21,7 +24,10 @@ use tokio::task::JoinHandle;
 use crate::context::{
     build_orchestrator_runtime_context, count_uncompacted_turns, idle_compact_focus,
 };
-use crate::dto::{HubNotificationDto, HubRuntimeConfig, HubSseEvent};
+use crate::dto::{
+    HubActivityKind, HubAgentActivityDto, HubMessageDirection, HubNotificationDto,
+    HubRuntimeConfig, HubSseEvent,
+};
 use crate::error::HubError;
 use crate::permissions::{canonicalize_path_allowing_missing, match_tool_permission};
 use crate::profile::{ToolProfileSpec, allowed_tools_can_write_workspace};
@@ -158,6 +164,7 @@ pub struct HubSupervisor {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stalled_notified: Mutex<HashSet<String>>,
+    latest_activity: Mutex<HashMap<String, HubAgentActivityDto>>,
     notif_lock: Mutex<()>,
 }
 
@@ -196,6 +203,7 @@ impl HubSupervisor {
             tasks: Mutex::new(Vec::new()),
             wakeup_locks: Mutex::new(HashMap::new()),
             stalled_notified: Mutex::new(HashSet::new()),
+            latest_activity: Mutex::new(HashMap::new()),
             notif_lock: Mutex::new(()),
         });
         let lifecycle_handle = supervisor.spawn_lifecycle_loop(lifecycle_rx);
@@ -521,6 +529,32 @@ impl HubSupervisor {
         parent_run_id: Option<String>,
         chain_depth: u32,
     ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_details(
+            agent,
+            session_id,
+            prompt,
+            images,
+            origin,
+            trigger_id,
+            None,
+            parent_run_id,
+            chain_depth,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_run_with_details(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        task_id: Option<String>,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
                 "agent '{}' is paused",
@@ -533,7 +567,7 @@ impl HubSupervisor {
         let queued = hub.create_run(&NewHubRun {
             agent_id: agent.id.clone(),
             trigger_id,
-            task_id: None,
+            task_id,
             parent_run_id,
             session_id: session_id.to_string(),
             prompt: prompt.clone(),
@@ -658,6 +692,28 @@ impl HubSupervisor {
 
     fn emit_sse(&self, event: HubSseEvent) {
         let _ = self.sse_tx.send(event);
+    }
+
+    pub(crate) fn emit_activity(&self, activity: HubAgentActivityDto) {
+        if let Ok(mut map) = self.latest_activity.lock() {
+            map.insert(activity.agent_id.clone(), activity.clone());
+        }
+        self.emit_sse(HubSseEvent::AgentActivity { activity });
+    }
+
+    pub fn list_activity(&self, workspace: Option<&str>) -> Vec<HubAgentActivityDto> {
+        let mut items: Vec<HubAgentActivityDto> = self
+            .latest_activity
+            .lock()
+            .map(|map| {
+                map.values()
+                    .filter(|item| workspace.is_none_or(|ws| item.workspace == ws))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+        items
     }
 
     fn spawn_dispatcher_loop(self: &Arc<Self>) -> JoinHandle<()> {
@@ -1600,10 +1656,60 @@ impl HubSupervisor {
         let Ok(Some(worker)) = hub.get_agent(&worker_agent_id) else {
             return;
         };
-        if worker.role != HubAgentRole::Worker
-            || !should_notify_manager(worker.notify_manager, transition)
-        {
+        if worker.role != HubAgentRole::Worker {
             return;
+        }
+        let run = hub.get_run(&worker_run_id).ok().flatten();
+        let is_delegated = run
+            .as_ref()
+            .is_some_and(|r| r.task_id.is_some() || r.parent_run_id.is_some());
+        let allowed = should_notify_manager(worker.notify_manager, transition)
+            || (is_delegated && worker.notify_manager != HubNotifyMode::Never);
+        if !allowed {
+            return;
+        }
+        let orchestrator_id = hub
+            .active_orchestrator_for_workspace(&worker.workspace)
+            .ok()
+            .flatten()
+            .map(|o| o.id);
+        let result_snippet = if transition == WorkerTransition::Done {
+            run.as_ref().and_then(|r| {
+                let sid = SessionId::from(r.session_id.as_str());
+                self.registry.session_detail(&sid).and_then(|detail| {
+                    detail.entries.iter().rev().find_map(|entry| match entry {
+                        LiveEntry::Assistant { text, .. } => {
+                            let collapsed = collapse_snippet(text, 240);
+                            (!collapsed.is_empty()).then_some(collapsed)
+                        }
+                        _ => None,
+                    })
+                })
+            })
+        } else {
+            None
+        };
+        let activity_kind = match transition {
+            WorkerTransition::Done => HubActivityKind::Inform,
+            WorkerTransition::Parked => HubActivityKind::Waiting,
+            WorkerTransition::Failed | WorkerTransition::Crashed => HubActivityKind::Error,
+        };
+        let activity_summary = result_snippet
+            .clone()
+            .unwrap_or_else(|| collapse_snippet(&detail, 140));
+        if let Some(ref r) = run {
+            self.emit_activity(HubAgentActivityDto {
+                agent_id: worker.id.clone(),
+                workspace: worker.workspace.clone(),
+                session_id: r.session_id.clone(),
+                kind: activity_kind,
+                summary: activity_summary,
+                active_tool: None,
+                active_subagent: None,
+                peer_agent_id: orchestrator_id,
+                direction: Some(HubMessageDirection::ToManager),
+                updated_at_ms: now_millis(),
+            });
         }
         let retry_hint = if transition == WorkerTransition::Failed {
             let consecutive = hub
@@ -1624,8 +1730,16 @@ impl HubSupervisor {
         } else {
             String::new()
         };
+        let task_part = run
+            .as_ref()
+            .and_then(|r| r.task_id.as_deref())
+            .map(|tid| format!(" task={tid}"))
+            .unwrap_or_default();
+        let output_part = result_snippet
+            .map(|s| format!(" | summary: {s}"))
+            .unwrap_or_default();
         let line = format!(
-            "Worker '{}' ({worker_agent_id}) run {worker_run_id} transitioned ({}): {detail}{retry_hint}",
+            "Worker '{}' ({worker_agent_id}) run {worker_run_id}{task_part} transitioned ({}): {detail}{output_part}{retry_hint}",
             worker.name,
             transition.label()
         );
@@ -2237,6 +2351,34 @@ impl WorkerTransition {
             Self::Crashed => "crashed",
         }
     }
+}
+
+pub(crate) fn collapse_snippet(text: &str, max_chars: usize) -> String {
+    let mut collapsed = String::with_capacity(max_chars.min(text.len()));
+    let mut prev_ws = false;
+    let mut count = 0usize;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !collapsed.is_empty() {
+                if count + 1 >= max_chars {
+                    collapsed.push('…');
+                    return collapsed;
+                }
+                collapsed.push(' ');
+                count += 1;
+            }
+            prev_ws = true;
+        } else {
+            if count + 1 >= max_chars {
+                collapsed.push('…');
+                return collapsed;
+            }
+            collapsed.push(ch);
+            count += 1;
+            prev_ws = false;
+        }
+    }
+    collapsed
 }
 
 fn should_notify_manager(mode: HubNotifyMode, transition: WorkerTransition) -> bool {

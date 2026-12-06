@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 use meerai_common::definitions::{AgentDefinition, validate_agent_model};

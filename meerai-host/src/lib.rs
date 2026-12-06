@@ -27,11 +27,13 @@ pub use registry::{
     RegistryEventKind, RegistrySnapshot, SessionLifecycleEvent, SessionRegistry, SessionStatus,
     SubscribeResult, TurnMetricsSnapshot, UsageStatsSnapshot, attachment_images,
     format_display_with_attachments, format_prompt_with_attachments, normalize_prompt_attachments,
+    replay_entry_to_live,
 };
 pub use search::{
     MatchRank, SearchMatch, SearchMode, SearchPreview, build_search_preview,
     discover_workspace_dirs, discover_workspace_files, local_workspace_dirs, local_workspace_files,
-    resolve_attachment_path, resolve_preview_path, score_candidate, search_content, search_files,
+    resolve_attached_image_path, resolve_attachment_path, resolve_preview_path, score_candidate,
+    search_content, search_files,
 };
 pub use session::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel, HostAgentInfo,

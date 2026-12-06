@@ -1,22 +1,22 @@
 import { describe, expect, it } from "vitest"
 
 import type {
+  HubAgentActivityDto,
   HubAgentDto,
   HubEnvRequestDto,
   HubPermissionRequestDto,
   HubRunDto,
-  HubTriggerDto,
-  HubWorkspaceLinkDto,
+  HubTaskDto,
   InboxItemDto,
   WorkspaceCatalogDto,
 } from "@/protocol/generated"
 
-import { computeFiveLaneLayout } from "./layout.ts"
 import {
-  computeRunTrace,
-  projectHubGraph,
-  validateFlowConnection,
-} from "./projection.ts"
+  computeOrgBoardLayout,
+  DEFAULT_ENV_NOTE_POSITION,
+  WORKSPACE_ENV_NOTE_NODE_ID,
+} from "./layout.ts"
+import { projectHubGraph, validateFlowConnection } from "./projection.ts"
 
 const WORKSPACE = "/repo/demo"
 
@@ -37,11 +37,9 @@ const ORCH: HubAgentDto = {
   permissions_yaml: null,
   capabilities: {
     subagents: [{ agent_type: "research", permission: "allow" }],
-    mcp_servers: [{ server: "github", permission: "allow" }],
-    env_vars: [{ name: "DEPLOY_KEY", permission: "ask" }],
   },
   workspace_isolation: "shared_lock",
-  notify_manager: "on_exception",
+  notify_manager: "always",
   run_deadline_secs: 600,
   max_cost_usd: null,
   cost_window: "daily",
@@ -82,12 +80,12 @@ const CATALOG: WorkspaceCatalogDto = {
   cost_window: "daily",
   network_policy: null,
   telegram: {
-    configured: true,
-    enabled: true,
-    trust_state: "trusted",
-    token_stored: true,
+    configured: false,
+    enabled: false,
+    trust_state: "absent",
+    token_stored: false,
     token_env: null,
-    chat_id: -1001,
+    chat_id: 0,
     allowed_user_ids: [],
     api_base_url: null,
     notify_approvals: true,
@@ -97,36 +95,12 @@ const CATALOG: WorkspaceCatalogDto = {
     notify_completions: true,
     allow_chat: true,
     poll_timeout_secs: 25,
-    connected: true,
-    bot_username: "team_bot",
+    connected: false,
+    bot_username: null,
     last_error: null,
-    last_poll_at_ms: 10,
+    last_poll_at_ms: null,
   },
-  mcp_servers: [
-    {
-      name: "github",
-      transport: "stdio",
-      enabled: true,
-      read_only: false,
-      timeout_ms: 30000,
-      source: ".mcp.json",
-      command: "npx",
-      args: [],
-      env_keys: [],
-      url: null,
-      header_keys: [],
-      auth_kind: "none",
-      auth_header: null,
-      auth_env_keys: [],
-      oauth_client_id: null,
-      oauth_scopes: [],
-      oauth_authorization_url: null,
-      oauth_token_url: null,
-      auth_status: "ready",
-      auth_detail: null,
-      tools: ["list_issues"],
-    },
-  ],
+  mcp_servers: [],
   subagents: [
     {
       id: "research",
@@ -140,19 +114,7 @@ const CATALOG: WorkspaceCatalogDto = {
       editable: false,
     },
   ],
-  tools: [
-    {
-      id: "deploy-check",
-      name: "Deploy Check",
-      category: "custom",
-      effect: "read",
-      description: "Check deploy health",
-      enabled: true,
-      command: "echo",
-      args: ["ok"],
-      timeout_ms: 5000,
-    },
-  ],
+  tools: [],
   env_vars: [
     {
       key: "DEPLOY_KEY",
@@ -162,23 +124,36 @@ const CATALOG: WorkspaceCatalogDto = {
       updated_at_ms: 100,
     },
   ],
-  external_dirs: [{ path: "/tmp/shared-docs", permission: "read" }],
+  external_dirs: [],
   warnings: [],
 }
 
-const TRIGGERS: HubTriggerDto[] = [
+const TASKS: HubTaskDto[] = [
   {
-    id: "trig-1",
-    agent_id: "worker-1",
-    kind: "schedule",
-    spec: "0 * * * *",
-    timezone: "UTC",
-    auth_mode: "bearer",
-    prompt: "Hourly check",
-    enabled: true,
-    next_fire_ms: 5000,
+    id: "task-1",
+    workspace: WORKSPACE,
+    orchestrator_id: "orch-1",
+    title: "Implement auth guard",
+    goal: "Add token check",
+    status: "in_progress",
+    assigned_agent_id: "worker-1",
+    active_run_id: "run-1",
+    summary: null,
     created_at_ms: 1,
-    updated_at_ms: 1,
+    updated_at_ms: 2,
+  },
+  {
+    id: "task-2",
+    workspace: WORKSPACE,
+    orchestrator_id: "orch-1",
+    title: "Review API",
+    goal: "Check types",
+    status: "done",
+    assigned_agent_id: "worker-2",
+    active_run_id: null,
+    summary: "Approved",
+    created_at_ms: 1,
+    updated_at_ms: 2,
   },
 ]
 
@@ -186,12 +161,12 @@ const RUNS: HubRunDto[] = [
   {
     id: "run-1",
     agent_id: "worker-1",
-    trigger_id: "trig-1",
-    task_id: null,
-    parent_run_id: null,
+    trigger_id: null,
+    task_id: "task-1",
+    parent_run_id: "run-orch",
     session_id: "ses-1",
-    prompt: "Hourly check",
-    origin: "schedule",
+    prompt: "Implement auth guard",
+    origin: "manual",
     state: "running",
     parked_reason: null,
     started_at_ms: 100,
@@ -202,142 +177,250 @@ const RUNS: HubRunDto[] = [
   },
 ]
 
-const LINKS: HubWorkspaceLinkDto[] = [
-  {
-    from_workspace: WORKSPACE,
-    to_workspace: "/repo/ops",
-    enabled: true,
-    created_at_ms: 1,
-  },
-]
+describe("projection & org layout", () => {
+  it("projects CEO and workers by default and reveals per-worker subagents on demand", () => {
+    const activities: Record<string, HubAgentActivityDto> = {
+      "worker-1": {
+        agent_id: "worker-1",
+        workspace: WORKSPACE,
+        session_id: "ses-1",
+        kind: "working",
+        summary: "Editing src/auth.ts",
+        active_tool: "code-edit_file",
+        active_subagent: "research",
+        peer_agent_id: "orch-1",
+        direction: "to_worker",
+        updated_at_ms: 200,
+      },
+      "worker-2": {
+        agent_id: "worker-2",
+        workspace: WORKSPACE,
+        session_id: "ses-2",
+        kind: "inform",
+        summary: "All tests passed",
+        peer_agent_id: "orch-1",
+        direction: "to_manager",
+        updated_at_ms: 210,
+      },
+    }
 
-describe("projection & layout", () => {
-  it("projects 5 lanes + links with portable IDs and never leaks env secrets", () => {
+    const defaultWorker = {
+      ...WORKER_B,
+      provider: null,
+      model: null,
+    }
+
     const graph = projectHubGraph({
       workspace: WORKSPACE,
-      agents: [ORCH, WORKER_A, WORKER_B],
+      agents: [ORCH, WORKER_A, defaultWorker],
       runs: RUNS,
-      triggers: TRIGGERS,
+      tasks: TASKS,
       inbox: [] as InboxItemDto[],
       permissionRequests: [] as HubPermissionRequestDto[],
       envRequests: [] as HubEnvRequestDto[],
       catalog: CATALOG,
-      links: LINKS,
+      activitiesByAgent: activities,
     })
 
     const ids = new Set(graph.nodes.map((n) => n.id))
-    expect(ids.has("chat")).toBe(true)
-    expect(ids.has("telegram")).toBe(true)
-    expect(ids.has("trigger:trig-1")).toBe(true)
     expect(ids.has("agent:orchestrator")).toBe(true)
     expect(ids.has("agent:builder")).toBe(true)
-    expect(ids.has("subagent:research")).toBe(true)
-    expect(ids.has("mcp:github")).toBe(true)
-    expect(ids.has("tool:deploy-check")).toBe(true)
-    expect(ids.has("dir:/tmp/shared-docs")).toBe(true)
-    expect(ids.has("env:DEPLOY_KEY")).toBe(true)
-    expect(ids.has("link:/repo/ops")).toBe(true)
+    expect(ids.has("agent:reviewer")).toBe(true)
+    expect(ids.has("subagent:orchestrator:research")).toBe(false)
+    expect(ids.has("subagent:builder:research")).toBe(false)
+    expect(ids.has("env:DEPLOY_KEY")).toBe(false)
 
-    const workerNode = graph.nodes.find((n) => n.id === "agent:builder")
-    expect(workerNode?.status).toBe("running")
-    expect(workerNode?.costUsd).toBeCloseTo(0.42)
+    const ceoNode = graph.nodes.find((n) => n.id === "agent:orchestrator")
+    expect(ceoNode?.badge).toBe("CEO")
+
+    const builderNode = graph.nodes.find((n) => n.id === "agent:builder")
+    expect(builderNode?.status).toBe("running")
+    expect(builderNode?.badge).toBeNull()
+    expect(builderNode?.costUsd).toBeCloseTo(0.42)
+    expect(builderNode?.ongoingTaskCount).toBe(1)
+    expect(builderNode?.subagentCount).toBe(1)
+    expect(builderNode?.subagentsExpanded).toBe(false)
+    expect(builderNode?.activeTool).toBe("code-edit_file")
+
+    const reviewerNode = graph.nodes.find((n) => n.id === "agent:reviewer")
+    expect(reviewerNode?.subtitle).toBe("")
+    expect(reviewerNode?.badge).toBeNull()
+
+    const managesBuilder = graph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:builder",
+    )
+    expect(managesBuilder?.direction).toBe("forward")
+    expect(managesBuilder?.fromLabel).toBe("orchestrator")
+    expect(managesBuilder?.toLabel).toBe("builder")
+    expect(managesBuilder?.bubbleKind).toBe("working")
+    expect(managesBuilder?.bubbleText).toBe("Editing src/auth.ts")
+
+    const managesReviewer = graph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:reviewer",
+    )
+    expect(managesReviewer?.direction).toBe("reverse")
+    expect(managesReviewer?.fromLabel).toBe("reviewer")
+    expect(managesReviewer?.toLabel).toBe("orchestrator")
+    expect(managesReviewer?.bubbleKind).toBe("inform")
+    expect(managesReviewer?.bubbleText).toBe("All tests passed")
+
+    const expandedGraph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_A, defaultWorker],
+      runs: RUNS,
+      tasks: TASKS,
+      inbox: [] as InboxItemDto[],
+      permissionRequests: [] as HubPermissionRequestDto[],
+      envRequests: [] as HubEnvRequestDto[],
+      catalog: CATALOG,
+      activitiesByAgent: activities,
+      expandedSubagentOwners: new Set(["worker-1"]),
+    })
+
+    const expandedIds = new Set(expandedGraph.nodes.map((n) => n.id))
+    expect(expandedIds.has("subagent:builder:research")).toBe(true)
+    expect(expandedIds.has("subagent:orchestrator:research")).toBe(false)
+
+    const subNode = expandedGraph.nodes.find(
+      (n) => n.id === "subagent:builder:research",
+    )
+    expect(subNode?.subtitle).toBe("")
+    expect(subNode?.badge).toBeNull()
+
+    const subEdge = expandedGraph.edges.find(
+      (e) => e.id === "edge:agent:builder->subagent:builder:research",
+    )
+    expect(subEdge?.bubbleKind).toBe("working")
+    expect(subEdge?.bubbleText).toBe("Editing src/auth.ts")
   })
 
-  it("enforces 2-level hierarchy and typed handle rules", () => {
+  it("annotates reverse question and error bubbles, hides idle edge noise, and enforces 2-level hierarchy", () => {
     const graph = projectHubGraph({
       workspace: WORKSPACE,
       agents: [ORCH, WORKER_A, WORKER_B],
-      runs: RUNS,
-      triggers: TRIGGERS,
+      runs: [
+        {
+          ...RUNS[0]!,
+          id: "run-err",
+          agent_id: "worker-2",
+          state: "failed",
+          error: "Tests failed",
+        },
+      ],
+      inbox: [
+        {
+          kind: "question",
+          workspace: WORKSPACE,
+          agent_id: "worker-1",
+          agent_name: "builder",
+          session_id: "ses-1",
+          request_id: "q-1",
+          created_at_ms: 1,
+          stale: false,
+          interrupted: false,
+          questions: [
+            {
+              header: "Auth",
+              question: "Use JWT or cookie?",
+              options: [],
+              multiple: false,
+            },
+          ],
+        },
+      ],
+      permissionRequests: [],
+      envRequests: [],
+      catalog: CATALOG,
+    })
+
+    const builderEdge = graph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:builder",
+    )
+    expect(builderEdge?.direction).toBe("reverse")
+    expect(builderEdge?.bubbleKind).toBe("question")
+    expect(builderEdge?.bubbleText).toContain("Use JWT or cookie?")
+
+    const reviewerEdge = graph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:reviewer",
+    )
+    expect(reviewerEdge?.direction).toBe("reverse")
+    expect(reviewerEdge?.bubbleKind).toBe("error")
+    expect(reviewerEdge?.bubbleText).toBe("Tests failed")
+
+    const idleGraph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_A],
+      runs: [],
+      tasks: [],
       inbox: [],
       permissionRequests: [],
       envRequests: [],
       catalog: CATALOG,
-      links: LINKS,
+      expandedSubagentOwners: new Set(["worker-1"]),
     })
+    const idleManages = idleGraph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:builder",
+    )
+    expect(idleManages?.bubbleKind).toBe("idle")
+    expect(idleManages?.bubbleText).toBe("")
+    const idleSubEdge = idleGraph.edges.find(
+      (e) => e.id === "edge:agent:builder->subagent:builder:research",
+    )
+    expect(idleSubEdge?.bubbleKind).toBe("idle")
+    expect(idleSubEdge?.bubbleText).toBe("")
 
     expect(
       validateFlowConnection(graph, "agent:builder", "agent:reviewer"),
     ).toEqual({
       valid: false,
       reason:
-        "Hub is a 2-level hierarchy: workers cannot delegate to sibling workers. Grant a subagent or route through the orchestrator.",
-    })
-    expect(
-      validateFlowConnection(graph, "trigger:trig-1", "mcp:github").valid,
-    ).toBe(false)
-    expect(
-      validateFlowConnection(graph, "subagent:research", "agent:reviewer")
-        .valid,
-    ).toBe(false)
-    expect(
-      validateFlowConnection(graph, "agent:builder", "agent:builder").valid,
-    ).toBe(false)
-
-    expect(
-      validateFlowConnection(graph, "trigger:trig-1", "agent:reviewer"),
-    ).toEqual({
-      valid: true,
-      action: "rewire_trigger",
-      triggerId: "trig-1",
-      targetAgentId: "worker-2",
-      targetAgentName: "reviewer",
-    })
-
-    expect(
-      validateFlowConnection(graph, "agent:reviewer", "mcp:github"),
-    ).toEqual({
-      valid: true,
-      action: "grant_capability",
-      agentId: "worker-2",
-      agentName: "reviewer",
-      resourceCategory: "mcp",
-      resourceKey: "github",
-    })
-
-    expect(
-      validateFlowConnection(graph, "agent:builder", "mcp:github"),
-    ).toEqual({
-      valid: false,
-      reason: "builder is already connected to github.",
+        "Hub is a 2-level org: workers report to the CEO and manage their own subagents.",
     })
   })
 
-  it("computes run trace highlight and deterministic 5-lane layout with tidy reset", () => {
+  it("lays out CEO above workers and expanded subagents without horizontal overlap while preserving saved positions", () => {
+    const multiSubWorker: HubAgentDto = {
+      ...WORKER_A,
+      capabilities: {
+        subagents: [
+          { agent_type: "research", permission: "allow" },
+          { agent_type: "explore", permission: "allow" },
+          { agent_type: "build", permission: "allow" },
+        ],
+      },
+    }
     const graph = projectHubGraph({
       workspace: WORKSPACE,
-      agents: [ORCH, WORKER_A, WORKER_B],
+      agents: [ORCH, multiSubWorker, WORKER_B],
       runs: RUNS,
-      triggers: TRIGGERS,
+      tasks: TASKS,
       inbox: [],
       permissionRequests: [],
       envRequests: [],
       catalog: CATALOG,
-      links: LINKS,
+      expandedSubagentOwners: new Set(["worker-1"]),
     })
 
-    const trace = computeRunTrace(graph, RUNS[0]!, [ORCH, WORKER_A, WORKER_B])
-    expect(trace).not.toBeNull()
-    expect(trace!.nodeIds.has("trigger:trig-1")).toBe(true)
-    expect(trace!.nodeIds.has("agent:orchestrator")).toBe(true)
-    expect(trace!.nodeIds.has("agent:builder")).toBe(true)
-    expect(trace!.nodeIds.has("mcp:github")).toBe(true)
-    expect(trace!.nodeIds.has("agent:reviewer")).toBe(false)
-
     const saved = { "agent:builder": { x: 999, y: 777 } }
-    const kept = computeFiveLaneLayout(graph.nodes, graph.edges, saved, [])
+    const kept = computeOrgBoardLayout(graph.nodes, graph.edges, saved)
     expect(kept.positions["agent:builder"]).toEqual({ x: 999, y: 777 })
 
-    const tidied = computeFiveLaneLayout(
-      graph.nodes,
-      graph.edges,
-      saved,
-      ["resources"],
-      {
-        forceTidy: true,
-      },
+    const tidied = computeOrgBoardLayout(graph.nodes, graph.edges, saved, {
+      forceTidy: true,
+    })
+    const ceoPos = tidied.positions["agent:orchestrator"]!
+    const builderPos = tidied.positions["agent:builder"]!
+    const reviewerPos = tidied.positions["agent:reviewer"]!
+    const subPos = tidied.positions["subagent:builder:research"]!
+    const subRight = Math.max(
+      tidied.positions["subagent:builder:build"]!.x + 144,
+      tidied.positions["subagent:builder:explore"]!.x + 144,
+      subPos.x + 144,
     )
-    expect(tidied.visibleNodes.some((n) => n.lane === "resources")).toBe(false)
-    expect(tidied.positions["agent:builder"]?.x).toBe(680)
+    expect(ceoPos.y).toBeLessThan(builderPos.y)
+    expect(builderPos.y).toBeLessThan(subPos.y)
+    expect(reviewerPos.x).toBeGreaterThan(subRight)
+    expect(WORKSPACE_ENV_NOTE_NODE_ID).toBe("note:workspace-env")
+    expect(DEFAULT_ENV_NOTE_POSITION.x).toBeGreaterThan(0)
   })
 })

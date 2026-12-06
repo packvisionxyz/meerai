@@ -1,6 +1,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use meerai_core::env::find_binary_in_path;
 use meerai_mcp::{McpTransport, load_workspace_only_config};
 use serde::Serialize;
 
@@ -387,26 +388,6 @@ fn find_nvm_script(nvm_dir: Option<&Path>, home_dir: Option<&Path>) -> Option<Pa
         let candidate = home.join(".nvm").join("nvm.sh");
         if candidate.is_file() {
             return Some(candidate);
-        }
-    }
-    None
-}
-
-fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let paths = path_env?;
-    for dir in env::split_paths(paths) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{name}.{ext}"));
-                if with_ext.is_file() {
-                    return Some(with_ext);
-                }
-            }
         }
     }
     None

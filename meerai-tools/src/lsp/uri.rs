@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use lsp_types::Uri;
+use meerai_core::text::percent_decode_strict;
 
 pub(crate) fn path_to_uri(path: &Path) -> Result<Uri, String> {
     let raw = path.to_string_lossy();
@@ -26,7 +27,7 @@ pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     let rest = s
         .strip_prefix("file://localhost")
         .or_else(|| s.strip_prefix("file://"))?;
-    let decoded = percent_decode(rest)?;
+    let decoded = percent_decode_strict(rest)?;
     #[cfg(windows)]
     let decoded = {
         let bytes = decoded.as_bytes();
@@ -41,22 +42,4 @@ pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
 
 fn is_uri_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            let val = u8::from_str_radix(hex, 16).ok()?;
-            out.push(val);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }

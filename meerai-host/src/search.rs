@@ -206,6 +206,19 @@ pub fn resolve_attachment_path(workspace_root: &Path, path: &str) -> Option<std:
     resolve_preview_path(workspace_root, trimmed)
 }
 
+pub fn resolve_attached_image_path(path: &str) -> Option<std::path::PathBuf> {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute() {
+        return None;
+    }
+    fs::canonicalize(candidate).ok()
+}
+
 pub fn build_search_preview(
     workspace_root: &Path,
     item: &SearchMatch,
@@ -426,5 +439,23 @@ mod tests {
             Some(std::fs::canonicalize(ws.root.join("src")).unwrap())
         );
         assert_eq!(resolve_attachment_path(&ws.root, ""), None);
+    }
+
+    #[test]
+    fn resolve_attached_image_path_trusts_absolute_paths_only() {
+        let ws = TempSearchDir::new("attached-image");
+        ws.write("shot.png", "png-bytes");
+        let absolute = std::fs::canonicalize(ws.root.join("shot.png")).unwrap();
+        assert_eq!(
+            resolve_attached_image_path(&absolute.to_string_lossy()),
+            Some(absolute.clone())
+        );
+        assert_eq!(resolve_attached_image_path("shot.png"), None);
+        assert_eq!(resolve_attached_image_path("../shot.png"), None);
+        assert_eq!(resolve_attached_image_path(""), None);
+        assert_eq!(
+            resolve_attached_image_path(&format!("{}/missing.png", ws.root.display())),
+            None
+        );
     }
 }

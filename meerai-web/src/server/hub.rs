@@ -289,6 +289,13 @@ async fn dispatch_hub_get(
         "/api/hub/worker-templates" => {
             return json_response(StatusCode::OK, &runner.worker_templates());
         }
+        "/api/hub/activity" => {
+            let ws = params.get("workspace").map(String::as_str);
+            return match runner.list_activity(ws) {
+                Ok(items) => json_response(StatusCode::OK, &items),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/fs/dirs" => {
             let requested = params.get("path").map(String::as_str);
             return match browse_directories(requested) {
@@ -329,6 +336,8 @@ async fn dispatch_hub_get(
                     total_entries: resp.total_entries,
                     has_more: resp.has_more,
                     next_before: resp.next_before,
+                    active_tool: resp.active_tool,
+                    loop_state: resp.loop_state.map(mapper::map_loop),
                 };
                 json_response(StatusCode::OK, &mapped)
             }

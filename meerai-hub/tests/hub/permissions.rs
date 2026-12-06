@@ -1,127 +1,31 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use async_trait::async_trait;
-use meerai_agents::{AgentCommand, AgentEvent};
 use meerai_core::{ToolOutput, Toolset};
-use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
-    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubEngineConfig,
-    HubManagerToolset, HubRuntimeConfig, HubWorkerToolset,
+    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubManagerToolset,
+    HubRuntimeConfig, HubWorkerToolset,
 };
-use meerai_policy::ApprovalMode;
-use meerai_session::{SessionId, SessionSummary};
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirGrant, HubMcpGrant,
     HubNotifyMode, HubPermissionLevel, HubPermissionRequest, HubPermissionRequestStatus,
     HubSubagentGrant, HubToolGrant, HubToolProfile, HubWorkspaceIsolation, Store,
 };
 use tempfile::TempDir;
-use tokio::sync::mpsc;
 
-struct DummyOpener {
-    store: Store,
-    next_id: Mutex<u64>,
-    _handles: Mutex<
-        Vec<(
-            mpsc::UnboundedReceiver<AgentCommand>,
-            mpsc::UnboundedSender<AgentEvent>,
-        )>,
-    >,
-}
-
-impl DummyOpener {
-    fn new(store: Store) -> Self {
-        Self {
-            store,
-            next_id: Mutex::new(1),
-            _handles: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl SessionOpener for DummyOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self._handles.lock().unwrap().push((cmd_rx, event_tx));
-        Ok(OpenedSession {
-            session_id: id.clone(),
-            title: None,
-            backend: Backend::Native,
-            provider: "openai".to_string(),
-            model: "gpt-5".to_string(),
-            approval_mode: ApprovalMode::Ask,
-            transient: false,
-            effort: None,
-            temperature: None,
-            events: Vec::new(),
-            cmd_tx,
-            event_rx,
-        })
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("create_session_at expected")
-    }
-
-    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
-        let seq = {
-            let mut guard = self.next_id.lock().unwrap();
-            let seq = *guard;
-            *guard += 1;
-            seq
-        };
-        let session_id = SessionId::from_raw(format!("perm-ses-{seq}"));
-        let cwd_str = cwd.to_string_lossy().to_string();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 1, 1)",
-                rusqlite::params![session_id.as_str(), cwd_str, cwd_str],
-            )?;
-            Ok(())
-        })?;
-        self.open_session(&session_id).await
-    }
-
-    async fn fork_session(
-        &self,
-        _id: &SessionId,
-        _up_to: &meerai_agents::TurnId,
-    ) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("fork unused")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(true)
-    }
-}
+use super::common::{FakeOpener, start_engine};
 
 fn new_engine(dir: &Path, store: Store) -> HubEngine {
-    let registry = SessionRegistry::new();
-    let opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener::new(store.clone()));
-    let secrets = Arc::new(meerai_common::secrets::MemorySecretStore::new());
-    HubEngine::new(
-        HubEngineConfig {
-            config_dir: Some(dir.join("cfg")),
-            data_dir: Some(dir.join("data")),
-            runtime: HubRuntimeConfig {
-                scheduler_enabled: false,
-                ..HubRuntimeConfig::default()
-            },
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    start_engine(
+        dir,
+        HubRuntimeConfig {
+            scheduler_enabled: false,
+            ..HubRuntimeConfig::default()
         },
         store,
         opener,
-        registry,
-        secrets,
     )
-    .expect("engine")
 }
 
 fn ok_text(output: ToolOutput) -> String {

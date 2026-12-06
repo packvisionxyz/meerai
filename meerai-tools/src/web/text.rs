@@ -253,33 +253,6 @@ fn normalize_lines(text: &str) -> String {
     lines.join("\n")
 }
 
-pub(crate) fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'%' {
-            let high = hex_value(*bytes.get(cursor + 1)?)?;
-            let low = hex_value(*bytes.get(cursor + 2)?)?;
-            out.push(high * 16 + low);
-            cursor += 3;
-        } else {
-            out.push(bytes[cursor]);
-            cursor += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,15 +289,5 @@ mod tests {
             plain_fragment("  <b>Hello</b>\n world &amp; all "),
             "Hello world & all"
         );
-    }
-
-    #[test]
-    fn percent_decode_requires_valid_escapes() {
-        assert_eq!(
-            percent_decode("https%3A%2F%2Fexample.com%2Fa%3Fb%3D1"),
-            Some("https://example.com/a?b=1".to_string())
-        );
-        assert_eq!(percent_decode("100%"), None);
-        assert_eq!(percent_decode("%zz"), None);
     }
 }

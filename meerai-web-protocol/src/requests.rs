@@ -34,6 +34,8 @@ pub struct SubmitPromptRequest {
 pub struct SubmitPromptResponse {
     pub accepted: bool,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_notices: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

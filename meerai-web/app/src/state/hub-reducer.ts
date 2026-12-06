@@ -1,6 +1,7 @@
 import type {
   ApprovalModeDto,
   EffortDto,
+  HubAgentActivityDto,
   HubAgentDto,
   HubEnvRequestDto,
   HubNotificationDto,
@@ -14,6 +15,7 @@ import type {
   HubTriggerDto,
   HubWorkspaceLinkDto,
   InboxItemDto,
+  LoopDto,
   PromptAttachmentDto,
   ProvidersResponse,
   SessionStatus,
@@ -61,6 +63,8 @@ export interface HubSessionViewState {
   totalEntries: number
   hasMore: boolean
   nextBefore: number | null
+  activeTool: string | null
+  loopState: LoopDto | null
   expandedDigests: Record<string, true>
   expandedTools: Record<string, true>
   expandedReasoning: Record<string, true>
@@ -113,7 +117,10 @@ export interface HubState {
   hubProviders: ProvidersResponse | null
   threadsByAgent: Record<string, HubThreadSummaryDto[]>
   sessionViews: Record<string, HubSessionViewState>
+  activitiesByAgent: Record<string, HubAgentActivityDto>
+  inspectedSessionId: string | null
   openChatSessions: string[]
+  activeChatAgentId: string | null
   activeChatSessionId: string | null
   draftsBySession: Record<string, string>
   attachmentsBySession: Record<string, PromptAttachmentDto[]>
@@ -146,6 +153,8 @@ export type HubAction =
     }
   | { type: "setHubProviders"; providers: ProvidersResponse }
   | { type: "setAgentThreads"; agentId: string; threads: HubThreadSummaryDto[] }
+  | { type: "setActivities"; activities: HubAgentActivityDto[] }
+  | { type: "setInspectedSessionId"; sessionId: string | null }
   | {
       type: "applySessionEvents"
       response: HubSessionEventsResponse
@@ -173,7 +182,8 @@ export type HubAction =
   | { type: "setActiveTab"; tab: HubTab }
   | { type: "toggleRail"; open?: boolean }
   | { type: "toggleRequestsPanel"; open?: boolean }
-  | { type: "openChatSession"; sessionId: string }
+  | { type: "selectChatAgent"; agentId: string; sessionId?: string | null }
+  | { type: "openChatSession"; sessionId: string; agentId?: string }
   | { type: "closeChatSession"; sessionId: string }
   | { type: "setDraft"; sessionId: string; text: string }
   | {
@@ -223,7 +233,10 @@ export function createInitialHubState(): HubState {
     hubProviders: null,
     threadsByAgent: {},
     sessionViews: {},
+    activitiesByAgent: {},
+    inspectedSessionId: null,
     openChatSessions: [],
+    activeChatAgentId: null,
     activeChatSessionId: null,
     draftsBySession: {},
     attachmentsBySession: {},
@@ -273,6 +286,8 @@ function createEmptySessionView(sessionId: string): HubSessionViewState {
     totalEntries: 0,
     hasMore: false,
     nextBefore: null,
+    activeTool: null,
+    loopState: null,
     expandedDigests: {},
     expandedTools: {},
     expandedReasoning: {},
@@ -280,6 +295,50 @@ function createEmptySessionView(sessionId: string): HubSessionViewState {
     expandedSubagents: {},
   }
 }
+
+function appendUnique(list: ReadonlyArray<string>, item: string): string[] {
+  return list.includes(item) ? [...list] : [...list, item]
+}
+
+function pickDefaultAgentId(
+  agents: ReadonlyArray<HubAgentDto>,
+  workspace: string | null,
+): string | null {
+  if (!workspace) return null
+  const wsAgents = agents.filter((a) => a.workspace === workspace)
+  const orchestrator = wsAgents.find((a) => a.role === "orchestrator")
+  if (orchestrator) return orchestrator.id
+  const sorted = [...wsAgents].sort((a, b) => a.name.localeCompare(b.name))
+  return sorted[0]?.id ?? null
+}
+
+function resolveAgentIdForSession(
+  threadsByAgent: Record<string, HubThreadSummaryDto[]>,
+  runs: ReadonlyArray<HubRunDto>,
+  sessionId: string,
+): string | null {
+  for (const [agentId, threads] of Object.entries(threadsByAgent)) {
+    if (threads.some((t) => t.session_id === sessionId)) {
+      return agentId
+    }
+  }
+  return runs.find((r) => r.session_id === sessionId)?.agent_id ?? null
+}
+
+function resolveLatestSessionIdForAgent(
+  threadsByAgent: Record<string, HubThreadSummaryDto[]>,
+  runs: ReadonlyArray<HubRunDto>,
+  agentId: string,
+): string | null {
+  const firstThread = threadsByAgent[agentId]?.[0]?.session_id
+  if (firstThread) return firstThread
+  const agentRuns = runs
+    .filter((r) => r.agent_id === agentId)
+    .sort((a, b) => b.started_at_ms - a.started_at_ms)
+  return agentRuns[0]?.session_id ?? null
+}
+
+const MAX_HUB_SESSION_ENTRIES = 500
 
 function mergePrependedEntries(
   older: ReadonlyArray<TranscriptEntryDto>,
@@ -295,6 +354,48 @@ function mergePrependedEntries(
   return out
 }
 
+function mergeReplacedEntries(
+  prevEntries: ReadonlyArray<TranscriptEntryDto>,
+  incomingEntries: ReadonlyArray<TranscriptEntryDto>,
+  hasMore: boolean,
+  nextBefore: number | null | undefined,
+): {
+  entries: TranscriptEntryDto[]
+  hasMore: boolean
+  nextBefore: number | null
+} {
+  if (!hasMore || prevEntries.length === 0 || incomingEntries.length === 0) {
+    return {
+      entries: [...incomingEntries],
+      hasMore,
+      nextBefore: nextBefore ?? null,
+    }
+  }
+  const firstIncomingId = entryIdOf(incomingEntries[0])
+  const overlapIdx = prevEntries.findIndex(
+    (item) => entryIdOf(item) === firstIncomingId,
+  )
+  if (overlapIdx <= 0) {
+    return {
+      entries: [...incomingEntries],
+      hasMore,
+      nextBefore: nextBefore ?? null,
+    }
+  }
+  const combined = [...prevEntries.slice(0, overlapIdx), ...incomingEntries]
+  const trimmedCount = Math.max(0, combined.length - MAX_HUB_SESSION_ENTRIES)
+  const entries = trimmedCount > 0 ? combined.slice(trimmedCount) : combined
+  const keptPrefix = Math.max(0, overlapIdx - trimmedCount)
+  const remainingBefore =
+    nextBefore != null ? Math.max(0, nextBefore - keptPrefix) : null
+  const mergedHasMore = remainingBefore !== null && remainingBefore > 0
+  return {
+    entries,
+    hasMore: mergedHasMore,
+    nextBefore: mergedHasMore ? remainingBefore : null,
+  }
+}
+
 function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
   switch (event.type) {
     case "workspace_updated":
@@ -303,13 +404,38 @@ function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
     case "inbox_updated":
     case "session_updated":
       return state
-    case "agent_updated":
-      return { ...state, agents: upsertById(state.agents, event.data.agent) }
-    case "agent_deleted":
+    case "agent_activity":
       return {
         ...state,
-        agents: state.agents.filter((a) => a.id !== event.data.agent_id),
+        activitiesByAgent: {
+          ...state.activitiesByAgent,
+          [event.data.activity.agent_id]: event.data.activity,
+        },
       }
+    case "agent_updated":
+      return { ...state, agents: upsertById(state.agents, event.data.agent) }
+    case "agent_deleted": {
+      const remaining = state.agents.filter(
+        (a) => a.id !== event.data.agent_id,
+      )
+      if (state.activeChatAgentId !== event.data.agent_id) {
+        return { ...state, agents: remaining }
+      }
+      const nextAgentId = pickDefaultAgentId(remaining, state.selectedWorkspace)
+      const nextSessionId = nextAgentId
+        ? resolveLatestSessionIdForAgent(
+            state.threadsByAgent,
+            state.runs,
+            nextAgentId,
+          )
+        : null
+      return {
+        ...state,
+        agents: remaining,
+        activeChatAgentId: nextAgentId,
+        activeChatSessionId: nextSessionId,
+      }
+    }
     case "run_updated":
       return { ...state, runs: upsertById(state.runs, event.data.run) }
     case "task_updated":
@@ -374,13 +500,52 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       const hasSelected =
         state.selectedWorkspace &&
         payload.workspaces.some((w) => w.workspace === state.selectedWorkspace)
+      const selectedWorkspace = hasSelected
+        ? state.selectedWorkspace
+        : (payload.workspaces[0]?.workspace ?? null)
+      const workspaceChanged =
+        state.selectedWorkspace !== null &&
+        selectedWorkspace !== state.selectedWorkspace
+      const wsAgents = selectedWorkspace
+        ? payload.agents.filter((a) => a.workspace === selectedWorkspace)
+        : []
+      const sessionOwner =
+        !workspaceChanged && state.activeChatSessionId
+          ? resolveAgentIdForSession(
+              state.threadsByAgent,
+              payload.runs,
+              state.activeChatSessionId,
+            )
+          : null
+      const ownerInWs =
+        sessionOwner && wsAgents.some((a) => a.id === sessionOwner)
+          ? sessionOwner
+          : null
+      const currentInWs =
+        state.activeChatAgentId &&
+        wsAgents.some((a) => a.id === state.activeChatAgentId)
+          ? state.activeChatAgentId
+          : null
+      const nextAgentId =
+        ownerInWs ??
+        currentInWs ??
+        pickDefaultAgentId(payload.agents, selectedWorkspace)
+      const nextSessionId = workspaceChanged
+        ? nextAgentId
+          ? resolveLatestSessionIdForAgent(
+              state.threadsByAgent,
+              payload.runs,
+              nextAgentId,
+            )
+          : null
+        : state.activeChatSessionId
       return {
         ...state,
         status: payload.status ?? state.status,
         workspaces: payload.workspaces,
-        selectedWorkspace: hasSelected
-          ? state.selectedWorkspace
-          : (payload.workspaces[0]?.workspace ?? null),
+        selectedWorkspace,
+        activeChatAgentId: nextAgentId,
+        activeChatSessionId: nextSessionId,
         agents: payload.agents,
         runs: payload.runs,
         tasks: payload.tasks,
@@ -433,23 +598,72 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       }
     case "setHubProviders":
       return { ...state, hubProviders: action.providers }
-    case "setAgentThreads":
+    case "setAgentThreads": {
+      const threadsByAgent = {
+        ...state.threadsByAgent,
+        [action.agentId]: action.threads,
+      }
+      if (
+        state.activeChatAgentId === action.agentId &&
+        !state.activeChatSessionId &&
+        action.threads[0]
+      ) {
+        const sid = action.threads[0].session_id
+        return {
+          ...state,
+          threadsByAgent,
+          activeChatSessionId: sid,
+          openChatSessions: appendUnique(state.openChatSessions, sid),
+        }
+      }
+      if (
+        !state.activeChatAgentId &&
+        state.activeChatSessionId &&
+        action.threads.some((t) => t.session_id === state.activeChatSessionId)
+      ) {
+        return {
+          ...state,
+          threadsByAgent,
+          activeChatAgentId: action.agentId,
+        }
+      }
       return {
         ...state,
-        threadsByAgent: {
-          ...state.threadsByAgent,
-          [action.agentId]: action.threads,
-        },
+        threadsByAgent,
       }
+    }
+    case "setActivities": {
+      const next = { ...state.activitiesByAgent }
+      for (const act of action.activities) {
+        next[act.agent_id] = act
+      }
+      return { ...state, activitiesByAgent: next }
+    }
+    case "setInspectedSessionId":
+      return state.inspectedSessionId === action.sessionId
+        ? state
+        : { ...state, inspectedSessionId: action.sessionId }
     case "applySessionEvents": {
       const { response, mode } = action
       const prev =
         state.sessionViews[response.session_id] ??
         createEmptySessionView(response.session_id)
-      const entries =
-        mode === "prepend"
-          ? mergePrependedEntries(response.entries, prev.entries)
-          : response.entries
+      const replaced =
+        mode === "replace"
+          ? mergeReplacedEntries(
+              prev.entries,
+              response.entries,
+              response.has_more,
+              response.next_before,
+            )
+          : null
+      const entries = replaced
+        ? replaced.entries
+        : mergePrependedEntries(response.entries, prev.entries)
+      const hasMore = replaced ? replaced.hasMore : response.has_more
+      const nextBefore = replaced
+        ? replaced.nextBefore
+        : (response.next_before ?? null)
       return {
         ...state,
         sessionViews: {
@@ -465,8 +679,18 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
             streamingText: response.streaming_text,
             streamingReasoning: response.streaming_reasoning,
             totalEntries: response.total_entries,
-            hasMore: response.has_more,
-            nextBefore: response.next_before ?? null,
+            hasMore,
+            nextBefore,
+            activeTool:
+              mode === "prepend"
+                ? response.active_tool !== undefined
+                  ? response.active_tool
+                  : prev.activeTool
+                : (response.active_tool ?? null),
+            loopState:
+              response.loop_state !== undefined
+                ? response.loop_state
+                : prev.loopState,
           },
         },
       }
@@ -528,8 +752,29 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         sessionViews: { ...state.sessionViews, [action.sessionId]: next },
       }
     }
-    case "selectWorkspace":
-      return { ...state, selectedWorkspace: action.workspace }
+    case "selectWorkspace": {
+      if (action.workspace === state.selectedWorkspace) {
+        return state
+      }
+      const nextAgentId = pickDefaultAgentId(state.agents, action.workspace)
+      const nextSessionId = nextAgentId
+        ? resolveLatestSessionIdForAgent(
+            state.threadsByAgent,
+            state.runs,
+            nextAgentId,
+          )
+        : null
+      return {
+        ...state,
+        selectedWorkspace: action.workspace,
+        activeChatAgentId: nextAgentId,
+        activeChatSessionId: nextSessionId,
+        inspectedSessionId: null,
+        openChatSessions: nextSessionId
+          ? appendUnique(state.openChatSessions, nextSessionId)
+          : state.openChatSessions,
+      }
+    }
     case "setDisplayMode":
       return { ...state, displayMode: action.mode }
     case "setActiveTab":
@@ -541,14 +786,37 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         ...state,
         requestsPanelOpen: action.open ?? !state.requestsPanelOpen,
       }
-    case "openChatSession": {
-      const exists = state.openChatSessions.includes(action.sessionId)
+    case "selectChatAgent": {
+      const nextSessionId =
+        action.sessionId !== undefined
+          ? action.sessionId
+          : resolveLatestSessionIdForAgent(
+              state.threadsByAgent,
+              state.runs,
+              action.agentId,
+            )
       return {
         ...state,
-        openChatSessions: exists
-          ? state.openChatSessions
-          : [...state.openChatSessions, action.sessionId],
+        activeChatAgentId: action.agentId,
+        activeChatSessionId: nextSessionId,
+        openChatSessions: nextSessionId
+          ? appendUnique(state.openChatSessions, nextSessionId)
+          : state.openChatSessions,
+      }
+    }
+    case "openChatSession": {
+      const inferredAgentId =
+        action.agentId ??
+        resolveAgentIdForSession(
+          state.threadsByAgent,
+          state.runs,
+          action.sessionId,
+        )
+      return {
+        ...state,
+        openChatSessions: appendUnique(state.openChatSessions, action.sessionId),
         activeChatSessionId: action.sessionId,
+        activeChatAgentId: inferredAgentId ?? state.activeChatAgentId,
       }
     }
     case "closeChatSession": {
@@ -557,7 +825,11 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       )
       const nextActive =
         state.activeChatSessionId === action.sessionId
-          ? (nextOpen[nextOpen.length - 1] ?? null)
+          ? ((state.activeChatAgentId
+              ? state.threadsByAgent[state.activeChatAgentId]?.find(
+                  (t) => t.session_id !== action.sessionId,
+                )?.session_id
+              : undefined) ?? null)
           : state.activeChatSessionId
       return {
         ...state,

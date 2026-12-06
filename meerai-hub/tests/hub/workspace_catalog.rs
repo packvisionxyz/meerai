@@ -3,12 +3,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use meerai_agents::TurnId;
 use meerai_common::secrets::{Credential, McpCredential, SecretStore};
-use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::{
     CleanupWorkspaceRequest, CreateAgentRequest, HubCleanupScope, HubDirPermissionDto, HubEngine,
-    HubEngineConfig, HubError, HubRuntimeConfig, HubWorkspaceDirDto, RegisterWorkspaceRequest,
+    HubError, HubRuntimeConfig, HubWorkspaceDirDto, RegisterWorkspaceRequest,
     SaveWorkspaceMcpCredentialsRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
     ToggleWorkspaceToolRequest, UpdateAgentRequest, UpdateWorkspaceDirsRequest,
     UpdateWorkspaceModelsRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
@@ -17,93 +15,28 @@ use meerai_hub::{
 };
 use meerai_policy::ApprovalMode;
 use meerai_providers::secrets::VaultSecretStore;
-use meerai_session::{SessionConfig, SessionId, SessionSummary};
+use meerai_session::SessionConfig;
 use meerai_store::{HubAgentRole, HubRunOrigin, HubRunState, NewHubRun, Store};
 use tempfile::TempDir;
-use zeroize::Zeroizing;
 
-struct DummyOpener;
-
-#[async_trait::async_trait]
-impl SessionOpener for DummyOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn create_session_at(&self, _cwd: &Path) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn fork_session(
-        &self,
-        _id: &SessionId,
-        _up_to: &TurnId,
-    ) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
-    async fn open_hub_session(
-        &self,
-        _id: &SessionId,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn create_hub_session(
-        &self,
-        _cwd: &Path,
-        _agent_id: &str,
-        _max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("unused in catalog tests")
-    }
-
-    async fn run_user_shell(&self, _command: &str) -> anyhow::Result<String> {
-        Ok(String::new())
-    }
-
-    async fn open_in_editor(&self, _path: &Path, _line: Option<u32>) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
+use super::common::{FakeOpener, memory_vault, start_engine_with_secrets};
 
 fn boot_test_engine(dir: &Path) -> (HubEngine, Store, Arc<VaultSecretStore>) {
     let store = Store::open(dir.join("store.db")).unwrap();
-    let vault = Arc::new(VaultSecretStore::with_passphrase(
-        store.clone(),
-        Zeroizing::new("test-vault-pass".to_string()),
-    ));
+    let vault = memory_vault(store.clone());
     let _ = SessionConfig::with_root(dir.join("sessions"), dir);
-    let engine = HubEngine::new(
-        HubEngineConfig {
-            config_dir: Some(dir.join("cfg")),
-            data_dir: Some(dir.join("data")),
-            runtime: HubRuntimeConfig {
-                scheduler_enabled: false,
-                notifications_enabled: false,
-                ..Default::default()
-            },
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine_with_secrets(
+        dir,
+        HubRuntimeConfig {
+            scheduler_enabled: false,
+            notifications_enabled: false,
+            ..Default::default()
         },
         store.clone(),
-        Arc::new(DummyOpener),
-        SessionRegistry::new(),
+        opener,
         vault.clone() as Arc<dyn SecretStore>,
-    )
-    .unwrap();
+    );
     (engine, store, vault)
 }
 

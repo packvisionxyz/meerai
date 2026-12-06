@@ -1,8 +1,9 @@
 import {
   Alert02Icon,
+  CpuIcon,
   DollarSignIcon,
   FileCodeIcon,
-  GitBranchIcon,
+  Key01Icon,
   LayoutListIcon,
   Maximize02Icon,
   RefreshIcon,
@@ -14,8 +15,10 @@ import {
   type Connection,
   Controls,
   type Edge,
+  MarkerType,
   MiniMap,
   type Node,
+  type OnNodesChange,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
@@ -24,37 +27,39 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type {
   BoardGroup,
+  BoardNodePosition,
   BoardNote,
+  HubAgentActivityDto,
   HubAgentCapabilities,
   HubAgentDto,
-  HubDirAccess,
   HubEnvRequestDto,
   HubPermissionLevel,
   HubPermissionRequestDto,
   HubRunDto,
+  HubSessionEventsResponse,
+  HubTaskDto,
+  HubThreadSummaryDto,
   HubTriggerDto,
-  HubWorkspaceLinkDto,
   InboxItemDto,
+  UpsertTaskRequest,
+  WorkerTemplateDto,
   WorkspaceBoard,
   WorkspaceCatalogDto,
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
+import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select.tsx"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
-const ALL_TOPOLOGY = "__all__"
-
 import { BlueprintExportDialog } from "./blueprint-export-dialog.tsx"
+import {
+  type AnnotatedFlowEdge,
+  FlowAnnotatedEdge,
+} from "./flow-annotated-edge.tsx"
+import { type EnvNoteFlowNode, FlowEnvNote } from "./flow-env-note.tsx"
 import { FlowInspector } from "./flow-inspector.tsx"
 import { type FlowCardNode, FlowNodeCard } from "./flow-node-card.tsx"
 import { FlowNodePalette } from "./flow-node-palette.tsx"
@@ -66,22 +71,32 @@ import {
   nextBoardColor,
   type StickyNoteFlowNode,
 } from "./flow-sticky-note.tsx"
-import { computeFiveLaneLayout, LANE_LABELS, LANE_ORDER } from "./layout.ts"
 import {
-  computeRunTrace,
-  type FlowEdgeItem,
-  type FlowEdgePermission,
-  type FlowResourceCategory,
+  computeOrgBoardLayout,
+  DEFAULT_ENV_NOTE_POSITION,
+  WORKSPACE_ENV_NOTE_NODE_ID,
+} from "./layout.ts"
+import {
+  agentNodeId,
   projectHubGraph,
   validateFlowConnection,
 } from "./projection.ts"
 
-type BoardCanvasNode = FlowCardNode | StickyNoteFlowNode | GroupFrameFlowNode
+type BoardCanvasNode =
+  | FlowCardNode
+  | StickyNoteFlowNode
+  | GroupFrameFlowNode
+  | EnvNoteFlowNode
 
 const NODE_TYPES = {
   flowCard: FlowNodeCard,
   stickyNote: FlowStickyNote,
   boardGroup: FlowGroupFrame,
+  envNote: FlowEnvNote,
+}
+
+const EDGE_TYPES = {
+  annotated: FlowAnnotatedEdge,
 }
 
 const EMPTY_BOARD: WorkspaceBoard = {
@@ -92,11 +107,10 @@ const EMPTY_BOARD: WorkspaceBoard = {
   notes: [],
 }
 
-function patchCapabilities(
+function patchSubagentCapability(
   existing: HubAgentCapabilities | null,
-  category: FlowResourceCategory,
-  resourceKey: string,
-  permission: FlowEdgePermission | null,
+  agentType: string,
+  permission: HubPermissionLevel | null,
 ): HubAgentCapabilities {
   const base: HubAgentCapabilities = {
     mcp_servers: [...(existing?.mcp_servers ?? [])],
@@ -106,61 +120,11 @@ function patchCapabilities(
     env_vars: [...(existing?.env_vars ?? [])],
     network: existing?.network ?? null,
   }
-
-  const level = (
-    permission === "allow" || permission === "deny" ? permission : "ask"
-  ) as HubPermissionLevel
-  const dirAccess = (
-    permission === "read_write"
-      ? "read_write"
-      : permission === "none"
-        ? "none"
-        : "read"
-  ) as HubDirAccess
-
-  switch (category) {
-    case "subagent": {
-      const next = (base.subagents ?? []).filter(
-        (s) => s.agent_type !== resourceKey,
-      )
-      if (permission !== null)
-        next.push({ agent_type: resourceKey, permission: level })
-      base.subagents = next
-      break
-    }
-    case "mcp": {
-      const next = (base.mcp_servers ?? []).filter(
-        (s) => s.server !== resourceKey,
-      )
-      if (permission !== null)
-        next.push({ server: resourceKey, permission: level })
-      base.mcp_servers = next
-      break
-    }
-    case "tool": {
-      const next = (base.tools ?? []).filter((t) => t.tool !== resourceKey)
-      if (permission !== null)
-        next.push({ tool: resourceKey, permission: level })
-      base.tools = next
-      break
-    }
-    case "dir": {
-      const next = (base.working_dirs ?? []).filter(
-        (d) => d.path !== resourceKey,
-      )
-      if (permission !== null)
-        next.push({ path: resourceKey, permission: dirAccess })
-      base.working_dirs = next
-      break
-    }
-    case "env": {
-      const next = (base.env_vars ?? []).filter((v) => v.name !== resourceKey)
-      if (permission !== null)
-        next.push({ name: resourceKey, permission: level })
-      base.env_vars = next
-      break
-    }
+  const next = (base.subagents ?? []).filter((s) => s.agent_type !== agentType)
+  if (permission !== null) {
+    next.push({ agent_type: agentType, permission })
   }
+  base.subagents = next
   return base
 }
 
@@ -168,17 +132,25 @@ export interface HubFlowBoardProps {
   workspace: WorkspaceOverviewDto
   agents: HubAgentDto[]
   runs: HubRunDto[]
+  tasks: HubTaskDto[]
   triggers: HubTriggerDto[]
   inbox: InboxItemDto[]
   permissionRequests: HubPermissionRequestDto[]
   envRequests: HubEnvRequestDto[]
-  links: HubWorkspaceLinkDto[]
   catalog: WorkspaceCatalogDto | null
+  templates: WorkerTemplateDto[]
+  activitiesByAgent: Record<string, HubAgentActivityDto>
+  sessionViews: Record<string, HubSessionViewState>
+  threadsByAgent: Record<string, HubThreadSummaryDto[]>
   onOpenChat: (agentId: string) => void
-  onOpenAgentForm: (agent?: HubAgentDto) => void
-  onOpenTriggerForm: () => void
-  onOpenTrust: () => void
+  onOpenSession: (sessionId: string) => void
+  onOpenAgentForm: (agent?: HubAgentDto, template?: WorkerTemplateDto) => void
+  onOpenOps: () => void
   onOpenWorkspaceSettings: () => void
+  onInspectSession: (sessionId: string | null) => void
+  onSessionEventsLoaded: (resp: HubSessionEventsResponse) => void
+  onThreadsLoaded: (agentId: string, threads: HubThreadSummaryDto[]) => void
+  onCatalogUpdated: (catalog: WorkspaceCatalogDto) => void
   onRefresh: () => void
   onError: (message: string) => void
 }
@@ -187,17 +159,25 @@ function HubFlowBoardInner({
   workspace,
   agents,
   runs,
+  tasks,
   triggers,
   inbox,
   permissionRequests,
   envRequests,
-  links,
   catalog,
+  templates,
+  activitiesByAgent,
+  sessionViews,
+  threadsByAgent,
   onOpenChat,
+  onOpenSession,
   onOpenAgentForm,
-  onOpenTriggerForm,
-  onOpenTrust,
+  onOpenOps,
   onOpenWorkspaceSettings,
+  onInspectSession,
+  onSessionEventsLoaded,
+  onThreadsLoaded,
+  onCatalogUpdated,
   onRefresh,
   onError,
 }: HubFlowBoardProps) {
@@ -211,9 +191,23 @@ function HubFlowBoardInner({
     sha256: string | null
   } | null>(null)
 
+  const [livePositions, setLivePositions] = useState<
+    Record<string, BoardNodePosition>
+  >({})
+  const [liveSizes, setLiveSizes] = useState<
+    Record<string, { w: number; h: number }>
+  >({})
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [costTint, setCostTint] = useState(false)
-  const [tracedRunId, setTracedRunId] = useState<string>("")
+  const [showAllSubagents, setShowAllSubagents] = useState(false)
+  const [showEnvNote, setShowEnvNote] = useState(true)
+  const [expandedSubagentOwners, setExpandedSubagentOwners] = useState<
+    Set<string>
+  >(() => new Set())
+  const [inspectorTabRequest, setInspectorTabRequest] = useState<{
+    tab: "ongoing" | "plan" | "done" | "setup"
+    seq: number
+  }>({ tab: "ongoing", seq: 0 })
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
@@ -225,9 +219,13 @@ function HubFlowBoardInner({
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const boardShaRef = useRef<string | null>(null)
+  const onInspectSessionRef = useRef(onInspectSession)
   useEffect(() => {
     boardShaRef.current = boardSha
   }, [boardSha])
+  useEffect(() => {
+    onInspectSessionRef.current = onInspectSession
+  }, [onInspectSession])
 
   const loadBoard = useCallback(async () => {
     try {
@@ -244,8 +242,10 @@ function HubFlowBoardInner({
   useEffect(() => {
     setSelectedNodeId(null)
     setSelectedEdgeId(null)
-    setTracedRunId("")
+    setLivePositions({})
+    setLiveSizes({})
     setNotice(null)
+    onInspectSessionRef.current(null)
     void loadBoard()
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -316,10 +316,6 @@ function HubFlowBoardInner({
     () => new Set(wsAgents.map((a) => a.id)),
     [wsAgents],
   )
-  const wsRuns = useMemo(
-    () => runs.filter((r) => wsAgentIds.has(r.agent_id)).slice(0, 20),
-    [runs, wsAgentIds],
-  )
   const wsTriggers = useMemo(
     () => triggers.filter((t) => wsAgentIds.has(t.agent_id)),
     [triggers, wsAgentIds],
@@ -331,33 +327,71 @@ function HubFlowBoardInner({
         workspace: wsPath,
         agents,
         runs,
-        triggers,
+        tasks,
         inbox,
         permissionRequests,
         envRequests,
         catalog,
-        links,
+        activitiesByAgent,
+        expandedSubagentOwners,
+        showAllSubagents,
       }),
     [
+      activitiesByAgent,
       agents,
       catalog,
       envRequests,
+      expandedSubagentOwners,
       inbox,
-      links,
       permissionRequests,
       runs,
-      triggers,
+      showAllSubagents,
+      tasks,
       wsPath,
     ],
   )
 
-  const tracedRun = useMemo(
-    () => wsRuns.find((r) => r.id === tracedRunId) ?? null,
-    [tracedRunId, wsRuns],
+  const handleToggleWorkerSubagents = useCallback(
+    (agentId: string) => {
+      if (showAllSubagents) {
+        setShowAllSubagents(false)
+        setExpandedSubagentOwners(
+          new Set(
+            graph.nodes
+              .filter(
+                (n) =>
+                  (n.kind === "orchestrator" || n.kind === "worker") &&
+                  n.subagentCount > 0 &&
+                  n.agentId &&
+                  n.agentId !== agentId,
+              )
+              .map((n) => n.agentId as string),
+          ),
+        )
+        return
+      }
+      setExpandedSubagentOwners((prev) => {
+        const next = new Set(prev)
+        if (next.has(agentId)) {
+          next.delete(agentId)
+        } else {
+          next.add(agentId)
+        }
+        return next
+      })
+    },
+    [graph.nodes, showAllSubagents],
   )
-  const runTrace = useMemo(
-    () => computeRunTrace(graph, tracedRun, wsAgents),
-    [graph, tracedRun, wsAgents],
+
+  const handleOpenWorkerSetup = useCallback(
+    (agentId: string) => {
+      const target = wsAgents.find((a) => a.id === agentId)
+      if (!target) return
+      setSelectedNodeId(agentNodeId(target.name))
+      setSelectedEdgeId(null)
+      setInspectorTabRequest((prev) => ({ tab: "setup", seq: prev.seq + 1 }))
+    },
+    [wsAgents],
   )
 
   const handleNoteText = useCallback(
@@ -377,6 +411,16 @@ function HubFlowBoardInner({
         notes: board.notes.map((n) =>
           n.id === id ? { ...n, color: nextBoardColor(n.color) } : n,
         ),
+      })
+    },
+    [board, scheduleBoardSave],
+  )
+
+  const handleNoteResize = useCallback(
+    (id: string, w: number, h: number) => {
+      scheduleBoardSave({
+        ...board,
+        notes: board.notes.map((n) => (n.id === id ? { ...n, w, h } : n)),
       })
     },
     [board, scheduleBoardSave],
@@ -414,6 +458,16 @@ function HubFlowBoardInner({
     [board, scheduleBoardSave],
   )
 
+  const handleGroupResize = useCallback(
+    (id: string, w: number, h: number) => {
+      scheduleBoardSave({
+        ...board,
+        groups: board.groups.map((g) => (g.id === id ? { ...g, w, h } : g)),
+      })
+    },
+    [board, scheduleBoardSave],
+  )
+
   const handleGroupDelete = useCallback(
     (id: string) => {
       scheduleBoardSave({
@@ -424,72 +478,151 @@ function HubFlowBoardInner({
     [board, scheduleBoardSave],
   )
 
+  const handleSetEnv = useCallback(
+    async (req: {
+      key: string
+      value: string
+      description: string
+      is_secret: boolean
+    }) => {
+      try {
+        await hubApi.setWorkspaceEnv({
+          workspace: wsPath,
+          key: req.key,
+          value: req.value,
+          description: req.description,
+          is_secret: req.is_secret,
+        })
+        const nextCatalog = await hubApi.fetchWorkspaceCatalog(wsPath)
+        onCatalogUpdated(nextCatalog)
+        onRefresh()
+      } catch (e) {
+        onError(
+          e instanceof Error ? e.message : "Failed to save env variable",
+        )
+        throw e
+      }
+    },
+    [onCatalogUpdated, onError, onRefresh, wsPath],
+  )
+
   const layout = useMemo(
     () =>
-      computeFiveLaneLayout(
+      computeOrgBoardLayout(
         graph.nodes,
         graph.edges,
-        board.nodes as Record<string, { x: number; y: number }>,
-        board.collapsed_lanes,
+        board.nodes as Record<string, BoardNodePosition>,
       ),
-    [board.collapsed_lanes, board.nodes, graph.edges, graph.nodes],
+    [board.nodes, graph.edges, graph.nodes],
   )
 
   const canvasNodes = useMemo<BoardCanvasNode[]>(() => {
-    const groupNodes: GroupFrameFlowNode[] = board.groups.map((g) => ({
-      id: `group:${g.id}`,
-      type: "boardGroup",
-      position: { x: g.x, y: g.y },
-      zIndex: -1,
-      selected: selectedNodeId === `group:${g.id}`,
-      data: {
-        group: g,
-        onRename: handleGroupRename,
-        onCycleColor: handleGroupColor,
-        onDelete: handleGroupDelete,
-      },
-    }))
+    const groupNodes: GroupFrameFlowNode[] = board.groups.map((g) => {
+      const id = `group:${g.id}`
+      const size = liveSizes[id]
+      return {
+        id,
+        type: "boardGroup",
+        position: livePositions[id] ?? { x: g.x, y: g.y },
+        zIndex: -1,
+        selected: selectedNodeId === id,
+        data: {
+          group: size ? { ...g, w: size.w, h: size.h } : g,
+          onRename: handleGroupRename,
+          onCycleColor: handleGroupColor,
+          onResize: handleGroupResize,
+          onDelete: handleGroupDelete,
+        },
+      }
+    })
 
     const itemNodes: FlowCardNode[] = layout.visibleNodes.map((item) => ({
       id: item.id,
       type: "flowCard",
-      position: layout.positions[item.id] ?? { x: 0, y: 0 },
+      position: livePositions[item.id] ??
+        layout.positions[item.id] ?? { x: 0, y: 0 },
       selected: selectedNodeId === item.id,
       data: {
         item,
         costTint,
-        dimmed: runTrace !== null && !runTrace.nodeIds.has(item.id),
+        onToggleSubagents: handleToggleWorkerSubagents,
+        onOpenSetup: handleOpenWorkerSetup,
       },
     }))
 
-    const noteNodes: StickyNoteFlowNode[] = board.notes.map((note) => ({
-      id: `note:${note.id}`,
-      type: "stickyNote",
-      position: { x: note.x, y: note.y },
-      selected: selectedNodeId === `note:${note.id}`,
-      data: {
-        note,
-        onChangeText: handleNoteText,
-        onCycleColor: handleNoteColor,
-        onDelete: handleNoteDelete,
-      },
-    }))
+    const noteNodes: StickyNoteFlowNode[] = board.notes.map((note) => {
+      const id = `note:${note.id}`
+      const size = liveSizes[id]
+      return {
+        id,
+        type: "stickyNote",
+        position: livePositions[id] ?? { x: note.x, y: note.y },
+        selected: selectedNodeId === id,
+        data: {
+          note: size ? { ...note, w: size.w, h: size.h } : note,
+          onChangeText: handleNoteText,
+          onCycleColor: handleNoteColor,
+          onResize: handleNoteResize,
+          onDelete: handleNoteDelete,
+        },
+      }
+    })
 
-    return [...groupNodes, ...itemNodes, ...noteNodes]
+    const envNotes: EnvNoteFlowNode[] = showEnvNote
+      ? [
+          {
+            id: WORKSPACE_ENV_NOTE_NODE_ID,
+            type: "envNote",
+            position:
+              livePositions[WORKSPACE_ENV_NOTE_NODE_ID] ??
+              board.nodes[WORKSPACE_ENV_NOTE_NODE_ID] ??
+              DEFAULT_ENV_NOTE_POSITION,
+            selected: selectedNodeId === WORKSPACE_ENV_NOTE_NODE_ID,
+            data: {
+              workspace: wsPath,
+              envVars: catalog?.env_vars ?? [],
+              envRequests: envRequests.filter((e) => e.workspace === wsPath),
+              width: liveSizes[WORKSPACE_ENV_NOTE_NODE_ID]?.w ?? 260,
+              height: liveSizes[WORKSPACE_ENV_NOTE_NODE_ID]?.h ?? 170,
+              onSetEnv: handleSetEnv,
+              onOpenSettings: onOpenWorkspaceSettings,
+              onResizeEnd: (w, h) =>
+                setLiveSizes((prev) => ({
+                  ...prev,
+                  [WORKSPACE_ENV_NOTE_NODE_ID]: { w, h },
+                })),
+            },
+          },
+        ]
+      : []
+
+    return [...groupNodes, ...envNotes, ...itemNodes, ...noteNodes]
   }, [
     board.groups,
+    board.nodes,
     board.notes,
+    catalog?.env_vars,
     costTint,
+    envRequests,
     handleGroupColor,
     handleGroupDelete,
     handleGroupRename,
+    handleGroupResize,
     handleNoteColor,
     handleNoteDelete,
+    handleNoteResize,
     handleNoteText,
+    handleOpenWorkerSetup,
+    handleSetEnv,
+    handleToggleWorkerSubagents,
     layout.positions,
     layout.visibleNodes,
-    runTrace,
+    livePositions,
+    liveSizes,
+    onOpenWorkspaceSettings,
     selectedNodeId,
+    showEnvNote,
+    wsPath,
   ])
 
   const visibleIds = useMemo(
@@ -497,11 +630,16 @@ function HubFlowBoardInner({
     [layout.visibleNodes],
   )
 
-  const canvasEdges = useMemo<Edge[]>(() => {
+  const handleSelectEdge = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId)
+    setSelectedNodeId(null)
+    onInspectSession(null)
+  }, [onInspectSession])
+
+  const canvasEdges = useMemo<AnnotatedFlowEdge[]>(() => {
     return graph.edges
       .filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target))
       .map((edge) => {
-        const dimmed = runTrace !== null && !runTrace.edgeIds.has(edge.id)
         const strokeVar =
           edge.status === "error"
             ? "var(--m-error)"
@@ -509,111 +647,70 @@ function HubFlowBoardInner({
               ? "var(--m-warning)"
               : edge.status === "disabled"
                 ? "var(--m-faint)"
-                : edge.kind === "manages" || edge.kind === "channel"
+                : edge.bubbleKind !== "idle"
                   ? "var(--m-accent)"
                   : "var(--m-border)"
+        const marker = {
+          type: MarkerType.ArrowClosed,
+          color: strokeVar,
+          width: 16,
+          height: 16,
+        }
         return {
           id: edge.id,
+          type: "annotated",
           source: edge.source,
           target: edge.target,
           sourceHandle: edge.sourceHandle,
           targetHandle: edge.targetHandle,
-          label: edge.label,
           animated: edge.animated,
           deletable: edge.deletable,
           selected: selectedEdgeId === edge.id,
+          markerEnd: edge.direction === "forward" ? marker : undefined,
+          markerStart: edge.direction === "reverse" ? marker : undefined,
           style: {
             stroke: strokeVar,
             strokeWidth: selectedEdgeId === edge.id ? 2.5 : 1.75,
-            opacity: dimmed ? 0.2 : 1,
           },
-          labelStyle: {
-            fill: "var(--m-muted)",
-            fontSize: 10,
-          },
-          labelBgStyle: {
-            fill: "var(--m-surface)",
+          data: {
+            fromLabel: edge.fromLabel,
+            toLabel: edge.toLabel,
+            direction: edge.direction,
+            bubbleKind: edge.bubbleKind,
+            bubbleText: edge.bubbleText,
+            onSelectEdge: handleSelectEdge,
           },
         }
       })
-  }, [graph.edges, runTrace, selectedEdgeId, visibleIds])
+  }, [graph.edges, handleSelectEdge, selectedEdgeId, visibleIds])
 
-  const handleGrantCapability = useCallback(
+  const handleSetSubagentPermission = useCallback(
     async (
       agentId: string,
-      category: FlowResourceCategory,
-      resourceKey: string,
-      permission: FlowEdgePermission,
+      agentType: string,
+      permission: HubPermissionLevel | null,
     ) => {
       const target = wsAgents.find((a) => a.id === agentId)
       if (!target) return
       setBusy(true)
       setNotice(null)
       try {
-        const nextCaps = patchCapabilities(
+        const nextCaps = patchSubagentCapability(
           target.capabilities,
-          category,
-          resourceKey,
+          agentType,
           permission,
         )
         await hubApi.updateHubAgent(target.id, { capabilities: nextCaps })
         onRefresh()
       } catch (e) {
         onError(
-          e instanceof Error ? e.message : "Failed to update capability grant",
+          e instanceof Error ? e.message : "Failed to update subagent grant",
         )
       } finally {
         setBusy(false)
       }
     },
     [onError, onRefresh, wsAgents],
-  )
-
-  const handleRemoveCapability = useCallback(
-    async (
-      agentId: string,
-      category: FlowResourceCategory,
-      resourceKey: string,
-    ) => {
-      const target = wsAgents.find((a) => a.id === agentId)
-      if (!target) return
-      setBusy(true)
-      setNotice(null)
-      try {
-        const nextCaps = patchCapabilities(
-          target.capabilities,
-          category,
-          resourceKey,
-          null,
-        )
-        await hubApi.updateHubAgent(target.id, { capabilities: nextCaps })
-        setSelectedEdgeId(null)
-        onRefresh()
-      } catch (e) {
-        onError(
-          e instanceof Error ? e.message : "Failed to remove capability grant",
-        )
-      } finally {
-        setBusy(false)
-      }
-    },
-    [onError, onRefresh, wsAgents],
-  )
-
-  const handleRewireTrigger = useCallback(
-    async (triggerId: string, targetAgentId: string) => {
-      setBusy(true)
-      setNotice(null)
-      try {
-        await hubApi.updateHubTrigger(triggerId, { agent_id: targetAgentId })
-        onRefresh()
-      } catch (e) {
-        onError(e instanceof Error ? e.message : "Failed to rewire trigger")
-      } finally {
-        setBusy(false)
-      }
-    },
-    [onError, onRefresh],
   )
 
   const handleConnect = useCallback(
@@ -624,28 +721,13 @@ function HubFlowBoardInner({
         setNotice({ tone: "error", text: plan.reason })
         return
       }
-      if (plan.action === "rewire_trigger") {
-        void handleRewireTrigger(plan.triggerId, plan.targetAgentId)
-        setNotice({
-          tone: "info",
-          text: `Rewired trigger to ${plan.targetAgentName}.`,
-        })
-        return
-      }
-      const perm: FlowEdgePermission =
-        plan.resourceCategory === "dir" ? "read" : "ask"
-      void handleGrantCapability(
-        plan.agentId,
-        plan.resourceCategory,
-        plan.resourceKey,
-        perm,
-      )
+      void handleSetSubagentPermission(plan.agentId, plan.agentType, "allow")
       setNotice({
         tone: "info",
-        text: `Connected ${plan.agentName} -> ${plan.resourceKey} (${perm}).`,
+        text: `Connected ${plan.agentName} → ${plan.agentType} (allow).`,
       })
     },
-    [graph, handleGrantCapability, handleRewireTrigger],
+    [graph, handleSetSubagentPermission],
   )
 
   const handleEdgesDelete = useCallback(
@@ -655,22 +737,58 @@ function HubFlowBoardInner({
         if (
           flowEdge?.deletable &&
           flowEdge.agentId &&
-          flowEdge.resourceCategory &&
           flowEdge.resourceKey
         ) {
-          void handleRemoveCapability(
+          void handleSetSubagentPermission(
             flowEdge.agentId,
-            flowEdge.resourceCategory,
             flowEdge.resourceKey,
+            null,
           )
+          setSelectedEdgeId(null)
         }
       }
     },
-    [graph.edges, handleRemoveCapability],
+    [graph.edges, handleSetSubagentPermission],
+  )
+
+  const handleNodesChange = useCallback<OnNodesChange<BoardCanvasNode>>(
+    (changes) => {
+      const posUpdates: Record<string, BoardNodePosition> = {}
+      let hasPos = false
+      for (const change of changes.getByType("position")) {
+        if (change.position) {
+          posUpdates[change.id] = change.position
+          hasPos = true
+        }
+      }
+      if (hasPos) {
+        setLivePositions((prev) => ({ ...prev, ...posUpdates }))
+      }
+    },
+    [],
   )
 
   const handleNodeDragStop = useCallback(
     (_event: unknown, node: Node) => {
+      setLivePositions((prev) => {
+        if (!(node.id in prev)) return prev
+        const next = { ...prev }
+        delete next[node.id]
+        return next
+      })
+      if (node.id === WORKSPACE_ENV_NOTE_NODE_ID) {
+        scheduleBoardSave({
+          ...board,
+          nodes: {
+            ...board.nodes,
+            [WORKSPACE_ENV_NOTE_NODE_ID]: {
+              x: node.position.x,
+              y: node.position.y,
+            },
+          },
+        })
+        return
+      }
       if (node.id.startsWith("note:")) {
         const noteId = node.id.slice(5)
         scheduleBoardSave({
@@ -707,27 +825,16 @@ function HubFlowBoardInner({
   )
 
   function handleTidyLayout() {
-    const tidied = computeFiveLaneLayout(
-      graph.nodes,
-      graph.edges,
-      {},
-      board.collapsed_lanes,
-      { forceTidy: true },
-    )
-    scheduleBoardSave({
-      ...board,
-      nodes: tidied.positions,
+    setLivePositions({})
+    const tidied = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
+      forceTidy: true,
     })
-  }
-
-  function handleToggleLane(lane: string) {
-    const exists = board.collapsed_lanes.includes(lane)
-    const nextLanes = exists
-      ? board.collapsed_lanes.filter((l) => l !== lane)
-      : [...board.collapsed_lanes, lane]
     scheduleBoardSave({
       ...board,
-      collapsed_lanes: nextLanes,
+      nodes: {
+        ...tidied.positions,
+        [WORKSPACE_ENV_NOTE_NODE_ID]: DEFAULT_ENV_NOTE_POSITION,
+      },
     })
   }
 
@@ -736,8 +843,8 @@ function HubFlowBoardInner({
     const nextNote: BoardNote = {
       id: `note-${Date.now().toString(36)}`,
       text: "",
-      x: 80 + (idx % 4) * 40,
-      y: 360 + (idx % 3) * 40,
+      x: 40 + (idx % 4) * 32,
+      y: 260 + (idx % 3) * 32,
       w: 220,
       h: 120,
       color: "info",
@@ -752,11 +859,11 @@ function HubFlowBoardInner({
     const idx = board.groups.length + 1
     const nextGroup: BoardGroup = {
       id: `group-${Date.now().toString(36)}`,
-      title: `Group ${idx}`,
-      x: 340,
-      y: 100 + idx * 30,
-      w: 360,
-      h: 220,
+      title: `Team ${idx}`,
+      x: 300,
+      y: 180 + idx * 24,
+      w: 440,
+      h: 240,
       color: "neutral",
     }
     scheduleBoardSave({
@@ -769,7 +876,7 @@ function HubFlowBoardInner({
     () => graph.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph.nodes, selectedNodeId],
   )
-  const selectedEdge = useMemo<FlowEdgeItem | null>(
+  const selectedEdge = useMemo(
     () => graph.edges.find((e) => e.id === selectedEdgeId) ?? null,
     [graph.edges, selectedEdgeId],
   )
@@ -778,8 +885,8 @@ function HubFlowBoardInner({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="border-border bg-background/95 flex flex-wrap items-center gap-1.5 border-b px-3 py-2 backdrop-blur-sm">
         <FlowNodePalette
-          onAddWorker={() => onOpenAgentForm(undefined)}
-          onAddTrigger={onOpenTriggerForm}
+          templates={templates}
+          onAddWorker={(tpl) => onOpenAgentForm(undefined, tpl)}
           onAddNote={handleAddNote}
           onAddGroup={handleAddGroup}
           onOpenWorkspaceSettings={onOpenWorkspaceSettings}
@@ -816,26 +923,42 @@ function HubFlowBoardInner({
         </Button>
 
         <div className="border-border flex items-center gap-1 border-l pl-2">
-          {LANE_ORDER.filter((l) => l !== "manager").map((lane) => {
-            const collapsed = board.collapsed_lanes.includes(lane)
-            return (
-              <Button
-                key={lane}
-                type="button"
-                size="xs"
-                variant={collapsed ? "outline" : "secondary"}
-                onClick={() => handleToggleLane(lane)}
-                aria-pressed={!collapsed}
-                title={
-                  collapsed
-                    ? `Show ${LANE_LABELS[lane]} lane`
-                    : `Collapse ${LANE_LABELS[lane]} lane`
-                }
-              >
-                {LANE_LABELS[lane]}
-              </Button>
-            )
-          })}
+          <Button
+            type="button"
+            size="xs"
+            variant={showAllSubagents ? "secondary" : "outline"}
+            aria-pressed={showAllSubagents}
+            onClick={() => {
+              const next = !showAllSubagents
+              setShowAllSubagents(next)
+              if (!next) {
+                setExpandedSubagentOwners(new Set())
+              }
+            }}
+          >
+            <HugeiconsIcon
+              icon={CpuIcon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>Subagents</span>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={showEnvNote ? "secondary" : "outline"}
+            aria-pressed={showEnvNote}
+            onClick={() => setShowEnvNote((v) => !v)}
+          >
+            <HugeiconsIcon
+              icon={Key01Icon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>Env note</span>
+          </Button>
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -854,47 +977,6 @@ function HubFlowBoardInner({
             />
             <span>Cost</span>
           </Button>
-
-          <label className="sr-only" htmlFor="flow-run-trace-select">
-            Trace run
-          </label>
-          <div className="flex items-center gap-1">
-            <HugeiconsIcon
-              icon={GitBranchIcon}
-              strokeWidth={2}
-              className="text-muted-foreground size-3"
-              aria-hidden="true"
-            />
-            <Select
-              value={tracedRunId || ALL_TOPOLOGY}
-              onValueChange={(v) =>
-                setTracedRunId(!v || v === ALL_TOPOLOGY ? "" : v)
-              }
-            >
-              <SelectTrigger
-                id="flow-run-trace-select"
-                size="sm"
-                className="h-6! max-w-44"
-              >
-                <SelectValue>
-                  {(() => {
-                    const matched = wsRuns.find((r) => r.id === tracedRunId)
-                    return matched
-                      ? `Trace: ${matched.origin} (${matched.state})`
-                      : "All topology"
-                  })()}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent alignItemWithTrigger={false}>
-                <SelectItem value={ALL_TOPOLOGY}>All topology</SelectItem>
-                {wsRuns.map((r) => (
-                  <SelectItem key={r.id} value={r.id}>
-                    Trace: {r.origin} ({r.state})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
 
           <Button
             type="button"
@@ -996,18 +1078,23 @@ function HubFlowBoardInner({
         {outlineOpen ? (
           <FlowOutlineView
             graph={graph}
+            envVars={catalog?.env_vars ?? []}
             selectedNodeId={selectedNodeId}
             selectedEdgeId={selectedEdgeId}
-            tracedNodeIds={runTrace?.nodeIds ?? null}
             onSelectNode={(id) => {
               setSelectedNodeId(id)
               setSelectedEdgeId(null)
+              setInspectorTabRequest((prev) => ({
+                tab: "ongoing",
+                seq: prev.seq + 1,
+              }))
             }}
             onSelectEdge={(id) => {
               setSelectedEdgeId(id)
               setSelectedNodeId(null)
             }}
             onOpenChat={onOpenChat}
+            onOpenWorkspaceSettings={onOpenWorkspaceSettings}
           />
         ) : (
           <div className="min-w-0 flex-1">
@@ -1015,13 +1102,19 @@ function HubFlowBoardInner({
               nodes={canvasNodes}
               edges={canvasEdges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
               fitView
+              onNodesChange={handleNodesChange}
               onConnect={handleConnect}
               onEdgesDelete={handleEdgesDelete}
               onNodeDragStop={handleNodeDragStop}
               onNodeClick={(_e, node) => {
                 setSelectedNodeId(node.id)
                 setSelectedEdgeId(null)
+                setInspectorTabRequest((prev) => ({
+                  tab: "ongoing",
+                  seq: prev.seq + 1,
+                }))
               }}
               onEdgeClick={(_e, edge) => {
                 setSelectedEdgeId(edge.id)
@@ -1030,6 +1123,7 @@ function HubFlowBoardInner({
               onPaneClick={() => {
                 setSelectedNodeId(null)
                 setSelectedEdgeId(null)
+                onInspectSession(null)
               }}
             >
               <Background />
@@ -1040,34 +1134,31 @@ function HubFlowBoardInner({
         )}
 
         <FlowInspector
+          workspace={wsPath}
+          workspaceSkills={workspace.discovery.skills}
+          tabRequest={inspectorTabRequest}
           graph={graph}
           selectedNode={selectedNode}
           selectedEdge={selectedEdge}
           agents={wsAgents}
+          runs={runs}
+          tasks={tasks}
           triggers={wsTriggers}
+          inbox={inbox}
+          permissionRequests={permissionRequests}
+          envRequests={envRequests}
           catalog={catalog}
+          activitiesByAgent={activitiesByAgent}
+          sessionViews={sessionViews}
+          threadsByAgent={threadsByAgent}
           busy={busy}
           onClose={() => {
             setSelectedNodeId(null)
             setSelectedEdgeId(null)
+            onInspectSession(null)
           }}
           onOpenChat={onOpenChat}
-          onRunAgent={(agentId) => {
-            const agent = wsAgents.find((a) => a.id === agentId)
-            setBusy(true)
-            void hubApi
-              .runHubAgent(agentId, {
-                prompt: agent
-                  ? `Review open tasks for ${agent.name}`
-                  : "Review workspace status",
-                new_thread: false,
-              })
-              .then(onRefresh)
-              .catch((e: unknown) =>
-                onError(e instanceof Error ? e.message : "Failed to start run"),
-              )
-              .finally(() => setBusy(false))
-          }}
+          onOpenSession={onOpenSession}
           onEditAgent={(agent) => onOpenAgentForm(agent)}
           onTogglePauseAgent={(agent) => {
             setBusy(true)
@@ -1086,58 +1177,80 @@ function HubFlowBoardInner({
               )
               .finally(() => setBusy(false))
           }}
-          onRewireTrigger={(triggerId, agentId) =>
-            void handleRewireTrigger(triggerId, agentId)
-          }
-          onSaveTriggerDetails={(triggerId, patch) => {
+          onRunPrompt={async (agentId, prompt) => {
             setBusy(true)
-            void hubApi
-              .updateHubTrigger(triggerId, patch)
-              .then(() => {
-                setNotice({ tone: "info", text: "Trigger updated." })
-                onRefresh()
+            try {
+              await hubApi.runHubAgent(agentId, { prompt, new_thread: false })
+              onRefresh()
+            } catch (e) {
+              onError(
+                e instanceof Error ? e.message : "Failed to run agent prompt",
+              )
+            } finally {
+              setBusy(false)
+            }
+          }}
+          onSteerRun={async (runId, steer) => {
+            setBusy(true)
+            try {
+              await hubApi.amendHubRun(runId, {
+                steer,
+                approval_mode: null,
+                max_session_tokens: null,
+                max_cost_usd: null,
               })
-              .catch((e) =>
-                onError(
-                  e instanceof Error ? e.message : "Failed to update trigger",
-                ),
+            } catch (e) {
+              onError(
+                e instanceof Error ? e.message : "Failed to steer active run",
               )
-              .finally(() => setBusy(false))
+            } finally {
+              setBusy(false)
+            }
           }}
-          onToggleTrigger={(trigger) => {
+          onStopRun={async (runId) => {
             setBusy(true)
-            void hubApi
-              .toggleHubTrigger(trigger.id, { enabled: !trigger.enabled })
-              .then(onRefresh)
-              .catch((e) =>
-                onError(
-                  e instanceof Error ? e.message : "Failed to toggle trigger",
-                ),
-              )
-              .finally(() => setBusy(false))
+            try {
+              await hubApi.stopHubRun(runId)
+              onRefresh()
+            } catch (e) {
+              onError(e instanceof Error ? e.message : "Failed to stop run")
+            } finally {
+              setBusy(false)
+            }
           }}
-          onDeleteTrigger={(trigger) => {
+          onContinueRun={async (runId) => {
             setBusy(true)
-            void hubApi
-              .deleteHubTrigger(trigger.id)
-              .then(() => {
-                setSelectedNodeId(null)
-                onRefresh()
+            try {
+              await hubApi.continueHubRun(runId, {
+                prompt: "",
+                inspected: false,
+                inspection_note: null,
               })
-              .catch((e) =>
-                onError(
-                  e instanceof Error ? e.message : "Failed to delete trigger",
-                ),
+              onRefresh()
+            } catch (e) {
+              onError(
+                e instanceof Error ? e.message : "Failed to continue run",
               )
-              .finally(() => setBusy(false))
+            } finally {
+              setBusy(false)
+            }
           }}
-          onGrantCapability={(agentId, category, key, permission) =>
-            void handleGrantCapability(agentId, category, key, permission)
-          }
-          onRemoveCapability={(agentId, category, key) =>
-            void handleRemoveCapability(agentId, category, key)
-          }
-          onOpenTrust={onOpenTrust}
+          onUpsertTask={async (req: UpsertTaskRequest) => {
+            setBusy(true)
+            try {
+              await hubApi.upsertHubTask(req)
+              onRefresh()
+            } catch (e) {
+              onError(e instanceof Error ? e.message : "Failed to save task")
+            } finally {
+              setBusy(false)
+            }
+          }}
+          onSetSubagentPermission={handleSetSubagentPermission}
+          onInspectSession={onInspectSession}
+          onSessionEventsLoaded={onSessionEventsLoaded}
+          onThreadsLoaded={onThreadsLoaded}
+          onOpenOps={onOpenOps}
           onOpenWorkspaceSettings={onOpenWorkspaceSettings}
         />
       </div>

@@ -366,18 +366,6 @@ fn caps_large_definition_instructions() {
 }
 
 #[test]
-fn prune_message_names_count_and_window() {
-    assert_eq!(
-        format_prune_message(3, 30),
-        "Pruned 3 sessions (older than 30 days)"
-    );
-    assert_eq!(
-        format_prune_message(1, 7),
-        "Pruned 1 sessions (older than 7 days)"
-    );
-}
-
-#[test]
 fn help_text_lists_agent_and_skill_surfaces() {
     for needle in [
         "--agent <ID>",
@@ -2653,15 +2641,11 @@ fn exit_summary_shows_logo_title_and_resume_command() {
     assert!(plain.contains("  ████  ████\n"));
     assert!(plain.contains("Session   Readiness review check"));
     assert!(plain.contains("Continue  meerai --resume ses_abc123"));
-}
 
-#[cfg(feature = "tui")]
-#[test]
-fn exit_summary_falls_back_to_the_session_id_without_a_title() {
     for title in [None, Some("   ")] {
-        let summary = exit_summary("ses_abc123", title);
-        assert!(summary.contains("Session   ses_abc123"));
-        assert!(summary.contains("Continue  meerai --resume ses_abc123"));
+        let fallback = exit_summary("ses_abc123", title);
+        assert!(fallback.contains("Session   ses_abc123"));
+        assert!(fallback.contains("Continue  meerai --resume ses_abc123"));
     }
 }
 

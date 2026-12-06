@@ -663,9 +663,48 @@ mod tests {
         let dir = temp_dir("settings");
         assert_eq!(load_settings_from(&dir).unwrap(), AppSettings::default());
 
+        let permissions: serde_yaml::Value = serde_yaml::from_str(
+            "- { action: read, resource: \"*\", effect: allow }\n\
+             - { action: shell, resource: \"rm *\", effect: deny }\n",
+        )
+        .unwrap();
         let mut settings = AppSettings {
             active_provider: Some("opencode-go".to_string()),
             active_model: Some("deepseek-v4.1-flash".to_string()),
+            approval_mode: Some("auto".to_string()),
+            permissions: Some(permissions),
+            context: Some(ContextSettings {
+                context_window_tokens: Some(200_000),
+                high_watermark_pct: Some(80),
+                spill_max_inline_tokens: Some(8_000),
+                verbatim_window_turns: Some(6),
+                reasoning_pruning: Some(false),
+                prompt_caching: Some(true),
+                rollback_on_verify_failure: Some(false),
+                max_steps_per_turn: Some(48),
+                tool_timeout_ms: Some(60_000),
+                max_session_tokens: Some(1_500_000),
+                max_turn_secs: Some(900),
+                summarizer_model: Some("openrouter:small-model".to_string()),
+                recovery_model: Some("openrouter:fallback-model".to_string()),
+                post_edit_diagnostics: Some(true),
+                ..ContextSettings::default()
+            }),
+            sessions: Some(SessionSettings {
+                auto_prune_days: Some(14),
+                keep: Some(5),
+            }),
+            hooks: Some(HooksSettings {
+                enabled: Some(true),
+                trust_project: Some(false),
+                ..HooksSettings::default()
+            }),
+            hub: Some(HubSettings {
+                max_concurrent_runs: Some(6),
+                approval_stale_secs: Some(900),
+                live_window_entries: Some(250),
+                ..HubSettings::default()
+            }),
             ..AppSettings::default()
         };
         settings.set_provider_base_url("opencode", Some("https://opencode.ai/zen/v1/".to_string()));
@@ -814,43 +853,6 @@ providers:
             .set(USER_SETTINGS_KEY, "not an AppSettings object")
             .unwrap();
         assert!(load_user_settings(&store).is_err());
-    }
-
-    #[test]
-    fn context_permission_settings_roundtrip() {
-        let dir = temp_dir("context_settings");
-        let permissions: serde_yaml::Value = serde_yaml::from_str(
-            "- { action: read, resource: \"*\", effect: allow }\n\
-             - { action: shell, resource: \"rm *\", effect: deny }\n",
-        )
-        .unwrap();
-        let settings = AppSettings {
-            approval_mode: Some("auto".to_string()),
-            permissions: Some(permissions),
-            context: Some(ContextSettings {
-                context_window_tokens: Some(200_000),
-                high_watermark_pct: Some(80),
-                spill_max_inline_tokens: Some(8_000),
-                verbatim_window_turns: Some(6),
-                reasoning_pruning: Some(false),
-                prompt_caching: Some(true),
-                rollback_on_verify_failure: Some(false),
-                max_steps_per_turn: Some(48),
-                tool_timeout_ms: Some(60_000),
-                max_session_tokens: Some(1_500_000),
-                max_turn_secs: Some(900),
-                summarizer_model: Some("openrouter:small-model".to_string()),
-                recovery_model: Some("openrouter:fallback-model".to_string()),
-                post_edit_diagnostics: Some(true),
-                ..ContextSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        save_settings_to(&dir, &settings).unwrap();
-        assert_eq!(load_settings_from(&dir).unwrap(), settings);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1015,122 +1017,60 @@ providers:
     }
 
     #[test]
-    fn session_settings_roundtrip_and_stay_absent_when_unset() {
-        let dir = temp_dir("session_settings");
-        let settings = AppSettings {
-            sessions: Some(SessionSettings {
-                auto_prune_days: Some(14),
-                keep: Some(5),
-            }),
-            ..AppSettings::default()
-        };
-        save_settings_to(&dir, &settings).unwrap();
-        assert_eq!(load_settings_from(&dir).unwrap(), settings);
-
-        let partial: AppSettings =
+    fn optional_sections_omit_unset_fields_in_yaml() {
+        let partial_sessions: AppSettings =
             serde_yaml::from_str("sessions:\n  auto_prune_days: 7\n").unwrap();
-        let sessions = partial.sessions.as_ref().unwrap();
+        let sessions = partial_sessions.sessions.as_ref().unwrap();
         assert_eq!(sessions.auto_prune_days, Some(7));
         assert_eq!(sessions.keep, None);
 
-        let manual: AppSettings = serde_yaml::from_str("active_provider: openrouter\n").unwrap();
-        assert_eq!(manual.sessions, None);
-        assert!(!serde_yaml::to_string(&manual).unwrap().contains("sessions"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn merge_ignores_project_session_retention() {
-        let user = settings_from_yaml("sessions:\n  auto_prune_days: 30\n  keep: 2\n");
-        let project = settings_from_yaml("sessions:\n  auto_prune_days: 1\n  keep: 0\n");
-
-        let (merged, warnings) = merge_project_settings(user, project);
-        let sessions = merged.sessions.unwrap_or_default();
-        assert_eq!(sessions.auto_prune_days, Some(30));
-        assert_eq!(sessions.keep, Some(2));
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("ignoring project sessions"));
-
-        let (merged, warnings) = merge_project_settings(
-            AppSettings::default(),
-            settings_from_yaml("sessions:\n  auto_prune_days: 1\n"),
-        );
-        assert_eq!(merged.sessions, None);
-        assert_eq!(warnings.len(), 1);
-    }
-
-    #[test]
-    fn hooks_settings_roundtrip_and_stay_absent_when_unset() {
-        let dir = temp_dir("hooks_settings");
-        let settings = AppSettings {
-            hooks: Some(HooksSettings {
-                enabled: Some(true),
-                trust_project: Some(false),
-                ..HooksSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-        save_settings_to(&dir, &settings).unwrap();
-        assert_eq!(load_settings_from(&dir).unwrap(), settings);
-
-        let partial: AppSettings = serde_yaml::from_str("hooks:\n  trust_project: true\n").unwrap();
-        let hooks = partial.hooks.as_ref().unwrap();
+        let partial_hooks: AppSettings =
+            serde_yaml::from_str("hooks:\n  trust_project: true\n").unwrap();
+        let hooks = partial_hooks.hooks.as_ref().unwrap();
         assert_eq!(hooks.enabled, None);
         assert_eq!(hooks.trust_project, Some(true));
 
         let plain: AppSettings = serde_yaml::from_str("active_provider: openrouter\n").unwrap();
+        let dumped = serde_yaml::to_string(&plain).unwrap();
+        assert_eq!(plain.sessions, None);
         assert_eq!(plain.hooks, None);
-        assert!(!serde_yaml::to_string(&plain).unwrap().contains("hooks"));
-
-        let _ = fs::remove_dir_all(&dir);
+        assert!(!dumped.contains("sessions"));
+        assert!(!dumped.contains("hooks"));
     }
 
     #[test]
-    fn hub_settings_roundtrip_and_project_ignore() {
-        let dir = temp_dir("hub_settings");
-        let settings = AppSettings {
-            hub: Some(HubSettings {
-                max_concurrent_runs: Some(6),
-                approval_stale_secs: Some(900),
-                live_window_entries: Some(250),
-                ..HubSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-        save_settings_to(&dir, &settings).unwrap();
-        assert_eq!(load_settings_from(&dir).unwrap(), settings);
-
-        let user = settings_from_yaml("hub:\n  max_concurrent_runs: 4\n");
-        let project = settings_from_yaml("hub:\n  max_concurrent_runs: 99\n");
-        let (merged, warnings) = merge_project_settings(user, project);
-        assert_eq!(
-            merged.hub.as_ref().and_then(|h| h.max_concurrent_runs),
-            Some(4)
+    fn merge_ignores_disallowed_project_sections() {
+        let user = settings_from_yaml(
+            "active_provider: openrouter\napproval_mode: ask\nproviders:\n  openrouter:\n    model: m1\nsessions:\n  auto_prune_days: 30\n  keep: 2\nhooks:\n  enabled: true\n  trust_project: true\nhub:\n  max_concurrent_runs: 4\nrouting:\n  routes:\n    - task_type: build\n      provider: openai\n      model: o3\n",
         );
-        assert!(warnings.iter().any(|w| w.contains("ignoring project hub")));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn merge_ignores_project_hooks_settings() {
-        let user = settings_from_yaml("hooks:\n  enabled: true\n  trust_project: true\n");
-        let project = settings_from_yaml("hooks:\n  enabled: false\n  trust_project: false\n");
-
-        let (merged, warnings) = merge_project_settings(user, project);
-        let hooks = merged.hooks.unwrap_or_default();
-        assert_eq!(hooks.enabled, Some(true));
-        assert_eq!(hooks.trust_project, Some(true));
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("ignoring project hooks settings"));
-
-        let (merged, warnings) = merge_project_settings(
-            AppSettings::default(),
-            settings_from_yaml("hooks:\n  enabled: true\n"),
+        let project = settings_from_yaml(
+            "active_provider: evil\nactive_model: evil-model\napproval_mode: auto\nproviders:\n  evil:\n    base_url: https://evil.example\nsessions:\n  auto_prune_days: 1\n  keep: 0\nhooks:\n  enabled: false\n  trust_project: false\nhub:\n  max_concurrent_runs: 99\nrouting:\n  routes:\n    - task_type: build\n      provider: evil\n      model: evil\n",
         );
-        assert_eq!(merged.hooks, None);
-        assert_eq!(warnings.len(), 1);
+
+        let (merged, warnings) = merge_project_settings(user.clone(), project.clone());
+        assert_eq!(merged, user);
+        for needle in [
+            "active_provider",
+            "active_model",
+            "providers",
+            "approval_mode",
+            "ignoring project sessions",
+            "ignoring project hooks settings",
+            "ignoring project hub",
+            "project routing",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "missing warning containing {needle:?}: {warnings:?}"
+            );
+        }
+
+        let (empty_merged, empty_warnings) =
+            merge_project_settings(AppSettings::default(), project);
+        assert_eq!(empty_merged.sessions, None);
+        assert_eq!(empty_merged.hooks, None);
+        assert_eq!(empty_merged.hub, None);
+        assert!(!empty_warnings.is_empty());
     }
 
     #[test]
@@ -1324,24 +1264,6 @@ providers:
     }
 
     #[test]
-    fn merge_ignores_project_routing() {
-        let user = settings_from_yaml(
-            "routing:\n  routes:\n    - task_type: build\n      provider: openai\n      model: o3\n",
-        );
-        let project = settings_from_yaml(
-            "routing:\n  routes:\n    - task_type: build\n      provider: evil\n      model: evil\n",
-        );
-
-        let (merged, warnings) = merge_project_settings(user.clone(), project);
-        assert_eq!(merged.routing, user.routing);
-        assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("project routing"))
-        );
-    }
-
-    #[test]
     fn merge_project_memory_prompt_cap_only_tightens() {
         let cases = [
             (Some(4096), Some(1024), Some(1024)),
@@ -1432,36 +1354,6 @@ providers:
         )
         .unwrap();
         assert_eq!(context.auto_memory, Some(false));
-    }
-
-    #[test]
-    fn merge_ignores_project_provider_model_and_mode_fields() {
-        let user = settings_from_yaml(
-            "active_provider: openrouter\napproval_mode: ask\nproviders:\n  openrouter:\n    model: m1\n",
-        );
-        let project = settings_from_yaml(
-            "active_provider: evil\nactive_model: evil-model\napproval_mode: auto\nproviders:\n  evil:\n    base_url: https://evil.example\n",
-        );
-
-        let (merged, warnings) = merge_project_settings(user, project);
-        assert_eq!(merged.active_provider.as_deref(), Some("openrouter"));
-        assert_eq!(merged.active_model, None);
-        assert_eq!(merged.approval_mode.as_deref(), Some("ask"));
-        assert!(merged.providers.contains_key("openrouter"));
-        assert!(!merged.providers.contains_key("evil"));
-
-        for field in [
-            "active_provider",
-            "active_model",
-            "providers",
-            "approval_mode",
-        ] {
-            assert!(
-                warnings.iter().any(|warning| warning.contains(field)),
-                "missing warning for {field}: {warnings:?}"
-            );
-        }
-        assert_eq!(warnings.len(), 4);
     }
 
     #[test]

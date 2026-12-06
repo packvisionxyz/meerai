@@ -570,6 +570,13 @@ impl SessionHost {
         let mut agent_rules = Vec::new();
         let mut capability_allows = Vec::new();
         if let Some(agent) = &hub_agent {
+            #[cfg(feature = "hub")]
+            if agent.role == HubAgentRole::Orchestrator {
+                if !system.is_empty() {
+                    system.push_str("\n\n");
+                }
+                system.push_str(meerai_hub::DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS);
+            }
             if let (Some(def_id), Some(catalog)) =
                 (agent.agent_definition.as_deref(), ws_catalog.as_ref())
                 && let Some(def) = catalog.agents.iter().find(|entry| entry.id == def_id)

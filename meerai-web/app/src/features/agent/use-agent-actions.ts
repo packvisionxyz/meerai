@@ -5,6 +5,8 @@ import type {
   SetSamplingRequest,
 } from "@/protocol/generated"
 
+import { toast } from "sonner"
+
 import { saveBrowserTheme } from "@/app/theme-apply.ts"
 import { clearSessionScrollPosition } from "@/components/transcript-scroll.tsx"
 import {
@@ -335,10 +337,11 @@ async function applyMentionsAndSend(
       ? { prompt, display: prepared.display, attachments }
       : { prompt, display: prepared.display }
 
-  if (steer) {
-    await api.steerPrompt(sessionId, body)
-  } else {
-    await api.submitPrompt(sessionId, body)
+  const response = steer
+    ? await api.steerPrompt(sessionId, body)
+    : await api.submitPrompt(sessionId, body)
+  for (const notice of response.attachmentNotices ?? []) {
+    toast.warning(notice)
   }
 }
 

@@ -1,47 +1,35 @@
-import type { ComponentProps, ReactNode, Ref, UIEventHandler } from "react"
+import type {
+  ComponentProps,
+  KeyboardEventHandler,
+  PointerEventHandler,
+  ReactNode,
+  Ref,
+  TouchEventHandler,
+  UIEventHandler,
+  WheelEventHandler,
+} from "react"
 
-import { SparklesIcon } from "@hugeicons/core-free-icons"
+import { ArrowDown02Icon, SparklesIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 
-import {
-  MessageScroller,
-  MessageScrollerButton,
-  MessageScrollerContent,
-  MessageScrollerItem,
-  MessageScrollerProvider,
-  MessageScrollerViewport,
-  useMessageScroller,
-} from "@/components/ui/message-scroller.tsx"
+import { Button } from "@/components/ui/button.tsx"
 import { cn } from "@/lib/utils.ts"
 
 export const NEAR_BOTTOM_THRESHOLD_PX = 80
-export { useMessageScroller }
 
 export function Conversation({
   className,
-  autoScroll = true,
-  defaultScrollPosition = "end",
   children,
   ...props
-}: ComponentProps<"div"> & {
-  autoScroll?: boolean
-  defaultScrollPosition?: ComponentProps<
-    typeof MessageScrollerProvider
-  >["defaultScrollPosition"]
-}) {
+}: ComponentProps<"div">) {
   return (
-    <MessageScrollerProvider
-      autoScroll={autoScroll}
-      defaultScrollPosition={defaultScrollPosition}
+    <div
+      data-slot="conversation"
+      className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden", className)}
+      {...props}
     >
-      <MessageScroller
-        data-slot="conversation"
-        className={cn("relative flex min-h-0 flex-1 flex-col", className)}
-        {...props}
-      >
-        {children}
-      </MessageScroller>
-    </MessageScrollerProvider>
+      {children}
+    </div>
   )
 }
 
@@ -50,56 +38,75 @@ export function ConversationContent({
   innerClassName,
   label = "Conversation transcript",
   viewportRef,
+  contentRef,
   onViewportScroll,
+  onViewportWheel,
+  onViewportTouchMove,
+  onViewportPointerDown,
+  onViewportKeyDown,
   children,
 }: {
   className?: string
   innerClassName?: string
   label?: string
   viewportRef?: Ref<HTMLDivElement>
+  contentRef?: Ref<HTMLDivElement>
   onViewportScroll?: UIEventHandler<HTMLDivElement>
+  onViewportWheel?: WheelEventHandler<HTMLDivElement>
+  onViewportTouchMove?: TouchEventHandler<HTMLDivElement>
+  onViewportPointerDown?: PointerEventHandler<HTMLDivElement>
+  onViewportKeyDown?: KeyboardEventHandler<HTMLDivElement>
   children: ReactNode
 }) {
   return (
-    <MessageScrollerViewport
+    <div
       ref={viewportRef}
+      data-slot="conversation-viewport"
       role="log"
       aria-live="polite"
       aria-label={label}
+      tabIndex={0}
       onScroll={onViewportScroll}
-      className={className}
+      onWheel={onViewportWheel}
+      onTouchMove={onViewportTouchMove}
+      onPointerDown={onViewportPointerDown}
+      onKeyDown={onViewportKeyDown}
+      className={cn(
+        "size-full min-h-0 min-w-0 scroll-fade-b scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain",
+        className,
+      )}
     >
-      <MessageScrollerContent
+      <div
+        ref={contentRef}
+        data-slot="conversation-content"
         className={cn(
-          "mx-auto w-full max-w-[var(--thread-max)] gap-5 px-3 pt-5 pb-6 sm:px-5",
+          "mx-auto flex h-max min-h-full w-full max-w-[var(--thread-max)] flex-col gap-5 px-3 pt-5 pb-6 sm:px-5",
           innerClassName,
         )}
       >
         {children}
-      </MessageScrollerContent>
-    </MessageScrollerViewport>
+      </div>
+    </div>
   )
 }
 
 export function ConversationItem({
   messageId,
-  scrollAnchor = false,
   className,
   children,
 }: {
   messageId?: string
-  scrollAnchor?: boolean
   className?: string
   children: ReactNode
 }) {
   return (
-    <MessageScrollerItem
-      messageId={messageId}
-      scrollAnchor={scrollAnchor}
-      className={className}
+    <div
+      data-slot="conversation-item"
+      data-message-id={messageId}
+      className={cn("min-w-0 shrink-0", className)}
     >
       {children}
-    </MessageScrollerItem>
+    </div>
   )
 }
 
@@ -146,13 +153,33 @@ export function ConversationEmptyState({
 }
 
 export function ConversationScrollButton({
+  visible,
+  onClick,
   className,
 }: {
+  visible: boolean
+  onClick: () => void
   className?: string
 }) {
   return (
-    <MessageScrollerButton
-      className={cn("shadow-md backdrop-blur-sm", className)}
-    />
+    <Button
+      type="button"
+      variant="secondary"
+      size="icon-sm"
+      aria-label="Scroll to bottom"
+      aria-hidden={!visible}
+      tabIndex={visible ? 0 : -1}
+      onClick={onClick}
+      className={cn(
+        "border-border bg-background text-foreground hover:bg-muted absolute bottom-4 left-1/2 z-10 -translate-x-1/2 border shadow-md backdrop-blur-sm transition-[transform,opacity] duration-200",
+        visible
+          ? "translate-y-0 scale-100 opacity-100"
+          : "pointer-events-none translate-y-2 scale-95 opacity-0",
+        className,
+      )}
+    >
+      <HugeiconsIcon icon={ArrowDown02Icon} strokeWidth={2} aria-hidden="true" />
+      <span className="sr-only">Scroll to bottom</span>
+    </Button>
   )
 }

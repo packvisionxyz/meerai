@@ -281,7 +281,7 @@ export function AgentFormDialog({
           </DialogTitle>
           <DialogDescription>
             {isOrchestrator
-              ? "Orchestrator runs Auto mode and delegates work across the workspace team."
+              ? "Workspace CEO runs Auto mode: plans goals, delegates to workers, resolves questions, and verifies delivery."
               : "Configure worker identity, model override, isolation, budget, and resource grants."}
           </DialogDescription>
         </DialogHeader>

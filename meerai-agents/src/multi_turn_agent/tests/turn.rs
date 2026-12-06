@@ -207,7 +207,7 @@ async fn reports_budget_errors_as_failed_turns() {
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn worker_recovers_once_after_a_provider_failure() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Error("temporary provider failure".to_string()),
@@ -254,7 +254,7 @@ async fn worker_recovers_once_after_a_provider_failure() {
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn worker_uses_the_recovery_model_for_the_recovery_turn() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![
         ScriptedStream::Error("temporary provider failure".to_string()),
@@ -879,8 +879,8 @@ impl Toolset for OrderToolset {
     }
 }
 
-#[test]
-fn turn_deadline_comparison_uses_elapsed_seconds() {
+#[tokio::test(start_paused = true)]
+async fn turn_deadline_comparison_uses_elapsed_seconds() {
     let started = Instant::now();
     assert!(!turn_deadline_exceeded(started, 30, started));
     assert!(!turn_deadline_exceeded(
@@ -993,18 +993,17 @@ fn plan_usage_codes_are_terminal_over_the_status_rule() {
     ));
 }
 
-#[test]
-fn remaining_turn_budget_handles_disabled_exhausted_and_remaining() {
+#[tokio::test(start_paused = true)]
+async fn remaining_turn_budget_handles_disabled_exhausted_and_remaining() {
     let started = Instant::now();
     assert_eq!(remaining_turn_budget(started, 0), None);
-    assert_eq!(
-        remaining_turn_budget(started - Duration::from_secs(120), 30),
-        None
-    );
 
     let left = remaining_turn_budget(started, 30).expect("budget remaining");
     assert!(left > Duration::from_secs(29));
     assert!(left <= Duration::from_secs(30));
+
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(remaining_turn_budget(started, 30), None);
 }
 
 #[tokio::test]
@@ -1074,7 +1073,7 @@ async fn executed_reads_keep_their_result_when_a_sibling_stops() {
     assert_eq!(results[1].2, "should not run");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_stream_ends_the_turn_at_the_wall_clock_budget() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![ScriptedStream::Stall]));
 

@@ -1,314 +1,36 @@
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use meerai_agents::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ItemDelta, ItemId,
     RoutingCoordinator, SessionItem, TurnEndReason, TurnId,
 };
-use meerai_common::secrets::MemorySecretStore;
 use meerai_common::settings::{ModelRoute, RoutingSettings, TaskType};
-use meerai_core::{ApprovalPreview, EffectClass, ToolObservation};
-use meerai_host::{Backend, OpenedSession, SessionOpener, SessionRegistry};
-use meerai_hub::{
-    CreateAgentRequest, DecideApprovalRequest, HubEngine, HubEngineConfig, HubError,
-    HubRuntimeConfig, InboxItemKind, RegisterWorkspaceRequest, WorkspaceOverviewDto,
-};
-use meerai_policy::ApprovalMode;
+use meerai_core::{ApprovalPreview, EffectClass};
+use meerai_hub::{DecideApprovalRequest, HubEngine, HubError, HubRuntimeConfig, InboxItemKind};
 use meerai_session::{
     ApprovalDecision, ApprovalKind, ContentBlock, GrantScope, InputSource, LoggedEvent, RequestId,
-    Seq, SessionEvent, SessionId, SessionSummary, StreamDigest, Usage,
+    Seq, SessionEvent, StreamDigest, Usage,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRun, HubRunOrigin,
+    HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRunOrigin,
     HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, Store, UsageEntry,
 };
 use tempfile::TempDir;
-use tokio::sync::mpsc;
 
-struct FakeWorkerHandle {
-    cmd_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<AgentCommand>>>,
-    event_tx: Option<mpsc::UnboundedSender<AgentEvent>>,
-}
-
-struct PersistedFakeOpener {
-    store: Store,
-    next_id: Mutex<u64>,
-    next_seq: Mutex<u64>,
-    events: Mutex<HashMap<String, Vec<LoggedEvent>>>,
-    workers: Mutex<HashMap<String, Vec<FakeWorkerHandle>>>,
-    open_hub_max_turn_secs: Mutex<Vec<u64>>,
-    heal_count: Mutex<HashMap<String, usize>>,
-}
-
-impl PersistedFakeOpener {
-    fn new(store: Store) -> Self {
-        Self {
-            store,
-            next_id: Mutex::new(1),
-            next_seq: Mutex::new(1),
-            events: Mutex::new(HashMap::new()),
-            workers: Mutex::new(HashMap::new()),
-            open_hub_max_turn_secs: Mutex::new(Vec::new()),
-            heal_count: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn seed_events(&self, session_id: &str, logged: Vec<LoggedEvent>) {
-        self.events
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string(), logged);
-    }
-
-    fn push_event(&self, session_id: &str, ts_ms: u64, event: SessionEvent) {
-        let mut seq_guard = self.next_seq.lock().unwrap();
-        let seq = Seq(*seq_guard);
-        *seq_guard += 1;
-        drop(seq_guard);
-        self.events
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(LoggedEvent { ts_ms, seq, event });
-    }
-
-    fn events_for(&self, session_id: &str) -> Vec<LoggedEvent> {
-        self.events
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn pop_worker(&self, session_id: &str) -> Option<FakeWorkerHandle> {
-        self.workers
-            .lock()
-            .unwrap()
-            .get_mut(session_id)
-            .and_then(|list| {
-                if list.is_empty() {
-                    None
-                } else {
-                    Some(list.remove(0))
-                }
-            })
-    }
-
-    fn heal_dangling(&self, session_id: &str) {
-        let mut map = self.events.lock().unwrap();
-        let Some(list) = map.get_mut(session_id) else {
-            return;
-        };
-        let mut resolved: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for item in list.iter() {
-            if let SessionEvent::ToolResult { call_id, .. } = &item.event {
-                resolved.insert(call_id.to_string());
-            }
-        }
-        let missing: Vec<CallId> = list
-            .iter()
-            .filter_map(|item| match &item.event {
-                SessionEvent::ToolCall { call_id, .. } if !resolved.contains(call_id.as_str()) => {
-                    Some(call_id.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        if !missing.is_empty() {
-            let mut count = self.heal_count.lock().unwrap();
-            *count.entry(session_id.to_string()).or_insert(0) += 1;
-            let mut seq_guard = self.next_seq.lock().unwrap();
-            for call_id in missing {
-                let seq = Seq(*seq_guard);
-                *seq_guard += 1;
-                list.push(LoggedEvent {
-                    ts_ms: 999,
-                    seq,
-                    event: SessionEvent::ToolResult {
-                        call_id,
-                        output: ToolObservation::error("interrupted"),
-                    },
-                });
-            }
-        }
-    }
-
-    fn spawn_opened_for(&self, session_id: SessionId) -> OpenedSession {
-        let events = self.events_for(session_id.as_str());
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        self.workers
-            .lock()
-            .unwrap()
-            .entry(session_id.to_string())
-            .or_default()
-            .push(FakeWorkerHandle {
-                cmd_rx: Arc::new(tokio::sync::Mutex::new(cmd_rx)),
-                event_tx: Some(event_tx),
-            });
-        OpenedSession {
-            session_id,
-            title: None,
-            backend: Backend::Native,
-            provider: "openai".to_string(),
-            model: "gpt-4o".to_string(),
-            approval_mode: ApprovalMode::Ask,
-            transient: false,
-            effort: None,
-            temperature: None,
-            events,
-            cmd_tx,
-            event_rx,
-        }
-    }
-}
-
-#[async_trait]
-impl SessionOpener for PersistedFakeOpener {
-    async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-        Ok(Vec::new())
-    }
-
-    async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
-        self.heal_dangling(id.as_str());
-        Ok(self.spawn_opened_for(id.clone()))
-    }
-
-    async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("create_session_at expected")
-    }
-
-    async fn create_session_at(&self, cwd: &Path) -> anyhow::Result<OpenedSession> {
-        let mut guard = self.next_id.lock().unwrap();
-        let seq = *guard;
-        *guard += 1;
-        drop(guard);
-        let session_id = SessionId::from_raw(format!("hub-ses-{seq}"));
-        let cwd_str = cwd.to_string_lossy().to_string();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, 1, 1)",
-                rusqlite::params![session_id.as_str(), cwd_str, cwd_str],
-            )?;
-            Ok(())
-        })?;
-        Ok(self.spawn_opened_for(session_id))
-    }
-
-    async fn open_hub_session(
-        &self,
-        id: &SessionId,
-        _agent_id: &str,
-        max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.open_hub_max_turn_secs
-            .lock()
-            .unwrap()
-            .push(max_turn_secs);
-        self.open_session(id).await
-    }
-
-    async fn create_hub_session(
-        &self,
-        cwd: &Path,
-        _agent_id: &str,
-        max_turn_secs: u64,
-    ) -> anyhow::Result<OpenedSession> {
-        self.open_hub_max_turn_secs
-            .lock()
-            .unwrap()
-            .push(max_turn_secs);
-        self.create_session_at(cwd).await
-    }
-
-    async fn read_session_events(&self, id: &SessionId) -> anyhow::Result<Vec<LoggedEvent>> {
-        Ok(self.events_for(id.as_str()))
-    }
-
-    async fn append_session_event(
-        &self,
-        id: &SessionId,
-        event: SessionEvent,
-    ) -> anyhow::Result<()> {
-        self.heal_dangling(id.as_str());
-        self.push_event(id.as_str(), 1_000, event);
-        Ok(())
-    }
-
-    async fn fork_session(&self, id: &SessionId, _turn: &TurnId) -> anyhow::Result<OpenedSession> {
-        anyhow::bail!("fork_session not needed for {id}")
-    }
-
-    async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
+use super::common::{
+    FakeOpener, FakeWorkerHandle, create_worker_with, register_ws, start_engine,
+    wait_for_run_state, wait_for_worker, worker_req,
+};
 
 fn new_engine(
     dir: &Path,
     store: Store,
-    opener: Arc<PersistedFakeOpener>,
+    opener: Arc<FakeOpener>,
     runtime: HubRuntimeConfig,
 ) -> HubEngine {
-    HubEngine::new(
-        HubEngineConfig {
-            config_dir: None,
-            data_dir: Some(dir.to_path_buf()),
-            runtime,
-        },
-        store,
-        opener,
-        SessionRegistry::new(),
-        Arc::new(MemorySecretStore::new()),
-    )
-    .unwrap()
-}
-
-async fn wait_for_run_state(engine: &HubEngine, run_id: &str, expected: HubRunState) -> HubRun {
-    for _ in 0..80 {
-        let runs = engine
-            .runner()
-            .store()
-            .hub()
-            .list_runs(None, None, 200)
-            .unwrap();
-        if let Some(run) = runs.into_iter().find(|r| r.id == run_id)
-            && run.state == expected
-        {
-            return run;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("run {run_id} did not reach {expected:?}");
-}
-
-async fn wait_for_worker(opener: &PersistedFakeOpener, session_id: &str) -> FakeWorkerHandle {
-    for _ in 0..80 {
-        if let Some(w) = opener.pop_worker(session_id) {
-            return w;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("worker for {session_id} was not opened");
-}
-
-fn register_ws(engine: &HubEngine, ws: &Path, orch_name: &str) -> WorkspaceOverviewDto {
-    engine
-        .runner()
-        .register_workspace(RegisterWorkspaceRequest {
-            path: ws.to_string_lossy().to_string(),
-            orchestrator_name: Some(orch_name.into()),
-            create_orchestrator: true,
-            model: None,
-            provider: None,
-        })
-        .unwrap()
+    start_engine(dir, runtime, store, opener)
 }
 
 fn create_worker(
@@ -320,31 +42,12 @@ fn create_worker(
     deadline_secs: u64,
     max_cost_usd: Option<f64>,
 ) -> HubAgent {
-    engine
-        .runner()
-        .create_agent(CreateAgentRequest {
-            name: name.into(),
-            workspace: ws.to_string_lossy().to_string(),
-            role: HubAgentRole::Worker,
-            agent_definition: None,
-            instructions: None,
-            provider: None,
-            model: None,
-            approval_mode: "ask".into(),
-            tool_profile: profile,
-            allowed_tools: None,
-            permissions_yaml: None,
-            capabilities: None,
-            workspace_isolation: isolation,
-            notify_manager: HubNotifyMode::Never,
-            run_deadline_secs: deadline_secs,
-            max_cost_usd,
-            cost_window: None,
-            max_concurrency: None,
-            effort: None,
-            temperature: None,
-        })
-        .unwrap()
+    let mut req = worker_req(ws, name);
+    req.tool_profile = profile;
+    req.workspace_isolation = isolation;
+    req.run_deadline_secs = deadline_secs;
+    req.max_cost_usd = max_cost_usd;
+    create_worker_with(engine, req)
 }
 
 #[tokio::test]
@@ -354,7 +57,7 @@ async fn ac_2_1_interrupted_parked_approval_survives_restart_and_reruns() {
     std::fs::create_dir_all(&ws).unwrap();
     let db_path = dir.path().join("store.db");
 
-    let opener = Arc::new(PersistedFakeOpener::new(Store::open(&db_path).unwrap()));
+    let opener = Arc::new(FakeOpener::with_healing(Store::open(&db_path).unwrap()));
     let engine1 = new_engine(
         dir.path(),
         Store::open(&db_path).unwrap(),
@@ -488,7 +191,7 @@ async fn ac_2_2_spend_cap_refuses_pre_dispatch_and_cancels_mid_run() {
     let db_path = dir.path().join("store.db");
 
     let store = Store::open(&db_path).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
     let engine = new_engine(
         dir.path(),
         store.clone(),
@@ -631,7 +334,7 @@ async fn ac_2_3_concurrency_semaphore_parked_permit_release_and_workspace_write_
     // Part A: max_concurrent_runs = 1, parking run 1 lets run 2 start immediately.
     {
         let store = Store::open(dir.path().join("sem.db")).unwrap();
-        let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+        let opener = Arc::new(FakeOpener::with_healing(store.clone()));
         let engine = new_engine(
             dir.path(),
             store,
@@ -752,7 +455,7 @@ async fn ac_2_3_concurrency_semaphore_parked_permit_release_and_workspace_write_
     // Part B: per-workspace SharedLock serializes two writers in ws_a while ws_b runs concurrently.
     {
         let store = Store::open(dir.path().join("wlock.db")).unwrap();
-        let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+        let opener = Arc::new(FakeOpener::with_healing(store.clone()));
         let engine = new_engine(
             dir.path(),
             store,
@@ -844,7 +547,7 @@ async fn ac_2_4_reconciler_marks_running_interrupted_and_heals_once() {
     let ws = dir.path().join("biz-heal");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("heal.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
 
     let hub = store.hub();
     let agent = hub
@@ -950,13 +653,13 @@ async fn ac_2_4_reconciler_marks_running_interrupted_and_heals_once() {
     engine.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ac_2_5_active_deadline_pauses_while_parked_and_enforces_when_active() {
     let dir = TempDir::new().unwrap();
     let ws = dir.path().join("biz-deadline");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("deadline.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
 
     let engine = new_engine(
         dir.path(),
@@ -1079,7 +782,7 @@ async fn ac_2_6_lossless_lifecycle_under_delta_burst_and_worker_panic_cleanup() 
     let ws = dir.path().join("biz-crash");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("crash.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
 
     let engine = new_engine(
         dir.path(),
@@ -1189,7 +892,7 @@ async fn ac_2_7_shared_routing_coordinator_has_no_shared_cap_wiped_by_accept_for
     let ws = dir.path().join("biz-iso");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("iso.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
 
     let engine = new_engine(
         dir.path(),
@@ -1306,7 +1009,7 @@ async fn bounded_live_window_and_paginated_replay() {
     let ws = dir.path().join("biz-page");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("page.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
 
     let engine = new_engine(
         dir.path(),
@@ -1410,7 +1113,7 @@ async fn cancel_stale_approval_and_finished_run_do_not_conflict() {
     let ws = dir.path().join("ws-stale-cancel");
     std::fs::create_dir_all(&ws).unwrap();
     let store = Store::open(dir.path().join("stale.db")).unwrap();
-    let opener = Arc::new(PersistedFakeOpener::new(store.clone()));
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
     let engine = new_engine(
         dir.path(),
         store,

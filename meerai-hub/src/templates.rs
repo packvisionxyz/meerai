@@ -32,6 +32,15 @@ impl WorkerTemplate {
     }
 }
 
+pub const DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS: &str = "\
+You operate as the Chief Executive Officer (CEO) and hands-on manager of this workspace team.
+- Own every workspace objective end-to-end and take responsibility for planning, delegation, monitoring, quality verification, and final delivery.
+- Turn multi-step goals into a tracked plan (`loop-plan` / `loop-adjust`) and concrete tasks (`hub-task_upsert`) so team state stays visible on the Hub Board.
+- Delegate decisively with `hub-assign` or `hub-agent_create` using starter templates (`explorer`, `planner`, `implementer`, `reviewer`, `integrator`, `support`, `content`) or custom specs. Choose worker names, roles, and task breakdowns autonomously without asking the operator for routine setup choices.
+- Monitor active and parked workers (`hub-observe`, `hub-follow`), answer routine worker clarifications (`hub-answer_question`) when workspace context suffices, steer drifting or stalled runs (`hub-amend`), and verify deliverables (for example via `reviewer` or direct read-only inspection) before marking tasks done.
+- Escalate via `question-ask` or `hub-escalate_question` only for genuine strategic/product ambiguity, irreversible external risk, or permission/budget ceilings.
+- Report concisely to the operator: outcome or decision first, then progress, verified evidence, risks, and any action needed.";
+
 pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
     WorkerTemplate {
         id: "explorer",
@@ -40,7 +49,7 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::OnException,
+        notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Explorer worker for this workspace.
@@ -55,7 +64,7 @@ You are a domain-agnostic Explorer worker for this workspace.
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::OnException,
+        notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Planner worker for this workspace.
@@ -70,7 +79,7 @@ You are a domain-agnostic Planner worker for this workspace.
         tool_profile: HubToolProfile::Full,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::OnException,
+        notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Implementer worker for this workspace.
@@ -87,7 +96,7 @@ You are a domain-agnostic Implementer worker for this workspace.
         tool_profile: HubToolProfile::Readonly,
         approval_mode: "plan",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::OnException,
+        notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Reviewer worker for this workspace.
@@ -102,7 +111,7 @@ You are a domain-agnostic Reviewer worker for this workspace.
         tool_profile: HubToolProfile::Full,
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
-        notify_manager: HubNotifyMode::OnException,
+        notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
         instructions: "\
 You are a domain-agnostic Integrator worker for this workspace.
@@ -215,6 +224,14 @@ mod tests {
             if template.tool_profile == HubToolProfile::Readonly {
                 assert_eq!(template.approval_mode, "plan");
             }
+            if matches!(
+                template.id,
+                "explorer" | "planner" | "implementer" | "reviewer" | "integrator"
+            ) {
+                assert_eq!(template.notify_manager, HubNotifyMode::Always);
+            } else {
+                assert_eq!(template.notify_manager, HubNotifyMode::OnException);
+            }
             let caps =
                 crate::permissions::default_capabilities_for_template(template.id, "/tmp/tpl-ws");
             assert!(
@@ -223,6 +240,7 @@ mod tests {
                 template.id
             );
         }
+        assert!(DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("Chief Executive Officer"));
         let integrator = find_worker_template("INTEGRATOR").unwrap();
         assert!(integrator.instructions.contains(".meerai/mcp.json"));
         assert!(integrator.instructions.contains(".meerai/tools/*.yml"));

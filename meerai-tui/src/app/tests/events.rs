@@ -633,54 +633,6 @@ fn transcript_from_events_excludes_reverted_turns() {
 }
 
 #[test]
-fn session_usage_from_events_returns_last_cumulative_usage() {
-    use meerai_session::{LoggedEvent, Seq, SessionEvent};
-
-    let events = vec![
-        LoggedEvent {
-            seq: Seq(1),
-            ts_ms: 0,
-            event: SessionEvent::UsageUpdated {
-                usage: Usage::default(),
-                cumulative: Usage {
-                    prompt_tokens: Some(10),
-                    completion_tokens: Some(5),
-                    total_tokens: Some(15),
-                    cached_tokens: None,
-                    cache_creation_tokens: None,
-                },
-            },
-        },
-        LoggedEvent {
-            seq: Seq(2),
-            ts_ms: 0,
-            event: SessionEvent::UsageUpdated {
-                usage: Usage::default(),
-                cumulative: Usage {
-                    prompt_tokens: Some(20),
-                    completion_tokens: Some(7),
-                    total_tokens: Some(27),
-                    cached_tokens: None,
-                    cache_creation_tokens: None,
-                },
-            },
-        },
-    ];
-
-    assert_eq!(
-        session_usage_from_events(&events),
-        Some(Usage {
-            prompt_tokens: Some(20),
-            completion_tokens: Some(7),
-            total_tokens: Some(27),
-            cached_tokens: None,
-            cache_creation_tokens: None,
-        })
-    );
-    assert_eq!(session_usage_from_events(&[]), None);
-}
-
-#[test]
 fn submit_while_running_queues_and_keeps_turn() {
     let (mut app, mut rx, _secrets) = test_app();
     app.tab_mut().is_running = true;

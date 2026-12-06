@@ -324,8 +324,6 @@ struct RecordingInterceptor {
     outcomes: Mutex<Vec<ToolOutcome>>,
     stop_at_step: Option<usize>,
     feedback: Option<String>,
-    continue_turn_stop: bool,
-    turn_stop_used: Mutex<bool>,
 }
 
 impl Interceptor for RecordingInterceptor {
@@ -343,21 +341,6 @@ impl Interceptor for RecordingInterceptor {
     fn after_tool(&self, outcome: &ToolOutcome) -> Option<String> {
         self.outcomes.lock().unwrap().push(outcome.clone());
         self.feedback.clone()
-    }
-
-    fn turn_stopping(&self, _turn_id: &TurnId, _step_index: usize) -> TurnStopAction {
-        if !self.continue_turn_stop {
-            return TurnStopAction::Finish;
-        }
-        let mut used = self.turn_stop_used.lock().unwrap();
-        if *used {
-            TurnStopAction::Finish
-        } else {
-            *used = true;
-            TurnStopAction::Continue {
-                reason: "verify before done".to_string(),
-            }
-        }
     }
 }
 
@@ -437,37 +420,6 @@ async fn before_step_can_stop_the_turn() {
         .unwrap();
     assert_eq!(out, "hook stop");
     assert_eq!(recorder.plans.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn turn_stopping_can_continue_the_turn_once() {
-    let streamer = Arc::new(FakeStreamer::new(vec![
-        vec![ChatStreamEvent::End(text_end("first"))],
-        vec![ChatStreamEvent::End(text_end("second"))],
-    ]));
-    let session = memory_session();
-    let mut agent = harness_agent(
-        streamer.clone(),
-        Vec::new(),
-        "",
-        &session,
-        auto_mode(),
-        HarnessConfig::default(),
-    );
-    let recorder = Arc::new(RecordingInterceptor {
-        continue_turn_stop: true,
-        ..Default::default()
-    });
-    agent.add_shared_interceptor(recorder.clone());
-
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let out = agent
-        .prompt_streaming("go", &tx, CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(out, "second");
-    assert_eq!(streamer.requests.lock().unwrap().len(), 2);
-    assert_eq!(recorder.plans.lock().unwrap().len(), 2);
 }
 
 struct CountingStopInterceptor {

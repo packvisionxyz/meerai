@@ -9,12 +9,14 @@ export interface HubStreamHooks {
   dispatch: (action: HubAction) => void
   getSelectedWorkspace: () => string | null
   getActiveChatSessionId: () => string | null
+  getInspectedSessionId?: () => string | null
   fetchImpl?: typeof fetch
   createEventSource?: EventSourceFactory
 }
 
 const MIN_BACKOFF_MS = 100
 const MAX_BACKOFF_MS = 5000
+const SESSION_REFRESH_THROTTLE_MS = 200
 
 function isHubSseEvent(value: unknown): value is HubSseEvent {
   return (
@@ -31,6 +33,10 @@ export class HubStreamManager {
   private stopped = false
   private backoffMs = MIN_BACKOFF_MS
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private sessionRefreshTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >()
 
   constructor(hooks: HubStreamHooks) {
     this.hooks = hooks
@@ -50,6 +56,10 @@ export class HubStreamManager {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+    for (const timer of this.sessionRefreshTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.sessionRefreshTimers.clear()
     if (this.es) {
       this.es.close()
       this.es = null
@@ -108,7 +118,13 @@ export class HubStreamManager {
       const activeWs =
         this.hooks.getSelectedWorkspace() ?? workspaces[0]?.workspace ?? null
       if (activeWs) {
-        await this.refreshWorkspaceCatalog(activeWs)
+        const [, activities] = await Promise.all([
+          this.refreshWorkspaceCatalog(activeWs),
+          hubApi.fetchHubActivity(activeWs, f).catch(() => []),
+        ])
+        if (!this.stopped && activities.length > 0) {
+          this.hooks.dispatch({ type: "setActivities", activities })
+        }
       }
       this.hooks.dispatch({ type: "setConnection", connection: "connected" })
     } catch (err) {
@@ -231,19 +247,33 @@ export class HubStreamManager {
       return
     }
     if (event.type === "session_updated") {
+      const sid = event.data.session_id
       const activeSid = this.hooks.getActiveChatSessionId()
-      if (activeSid && activeSid === event.data.session_id) {
-        const resp = await hubApi
-          .fetchHubSessionEvents(activeSid, null, 100, f)
-          .catch(() => null)
-        if (resp && !this.stopped) {
-          this.hooks.dispatch({
-            type: "applySessionEvents",
-            response: resp,
-            mode: "replace",
-          })
-        }
+      const inspectedSid = this.hooks.getInspectedSessionId?.() ?? null
+      if ((activeSid && activeSid === sid) || (inspectedSid && inspectedSid === sid)) {
+        this.scheduleSessionRefresh(sid)
       }
     }
+  }
+
+  private scheduleSessionRefresh(sessionId: string): void {
+    if (this.sessionRefreshTimers.has(sessionId)) return
+    const timer = setTimeout(() => {
+      this.sessionRefreshTimers.delete(sessionId)
+      if (this.stopped) return
+      void hubApi
+        .fetchHubSessionEvents(sessionId, null, 100, this.hooks.fetchImpl)
+        .then((resp) => {
+          if (resp && !this.stopped) {
+            this.hooks.dispatch({
+              type: "applySessionEvents",
+              response: resp,
+              mode: "replace",
+            })
+          }
+        })
+        .catch(() => {})
+    }, SESSION_REFRESH_THROTTLE_MS)
+    this.sessionRefreshTimers.set(sessionId, timer)
   }
 }
