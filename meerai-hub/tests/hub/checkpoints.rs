@@ -172,6 +172,47 @@ async fn orchestrator_checkpoint_tools_enforce_role_and_running_worker_guard() {
             || blocked.to_string().contains("are running")
     );
 
+    let runs = store
+        .hub()
+        .list_runs(Some(&created.workspace), None, 10)
+        .unwrap();
+    let run_id = runs[0].id.clone();
+    store
+        .immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET state = 'queued' WHERE id = ?1",
+                rusqlite::params![run_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let blocked_queued = orch_tools
+        .invoke(
+            "hub-checkpoint_restore",
+            &serde_json::json!({ "checkpoint_id": cp.id }).to_string(),
+        )
+        .await
+        .unwrap_err();
+    assert!(blocked_queued.to_string().contains("queued"));
+
+    store
+        .immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs SET state = 'parked' WHERE id = ?1",
+                rusqlite::params![run_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let blocked_parked = orch_tools
+        .invoke(
+            "hub-checkpoint_restore",
+            &serde_json::json!({ "checkpoint_id": cp.id }).to_string(),
+        )
+        .await
+        .unwrap_err();
+    assert!(blocked_parked.to_string().contains("parked"));
+
     let restored: CheckpointRestoreReport = parse_tool_json(
         orch_tools
             .invoke(

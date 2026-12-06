@@ -513,9 +513,13 @@ export function HubShell() {
               })
             }
             onRefreshInbox={() => void streamRef.current?.refreshInbox()}
-            onOpenWorkspaceMcp={() =>
+            onOpenWorkspaceMcp={() => {
               dispatchHub({ type: "setActiveTab", tab: "workspace" })
-            }
+              dispatchHub({
+                type: "setWorkspaceSection",
+                section: "extensions",
+              })
+            }}
           />
         ) : hub.activeTab === "team" ? (
           <HubTeamView
@@ -546,6 +550,8 @@ export function HubShell() {
             agents={hub.agents}
             tasks={hub.tasks}
             runs={hub.runs}
+            viewTab={hub.workTab}
+            onChangeViewTab={(tab) => dispatchHub({ type: "setWorkTab", tab })}
             onOpenSession={(sessionId) => {
               dispatchHub({ type: "openChatSession", sessionId })
               dispatchHub({ type: "setActiveTab", tab: "chat" })
@@ -596,6 +602,10 @@ export function HubShell() {
             allWorkspaces={hub.workspaces}
             catalog={catalog}
             links={hub.workspaceLinks}
+            section={hub.workspaceSection}
+            onChangeSection={(section) =>
+              dispatchHub({ type: "setWorkspaceSection", section })
+            }
             onCatalogUpdated={(nextCat) =>
               dispatchHub({
                 type: "setWorkspaceCatalog",

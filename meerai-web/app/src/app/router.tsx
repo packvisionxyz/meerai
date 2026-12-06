@@ -2,12 +2,17 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useLocation,
   useNavigate,
-  useParams,
 } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 
-import type { HubTab } from "@/state/hub-reducer.ts"
+import type {
+  HubDisplayMode,
+  HubTab,
+  HubWorkspaceSection,
+  HubWorkTab,
+} from "@/state/hub-reducer.ts"
 
 import { AgentWorkbench } from "@/features/agent/agent-workbench.tsx"
 import { HubShell } from "@/features/hub/hub-shell.tsx"
@@ -24,83 +29,211 @@ const HUB_TABS: ReadonlyArray<HubTab> = [
   "ops",
   "workspace",
 ]
+const HUB_WORK_TABS: ReadonlyArray<HubWorkTab> = ["active", "history"]
+const HUB_WORKSPACE_SECTIONS: ReadonlyArray<HubWorkspaceSection> = [
+  "general",
+  "integrations",
+  "extensions",
+  "access",
+]
 
 function parseHubTab(raw: string | undefined): HubTab | null {
   return HUB_TABS.find((tab) => tab === raw) ?? null
 }
 
+function parseHubWorkTab(raw: string | undefined): HubWorkTab | null {
+  return HUB_WORK_TABS.find((tab) => tab === raw) ?? null
+}
+
+function parseHubWorkspaceSection(
+  raw: string | undefined,
+): HubWorkspaceSection | null {
+  return HUB_WORKSPACE_SECTIONS.find((section) => section === raw) ?? null
+}
+
+function parseAgentSessionPath(pathname: string): string | undefined {
+  if (!pathname.startsWith("/sessions/")) return undefined
+  const raw = pathname.slice("/sessions/".length)
+  if (!raw || raw.includes("/")) return undefined
+  return decodeURIComponent(raw)
+}
+
+function parseHubPath(pathname: string): {
+  mode: HubDisplayMode | null
+  tab: HubTab | null
+  sessionId?: string
+  workTab?: HubWorkTab
+  workspaceSection?: HubWorkspaceSection
+} {
+  if (pathname === "/hub" || pathname === "/hub/") {
+    return { mode: null, tab: null }
+  }
+  if (pathname === "/hub/board") {
+    return { mode: "board", tab: null }
+  }
+  if (pathname.startsWith("/hub/chat/")) {
+    const raw = pathname.slice("/hub/chat/".length)
+    return {
+      mode: "classic",
+      tab: "chat",
+      sessionId: raw ? decodeURIComponent(raw) : undefined,
+    }
+  }
+  if (pathname.startsWith("/hub/work/")) {
+    const raw = pathname.slice("/hub/work/".length)
+    return {
+      mode: "classic",
+      tab: "work",
+      workTab: parseHubWorkTab(raw) ?? undefined,
+    }
+  }
+  if (pathname.startsWith("/hub/workspace/")) {
+    const raw = pathname.slice("/hub/workspace/".length)
+    return {
+      mode: "classic",
+      tab: "workspace",
+      workspaceSection: parseHubWorkspaceSection(raw) ?? undefined,
+    }
+  }
+  if (pathname.startsWith("/hub/")) {
+    const raw = pathname.slice("/hub/".length)
+    return {
+      mode: "classic",
+      tab: parseHubTab(raw),
+    }
+  }
+  return { mode: null, tab: null }
+}
+
+function hubTargetForState(hub: {
+  displayMode: HubDisplayMode
+  activeTab: HubTab
+  activeChatSessionId: string | null
+  workTab: HubWorkTab
+  workspaceSection: HubWorkspaceSection
+}): string {
+  if (hub.displayMode === "board") {
+    return "/hub/board"
+  }
+  if (hub.activeTab === "chat" && hub.activeChatSessionId) {
+    return `/hub/chat/${encodeURIComponent(hub.activeChatSessionId)}`
+  }
+  if (hub.activeTab === "work") {
+    return `/hub/work/${hub.workTab}`
+  }
+  if (hub.activeTab === "workspace") {
+    return `/hub/workspace/${hub.workspaceSection}`
+  }
+  return `/hub/${hub.activeTab}`
+}
+
 function AgentSessionRoute() {
-  const { sessionId } = useParams({ strict: false }) as { sessionId?: string }
+  const pathname = useLocation({ select: (l) => l.pathname })
+  const sessionId = parseAgentSessionPath(pathname)
   const navigate = useNavigate()
+  const sessions = useAgentStore((s) => s.agent.sessions)
   const activeSessionId = useAgentStore((s) => s.agent.activeSessionId)
   const dispatch = useAgentStore((s) => s.dispatch)
-  const appliedRef = useRef(false)
+  const appliedUrlSessionRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (appliedRef.current) return
-    appliedRef.current = true
-    if (sessionId && sessionId !== activeSessionId) {
-      dispatch({ type: "selectSession", sessionId })
+    if (sessionId) {
+      if (sessions.length === 0) return
+      if (appliedUrlSessionRef.current !== sessionId) {
+        appliedUrlSessionRef.current = sessionId
+        if (
+          sessions.some((s) => s.id === sessionId) &&
+          activeSessionId !== sessionId
+        ) {
+          dispatch({ type: "selectSession", sessionId })
+          return
+        }
+      }
+    } else {
+      appliedUrlSessionRef.current = null
     }
-  }, [sessionId, activeSessionId, dispatch])
 
-  useEffect(() => {
-    if (!appliedRef.current) return
     if (activeSessionId && activeSessionId !== sessionId) {
+      appliedUrlSessionRef.current = activeSessionId
       void navigate({
         to: "/sessions/$sessionId",
         params: { sessionId: activeSessionId },
         replace: true,
       })
     }
-  }, [activeSessionId, sessionId, navigate])
+  }, [sessionId, sessions, activeSessionId, dispatch, navigate])
 
   return <AgentWorkbench />
 }
 
 function HubRoute() {
-  const params = useParams({ strict: false }) as {
-    tab?: string
-    sessionId?: string
-  }
+  const pathname = useLocation({ select: (l) => l.pathname })
   const navigate = useNavigate()
+  const displayMode = useHubStore((s) => s.hub.displayMode)
   const activeTab = useHubStore((s) => s.hub.activeTab)
   const activeChatSessionId = useHubStore((s) => s.hub.activeChatSessionId)
+  const workTab = useHubStore((s) => s.hub.workTab)
+  const workspaceSection = useHubStore((s) => s.hub.workspaceSection)
   const dispatch = useHubStore((s) => s.dispatch)
-  const appliedRef = useRef(false)
+  const appliedPathRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (appliedRef.current) return
-    appliedRef.current = true
-    const tab = params.sessionId ? "chat" : parseHubTab(params.tab)
-    if (tab && tab !== activeTab) {
-      dispatch({ type: "setActiveTab", tab })
-    }
-    if (params.sessionId && params.sessionId !== activeChatSessionId) {
-      dispatch({ type: "openChatSession", sessionId: params.sessionId })
-    }
-  }, [params.tab, params.sessionId, activeTab, activeChatSessionId, dispatch])
+    if (appliedPathRef.current !== pathname) {
+      appliedPathRef.current = pathname
+      const parsed = parseHubPath(pathname)
+      let dispatched = false
 
-  useEffect(() => {
-    if (!appliedRef.current) return
-    if (activeTab === "chat" && activeChatSessionId) {
-      if (params.sessionId !== activeChatSessionId) {
-        void navigate({
-          to: "/hub/chat/$sessionId",
-          params: { sessionId: activeChatSessionId },
-          replace: true,
-        })
+      if (parsed.mode && parsed.mode !== displayMode) {
+        dispatch({ type: "setDisplayMode", mode: parsed.mode })
+        dispatched = true
       }
-      return
+      if (parsed.tab && parsed.tab !== activeTab) {
+        dispatch({ type: "setActiveTab", tab: parsed.tab })
+        dispatched = true
+      }
+      if (parsed.sessionId && parsed.sessionId !== activeChatSessionId) {
+        dispatch({ type: "openChatSession", sessionId: parsed.sessionId })
+        dispatched = true
+      }
+      if (parsed.workTab && parsed.workTab !== workTab) {
+        dispatch({ type: "setWorkTab", tab: parsed.workTab })
+        dispatched = true
+      }
+      if (
+        parsed.workspaceSection &&
+        parsed.workspaceSection !== workspaceSection
+      ) {
+        dispatch({
+          type: "setWorkspaceSection",
+          section: parsed.workspaceSection,
+        })
+        dispatched = true
+      }
+
+      if (dispatched) return
     }
-    if (params.sessionId || params.tab !== activeTab) {
-      void navigate({
-        to: "/hub/$tab",
-        params: { tab: activeTab },
-        replace: true,
-      })
+
+    const targetPath = hubTargetForState({
+      displayMode,
+      activeTab,
+      activeChatSessionId,
+      workTab,
+      workspaceSection,
+    })
+    if (pathname !== targetPath) {
+      appliedPathRef.current = targetPath
+      void navigate({ to: targetPath as never, replace: true })
     }
-  }, [activeTab, activeChatSessionId, params.tab, params.sessionId, navigate])
+  }, [
+    pathname,
+    displayMode,
+    activeTab,
+    activeChatSessionId,
+    workTab,
+    workspaceSection,
+    dispatch,
+    navigate,
+  ])
 
   return <HubShell />
 }
@@ -125,6 +258,24 @@ const hubIndexRoute = createRoute({
   component: HubRoute,
 })
 
+const hubBoardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/hub/board",
+  component: HubRoute,
+})
+
+const hubWorkTabRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/hub/work/$workTab",
+  component: HubRoute,
+})
+
+const hubWorkspaceSectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/hub/workspace/$section",
+  component: HubRoute,
+})
+
 const hubTabRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/hub/$tab",
@@ -141,6 +292,9 @@ const routeTree = rootRoute.addChildren([
   agentIndexRoute,
   agentSessionRoute,
   hubIndexRoute,
+  hubBoardRoute,
+  hubWorkTabRoute,
+  hubWorkspaceSectionRoute,
   hubTabRoute,
   hubChatSessionRoute,
 ])

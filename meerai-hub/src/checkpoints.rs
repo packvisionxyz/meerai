@@ -121,10 +121,20 @@ impl Drop for TempIndexGuard {
 
 #[derive(Debug, Clone)]
 struct DiffTreeItem {
+    src_mode: String,
     dst_mode: String,
     dst_oid: String,
     kind: CheckpointDiffKind,
     path: String,
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub fn checkpoint_repo_dir(data_dir: Option<&Path>, workspace: &Path) -> PathBuf {
@@ -134,7 +144,10 @@ pub fn checkpoint_repo_dir(data_dir: Option<&Path>, workspace: &Path) -> PathBuf
     let digest = hasher.finalize();
     let short_hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
     match data_dir {
-        Some(dir) => dir.join("checkpoints").join(format!("{short_hex}.git")),
+        Some(dir) => {
+            let base = fs::canonicalize(dir).unwrap_or_else(|_| absolutize_path(dir));
+            base.join("checkpoints").join(format!("{short_hex}.git"))
+        }
         None => canon
             .join(".meerai")
             .join("checkpoints")
@@ -148,7 +161,13 @@ pub fn create_checkpoint(
     req: CheckpointCreateRequest,
 ) -> HubResult<CheckpointSummary> {
     let canon = validate_workspace(workspace)?;
-    let label = req.label.trim().to_string();
+    let label: String = req
+        .label
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_string();
     if label.is_empty() {
         return Err(HubError::BadRequest(
             "checkpoint label cannot be empty".to_string(),
@@ -294,8 +313,13 @@ pub fn restore_checkpoint(
 
     let mut deletions = Vec::new();
     let mut writes = Vec::new();
+    let mut changed_paths = Vec::new();
     for item in &diff_items {
+        if item.src_mode == "160000" || item.dst_mode == "160000" {
+            continue;
+        }
         ensure_safe_rel_path(&item.path)?;
+        changed_paths.push(item.path.clone());
         match item.kind {
             CheckpointDiffKind::Deleted => deletions.push(item.path.clone()),
             CheckpointDiffKind::Added
@@ -306,32 +330,37 @@ pub fn restore_checkpoint(
 
     let mut files_deleted = 0usize;
     for rel in &deletions {
+        ensure_no_symlink_ancestors(&canon, rel)?;
         let abs = canon.join(rel);
-        if abs.symlink_metadata().is_ok() {
-            if abs.is_dir() {
-                fs::remove_dir_all(&abs)
-                    .with_context(|| format!("remove dir {}", abs.display()))?;
-            } else {
-                fs::remove_file(&abs).with_context(|| format!("remove file {}", abs.display()))?;
+        match fs::symlink_metadata(&abs) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    fs::remove_file(&abs)
+                        .with_context(|| format!("remove file {}", abs.display()))?;
+                } else {
+                    fs::remove_dir_all(&abs)
+                        .with_context(|| format!("remove dir {}", abs.display()))?;
+                }
+                prune_empty_parents(&canon, abs.parent());
+                files_deleted += 1;
             }
-            prune_empty_parents(&canon, abs.parent());
-            files_deleted += 1;
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(HubError::Internal(
+                    anyhow::Error::from(err).context(format!("stat {}", abs.display())),
+                ));
+            }
         }
     }
 
     let mut blob_oids = Vec::new();
     for item in &writes {
-        if item.dst_mode != "160000" {
-            blob_oids.push(item.dst_oid.as_str());
-        }
+        blob_oids.push(item.dst_oid.as_str());
     }
     let blobs = read_blobs_batch(&canon, &repo_dir, &repo_dir.join("index"), &blob_oids)?;
 
     let mut files_restored = 0usize;
     for item in &writes {
-        if item.dst_mode == "160000" {
-            continue;
-        }
         let content = blobs
             .get(&item.dst_oid)
             .ok_or_else(|| HubError::Internal(anyhow::anyhow!("missing blob {}", item.dst_oid)))?;
@@ -342,7 +371,6 @@ pub fn restore_checkpoint(
     let index_path = repo_dir.join("index");
     let _ = run_git_status(&canon, &repo_dir, &index_path, &["add", "-A", "--", "."]);
 
-    let changed_paths = diff_items.into_iter().map(|i| i.path).collect();
     Ok(CheckpointRestoreReport {
         restored_to: target,
         safety_checkpoint: safety,
@@ -464,17 +492,18 @@ fn list_checkpoints_locked(
         &index_path,
         &[
             "log",
+            "-z",
             "-n",
             &limit_arg,
-            "--format=%H%x1e%T%x1e%B%x1d",
+            "--format=%H%x1e%T%x1e%B",
             CHECKPOINTS_HEAD_REF,
         ],
     )?;
 
-    let text = String::from_utf8_lossy(&raw);
     let mut out = Vec::new();
-    for record in text.split('\x1d') {
-        let trimmed = record.trim();
+    for record in raw.split(|b| *b == 0) {
+        let text = String::from_utf8_lossy(record);
+        let trimmed = text.trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -505,7 +534,8 @@ fn resolve_checkpoint_locked(
         if let Some(oid) = resolve_ref_oid(canon, repo_dir, &index_path, &tag_ref)? {
             oid
         } else if trimmed.len() >= 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-            resolve_ref_oid(canon, repo_dir, &index_path, trimmed)?.ok_or_else(|| {
+            let commit_spec = format!("{trimmed}^{{commit}}");
+            resolve_ref_oid(canon, repo_dir, &index_path, &commit_spec)?.ok_or_else(|| {
                 HubError::NotFound(format!("workspace checkpoint '{trimmed}' not found"))
             })?
         } else {
@@ -744,7 +774,11 @@ fn diff_trees(
         return Ok(Vec::new());
     }
     let index_path = repo_dir.join("index");
-    let mut args: Vec<&str> = vec!["diff-tree", "-r", "--no-renames", "-z", from_tree, to_tree];
+    let mut args: Vec<&str> = Vec::new();
+    if !filter_paths.is_empty() {
+        args.push("--literal-pathspecs");
+    }
+    args.extend(["diff-tree", "-r", "--no-renames", "-z", from_tree, to_tree]);
     if !filter_paths.is_empty() {
         args.push("--");
         for path in filter_paths {
@@ -774,6 +808,7 @@ fn parse_diff_tree_raw(raw: &[u8]) -> HubResult<Vec<DiffTreeItem>> {
                 "unexpected diff-tree record: {meta}"
             )));
         }
+        let src_mode = cols[0].to_string();
         let dst_mode = cols[1].to_string();
         let dst_oid = cols[3].to_string();
         let status = cols[4];
@@ -789,6 +824,7 @@ fn parse_diff_tree_raw(raw: &[u8]) -> HubResult<Vec<DiffTreeItem>> {
             }
         };
         items.push(DiffTreeItem {
+            src_mode,
             dst_mode,
             dst_oid,
             kind,
@@ -969,6 +1005,7 @@ fn write_restored_entry(
     dst_mode: &str,
     content: &[u8],
 ) -> HubResult<()> {
+    ensure_no_symlink_ancestors(workspace, rel_path)?;
     let target = workspace.join(rel_path);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
@@ -978,9 +1015,9 @@ fn write_restored_entry(
         if meta.is_dir() {
             fs::remove_dir_all(&target)
                 .with_context(|| format!("replace existing dir {}", target.display()))?;
-        } else if meta.file_type().is_symlink() {
+        } else if meta.file_type().is_symlink() || dst_mode == "120000" {
             fs::remove_file(&target)
-                .with_context(|| format!("replace existing symlink {}", target.display()))?;
+                .with_context(|| format!("replace existing entry {}", target.display()))?;
         }
     }
 
@@ -1072,6 +1109,46 @@ fn normalize_filter_paths(paths: Option<&[String]>) -> HubResult<Vec<String>> {
     Ok(out)
 }
 
+fn ensure_no_symlink_ancestors(workspace: &Path, rel: &str) -> HubResult<()> {
+    let comps: Vec<_> = Path::new(rel)
+        .components()
+        .filter_map(|comp| match comp {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect();
+    if comps.len() <= 1 {
+        return Ok(());
+    }
+    let mut cur = workspace.to_path_buf();
+    for part in &comps[..comps.len() - 1] {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(HubError::BadRequest(format!(
+                        "refusing to traverse symlinked directory '{}' during checkpoint restore",
+                        cur.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(HubError::BadRequest(format!(
+                        "non-directory ancestor '{}' blocks checkpoint restore",
+                        cur.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => {
+                return Err(HubError::Internal(
+                    anyhow::Error::from(err).context(format!("stat {}", cur.display())),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ensure_safe_rel_path(rel: &str) -> HubResult<()> {
     if rel.is_empty() {
         return Err(HubError::BadRequest(
@@ -1083,10 +1160,10 @@ fn ensure_safe_rel_path(rel: &str) -> HubResult<()> {
             "invalid relative checkpoint path '{rel}'"
         )));
     }
-    let path = Path::new(rel);
-    for comp in path.components() {
+    let mut normalized = Vec::new();
+    for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(_) => {}
+            Component::Normal(part) => normalized.push(part.to_string_lossy()),
             Component::CurDir => {}
             _ => {
                 return Err(HubError::BadRequest(format!(
@@ -1095,12 +1172,21 @@ fn ensure_safe_rel_path(rel: &str) -> HubResult<()> {
             }
         }
     }
-    if rel == ".git"
-        || rel.starts_with(".git/")
-        || rel.starts_with(".git\\")
-        || rel == ".meerai/checkpoints"
-        || rel.starts_with(".meerai/checkpoints/")
-    {
+    if normalized.is_empty() {
+        return Err(HubError::BadRequest(format!(
+            "invalid relative checkpoint path '{rel}'"
+        )));
+    }
+    let first = normalized[0].as_ref();
+    let lower_first = first.to_ascii_lowercase();
+    let is_protected_git = lower_first == ".git"
+        || lower_first.starts_with(".git\\")
+        || lower_first.starts_with(".git/");
+    let is_protected_checkpoints = lower_first == ".meerai"
+        && normalized
+            .get(1)
+            .is_some_and(|second| second.eq_ignore_ascii_case("checkpoints"));
+    if is_protected_git || is_protected_checkpoints {
         return Err(HubError::BadRequest(format!(
             "protected path '{rel}' cannot be overwritten by checkpoint restore"
         )));
@@ -1427,5 +1513,138 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err2, HubError::BadRequest(_)));
+
+        let err3 = restore_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            &cp.id,
+            Some(&[".GIT/HEAD".to_string()]),
+            "orch",
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err3, HubError::BadRequest(_)));
+
+        let err4 = restore_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            &cp.id,
+            Some(&["./.MEERAI/Checkpoints/ref".to_string()]),
+            "orch",
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err4, HubError::BadRequest(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_replaces_regular_file_with_symlink_and_blocks_symlink_ancestor_traversal() {
+        let ws = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let outside_file = outside.path().join("file.txt");
+        fs::write(&outside_file, "untouched\n").unwrap();
+
+        fs::write(ws.path().join("target.txt"), "real\n").unwrap();
+        std::os::unix::fs::symlink("target.txt", ws.path().join("link")).unwrap();
+        fs::create_dir_all(ws.path().join("sub")).unwrap();
+        fs::write(ws.path().join("sub/file.txt"), "inside\n").unwrap();
+
+        let cp1 = create_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            CheckpointCreateRequest {
+                label: "with\x1esymlink\x1d\nlabel".to_string(),
+                created_by: "orch".to_string(),
+                reason: None,
+            },
+        )
+        .unwrap();
+        assert!(!cp1.label.contains('\x1e'));
+        assert!(!cp1.label.contains('\x1d'));
+
+        let listed = list_checkpoints(ws.path(), Some(data.path()), 10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, cp1.id);
+
+        let tree_oid_prefix = &cp1.tree_oid[..8];
+        let err_tree = diff_checkpoint(ws.path(), Some(data.path()), tree_oid_prefix, None, false)
+            .unwrap_err();
+        assert!(matches!(err_tree, HubError::NotFound(_)));
+
+        fs::remove_file(ws.path().join("link")).unwrap();
+        fs::write(ws.path().join("link"), "regular file now\n").unwrap();
+
+        restore_checkpoint(ws.path(), Some(data.path()), &cp1.id, None, "orch", None).unwrap();
+        let link_meta = fs::symlink_metadata(ws.path().join("link")).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+
+        fs::remove_dir_all(ws.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.path().join("sub")).unwrap();
+
+        let err_escape = restore_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            &cp1.id,
+            Some(&["sub/file.txt".to_string()]),
+            "orch",
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err_escape, HubError::BadRequest(_)));
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "untouched\n");
+
+        restore_checkpoint(ws.path(), Some(data.path()), &cp1.id, None, "orch", None).unwrap();
+        assert!(
+            !fs::symlink_metadata(ws.path().join("sub"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(ws.path().join("sub/file.txt")).unwrap(),
+            "inside\n"
+        );
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "untouched\n");
+    }
+
+    #[test]
+    fn restore_does_not_delete_nested_git_repository() {
+        let ws = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        fs::write(ws.path().join("root.txt"), "v1\n").unwrap();
+
+        let cp1 = create_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            CheckpointCreateRequest {
+                label: "before nested repo".to_string(),
+                created_by: "orch".to_string(),
+                reason: None,
+            },
+        )
+        .unwrap();
+
+        let nested = ws.path().join("vendor/sub");
+        fs::create_dir_all(&nested).unwrap();
+        init_real_git_repo(&nested);
+        fs::write(nested.join("lib.rs"), "pub fn ok() {}\n").unwrap();
+        run_real_git(&nested, &["add", "lib.rs"]);
+        run_real_git(&nested, &["commit", "-m", "nested"]);
+
+        let report =
+            restore_checkpoint(ws.path(), Some(data.path()), &cp1.id, None, "orch", None).unwrap();
+        assert!(nested.join("lib.rs").exists());
+        assert!(report.changed_paths.is_empty());
+    }
+
+    #[test]
+    fn checkpoint_repo_dir_absolutizes_relative_data_dir() {
+        let ws = TempDir::new().unwrap();
+        fs::write(ws.path().join("a.txt"), "hello\n").unwrap();
+        let rel_data = Path::new("target/test-rel-checkpoints-data");
+        let resolved = checkpoint_repo_dir(Some(rel_data), ws.path());
+        assert!(resolved.is_absolute());
     }
 }

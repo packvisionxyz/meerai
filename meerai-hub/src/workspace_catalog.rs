@@ -369,6 +369,7 @@ impl HubRunner {
             auth_header,
             auth_env_keys,
             oauth_client_id,
+            oauth_redirect_uri,
             oauth_scopes,
             oauth_authorization_url,
             oauth_token_url,
@@ -377,6 +378,7 @@ impl HubRunner {
                 WorkspaceMcpAuthKind::None,
                 None,
                 Vec::new(),
+                None,
                 None,
                 Vec::new(),
                 None,
@@ -387,6 +389,7 @@ impl HubRunner {
                 header_name.clone(),
                 Vec::new(),
                 None,
+                None,
                 Vec::new(),
                 None,
                 None,
@@ -396,12 +399,14 @@ impl HubRunner {
                 None,
                 keys.clone(),
                 None,
+                None,
                 Vec::new(),
                 None,
                 None,
             ),
             McpAuthConfig::OAuth {
                 client_id,
+                redirect_uri,
                 scopes,
                 authorization_url,
                 token_url,
@@ -410,6 +415,7 @@ impl HubRunner {
                 None,
                 Vec::new(),
                 client_id.clone(),
+                redirect_uri.clone(),
                 scopes.clone(),
                 authorization_url.clone(),
                 token_url.clone(),
@@ -432,6 +438,7 @@ impl HubRunner {
             auth_header,
             auth_env_keys,
             oauth_client_id,
+            oauth_redirect_uri,
             oauth_scopes,
             oauth_authorization_url,
             oauth_token_url,
@@ -685,6 +692,10 @@ impl HubRunner {
                     .oauth_client_id
                     .map(|c| c.trim().to_string())
                     .filter(|c| !c.is_empty()),
+                redirect_uri: req
+                    .oauth_redirect_uri
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty()),
                 scopes: req
                     .oauth_scopes
                     .into_iter()
@@ -837,74 +848,76 @@ impl HubRunner {
             state: pending.state.clone(),
         });
 
-        let secrets = Arc::clone(&self.secrets);
-        let opener = Arc::clone(&self.opener);
-        let sse_tx = self.sse_tx.clone();
-        let pending_map = Arc::clone(&self.pending_mcp_oauth);
-        tokio::spawn(async move {
-            let result = tokio::time::timeout(
-                Duration::from_secs(300),
-                wait_for_oauth_callback(&pending.listener, &pending_state.state),
-            )
-            .await;
-            if let Ok(Ok(query)) = result {
-                match exchange_oauth_code_with_resource(
-                    &pending_state.token_endpoint,
-                    &pending_state.client_id,
-                    &query.code,
-                    &pending_state.code_verifier,
-                    &pending_state.redirect_uri,
-                    &pending_state.scopes,
-                    Some(&pending_state.resource),
+        if let Some(listener) = pending.listener {
+            let secrets = Arc::clone(&self.secrets);
+            let opener = Arc::clone(&self.opener);
+            let sse_tx = self.sse_tx.clone();
+            let pending_map = Arc::clone(&self.pending_mcp_oauth);
+            tokio::spawn(async move {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(300),
+                    wait_for_oauth_callback(&listener, &pending_state.state),
                 )
-                .await
-                {
-                    Ok(tokens) => {
-                        let cred = McpCredential::OAuth {
-                            access_token: tokens.access_token,
-                            refresh_token: tokens.refresh_token,
-                            expires_at_ms: tokens.expires_at_ms,
-                            client_id: Some(pending_state.client_id),
-                            token_endpoint: Some(pending_state.token_endpoint),
-                            scopes: tokens.scopes,
-                        };
-                        let vault_key = mcp_vault_key(&canonical, &name);
-                        if secrets
-                            .write_credential(&vault_key, &Credential::Mcp(cred))
-                            .is_ok()
-                        {
+                .await;
+                if let Ok(Ok(query)) = result {
+                    match exchange_oauth_code_with_resource(
+                        &pending_state.token_endpoint,
+                        &pending_state.client_id,
+                        &query.code,
+                        &pending_state.code_verifier,
+                        &pending_state.redirect_uri,
+                        &pending_state.scopes,
+                        Some(&pending_state.resource),
+                    )
+                    .await
+                    {
+                        Ok(tokens) => {
+                            let cred = McpCredential::OAuth {
+                                access_token: tokens.access_token,
+                                refresh_token: tokens.refresh_token,
+                                expires_at_ms: tokens.expires_at_ms,
+                                client_id: Some(pending_state.client_id),
+                                token_endpoint: Some(pending_state.token_endpoint),
+                                scopes: tokens.scopes,
+                            };
+                            let vault_key = mcp_vault_key(&canonical, &name);
+                            if secrets
+                                .write_credential(&vault_key, &Credential::Mcp(cred))
+                                .is_ok()
+                            {
+                                pending_map
+                                    .lock()
+                                    .await
+                                    .remove(&(canonical.clone(), name.clone()));
+                                let _ = opener.mcp_reload(Path::new(&canonical)).await;
+                                let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
+                                    workspace: canonical.clone(),
+                                    server: name,
+                                    status: "completed".to_string(),
+                                });
+                                let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
+                                    workspace: canonical,
+                                });
+                            }
+                        }
+                        Err(_) => {
                             pending_map
                                 .lock()
                                 .await
                                 .remove(&(canonical.clone(), name.clone()));
-                            let _ = opener.mcp_reload(Path::new(&canonical)).await;
                             let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
                                 workspace: canonical.clone(),
                                 server: name,
-                                status: "completed".to_string(),
+                                status: "failed".to_string(),
                             });
                             let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
                                 workspace: canonical,
                             });
                         }
                     }
-                    Err(_) => {
-                        pending_map
-                            .lock()
-                            .await
-                            .remove(&(canonical.clone(), name.clone()));
-                        let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
-                            workspace: canonical.clone(),
-                            server: name,
-                            status: "failed".to_string(),
-                        });
-                        let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
-                            workspace: canonical,
-                        });
-                    }
                 }
-            }
-        });
+            });
+        }
 
         Ok(response)
     }

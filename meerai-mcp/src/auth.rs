@@ -14,11 +14,19 @@ use crate::error::{McpError, McpResult};
 
 const CALLBACK_HOST: &str = "127.0.0.1";
 const CALLBACK_PATH: &str = "/oauth/callback";
+const OAUTH_USER_AGENT: &str = concat!("meerai/", env!("CARGO_PKG_VERSION"));
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const CALLBACK_OK_BODY: &str =
     "<html><body>meerai MCP sign-in is complete. You can close this window.</body></html>";
+
+fn oauth_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(OAUTH_USER_AGENT)
+        .build()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResolvedMcpAuth {
@@ -44,7 +52,7 @@ pub async fn check_http_auth_requirement(
     headers: &BTreeMap<String, String>,
     auth: Option<&ResolvedMcpAuth>,
 ) -> HttpAuthProbe {
-    let client = match reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() {
+    let client = match oauth_http_client(PROBE_TIMEOUT) {
         Ok(client) => client,
         Err(error) => return HttpAuthProbe::Unreachable(error.to_string()),
     };
@@ -141,6 +149,8 @@ pub struct OAuthMetadata {
     pub registration_endpoint: Option<String>,
     pub scopes_supported: Vec<String>,
     #[serde(default)]
+    pub grant_types_supported: Vec<String>,
+    #[serde(default)]
     pub resource: Option<String>,
 }
 
@@ -161,6 +171,8 @@ struct AuthServerMetadata {
     registration_endpoint: Option<String>,
     #[serde(default)]
     scopes_supported: Vec<String>,
+    #[serde(default)]
+    grant_types_supported: Vec<String>,
 }
 
 fn push_unique(list: &mut Vec<String>, candidate: String) {
@@ -250,13 +262,12 @@ pub async fn discover_oauth_metadata(
             token_endpoint: token.clone(),
             registration_endpoint: None,
             scopes_supported: override_scopes,
+            grant_types_supported: Vec::new(),
             resource: Some(server_url.to_string()),
         });
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(OAUTH_HTTP_TIMEOUT)
-        .build()
+    let client = oauth_http_client(OAUTH_HTTP_TIMEOUT)
         .map_err(|error| McpError::Transport(format!("build OAuth HTTP client: {error}")))?;
 
     let parsed = url::Url::parse(server_url).map_err(|error| {
@@ -317,9 +328,8 @@ pub async fn discover_oauth_metadata(
         }
     }
 
-    if auth_servers.is_empty() {
-        auth_servers.push(origin);
-    }
+    push_unique(&mut auth_servers, server_url.to_string());
+    push_unique(&mut auth_servers, origin);
 
     for base in auth_servers {
         for url in auth_server_metadata_candidates(&base) {
@@ -348,6 +358,7 @@ pub async fn discover_oauth_metadata(
                     token_endpoint: token,
                     registration_endpoint: meta.registration_endpoint,
                     scopes_supported: scopes,
+                    grant_types_supported: meta.grant_types_supported,
                     resource: resource_id.or_else(|| Some(server_url.to_string())),
                 });
             }
@@ -368,17 +379,30 @@ pub async fn register_dynamic_client(
     registration_endpoint: &str,
     redirect_uri: &str,
 ) -> McpResult<String> {
-    let client = reqwest::Client::builder()
-        .timeout(OAUTH_HTTP_TIMEOUT)
-        .build()
-        .map_err(|error| {
-            McpError::Transport(format!("build OAuth registration client: {error}"))
-        })?;
+    register_dynamic_client_with_grants(registration_endpoint, redirect_uri, &[]).await
+}
+
+async fn register_dynamic_client_with_grants(
+    registration_endpoint: &str,
+    redirect_uri: &str,
+    grant_types_supported: &[String],
+) -> McpResult<String> {
+    let client = oauth_http_client(OAUTH_HTTP_TIMEOUT).map_err(|error| {
+        McpError::Transport(format!("build OAuth registration client: {error}"))
+    })?;
+
+    let grant_types: Vec<&str> = if !grant_types_supported.is_empty()
+        && !grant_types_supported.iter().any(|g| g == "refresh_token")
+    {
+        vec!["authorization_code"]
+    } else {
+        vec!["authorization_code", "refresh_token"]
+    };
 
     let body = serde_json::json!({
         "client_name": "meerai-hub",
         "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"],
+        "grant_types": grant_types,
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     });
@@ -396,6 +420,11 @@ pub async fn register_dynamic_client(
     if !resp.status().is_success() {
         let status = resp.status();
         let detail = resp.text().await.unwrap_or_default();
+        if status.is_client_error() {
+            return Err(McpError::Protocol(format!(
+                "OAuth dynamic registration returned HTTP {status}: {detail}; configure OAuth client_id and redirect_uri in server auth settings"
+            )));
+        }
         return Err(McpError::Protocol(format!(
             "OAuth dynamic registration returned HTTP {status}: {detail}"
         )));
@@ -415,6 +444,34 @@ pub async fn register_dynamic_client(
     Ok(reg.client_id)
 }
 
+pub struct OAuthCallbackListener {
+    listeners: Vec<TcpListener>,
+    callback_path: String,
+}
+
+impl OAuthCallbackListener {
+    async fn accept(&self) -> McpResult<tokio::net::TcpStream> {
+        match self.listeners.as_slice() {
+            [first] => first
+                .accept()
+                .await
+                .map(|(socket, _)| socket)
+                .map_err(|error| McpError::Transport(format!("OAuth callback accept: {error}"))),
+            [first, second, ..] => tokio::select! {
+                res = first.accept() => res
+                    .map(|(socket, _)| socket)
+                    .map_err(|error| McpError::Transport(format!("OAuth callback accept: {error}"))),
+                res = second.accept() => res
+                    .map(|(socket, _)| socket)
+                    .map_err(|error| McpError::Transport(format!("OAuth callback accept: {error}"))),
+            },
+            [] => Err(McpError::Transport(
+                "OAuth callback listener has no bound sockets".to_string(),
+            )),
+        }
+    }
+}
+
 pub struct PendingMcpOAuth {
     pub authorize_url: String,
     pub state: String,
@@ -424,7 +481,122 @@ pub struct PendingMcpOAuth {
     pub token_endpoint: String,
     pub scopes: Vec<String>,
     pub resource: String,
-    pub listener: TcpListener,
+    pub listener: Option<OAuthCallbackListener>,
+}
+
+async fn bind_oauth_redirect(
+    configured_redirect_uri: Option<&str>,
+) -> McpResult<(String, Option<OAuthCallbackListener>)> {
+    let Some(raw) = configured_redirect_uri
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        let listener = TcpListener::bind((CALLBACK_HOST, 0))
+            .await
+            .map_err(|error| {
+                McpError::Transport(format!("bind OAuth callback listener: {error}"))
+            })?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| McpError::Transport(format!("read OAuth callback port: {error}")))?
+            .port();
+        let redirect_uri = format!("http://{CALLBACK_HOST}:{port}{CALLBACK_PATH}");
+        return Ok((
+            redirect_uri,
+            Some(OAuthCallbackListener {
+                listeners: vec![listener],
+                callback_path: CALLBACK_PATH.to_string(),
+            }),
+        ));
+    };
+
+    let mut parsed = url::Url::parse(raw).map_err(|error| {
+        McpError::Config(format!("invalid OAuth redirect_uri '{raw}': {error}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(McpError::Config(
+            "OAuth redirect_uri must use http or https".to_string(),
+        ));
+    }
+
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let is_loopback = parsed.scheme() == "http"
+        && matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    if !is_loopback {
+        return Ok((raw.to_string(), None));
+    }
+
+    let requested_port = parsed.port().ok_or_else(|| {
+        McpError::Config(format!(
+            "loopback OAuth redirect_uri '{raw}' must include an explicit port"
+        ))
+    })?;
+    let callback_path = if parsed.path().is_empty() {
+        "/".to_string()
+    } else {
+        parsed.path().to_string()
+    };
+
+    let mut listeners = Vec::new();
+    match host.as_str() {
+        "127.0.0.1" => {
+            let listener = TcpListener::bind(("127.0.0.1", requested_port))
+                .await
+                .map_err(|error| {
+                    McpError::Transport(format!(
+                        "bind OAuth callback listener on 127.0.0.1:{requested_port}: {error}"
+                    ))
+                })?;
+            listeners.push(listener);
+        }
+        "[::1]" | "::1" => {
+            let listener = TcpListener::bind(("::1", requested_port))
+                .await
+                .map_err(|error| {
+                    McpError::Transport(format!(
+                        "bind OAuth callback listener on [::1]:{requested_port}: {error}"
+                    ))
+                })?;
+            listeners.push(listener);
+        }
+        "localhost" => {
+            let v4 = TcpListener::bind(("127.0.0.1", requested_port))
+                .await
+                .map_err(|error| {
+                    McpError::Transport(format!(
+                        "bind OAuth callback listener on localhost:{requested_port}: {error}"
+                    ))
+                })?;
+            let bound_port = v4
+                .local_addr()
+                .map_err(|error| McpError::Transport(format!("read OAuth callback port: {error}")))?
+                .port();
+            listeners.push(v4);
+            if let Ok(v6) = TcpListener::bind(("::1", bound_port)).await {
+                listeners.push(v6);
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    let final_redirect_uri = if requested_port == 0 {
+        let actual_port = listeners[0]
+            .local_addr()
+            .map_err(|error| McpError::Transport(format!("read OAuth callback port: {error}")))?
+            .port();
+        let _ = parsed.set_port(Some(actual_port));
+        parsed.to_string()
+    } else {
+        raw.to_string()
+    };
+
+    Ok((
+        final_redirect_uri,
+        Some(OAuthCallbackListener {
+            listeners,
+            callback_path,
+        }),
+    ))
 }
 
 pub async fn start_oauth_flow(
@@ -442,14 +614,14 @@ pub async fn start_oauth_flow_with_probe_scopes(
     probe_scopes: Option<&str>,
 ) -> McpResult<PendingMcpOAuth> {
     let metadata = discover_oauth_metadata(server_url, resource_metadata_url, auth_cfg).await?;
-    let listener = TcpListener::bind((CALLBACK_HOST, 0))
-        .await
-        .map_err(|error| McpError::Transport(format!("bind OAuth callback listener: {error}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| McpError::Transport(format!("read OAuth callback port: {error}")))?
-        .port();
-    let redirect_uri = format!("http://{CALLBACK_HOST}:{port}{CALLBACK_PATH}");
+    let configured_redirect_uri = match auth_cfg {
+        McpAuthConfig::OAuth {
+            redirect_uri: Some(uri),
+            ..
+        } if !uri.trim().is_empty() => Some(uri.trim().to_string()),
+        _ => None,
+    };
+    let (redirect_uri, listener) = bind_oauth_redirect(configured_redirect_uri.as_deref()).await?;
 
     let configured_client_id = match auth_cfg {
         McpAuthConfig::OAuth {
@@ -462,7 +634,14 @@ pub async fn start_oauth_flow_with_probe_scopes(
     let client_id = match configured_client_id {
         Some(cid) => cid,
         None => match metadata.registration_endpoint.as_deref() {
-            Some(reg_url) => register_dynamic_client(reg_url, &redirect_uri).await?,
+            Some(reg_url) => {
+                register_dynamic_client_with_grants(
+                    reg_url,
+                    &redirect_uri,
+                    &metadata.grant_types_supported,
+                )
+                .await?
+            }
             None => {
                 return Err(McpError::Config(
                     "MCP server does not support dynamic client registration; configure OAuth client_id"
@@ -570,9 +749,7 @@ pub async fn exchange_oauth_code_with_resource(
     default_scopes: &[String],
     resource: Option<&str>,
 ) -> McpResult<OAuthTokenResult> {
-    let client = reqwest::Client::builder()
-        .timeout(OAUTH_HTTP_TIMEOUT)
-        .build()
+    let client = oauth_http_client(OAUTH_HTTP_TIMEOUT)
         .map_err(|error| McpError::Transport(format!("build OAuth token client: {error}")))?;
 
     let body = {
@@ -636,9 +813,7 @@ pub async fn refresh_oauth_token_with_resource(
     default_scopes: &[String],
     resource: Option<&str>,
 ) -> McpResult<OAuthTokenResult> {
-    let client = reqwest::Client::builder()
-        .timeout(OAUTH_HTTP_TIMEOUT)
-        .build()
+    let client = oauth_http_client(OAUTH_HTTP_TIMEOUT)
         .map_err(|error| McpError::Transport(format!("build OAuth refresh client: {error}")))?;
 
     let body = {
@@ -720,15 +895,14 @@ pub struct OAuthCallbackQuery {
 }
 
 pub async fn wait_for_oauth_callback(
-    listener: &TcpListener,
+    listener: &OAuthCallbackListener,
     expected_state: &str,
 ) -> McpResult<OAuthCallbackQuery> {
     loop {
-        let (socket, _) = listener
-            .accept()
-            .await
-            .map_err(|error| McpError::Transport(format!("OAuth callback accept: {error}")))?;
-        if let Some(result) = handle_callback_connection(socket, expected_state).await {
+        let socket = listener.accept().await?;
+        if let Some(result) =
+            handle_callback_connection(socket, &listener.callback_path, expected_state).await
+        {
             return result;
         }
     }
@@ -736,6 +910,7 @@ pub async fn wait_for_oauth_callback(
 
 async fn handle_callback_connection<S>(
     mut socket: S,
+    expected_path: &str,
     expected_state: &str,
 ) -> Option<McpResult<OAuthCallbackQuery>>
 where
@@ -753,7 +928,7 @@ where
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or_default();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    if path != CALLBACK_PATH {
+    if path != expected_path {
         let body = "<html><body>Waiting for MCP OAuth callback.</body></html>";
         let reply = format!(
             "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

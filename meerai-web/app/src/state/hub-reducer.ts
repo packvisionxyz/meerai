@@ -31,6 +31,12 @@ import { entryIdOf } from "./digest.ts"
 
 export type HubDisplayMode = "classic" | "board"
 export type HubTab = "chat" | "team" | "work" | "triggers" | "ops" | "workspace"
+export type HubWorkTab = "active" | "history"
+export type HubWorkspaceSection =
+  | "general"
+  | "integrations"
+  | "extensions"
+  | "access"
 
 export type HubModal =
   | { kind: "createWorkspace" }
@@ -100,6 +106,8 @@ export interface HubState {
   selectedWorkspace: string | null
   displayMode: HubDisplayMode
   activeTab: HubTab
+  workTab: HubWorkTab
+  workspaceSection: HubWorkspaceSection
   railOpen: boolean
   requestsPanelOpen: boolean
   agents: HubAgentDto[]
@@ -190,6 +198,8 @@ export type HubAction =
   | { type: "selectWorkspace"; workspace: string | null }
   | { type: "setDisplayMode"; mode: HubDisplayMode }
   | { type: "setActiveTab"; tab: HubTab }
+  | { type: "setWorkTab"; tab: HubWorkTab }
+  | { type: "setWorkspaceSection"; section: HubWorkspaceSection }
   | { type: "toggleRail"; open?: boolean }
   | { type: "toggleRequestsPanel"; open?: boolean }
   | { type: "selectChatAgent"; agentId: string; sessionId?: string | null }
@@ -227,6 +237,8 @@ export function createInitialHubState(): HubState {
     selectedWorkspace: null,
     displayMode: "classic",
     activeTab: "chat",
+    workTab: "active",
+    workspaceSection: "general",
     railOpen: true,
     requestsPanelOpen: true,
     agents: [],
@@ -806,6 +818,10 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return { ...state, displayMode: action.mode }
     case "setActiveTab":
       return { ...state, activeTab: action.tab }
+    case "setWorkTab":
+      return { ...state, workTab: action.tab }
+    case "setWorkspaceSection":
+      return { ...state, workspaceSection: action.section }
     case "toggleRail":
       return { ...state, railOpen: action.open ?? !state.railOpen }
     case "toggleRequestsPanel":

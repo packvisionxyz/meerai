@@ -20,6 +20,7 @@ import type {
   WorkspaceCatalogDto,
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
+import type { HubWorkspaceSection } from "@/state/hub-reducer.ts"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
@@ -43,13 +44,13 @@ import * as hubApi from "@/transport/hub-api.ts"
 
 const EMPTY_VALUE = "__default__"
 
-type WorkspaceSection = "general" | "integrations" | "extensions" | "access"
-
 export interface HubWorkspaceViewProps {
   workspace: WorkspaceOverviewDto
   allWorkspaces: ReadonlyArray<WorkspaceOverviewDto>
   catalog: WorkspaceCatalogDto | null
   links: ReadonlyArray<HubWorkspaceLinkDto>
+  section?: HubWorkspaceSection
+  onChangeSection?: (section: HubWorkspaceSection) => void
   onCatalogUpdated: (catalog: WorkspaceCatalogDto) => void
   onOpenTrust: () => void
   onRefresh: () => void
@@ -104,13 +105,21 @@ export function HubWorkspaceView({
   allWorkspaces,
   catalog,
   links,
+  section: controlledSection,
+  onChangeSection,
   onCatalogUpdated,
   onOpenTrust,
   onRefresh,
   onError,
 }: HubWorkspaceViewProps) {
   const wsPath = workspace.workspace
-  const [section, setSection] = useState<WorkspaceSection>("general")
+  const [localSection, setLocalSection] =
+    useState<HubWorkspaceSection>("general")
+  const section = controlledSection ?? localSection
+  const setSection = (next: HubWorkspaceSection) => {
+    setLocalSection(next)
+    onChangeSection?.(next)
+  }
   const [provider, setProvider] = useState(catalog?.default_provider ?? "")
   const [model, setModel] = useState(catalog?.default_model ?? "")
   const [maxCost, setMaxCost] = useState(

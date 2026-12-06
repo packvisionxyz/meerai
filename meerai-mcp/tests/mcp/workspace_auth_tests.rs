@@ -8,7 +8,7 @@ use meerai_mcp::{
     exchange_oauth_code_with_resource, extract_resource_metadata_url, extract_www_auth_param,
     load_workspace_only_config, mcp_vault_key, parse_oauth_callback_input, pkce_challenge,
     refresh_oauth_token_with_resource, set_workspace_server_enabled, start_oauth_flow,
-    upsert_workspace_server,
+    start_oauth_flow_with_probe_scopes, upsert_workspace_server, wait_for_oauth_callback,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,6 +45,7 @@ fn workspace_mcp_crud_stores_in_meerai_dir_and_ignores_external_and_user_dirs() 
         tools: None,
         auth: McpAuthConfig::OAuth {
             client_id: None,
+            redirect_uri: None,
             scopes: vec!["repo".to_string()],
             authorization_url: None,
             token_url: None,
@@ -312,6 +313,230 @@ async fn generic_http_mcp_oauth_discovers_protected_resource_dcr_and_exchanges_t
     .await
     .unwrap();
     assert_eq!(refreshed.access_token, "access-token-2");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
+    let encoded_minimal = serde_json::to_string(&McpAuthConfig::OAuth {
+        client_id: Some("app-123".to_string()),
+        redirect_uri: None,
+        scopes: Vec::new(),
+        authorization_url: None,
+        token_url: None,
+    })
+    .unwrap();
+    assert!(!encoded_minimal.contains("redirect_uri"));
+
+    let decoded_legacy: McpAuthConfig =
+        serde_json::from_str(r#"{"type":"o_auth","data":{"client_id":"app-123"}}"#).unwrap();
+    assert_eq!(
+        decoded_legacy,
+        McpAuthConfig::OAuth {
+            client_id: Some("app-123".to_string()),
+            redirect_uri: None,
+            scopes: Vec::new(),
+            authorization_url: None,
+            token_url: None,
+        }
+    );
+
+    let err = start_oauth_flow(
+        "https://mcp.facebook.com/ads",
+        &McpAuthConfig::OAuth {
+            client_id: Some("app-123".to_string()),
+            redirect_uri: Some("http://localhost/oauth/callback".to_string()),
+            scopes: vec!["ads_read".to_string()],
+            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
+            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
+        },
+        None,
+    )
+    .await
+    .err()
+    .expect("missing port on loopback redirect_uri should fail");
+    assert!(err.to_string().contains("explicit port"), "{err}");
+
+    let pending_https = start_oauth_flow(
+        "https://mcp.facebook.com/ads",
+        &McpAuthConfig::OAuth {
+            client_id: Some("app-123".to_string()),
+            redirect_uri: Some("https://hub.example.com/oauth/callback".to_string()),
+            scopes: vec!["ads_read".to_string()],
+            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
+            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(pending_https.listener.is_none());
+    assert_eq!(
+        pending_https.redirect_uri,
+        "https://hub.example.com/oauth/callback"
+    );
+    assert!(
+        pending_https
+            .authorize_url
+            .contains("redirect_uri=https%3A%2F%2Fhub.example.com%2Foauth%2Fcallback")
+    );
+}
+
+#[tokio::test]
+async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_uri() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://127.0.0.1:{}", addr.port());
+    let origin_clone = origin.clone();
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let base = origin_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or_default();
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or_default();
+                let path = parts.next().unwrap_or_default();
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or_default();
+                let has_user_agent = req
+                    .lines()
+                    .any(|line| line.to_ascii_lowercase().starts_with("user-agent: meerai/"));
+
+                let (status, extra_headers, body) = match (method, path) {
+                    ("POST", "/ads") => (
+                        "401 Unauthorized",
+                        format!(
+                            "WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/ads\", scope=\"ads_read ads_mcp_management\"\r\n"
+                        ),
+                        r#"{"title":"Authentication Required"}"#.to_string(),
+                    ),
+                    ("GET", "/.well-known/oauth-protected-resource/ads") => (
+                        "200 OK",
+                        String::new(),
+                        format!(
+                            r#"{{"resource":"{base}/ads","authorization_servers":["{base}/www/ads"],"scopes_supported":["ads_read","ads_mcp_management"]}}"#
+                        ),
+                    ),
+                    ("GET", "/.well-known/oauth-authorization-server/www/ads") => {
+                        if !has_user_agent {
+                            (
+                                "302 Found",
+                                format!("Location: {base}/unsupportedbrowser\r\n"),
+                                String::new(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                String::new(),
+                                format!(
+                                    r#"{{"issuer":"{base}/www/ads","authorization_endpoint":"{base}/v27.0/dialog/oauth","token_endpoint":"{base}/v27.0/oauth/access_token","grant_types_supported":["authorization_code"],"scopes_supported":["ads_read","ads_mcp_management"],"registration_endpoint":"{base}/.well-known/register/ads"}}"#
+                                ),
+                            )
+                        }
+                    }
+                    ("POST", "/.well-known/register/ads") => {
+                        assert!(
+                            !body_part.contains("refresh_token"),
+                            "DCR should omit refresh_token when grant_types_supported excludes it: {body_part}"
+                        );
+                        (
+                            "400 Bad Request",
+                            String::new(),
+                            r#"{"error":"invalid_client_metadata","error_description":"Dynamic registration is not available for this client."}"#.to_string(),
+                        )
+                    }
+                    _ => ("404 Not Found", String::new(), "{}".to_string()),
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let mcp_url = format!("{origin}/ads");
+    let probe = check_http_auth_requirement(&mcp_url, &BTreeMap::new(), None).await;
+    let HttpAuthProbe::NeedsAuth {
+        resource_metadata_url,
+        scope,
+        ..
+    } = probe
+    else {
+        panic!("expected NeedsAuth probe, got {probe:?}");
+    };
+
+    let dcr_err = start_oauth_flow_with_probe_scopes(
+        &mcp_url,
+        &McpAuthConfig::None,
+        resource_metadata_url.as_deref(),
+        scope.as_deref(),
+    )
+    .await
+    .err()
+    .expect("Meta DCR should surface registration error with client_id hint");
+    assert!(
+        dcr_err
+            .to_string()
+            .contains("Dynamic registration is not available")
+            && dcr_err.to_string().contains("client_id"),
+        "{dcr_err}"
+    );
+
+    let free_port_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let callback_port = free_port_listener.local_addr().unwrap().port();
+    drop(free_port_listener);
+    let fixed_redirect = format!("http://127.0.0.1:{callback_port}/custom/cb");
+
+    let pending = start_oauth_flow_with_probe_scopes(
+        &mcp_url,
+        &McpAuthConfig::OAuth {
+            client_id: Some("meta-app-999".to_string()),
+            redirect_uri: Some(fixed_redirect.clone()),
+            scopes: Vec::new(),
+            authorization_url: None,
+            token_url: None,
+        },
+        resource_metadata_url.as_deref(),
+        scope.as_deref(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending.client_id, "meta-app-999");
+    assert_eq!(pending.redirect_uri, fixed_redirect);
+    assert!(pending.authorize_url.contains("client_id=meta-app-999"));
+    assert!(pending.authorize_url.contains("%2Fcustom%2Fcb"));
+
+    let cb_listener = pending.listener.expect("loopback redirect listener");
+    let expected_state = pending.state.clone();
+    let wait_task = tokio::spawn(async move {
+        wait_for_oauth_callback(&cb_listener, &expected_state)
+            .await
+            .unwrap()
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", callback_port))
+        .await
+        .unwrap();
+    let req = format!(
+        "GET /custom/cb?code=meta-code-1&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        pending.state
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let cb = wait_task.await.unwrap();
+    assert_eq!(cb.code, "meta-code-1");
 
     handle.abort();
 }

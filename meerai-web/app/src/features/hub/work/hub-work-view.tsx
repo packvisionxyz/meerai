@@ -16,6 +16,7 @@ import type {
   HubTaskDto,
   HubTaskStatus,
 } from "@/protocol/generated"
+import type { HubWorkTab } from "@/state/hub-reducer.ts"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyPanel } from "@/components/empty-panel.tsx"
@@ -39,6 +40,8 @@ export interface HubWorkViewProps {
   agents: ReadonlyArray<HubAgentDto>
   tasks: ReadonlyArray<HubTaskDto>
   runs: ReadonlyArray<HubRunDto>
+  viewTab?: HubWorkTab
+  onChangeViewTab?: (tab: HubWorkTab) => void
   onOpenSession: (sessionId: string) => void
   onError: (msg: string) => void
 }
@@ -65,10 +68,17 @@ export function HubWorkView({
   agents,
   tasks,
   runs,
+  viewTab: controlledViewTab,
+  onChangeViewTab,
   onOpenSession,
   onError,
 }: HubWorkViewProps) {
-  const [viewTab, setViewTab] = useState<"active" | "history">("active")
+  const [localViewTab, setLocalViewTab] = useState<HubWorkTab>("active")
+  const viewTab = controlledViewTab ?? localViewTab
+  const setViewTab = (next: HubWorkTab) => {
+    setLocalViewTab(next)
+    onChangeViewTab?.(next)
+  }
   const [taskTitle, setTaskTitle] = useState("")
   const [taskGoal, setTaskGoal] = useState("")
   const [amendId, setAmendId] = useState<string | null>(null)

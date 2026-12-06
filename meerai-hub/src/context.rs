@@ -187,7 +187,6 @@ pub fn build_orchestrator_runtime_context(
         }
     }
 
-    append_checkpoints_section(&mut out, workspace, None);
     let _ = write!(out, "</hub_runtime_context>");
     Ok(out)
 }

@@ -589,6 +589,7 @@ async fn trusting_workspace_mcp_auto_grants_allow_to_orchestrator() {
             auth_header: None,
             auth_env_keys: Vec::new(),
             oauth_client_id: None,
+            oauth_redirect_uri: None,
             oauth_scopes: Vec::new(),
             oauth_authorization_url: None,
             oauth_token_url: None,

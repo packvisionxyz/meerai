@@ -1367,16 +1367,29 @@ impl HubManagerToolset {
                 .runner
                 .store()
                 .hub()
-                .list_runs(Some(&orch.workspace), None, 200)
+                .list_runs_by_states(&[
+                    meerai_store::HubRunState::Running,
+                    meerai_store::HubRunState::Queued,
+                    meerai_store::HubRunState::Parked,
+                ])
                 .map_err(|e| tool_err(e.to_string()))?;
+            let workspace_agents: std::collections::HashSet<String> = self
+                .runner
+                .store()
+                .hub()
+                .list_agents(Some(&orch.workspace))
+                .map_err(|e| tool_err(e.to_string()))?
+                .into_iter()
+                .map(|a| a.id)
+                .collect();
             let active_workers: Vec<String> = runs
                 .into_iter()
-                .filter(|r| r.agent_id != orch.id && r.state == meerai_store::HubRunState::Running)
-                .map(|r| format!("{} ({})", r.agent_id, r.id))
+                .filter(|r| r.agent_id != orch.id && workspace_agents.contains(&r.agent_id))
+                .map(|r| format!("{} ({}: {})", r.agent_id, r.id, r.state.as_str()))
                 .collect();
             if !active_workers.is_empty() {
                 return Err(tool_err(format!(
-                    "cannot restore checkpoint while worker runs are running: {}. Stop active workers first or set force=true.",
+                    "cannot restore checkpoint while worker runs are running, queued, or parked: {}. Stop active workers first or set force=true.",
                     active_workers.join(", ")
                 )));
             }

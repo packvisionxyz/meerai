@@ -10,8 +10,12 @@ describe("router", () => {
       ["/", "/"],
       ["/sessions/abc123", "/sessions/$sessionId"],
       ["/hub", "/hub"],
+      ["/hub/board", "/hub/board"],
       ["/hub/team", "/hub/$tab"],
       ["/hub/ops", "/hub/$tab"],
+      ["/hub/work/active", "/hub/work/$workTab"],
+      ["/hub/work/history", "/hub/work/$workTab"],
+      ["/hub/workspace/extensions", "/hub/workspace/$section"],
       ["/hub/chat/hs-1", "/hub/chat/$sessionId"],
     ]
 
@@ -32,6 +36,24 @@ describe("router", () => {
     })
     await probe.load()
     expect(probe.state.matches.at(-1)?.params).toEqual({ sessionId: "hs-42" })
+
+    const work = createRouter({
+      routeTree: router.routeTree,
+      history: createMemoryHistory({ initialEntries: ["/hub/work/history"] }),
+    })
+    await work.load()
+    expect(work.state.matches.at(-1)?.params).toEqual({ workTab: "history" })
+
+    const workspace = createRouter({
+      routeTree: router.routeTree,
+      history: createMemoryHistory({
+        initialEntries: ["/hub/workspace/extensions"],
+      }),
+    })
+    await workspace.load()
+    expect(workspace.state.matches.at(-1)?.params).toEqual({
+      section: "extensions",
+    })
 
     const session = createRouter({
       routeTree: router.routeTree,

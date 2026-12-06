@@ -906,28 +906,27 @@ impl HubSupervisor {
                 now_millis(),
             )
         {
-            if let Some(data_dir) = self.data_dir.clone() {
-                let ws = agent.workspace.clone();
-                if crate::checkpoints::checkpoint_repo_dir(Some(&data_dir), Path::new(&ws))
-                    .join("HEAD")
-                    .exists()
-                    && let Ok(section) = tokio::task::spawn_blocking(move || {
-                        let mut section = String::new();
-                        crate::context::append_checkpoints_section(
-                            &mut section,
-                            &ws,
-                            Some(&data_dir),
-                        );
-                        section
-                    })
-                    .await
-                    && !section.is_empty()
-                {
-                    if let Some(idx) = brief.rfind("</hub_runtime_context>") {
-                        brief.insert_str(idx, &section);
-                    } else {
-                        brief.push_str(&section);
-                    }
+            let data_dir = self.data_dir.clone();
+            let ws = agent.workspace.clone();
+            if crate::checkpoints::checkpoint_repo_dir(data_dir.as_deref(), Path::new(&ws))
+                .join("HEAD")
+                .exists()
+                && let Ok(section) = tokio::task::spawn_blocking(move || {
+                    let mut section = String::new();
+                    crate::context::append_checkpoints_section(
+                        &mut section,
+                        &ws,
+                        data_dir.as_deref(),
+                    );
+                    section
+                })
+                .await
+                && !section.is_empty()
+            {
+                if let Some(idx) = brief.rfind("</hub_runtime_context>") {
+                    brief.insert_str(idx, &section);
+                } else {
+                    brief.push_str(&section);
                 }
             }
             let _ = self

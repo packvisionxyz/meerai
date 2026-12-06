@@ -1,11 +1,10 @@
-import { Delete02Icon } from "@hugeicons/core-free-icons"
+import { Add01Icon, Delete02Icon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useEffect, useState } from "react"
 
 import type {
   StartWorkspaceMcpAuthResponse,
   WorkspaceCatalogDto,
-  WorkspaceMcpAuthKind,
   WorkspaceMcpItemDto,
 } from "@/protocol/generated"
 
@@ -14,14 +13,8 @@ import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select.tsx"
 import { Switch } from "@/components/ui/switch.tsx"
+import { WorkspaceMcpFormDialog } from "@/features/hub/modals/workspace-mcp-form-dialog.tsx"
 import * as hubApi from "@/transport/hub-api.ts"
 
 export interface WorkspaceMcpSectionProps {
@@ -31,30 +24,16 @@ export interface WorkspaceMcpSectionProps {
   onError: (msg: string) => void
 }
 
-function splitList(raw: string): string[] {
-  return raw
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-}
-
 export function WorkspaceMcpSection({
   workspace,
   servers,
   onCatalogUpdated,
   onError,
 }: WorkspaceMcpSectionProps) {
-  const [editingServer, setEditingServer] =
-    useState<WorkspaceMcpItemDto | null>(null)
-  const [mcpName, setMcpName] = useState("")
-  const [mcpCmdOrUrl, setMcpCmdOrUrl] = useState("")
-  const [authKind, setAuthKind] = useState<WorkspaceMcpAuthKind>("none")
-  const [authHeader, setAuthHeader] = useState("")
-  const [authEnvKeys, setAuthEnvKeys] = useState("")
-  const [oauthClientId, setOauthClientId] = useState("")
-  const [oauthScopes, setOauthScopes] = useState("")
-  const [oauthAuthUrl, setOauthAuthUrl] = useState("")
-  const [oauthTokenUrl, setOauthTokenUrl] = useState("")
+  const [formState, setFormState] = useState<{
+    open: boolean
+    server: WorkspaceMcpItemDto | null
+  }>({ open: false, server: null })
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const [oauthAttempt, setOauthAttempt] =
@@ -76,78 +55,12 @@ export function WorkspaceMcpSection({
     }
   }, [servers, oauthAttempt])
 
-  const resetForm = () => {
-    setEditingServer(null)
-    setMcpName("")
-    setMcpCmdOrUrl("")
-    setAuthKind("none")
-    setAuthHeader("")
-    setAuthEnvKeys("")
-    setOauthClientId("")
-    setOauthScopes("")
-    setOauthAuthUrl("")
-    setOauthTokenUrl("")
+  const startCreate = () => {
+    setFormState({ open: true, server: null })
   }
 
   const startEdit = (m: WorkspaceMcpItemDto) => {
-    setEditingServer(m)
-    setMcpName(m.name)
-    setMcpCmdOrUrl(
-      m.transport === "http"
-        ? (m.url ?? "")
-        : [m.command ?? "", ...m.args].filter(Boolean).join(" "),
-    )
-    setAuthKind(m.auth_kind)
-    setAuthHeader(m.auth_header ?? "")
-    setAuthEnvKeys(m.auth_env_keys.join(", "))
-    setOauthClientId(m.oauth_client_id ?? "")
-    setOauthScopes(m.oauth_scopes.join(" "))
-    setOauthAuthUrl(m.oauth_authorization_url ?? "")
-    setOauthTokenUrl(m.oauth_token_url ?? "")
-  }
-
-  const handleSaveServer = () => {
-    const raw = mcpCmdOrUrl.trim()
-    const name = mcpName.trim()
-    if (!name || !raw || busyKey) return
-    const isUrl = /^https?:\/\//i.test(raw)
-    const parts = raw.split(/\s+/)
-    setBusyKey("upsert")
-    void hubApi
-      .upsertWorkspaceMcp({
-        workspace,
-        name,
-        transport: isUrl ? "http" : "stdio",
-        command: isUrl ? null : parts[0],
-        args: isUrl ? [] : parts.slice(1),
-        env: {},
-        cwd: null,
-        url: isUrl ? raw : null,
-        headers: {},
-        enabled: editingServer?.enabled ?? true,
-        read_only: editingServer?.read_only ?? false,
-        timeout_ms: editingServer?.timeout_ms ?? 30000,
-        auth_kind: authKind,
-        auth_header: authKind === "bearer" ? authHeader.trim() || null : null,
-        auth_env_keys: authKind === "env" ? splitList(authEnvKeys) : [],
-        oauth_client_id:
-          authKind === "oauth" ? oauthClientId.trim() || null : null,
-        oauth_scopes: authKind === "oauth" ? splitList(oauthScopes) : [],
-        oauth_authorization_url:
-          authKind === "oauth" ? oauthAuthUrl.trim() || null : null,
-        oauth_token_url:
-          authKind === "oauth" ? oauthTokenUrl.trim() || null : null,
-      })
-      .then((cat) => {
-        onCatalogUpdated(cat)
-        resetForm()
-      })
-      .catch((err) =>
-        onError(
-          err instanceof Error ? err.message : "Failed to save MCP server",
-        ),
-      )
-      .finally(() => setBusyKey(null))
+    setFormState({ open: true, server: m })
   }
 
   const handleStartOauth = (serverName: string) => {
@@ -222,115 +135,27 @@ export function WorkspaceMcpSection({
 
   return (
     <div className="space-y-3">
-      <div className="space-y-2">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr_132px_auto]">
-          <Input
-            aria-label="MCP server ID"
-            value={mcpName}
-            disabled={Boolean(editingServer)}
-            onChange={(e) => setMcpName(e.target.value)}
-            placeholder="server-id"
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-muted-foreground text-2xs">
+          {servers.length === 0
+            ? "No MCP servers configured."
+            : `${servers.length} MCP server${servers.length === 1 ? "" : "s"}`}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busyKey !== null}
+          onClick={startCreate}
+        >
+          <HugeiconsIcon
+            icon={Add01Icon}
+            strokeWidth={2}
+            className="size-3.5"
+            aria-hidden="true"
           />
-          <Input
-            aria-label="MCP command or URL"
-            value={mcpCmdOrUrl}
-            onChange={(e) => setMcpCmdOrUrl(e.target.value)}
-            placeholder="Command or https://..."
-          />
-          <Select
-            value={authKind}
-            onValueChange={(v) => {
-              if (v) setAuthKind(v as WorkspaceMcpAuthKind)
-            }}
-          >
-            <SelectTrigger aria-label="MCP auth kind" className="w-full">
-              <SelectValue>
-                {authKind === "none"
-                  ? "No auth"
-                  : authKind === "oauth"
-                    ? "OAuth 2.1"
-                    : authKind === "bearer"
-                      ? "Bearer"
-                      : "Env vars"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectItem value="none">No auth</SelectItem>
-              <SelectItem value="oauth">OAuth 2.1</SelectItem>
-              <SelectItem value="bearer">Bearer</SelectItem>
-              <SelectItem value="env">Env vars</SelectItem>
-            </SelectContent>
-          </Select>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              disabled={
-                busyKey !== null || !mcpName.trim() || !mcpCmdOrUrl.trim()
-              }
-              onClick={handleSaveServer}
-            >
-              {editingServer ? "Save" : "Add"}
-            </Button>
-            {editingServer && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={resetForm}
-              >
-                Cancel
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {authKind === "oauth" && (
-          <div className="border-border/60 bg-surface-subtle/50 grid grid-cols-1 gap-2 rounded-xl border p-2.5 sm:grid-cols-2">
-            <Input
-              aria-label="OAuth client ID"
-              value={oauthClientId}
-              onChange={(e) => setOauthClientId(e.target.value)}
-              placeholder="Client ID (optional, auto via DCR)"
-            />
-            <Input
-              aria-label="OAuth scopes"
-              value={oauthScopes}
-              onChange={(e) => setOauthScopes(e.target.value)}
-              placeholder="Scopes (optional, auto from server)"
-            />
-            <Input
-              aria-label="OAuth authorization URL"
-              value={oauthAuthUrl}
-              onChange={(e) => setOauthAuthUrl(e.target.value)}
-              placeholder="Authorization URL (optional override)"
-            />
-            <Input
-              aria-label="OAuth token URL"
-              value={oauthTokenUrl}
-              onChange={(e) => setOauthTokenUrl(e.target.value)}
-              placeholder="Token URL (optional override)"
-            />
-          </div>
-        )}
-
-        {authKind === "bearer" && (
-          <Input
-            aria-label="Bearer header name"
-            value={authHeader}
-            onChange={(e) => setAuthHeader(e.target.value)}
-            placeholder="Header name (default Authorization)"
-          />
-        )}
-
-        {authKind === "env" && (
-          <Input
-            aria-label="Auth env variable keys"
-            value={authEnvKeys}
-            onChange={(e) => setAuthEnvKeys(e.target.value)}
-            placeholder="Env variable keys (comma separated, e.g. API_KEY)"
-          />
-        )}
+          <span>Add MCP server</span>
+        </Button>
       </div>
 
       {servers.length > 0 && (
@@ -615,6 +440,13 @@ export function WorkspaceMcpSection({
           })}
         </div>
       )}
+      <WorkspaceMcpFormDialog
+        open={formState.open}
+        workspace={workspace}
+        editingServer={formState.server}
+        onSaved={onCatalogUpdated}
+        onClose={() => setFormState({ open: false, server: null })}
+      />
     </div>
   )
 }

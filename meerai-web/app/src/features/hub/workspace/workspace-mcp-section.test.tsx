@@ -185,4 +185,92 @@ describe("WorkspaceMcpSection", () => {
     })
     expect(onError).not.toHaveBeenCalled()
   })
+
+  it("opens the MCP modal to add and edit OAuth client ID and redirect URI", async () => {
+    const onCatalogUpdated = vi.fn()
+    const onError = vi.fn()
+
+    const { rerender } = render(
+      <WorkspaceMcpSection
+        workspace="/repo/hub-demo"
+        servers={[]}
+        onCatalogUpdated={onCatalogUpdated}
+        onError={onError}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Add MCP server" }))
+
+    fireEvent.change(await screen.findByLabelText("MCP server ID"), {
+      target: { value: "meta-ads" },
+    })
+    fireEvent.change(screen.getByLabelText("MCP command or URL"), {
+      target: { value: "https://mcp.facebook.com/ads" },
+    })
+    fireEvent.click(screen.getByRole("combobox", { name: "MCP auth kind" }))
+    const oauthOpt = await screen.findByRole("option", { name: "OAuth 2.1" })
+    fireEvent.pointerDown(oauthOpt)
+    fireEvent.click(oauthOpt)
+
+    fireEvent.change(await screen.findByLabelText("OAuth client ID"), {
+      target: { value: "1234567890" },
+    })
+    fireEvent.change(screen.getByLabelText("OAuth redirect URI"), {
+      target: { value: "http://localhost:8765/oauth/callback" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add" }))
+
+    await waitFor(() => {
+      const upsertCall = fetchSpy.mock.calls.find(
+        (call) => call[0] === "/api/hub/workspaces/mcp/upsert",
+      )
+      expect(upsertCall).toBeTruthy()
+      const body = JSON.parse(String(upsertCall?.[1]?.body ?? "{}"))
+      expect(body.oauth_client_id).toBe("1234567890")
+      expect(body.oauth_redirect_uri).toBe(
+        "http://localhost:8765/oauth/callback",
+      )
+    })
+
+    rerender(
+      <WorkspaceMcpSection
+        workspace="/repo/hub-demo"
+        servers={[
+          {
+            ...PACKVISION_NEEDS_AUTH,
+            name: "meta-ads",
+            url: "https://mcp.facebook.com/ads",
+            auth_kind: "oauth",
+            oauth_client_id: "1234567890",
+            oauth_redirect_uri: "http://localhost:8765/oauth/callback",
+          },
+        ]}
+        onCatalogUpdated={onCatalogUpdated}
+        onError={onError}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    expect(
+      ((await screen.findByLabelText("MCP server ID")) as HTMLInputElement)
+        .disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByLabelText("OAuth redirect URI") as HTMLInputElement).value,
+    ).toBe("http://localhost:8765/oauth/callback")
+    fireEvent.change(screen.getByLabelText("OAuth client ID"), {
+      target: { value: "999888777" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => {
+      const upsertCalls = fetchSpy.mock.calls.filter(
+        (call) => call[0] === "/api/hub/workspaces/mcp/upsert",
+      )
+      expect(upsertCalls.length).toBe(2)
+      const body = JSON.parse(String(upsertCalls[1]?.[1]?.body ?? "{}"))
+      expect(body.oauth_client_id).toBe("999888777")
+    })
+    expect(onError).not.toHaveBeenCalled()
+  })
 })

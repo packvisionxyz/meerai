@@ -84,6 +84,8 @@ pub enum McpAuthConfig {
     OAuth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirect_uri: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scopes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

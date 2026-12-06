@@ -1325,6 +1325,8 @@ pub struct WorkspaceMcpItemDto {
     pub auth_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_redirect_uri: Option<String>,
     #[serde(default)]
     pub oauth_scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1560,6 +1562,8 @@ pub struct UpsertWorkspaceMcpRequest {
     pub auth_env_keys: Vec<String>,
     #[serde(default)]
     pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub oauth_redirect_uri: Option<String>,
     #[serde(default)]
     pub oauth_scopes: Vec<String>,
     #[serde(default)]

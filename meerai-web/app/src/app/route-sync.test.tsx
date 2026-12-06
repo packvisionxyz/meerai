@@ -4,7 +4,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router"
-import { cleanup, render, waitFor } from "@testing-library/react"
+import { act, cleanup, render, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useAgentStore } from "@/state/agent-store.ts"
@@ -106,6 +106,28 @@ describe("route to store sync", () => {
     })
   })
 
+  it("keeps the URL-selected session when snapshot arrives after mount", async () => {
+    const probe = await mountAt("/sessions/sess-b")
+
+    act(() => {
+      useAgentStore.getState().dispatch({
+        type: "applySnapshot",
+        snapshot: {
+          sessions: [session("sess-a"), session("sess-b")],
+          activeSessionId: "sess-a",
+          hostInfo: null,
+          fileChanges: [],
+          eventId: 1,
+        } as never,
+      })
+    })
+
+    await waitFor(() => {
+      expect(useAgentStore.getState().agent.activeSessionId).toBe("sess-b")
+    })
+    expect(probe.state.location.pathname).toBe("/sessions/sess-b")
+  })
+
   it("sets the hub tab named in the URL", async () => {
     await mountAt("/hub/ops")
 
@@ -119,6 +141,60 @@ describe("route to store sync", () => {
 
     await waitFor(() => {
       expect(useHubStore.getState().hub.activeChatSessionId).toBe("hs-77")
+    })
+  })
+
+  it("restores hub board mode from /hub/board and updates URL on toggle", async () => {
+    const probe = await mountAt("/hub/board")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.displayMode).toBe("board")
+    })
+
+    act(() => {
+      useHubStore
+        .getState()
+        .dispatch({ type: "setDisplayMode", mode: "classic" })
+    })
+
+    await waitFor(() => {
+      expect(probe.state.location.pathname).toBe("/hub/chat")
+    })
+  })
+
+  it("restores and updates hub work sub-tabs in the URL", async () => {
+    const probe = await mountAt("/hub/work/history")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeTab).toBe("work")
+      expect(useHubStore.getState().hub.workTab).toBe("history")
+    })
+
+    act(() => {
+      useHubStore.getState().dispatch({ type: "setWorkTab", tab: "active" })
+    })
+
+    await waitFor(() => {
+      expect(probe.state.location.pathname).toBe("/hub/work/active")
+    })
+  })
+
+  it("restores and updates hub workspace sections in the URL", async () => {
+    const probe = await mountAt("/hub/workspace/extensions")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeTab).toBe("workspace")
+      expect(useHubStore.getState().hub.workspaceSection).toBe("extensions")
+    })
+
+    act(() => {
+      useHubStore
+        .getState()
+        .dispatch({ type: "setWorkspaceSection", section: "access" })
+    })
+
+    await waitFor(() => {
+      expect(probe.state.location.pathname).toBe("/hub/workspace/access")
     })
   })
 })

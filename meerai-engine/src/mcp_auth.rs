@@ -1120,69 +1120,71 @@ impl McpAuthService {
             state: start_info.state.clone(),
         });
 
-        let bg_service = self.clone();
-        let bg_root = canonical.clone();
-        let bg_name = name.clone();
-        let bg_scope = scope_key;
-        tokio::spawn(async move {
-            let result = tokio::time::timeout(
-                OAUTH_WAIT_TIMEOUT,
-                wait_for_oauth_callback(&pending.listener, &pending_state.state),
-            )
-            .await;
-            if let Ok(Ok(query)) = result {
-                match exchange_oauth_code_with_resource(
-                    &pending_state.token_endpoint,
-                    &pending_state.client_id,
-                    &query.code,
-                    &pending_state.code_verifier,
-                    &pending_state.redirect_uri,
-                    &pending_state.scopes,
-                    Some(&pending_state.resource),
+        if let Some(listener) = pending.listener {
+            let bg_service = self.clone();
+            let bg_root = canonical.clone();
+            let bg_name = name.clone();
+            let bg_scope = scope_key;
+            tokio::spawn(async move {
+                let result = tokio::time::timeout(
+                    OAUTH_WAIT_TIMEOUT,
+                    wait_for_oauth_callback(&listener, &pending_state.state),
                 )
-                .await
-                {
-                    Ok(tokens) => {
-                        let cred = McpCredential::OAuth {
-                            access_token: tokens.access_token,
-                            refresh_token: tokens.refresh_token,
-                            expires_at_ms: tokens.expires_at_ms,
-                            client_id: Some(pending_state.client_id),
-                            token_endpoint: Some(pending_state.token_endpoint),
-                            scopes: tokens.scopes,
-                        };
-                        if bg_service
-                            .write_stored_cred(&bg_root, &bg_name, cred)
-                            .is_ok()
-                        {
+                .await;
+                if let Ok(Ok(query)) = result {
+                    match exchange_oauth_code_with_resource(
+                        &pending_state.token_endpoint,
+                        &pending_state.client_id,
+                        &query.code,
+                        &pending_state.code_verifier,
+                        &pending_state.redirect_uri,
+                        &pending_state.scopes,
+                        Some(&pending_state.resource),
+                    )
+                    .await
+                    {
+                        Ok(tokens) => {
+                            let cred = McpCredential::OAuth {
+                                access_token: tokens.access_token,
+                                refresh_token: tokens.refresh_token,
+                                expires_at_ms: tokens.expires_at_ms,
+                                client_id: Some(pending_state.client_id),
+                                token_endpoint: Some(pending_state.token_endpoint),
+                                scopes: tokens.scopes,
+                            };
+                            if bg_service
+                                .write_stored_cred(&bg_root, &bg_name, cred)
+                                .is_ok()
+                            {
+                                bg_service
+                                    .runtime
+                                    .pending_oauth
+                                    .lock()
+                                    .await
+                                    .remove(&(bg_scope, bg_name.clone()));
+                                let _ = bg_service.reload_registry_and_live(&bg_root).await;
+                                let _ = bg_service
+                                    .runtime
+                                    .events_tx
+                                    .send(McpAuthNotice::Completed { server: bg_name });
+                            }
+                        }
+                        Err(err) => {
                             bg_service
                                 .runtime
                                 .pending_oauth
                                 .lock()
                                 .await
                                 .remove(&(bg_scope, bg_name.clone()));
-                            let _ = bg_service.reload_registry_and_live(&bg_root).await;
-                            let _ = bg_service
-                                .runtime
-                                .events_tx
-                                .send(McpAuthNotice::Completed { server: bg_name });
+                            let _ = bg_service.runtime.events_tx.send(McpAuthNotice::Failed {
+                                server: bg_name,
+                                message: err.to_string(),
+                            });
                         }
                     }
-                    Err(err) => {
-                        bg_service
-                            .runtime
-                            .pending_oauth
-                            .lock()
-                            .await
-                            .remove(&(bg_scope, bg_name.clone()));
-                        let _ = bg_service.runtime.events_tx.send(McpAuthNotice::Failed {
-                            server: bg_name,
-                            message: err.to_string(),
-                        });
-                    }
                 }
-            }
-        });
+            });
+        }
 
         Ok(start_info)
     }
