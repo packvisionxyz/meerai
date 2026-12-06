@@ -221,7 +221,7 @@ CREATE TABLE usage_ledger (
   - **Linux:** `secret-tool` over D-Bus (`lookup`, `store`, `clear`).
   - **Windows:** Implement `NativeKeychainBackend` via `windows-sys` (`CredReadW`, `CredWriteW`, `CredDeleteW`, `CredFree`), replacing the unsupported stub.
   - **Vault (`VaultSecretStore` implementing `SecretStore`):** Encrypt both `Credential::ApiKey` and `Credential::OAuth` (closing the plaintext `auth.json` OAuth gap in [threat-model.md](threat-model.md)) using `ChaCha20Poly1305` with a fresh 96-bit `getrandom` nonce per write and `provider_id` as AAD. Persist in `vault_secrets` using SQLite `BEGIN IMMEDIATE` transactions instead of `auth.json.lock`.
-  - **Headless fallback:** Derive the 32-byte key from `MEERAI_VAULT_PASSPHRASE` via `argon2` + per-DB salt in `meta`, or fail closed with an actionable error. Keep `MemorySecretStore` in [meerai-client/src/secrets.rs](../meerai-client/src/secrets.rs) for tests.
+  - **Headless fallback:** Derive the 32-byte key from `MEERAI_VAULT_PASSPHRASE` via `argon2` + per-DB salt in `meta`, or fail closed with an actionable error. Keep `MemorySecretStore` in `meerai-client/src/secrets.rs` for tests.
 
 ### 3.3 SQLite Session & Config Persistence
 

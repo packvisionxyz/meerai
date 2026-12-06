@@ -182,6 +182,18 @@ jobs:
       - name: Add the Wasm target
         run: rustup target add wasm32-unknown-unknown
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: meerai-web/app/pnpm-lock.yaml
+
       - name: Build the browser bundle
         shell: bash
         run: |

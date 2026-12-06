@@ -28,6 +28,10 @@ use tokio::task::JoinHandle;
 mod config;
 
 pub use config::ModelSampling;
+pub use turns::{
+    attachment_images, format_display_with_attachments, format_prompt_with_attachments,
+    normalize_prompt_attachments,
+};
 mod events_input;
 mod events_items;
 mod events_meta;
@@ -105,6 +109,24 @@ pub enum PromptSourceKind {
     Chain,
     Schedule,
     Webhook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptAttachmentKind {
+    File,
+    Dir,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptAttachment {
+    pub path: String,
+    pub kind: PromptAttachmentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1133,6 +1155,7 @@ fn normalize_title(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use meerai_agents::{ApprovalRequest, CallId};
     use meerai_core::EffectClass;
     use meerai_session::{
@@ -2201,5 +2224,147 @@ mod tests {
         let detail = registry.session_detail(&worker.session_id).unwrap();
         assert_eq!(detail.entries.len(), 5);
         assert_eq!(detail.dropped_entries, 3);
+    }
+
+    #[tokio::test]
+    async fn submit_prompt_with_attachments_formats_files_and_dirs() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-att", Some("Attach"), Vec::new());
+        let attachments = vec![
+            PromptAttachment {
+                path: "src/lib.rs".to_string(),
+                kind: PromptAttachmentKind::File,
+                image_base64: None,
+                mime_type: None,
+            },
+            PromptAttachment {
+                path: "src/api/".to_string(),
+                kind: PromptAttachmentKind::Dir,
+                image_base64: None,
+                mime_type: None,
+            },
+            PromptAttachment {
+                path: "src/api".to_string(),
+                kind: PromptAttachmentKind::Dir,
+                image_base64: None,
+                mime_type: None,
+            },
+        ];
+        registry
+            .submit_prompt_with_attachments(
+                &worker.session_id,
+                "review these".to_string(),
+                Some("review these".to_string()),
+                attachments,
+            )
+            .unwrap();
+
+        let cmd = worker.cmd_rx.try_recv().unwrap();
+        assert_eq!(
+            cmd,
+            AgentCommand::SubmitPrompt(
+                "review these\n\nAttached context:\n- [file] src/lib.rs\n- [dir] src/api"
+                    .to_string()
+            )
+        );
+
+        let detail = registry.session_detail(&worker.session_id).unwrap();
+        match &detail.entries[0] {
+            LiveEntry::User { text, .. } => {
+                assert_eq!(
+                    text,
+                    "review these\n\nAttached context:\n- [file] src/lib.rs\n- [dir] src/api"
+                );
+            }
+            other => panic!("expected user entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attachment_images_are_validated_and_preserved() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"png-bytes");
+        let attachment = PromptAttachment {
+            path: "shot.png".to_string(),
+            kind: PromptAttachmentKind::File,
+            image_base64: Some(encoded.clone()),
+            mime_type: Some("image/png".to_string()),
+        };
+        let normalized = normalize_prompt_attachments(&[attachment]).unwrap();
+        assert_eq!(
+            normalized[0].image_base64.as_deref(),
+            Some(encoded.as_str())
+        );
+        assert_eq!(normalized[0].mime_type.as_deref(), Some("image/png"));
+
+        let bad = PromptAttachment {
+            path: "shot.png".to_string(),
+            kind: PromptAttachmentKind::File,
+            image_base64: Some("not base64".to_string()),
+            mime_type: Some("image/png".to_string()),
+        };
+        assert!(normalize_prompt_attachments(&[bad]).is_err());
+
+        let unsupported = PromptAttachment {
+            path: "shot.svg".to_string(),
+            kind: PromptAttachmentKind::File,
+            image_base64: Some(encoded),
+            mime_type: Some("image/svg+xml".to_string()),
+        };
+        assert!(normalize_prompt_attachments(&[unsupported]).is_err());
+    }
+
+    #[tokio::test]
+    async fn submit_prompt_with_image_sends_multimodal_command() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-image", None, Vec::new());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"png-bytes");
+        registry
+            .submit_prompt_with_attachments(
+                &worker.session_id,
+                "what is in this image?".to_string(),
+                None,
+                vec![PromptAttachment {
+                    path: "shot.png".to_string(),
+                    kind: PromptAttachmentKind::File,
+                    image_base64: Some(encoded),
+                    mime_type: Some("image/png".to_string()),
+                }],
+            )
+            .unwrap();
+        match worker.cmd_rx.try_recv().unwrap() {
+            AgentCommand::SubmitPromptWithImages { prompt, images } => {
+                assert_eq!(
+                    prompt,
+                    "what is in this image?\n\nAttached context:\n- [file] shot.png"
+                );
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].mime_type, "image/png");
+            }
+            other => panic!("expected multimodal submit command, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_prompt_with_only_attachments_and_no_text_succeeds() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-att-only", None, Vec::new());
+        registry
+            .submit_prompt_with_attachments(
+                &worker.session_id,
+                "   ".to_string(),
+                None,
+                vec![PromptAttachment {
+                    path: "docs".to_string(),
+                    kind: PromptAttachmentKind::Dir,
+                    image_base64: None,
+                    mime_type: None,
+                }],
+            )
+            .unwrap();
+
+        assert_eq!(
+            worker.cmd_rx.try_recv().unwrap(),
+            AgentCommand::SubmitPrompt("Inspect the attached context:\n- [dir] docs".to_string())
+        );
     }
 }

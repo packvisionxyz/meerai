@@ -269,10 +269,23 @@ pub enum AgentEvent {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptImage {
+    pub mime_type: String,
+    pub image_base64: String,
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum AgentCommand {
     SubmitPrompt(String),
+    #[serde(rename = "submitPromptWithImages")]
+    SubmitPromptWithImages {
+        prompt: String,
+        images: Vec<PromptImage>,
+    },
     Steer(String),
     Approve {
         request_id: RequestId,

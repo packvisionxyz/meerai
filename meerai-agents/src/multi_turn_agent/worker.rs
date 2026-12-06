@@ -2,6 +2,7 @@ use super::*;
 
 struct QueuedPrompt {
     text: String,
+    images: Vec<PromptImage>,
     model: Option<String>,
 }
 
@@ -39,6 +40,7 @@ impl MultiTurnAgent {
                 | AgentCommand::AnswerQuestion { .. }
                 | AgentCommand::Rewind { .. }
                 | AgentCommand::SubmitPrompt(_)
+                | AgentCommand::SubmitPromptWithImages { .. }
                 | AgentCommand::SetModel { .. }
                 | AgentCommand::SetPlanUsage { .. }
                 | AgentCommand::SpawnSubagent { .. }
@@ -79,12 +81,14 @@ pub fn spawn_worker(
                 AgentCommand::SubmitPrompt(prompt) | AgentCommand::Steer(prompt) => {
                     queued.push_back(QueuedPrompt {
                         text: prompt,
+                        images: Vec::new(),
                         model: None,
                     });
                     let mut recovery_attempts = 0usize;
 
                     while let Some(QueuedPrompt {
                         text: prompt,
+                        images,
                         model: turn_model,
                     }) = queued.pop_front()
                     {
@@ -113,6 +117,7 @@ pub fn spawn_worker(
                         {
                             let mut turn_fut = std::pin::pin!(agent.run_turn(
                                 &prompt,
+                                images,
                                 &event_tx,
                                 cancel.clone(),
                                 Some(&mut inbox_rx),
@@ -158,6 +163,7 @@ pub fn spawn_worker(
                                                                     recovery_attempts += 1;
                                                                     recovery = Some(QueuedPrompt {
                                                                         text: recovery_prompt(&message),
+                                                                        images: Vec::new(),
                                                                         model: recovery_model.clone(),
                                                                     });
                                                                 }
@@ -193,12 +199,21 @@ pub fn spawn_worker(
                                                             Some(AgentCommand::SubmitPrompt(prompt)) => {
                                                                 queued.push_back(QueuedPrompt {
                                                                     text: prompt,
+                                                                    images: Vec::new(),
+                                                                    model: None,
+                                                                });
+                                                            }
+                                                            Some(AgentCommand::SubmitPromptWithImages { prompt, images }) => {
+                                                                queued.push_back(QueuedPrompt {
+                                                                    text: prompt,
+                                                                    images,
                                                                     model: None,
                                                                 });
                                                             }
                                                             Some(AgentCommand::Steer(text)) if !harnessed => {
                                                                 queued.push_back(QueuedPrompt {
                                                                     text,
+                                                                    images: Vec::new(),
                                                                     model: None,
                                                                 });
                                                             }
@@ -246,6 +261,10 @@ pub fn spawn_worker(
                                     pending_model_provider = provider;
                                     pending_model_window = context_window_tokens;
                                     pending_effort_levels = effort_levels;
+                                }
+                                AgentCommand::Cancel => {
+                                    cancel.cancel();
+                                    queued.clear();
                                 }
                                 other => deferred.push_back(other),
                             }
@@ -323,6 +342,7 @@ pub fn spawn_worker(
                                     .await;
                                 queued.push_front(QueuedPrompt {
                                     text: prompt,
+                                    images: Vec::new(),
                                     model: None,
                                 });
                             }
@@ -493,6 +513,7 @@ pub fn spawn_worker(
                 AgentCommand::Cancel => {}
                 AgentCommand::Approve { .. } => {}
                 AgentCommand::AnswerQuestion { .. } => {}
+                AgentCommand::SubmitPromptWithImages { .. } => {}
                 AgentCommand::Quit => break,
             }
         }

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryDto {
     pub id: String,
@@ -15,6 +16,7 @@ pub struct MemoryDto {
     pub updated_at_ms: u64,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RouteDto {
     pub task_type: String,
@@ -30,6 +32,7 @@ pub struct RouteDto {
     pub max_concurrency: Option<usize>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PackDto {
     pub id: String,
@@ -40,6 +43,7 @@ pub struct PackDto {
     pub trusted: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionInfoDto {
     pub id: String,
@@ -59,6 +63,7 @@ pub struct DefinitionInfoDto {
     pub supporting_files: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ShadowedDefinitionDto {
     pub id: String,
@@ -69,6 +74,7 @@ pub struct ShadowedDefinitionDto {
     pub kept_path: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionsDiagnosticsDto {
     #[serde(default)]
@@ -81,16 +87,19 @@ pub struct DefinitionsDiagnosticsDto {
     pub shadows: Vec<ShadowedDefinitionDto>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct MemoriesResponse {
     pub memories: Vec<MemoryDto>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutesResponse {
     pub routes: Vec<RouteDto>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct PacksResponse {
     pub packs: Vec<PackDto>,

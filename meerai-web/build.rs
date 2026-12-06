@@ -50,9 +50,7 @@ fn resolve_web_dir() -> PathBuf {
 }
 
 fn has_bundle(dir: &Path) -> bool {
-    dir.join("index.html").is_file()
-        && dir.join("app.js").is_file()
-        && dir.join("app_bg.wasm").is_file()
+    dir.join("index.html").is_file() && dir.join("assets").is_dir()
 }
 
 fn is_excluded(name: &str) -> bool {

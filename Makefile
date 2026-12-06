@@ -54,9 +54,9 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .DEFAULT_GOAL := help
 .SILENT:
 
-.PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug build-web \
+.PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug build-web build-web-core \
 	check ci clean clean-dist dev fmt fmt-check format help install lint package run run-web \
-	test verify watch sync-models models-check
+	test verify watch sync-models models-check crate-boundaries
 
 # =============================================================================
 # Help & Information
@@ -135,7 +135,10 @@ lint: ## Run clippy across all workspace targets
 test: ## Run all workspace tests
 	cargo test --workspace
 
-ci: fmt-check lint test ## Run local CI verification (fmt-check -> lint -> test)
+crate-boundaries: ## Check direct production dependencies against crate boundaries
+	python3 scripts/check-crate-boundaries.py
+
+ci: crate-boundaries fmt-check lint test ## Run local CI verification
 
 verify: ci ## Alias for ci, matching the CI "verify" job
 
@@ -153,8 +156,11 @@ build: ## Build release binary (optional target=<triple>, e.g. target=x86_64-unk
 build-debug: ## Build debug binary
 	cargo build -p $(BIN_PKG) $(ARGS)
 
-build-web: ## Build the browser UI Wasm bundle into target/web (pass flags via WEB_ARGS="...")
+build-web: ## Build the React + Wasm browser bundle into target/web (pass flags via WEB_ARGS="...")
 	python3 scripts/build-web.py $(WEB_ARGS)
+
+build-web-core: ## Build only the meerai-web-core Wasm package for Vite HMR dev
+	python3 scripts/build-web.py --core-only $(WEB_ARGS)
 
 sync-models: ## Regenerate meerai-common/models.yml from models.dev (pass flags via MODELS_ARGS="...")
 	python3 scripts/sync-models.py $(MODELS_ARGS)

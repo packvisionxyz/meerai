@@ -23,7 +23,29 @@ pub struct WorkspaceMatch {
 
 pub trait WorkspaceQuery: std::fmt::Debug + Send + Sync {
     fn list_files(&self) -> Vec<String>;
+    fn list_dirs(&self) -> Vec<String> {
+        derive_workspace_dirs(&self.list_files())
+    }
     fn search_content(&self, files: &[String], query: &str) -> Vec<WorkspaceMatch>;
+}
+
+pub(crate) fn derive_workspace_dirs(files: &[String]) -> Vec<String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for file in files {
+        let mut current = Path::new(file).parent();
+        while let Some(parent) = current {
+            let text = parent
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !text.is_empty() {
+                dirs.insert(text);
+            }
+            current = parent.parent();
+        }
+    }
+    dirs.into_iter().collect()
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +65,36 @@ impl LocalWorkspace {
 
 pub fn local_workspace(root: impl Into<PathBuf>) -> Arc<dyn WorkspaceQuery> {
     Arc::new(LocalWorkspace::new(root))
+}
+
+pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(path);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn build_matcher(pattern: &str, literal_fallback: bool) -> Result<RegexMatcher, String> {
@@ -111,6 +163,50 @@ impl WorkspaceQuery for LocalWorkspace {
         files.sort();
         files.dedup();
         files
+    }
+
+    fn list_dirs(&self) -> Vec<String> {
+        let mut dirs = Vec::new();
+        let skipped: Vec<String> = SKIPPED_DIRS.iter().map(|s| (*s).to_string()).collect();
+        let walker = WalkBuilder::new(&self.root)
+            .hidden(false)
+            .parents(false)
+            .git_ignore(true)
+            .git_global(false)
+            .git_exclude(true)
+            .require_git(false)
+            .max_depth(Some(MAX_SCAN_DEPTH))
+            .filter_entry(move |entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
+                let name = entry.file_name().to_string_lossy();
+                !skipped.iter().any(|skip| skip == name.as_ref())
+            })
+            .build();
+
+        for entry in walker.flatten() {
+            if dirs.len() >= MAX_SCAN_FILES {
+                break;
+            }
+            if entry.depth() > 0
+                && entry.file_type().is_some_and(|ft| ft.is_dir())
+                && let Ok(rel) = entry.path().strip_prefix(&self.root)
+            {
+                let normalized = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !normalized.is_empty() {
+                    dirs.push(normalized);
+                }
+            }
+        }
+
+        dirs.sort();
+        dirs.dedup();
+        dirs
     }
 
     fn search_content(&self, files: &[String], query: &str) -> Vec<WorkspaceMatch> {
@@ -203,8 +299,11 @@ mod tests {
 
         let workspace = LocalWorkspace::new(&ws.root);
         let files = workspace.list_files();
+        let dirs = workspace.list_dirs();
         assert!(files.contains(&"src/alpha.rs".to_string()));
         assert!(!files.contains(&"target/skip.rs".to_string()));
+        assert!(dirs.contains(&"src".to_string()));
+        assert!(!dirs.contains(&"target".to_string()));
 
         let hits = workspace.search_content(&files, "needle");
         assert_eq!(hits.len(), 1);

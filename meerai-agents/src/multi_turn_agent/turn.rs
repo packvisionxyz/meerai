@@ -183,6 +183,82 @@ pub(super) fn provider_backoff_with_jitter(failures: usize) -> Duration {
     base + Duration::from_millis(u64::from(nanos) % cap)
 }
 
+fn parse_duration_token(raw: &str) -> Option<Duration> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | '.' | ';' | ')' | ']'));
+    if let Some(ms_str) = trimmed.strip_suffix("ms") {
+        let ms: f64 = ms_str.trim().parse().ok()?;
+        if ms.is_finite() && ms >= 0.0 {
+            return Some(Duration::from_secs_f64(ms / 1_000.0));
+        }
+        return None;
+    }
+    if let Some(secs_str) = trimmed.strip_suffix('s') {
+        let secs: f64 = secs_str.trim().parse().ok()?;
+        if secs.is_finite() && secs >= 0.0 {
+            return Some(Duration::from_secs_f64(secs));
+        }
+        return None;
+    }
+    let secs: f64 = trimmed.parse().ok()?;
+    if secs.is_finite() && secs >= 0.0 {
+        Some(Duration::from_secs_f64(secs))
+    } else {
+        None
+    }
+}
+
+pub(super) fn parse_retry_delay_hint(message: &str) -> Option<Duration> {
+    let lowered = message.to_lowercase();
+    for marker in [
+        "\"retrydelay\":",
+        "\"retry_delay\":",
+        "retry-after:",
+        "retry after ",
+        "retry in ",
+    ] {
+        let mut search_from = 0;
+        while let Some(offset) = lowered[search_from..].find(marker) {
+            let start = search_from + offset + marker.len();
+            let rest = message[start..].trim_start();
+            let token_end = rest
+                .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '}' | ')'))
+                .unwrap_or(rest.len());
+            if let Some(parsed) = parse_duration_token(&rest[..token_end]) {
+                return Some(parsed);
+            }
+            search_from = start;
+        }
+    }
+    None
+}
+
+pub(super) fn provider_retry_delay(
+    status: Option<u16>,
+    message: &str,
+    failures: usize,
+) -> Duration {
+    let jittered = provider_backoff_with_jitter(failures);
+    let is_rate_limit = status == Some(429)
+        || message.to_lowercase().contains("429 too many requests")
+        || message.to_lowercase().contains("rate limit")
+        || message.to_lowercase().contains("quota exceeded");
+    let min_delay = if is_rate_limit {
+        let factor = 1u64 << failures.saturating_sub(1).min(5);
+        let rate_base = Duration::from_millis(RATE_LIMIT_BACKOFF_MS.saturating_mul(factor));
+        let extra = jittered.saturating_sub(provider_backoff_after(failures));
+        jittered.max(rate_base + extra)
+    } else {
+        jittered
+    };
+    if let Some(hint) = parse_retry_delay_hint(message) {
+        let padded = hint.saturating_add(Duration::from_millis(250));
+        return min_delay.max(padded).min(MAX_RATE_LIMIT_RETRY_DELAY);
+    }
+    min_delay.min(MAX_RATE_LIMIT_RETRY_DELAY)
+}
+
 impl MultiTurnAgent {
     pub(super) fn tool_definitions(&self, plan_mode: bool) -> Vec<ToolDefinition> {
         self.tools
@@ -198,6 +274,7 @@ impl MultiTurnAgent {
     pub(super) async fn run_turn(
         &mut self,
         prompt: &str,
+        images: Vec<PromptImage>,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
@@ -274,7 +351,7 @@ impl MultiTurnAgent {
         self.sync_system_message(event_tx).await;
 
         let outcome = match self
-            .stream_turn(prompt, &turn_id, event_tx, cancel, inbox)
+            .stream_turn(prompt, images, &turn_id, event_tx, cancel, inbox)
             .await
         {
             Ok((text, reason)) => {
@@ -345,12 +422,31 @@ impl MultiTurnAgent {
     async fn stream_turn(
         &mut self,
         prompt: &str,
+        images: Vec<PromptImage>,
         turn_id: &TurnId,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: CancellationToken,
         mut inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
     ) -> Result<(String, TurnEndReason), TurnError> {
-        self.chat_history.push(ChatMessage::user(prompt));
+        self.failure_tracker = FailureTracker::default();
+        self.read_tracker = ReadTracker::default();
+        if images.is_empty() {
+            self.chat_history.push(ChatMessage::user(prompt));
+        } else {
+            let mut parts = Vec::with_capacity(images.len() + 1);
+            parts.push(genai::chat::ContentPart::Text(prompt.to_string()));
+            parts.extend(images.into_iter().map(|image| {
+                genai::chat::ContentPart::from_binary_base64(
+                    image.mime_type,
+                    image.image_base64,
+                    image.name,
+                )
+            }));
+            self.chat_history
+                .push(ChatMessage::user(genai::chat::MessageContent::from_parts(
+                    parts,
+                )));
+        }
 
         let mut plan_mode = self
             .harness
@@ -980,6 +1076,48 @@ impl MultiTurnAgent {
                 })
             });
 
+            if !tool_calls.is_empty() {
+                let read_only_step = tool_calls.iter().all(|call| {
+                    let args = call.fn_arguments.to_string();
+                    self.tools.iter().any(|tool| {
+                        tool.contain(&call.fn_name)
+                            && tool.effect_of_call(&call.fn_name, &args) == EffectClass::Read
+                    })
+                });
+                let drift = self.read_tracker.record_step(read_only_step);
+                if self.read_tracker.take_drift_diagnostic() {
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::CircuitBreaker {
+                            kind: BreakerKind::ReadOnlyDrift,
+                            action: BreakerAction::DiagnosticInjected,
+                        },
+                    )
+                    .await;
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::UserMessage {
+                            source: InputSource::RuntimeContext,
+                            content: vec![ContentBlock::Text(READ_ONLY_DRIFT_NOTICE.to_string())],
+                        },
+                    )
+                    .await;
+                }
+                if drift >= READ_ONLY_DRIFT_FAIL_STEPS {
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::CircuitBreaker {
+                            kind: BreakerKind::ReadOnlyDrift,
+                            action: BreakerAction::TurnFailed,
+                        },
+                    )
+                    .await;
+                    return Err(TurnError::loop_detected(anyhow!(
+                        "loop detected: {drift} consecutive read-only steps without a change"
+                    )));
+                }
+            }
+
             if !tool_calls.is_empty() && progress_tracking {
                 let delegated = tool_calls
                     .iter()
@@ -1099,7 +1237,10 @@ impl MultiTurnAgent {
         }
 
         let message = match self.harness {
-            Some(_) => format!("Exceeded maximum number of steps per turn ({total_steps})"),
+            Some(_) => match step_cap {
+                Some(cap) => format!("Exceeded maximum number of steps per turn ({cap})"),
+                None => "Exceeded maximum number of steps per turn".to_string(),
+            },
             None => format!(
                 "Exceeded maximum number of cycles ({})",
                 self.config.max_cycles
@@ -1359,7 +1500,11 @@ impl MultiTurnAgent {
                     let transient = !recoverable && is_transient_provider_error(&error, &message);
                     if transient && transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                         transient_failures += 1;
-                        let delay = provider_backoff_with_jitter(transient_failures);
+                        let delay = provider_retry_delay(
+                            provider_error_status(&error),
+                            &message,
+                            transient_failures,
+                        );
                         tokio::select! {
                             _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
                             _ = tokio::time::sleep(delay) => {}
@@ -1394,7 +1539,11 @@ impl MultiTurnAgent {
                         discard_partial_items(event_tx, &items);
                         if transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                             transient_failures += 1;
-                            let delay = provider_backoff_with_jitter(transient_failures);
+                            let delay = provider_retry_delay(
+                                provider_error_status(&error),
+                                &message,
+                                transient_failures,
+                            );
                             tokio::select! {
                                 _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
                                 _ = tokio::time::sleep(delay) => {}

@@ -381,7 +381,10 @@ default. Breakers: the 3rd identical failing call injects a
 diagnostic and the 4th fails the turn; the 3rd identical batch injects a
 diagnostic and the 5th fails; `NoProgress` diagnoses at 8 write-less steps
 and fails at 12 (disabled in `plan` and without a write tool; read-only
-steps do not increment). Provider
+steps do not increment). Because a loop of *different* successful reads
+trips neither of those, `RepeatedRead` diagnoses the 4th repeat of the
+same read call and fails the 6th, and `ReadOnlyDrift` diagnoses the 16th
+consecutive all-read step and fails the 24th. Provider
 retries are status-classified, 3 attempts, jittered backoff; one bounded
 recovery turn follows a retryable failure.
 
@@ -416,7 +419,7 @@ processes cannot write or delete the same live session concurrently;
 
 ### 2.13 Browser companion server (`meerai-web`, `web` feature)
 
-- **Loopback only:** `meerai serve` and TUI `/serve` bind strictly to
+- **Loopback only:** `meerai web` binds strictly to
   `127.0.0.1` (default port `28860` unless overridden).
 - **Mandatory launch Basic auth:** Launch surfaces require Basic auth
   (`ServeAuth::Basic`, constant-time secret compare via `subtle`), defaulting to
@@ -438,11 +441,20 @@ processes cannot write or delete the same live session concurrently;
 - **No secret exposure in HTTP or Wasm:** API keys and OAuth tokens are never
   returned by `/api/providers` or `/api/snapshot` (`configured` + status badge
   only) and never persisted in browser storage.
-- **DOM output hardening:** The Leptos client renders model, tool, file, diff,
-  title, and repository text as text nodes. It does not use `inner_html` for
-  untrusted content. Markdown HTML stays text, links are scheme-checked, images
-  render as links, and theme values are validated before they become CSS custom
-  properties. The CSP restricts scripts and network origins.
+- **Host filesystem listing:** `GET /api/fs/list` is a privileged route, so it
+  needs Basic auth and fails closed under `ServeAuth::None`. It lists directory
+  names and paths only, never file contents, and it is the only route that reads
+  outside the workspace. An attachment path outside the workspace still needs a
+  granted external working directory before a read tool can open it, so listing
+  does not widen tool authority. The route returns forward-slash paths on every
+  platform and strips Windows verbatim (`\\?\`) prefixes, so a returned path is
+  safe to echo back as a query parameter.
+- **DOM output hardening:** The React client renders model, tool, file, diff,
+  title, and repository text as text nodes. It does not use
+  `dangerouslySetInnerHTML` for untrusted content. Markdown HTML stays text,
+  links are scheme-checked, images render as links, and theme values are
+  validated before they become CSS custom properties. The CSP restricts
+  scripts and network origins.
 
 ### 2.14 Supply chain
 
@@ -636,7 +648,7 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
     not encrypted; a local root user or a process with packet-capture
     privileges can read the credential or the traffic. The browser caches the
     credential until it closes, and there is no logout; restarting the server
-    with a new secret revokes it. The Leptos client renders a DOM path. Leptos
+    with a new secret revokes it. The React client renders a DOM path. React
     escaping, the HTML-as-text rule, link scheme checks, and the CSP reduce the
     injection risk, but a bug in a custom renderer or a missed raw-HTML path
     could still inject markup.

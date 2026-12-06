@@ -20,8 +20,9 @@ pub mod workspace;
 pub use acp_subagent::{AcpChild, AcpRunToolset, AcpSpawner};
 pub use events::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ErrorCode, ItemDelta, ItemId,
-    ItemStatus, PlanStep, PlanStepStatus, QuestionAnswer, QuestionOption, QuestionPrompt,
-    QuestionRequest, RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId, Usage,
+    ItemStatus, PlanStep, PlanStepStatus, PromptImage, QuestionAnswer, QuestionOption,
+    QuestionPrompt, QuestionRequest, RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId,
+    Usage,
 };
 pub use harness::{AgentHarness, HarnessConfig, TokenPricing};
 pub use hooks::{HookContext, HookDecision, HookEngine, HookFiring, HookReport};

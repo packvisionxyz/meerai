@@ -43,8 +43,9 @@ because that commit changes only version lines.
 6. `cargo check -p meerai-cli --no-default-features`
 7. `cargo check -p meerai-tui --no-default-features`
 8. `rustup target add wasm32-unknown-unknown`
-9. `cargo check -p meerai-web-client --target wasm32-unknown-unknown`
-10. `cargo test --workspace`
+9. `cargo check -p meerai-web-core --target wasm32-unknown-unknown`
+10. Build `meerai-web-core` (`python3 scripts/build-web.py --core-only`), then run `pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build` in `meerai-web/app`
+11. `cargo test --workspace`
 
 `audit` runs `EmbarkStudios/cargo-deny-action@v2` (`--all-features`, `deny.toml`) on every push to
 `main` and on `workflow_dispatch`. On a pull request it first lists the PR files with
@@ -110,7 +111,7 @@ Jobs run `detect -> release-notes -> build -> publish`:
 | :--- | :--- | :--- |
 | `detect` | `ubuntu-24.04` | Full-history checkout of `github.sha`, then `.github/scripts/verify_release_version.py` with `TAG_FROM_VERSION=1`, so the tag is `v<workspace version>`. The step `Require the bump commit message` compares `git log -1 --format=%s` with `chore(release): bump version to <version>` and fails on a mismatch (a warning on `workflow_dispatch`). `verify_bump_commit.py` then proves the commit is a pure version bump. Finally `gh release view` sets `skip=true` when the release already exists. |
 | `release-notes` | `ubuntu-24.04` | `needs: detect`. Full-history checkout, then `.github/scripts/generate_release_notes.py` writes `release-notes.md` and uploads it as the `release-notes` artifact (1 day). |
-| `build` | matrix | `needs: [detect, release-notes]`, skipped when `skip` is true. Adds `wasm32-unknown-unknown`, runs `python3 scripts/build-web.py` (which invokes the workspace `meerai-web-bindgen` helper), then `cargo build --release --locked -p meerai-cli --features web --target <triple>`, so the binary embeds the browser bundle. Conditional macOS `codesign`/`notarytool` (when `APPLE_CERTIFICATE` + Apple credentials exist) and Windows `signtool` (when `WINDOWS_CERTIFICATE` exists), archive plus `.sha256`, `actions/upload-artifact` (1-day retention) |
+| `build` | matrix | `needs: [detect, release-notes]`, skipped when `skip` is true. Adds `wasm32-unknown-unknown`, sets up `pnpm` 12 + Node 24, runs `python3 scripts/build-web.py` (which invokes `meerai-web-bindgen` for `meerai-web-core` and builds the Vite React bundle), then `cargo build --release --locked -p meerai-cli --features web --target <triple>`, so the binary embeds the browser bundle. Conditional macOS `codesign`/`notarytool` (when `APPLE_CERTIFICATE` + Apple credentials exist) and Windows `signtool` (when `WINDOWS_CERTIFICATE` exists), archive plus `.sha256`, `actions/upload-artifact` (1-day retention) |
 | `publish` | `ubuntu-24.04` | `needs: [detect, release-notes, build]`, skipped when `skip` is true. Checkout the release commit, download the notes and the artifacts, build `SHA256SUMS.txt`, then `gh release create <tag> --target <release sha> --title "meerai <tag>" --notes-file notes/release-notes.md` with `--prerelease` when the version has a pre-release part and `--notes-start-tag <previous tag>` when one exists. |
 
 The run title is `Release from version bump` for the push trigger and `Release <tag>` (or `Release

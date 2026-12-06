@@ -94,6 +94,10 @@ pub fn build_orchestrator_runtime_context(
     );
     let _ = writeln!(
         out,
+        "- Use question-ask to collect missing choices before creating, editing, or deleting workers, tasks, runs, or triggers. Ask for the worker name and purpose, task title and goal, run prompt and target worker, or trigger schedule and prompt. Do not ask for permission; use the hub permission and env request tools for that."
+    );
+    let _ = writeln!(
+        out,
         "- If a task needs missing host runtimes (nodejs, uv, nvm) or an external MCP server such as browse (https://github.com/anomalyco/browse), call hub-suggest_tool to check availability and inform the user."
     );
     let _ = writeln!(
@@ -316,6 +320,7 @@ mod tests {
         assert!(brief.contains("template=explorer"));
         assert!(brief.contains("template=integrator"));
         assert!(brief.contains("[OrchestratorGuidance]"));
+        assert!(brief.contains("Use question-ask to collect missing choices"));
         assert!(brief.contains("hub-suggest_tool"));
         assert!(brief.contains("https://github.com/anomalyco/browse"));
         assert!(brief.contains("ACP"));

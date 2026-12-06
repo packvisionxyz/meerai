@@ -79,7 +79,7 @@ async fn run(
                     break;
                 };
                 match command {
-                    AgentCommand::SubmitPrompt(prompt) => {
+                    AgentCommand::SubmitPrompt(prompt) | AgentCommand::SubmitPromptWithImages { prompt, .. } => {
                         if state.is_active() {
                             queued.push_back(prompt);
                         } else {

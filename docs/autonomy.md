@@ -110,7 +110,7 @@ Implemented in [../meerai-autonomy/src/supervisor.rs](../meerai-autonomy/src/sup
    protected-path edits.
    `verify::run_verification_pipeline` runs asynchronously in the checkout:
    - `python3 scripts/build-web.py --dev`
-   - `cargo check -p meerai-web-client --target wasm32-unknown-unknown`
+   - `cargo check -p meerai-web-core --target wasm32-unknown-unknown`
    - `cargo check -p meerai-cli --no-default-features`
    - `cargo check -p meerai-tui --no-default-features`
    - `make verify`

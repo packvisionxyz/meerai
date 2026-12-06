@@ -16,8 +16,8 @@ use serde::Deserialize;
 
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, PermissionDecisionAction, UpdateAgentRequest, UpsertTaskRequest,
-    deserialize_double_option,
+    CreateTriggerRequest, PermissionDecisionAction, UpdateAgentRequest, UpdateTriggerRequest,
+    UpsertTaskRequest, deserialize_double_option,
 };
 use crate::error::HubError;
 use crate::permissions::{
@@ -38,6 +38,7 @@ const TOOL_TRIGGER_SET: &str = "hub-trigger_set";
 const TOOL_TRIGGER_REMOVE: &str = "hub-trigger_remove";
 const TOOL_TASK_UPSERT: &str = "hub-task_upsert";
 const TOOL_TASK_LIST: &str = "hub-task_list";
+const TOOL_TASK_REMOVE: &str = "hub-task_remove";
 const TOOL_ASSIGN: &str = "hub-assign";
 const TOOL_OBSERVE: &str = "hub-observe";
 const TOOL_FOLLOW: &str = "hub-follow";
@@ -49,6 +50,7 @@ const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
 const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
 const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
 const TOOL_STOP: &str = "hub-stop";
+const TOOL_RUN_REMOVE: &str = "hub-run_remove";
 const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
 const TOOL_CHECKPOINT_CREATE: &str = "hub-checkpoint_create";
 const TOOL_CHECKPOINT_LIST: &str = "hub-checkpoint_list";
@@ -437,17 +439,20 @@ impl HubManagerToolset {
     async fn handle_trigger_set(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
-            agent_id: String,
+            #[serde(default)]
+            agent_id: Option<String>,
             #[serde(default)]
             kind: Option<String>,
             #[serde(default)]
             trigger_id: Option<String>,
-            spec: String,
-            prompt: String,
+            #[serde(default)]
+            spec: Option<String>,
+            #[serde(default)]
+            prompt: Option<String>,
             #[serde(default = "default_true")]
             enabled: bool,
-            #[serde(default)]
-            timezone: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_double_option")]
+            timezone: Option<Option<String>>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -459,35 +464,66 @@ impl HubManagerToolset {
                     .to_string(),
             ));
         }
-        let _ = self.load_worker_in_workspace(&orch, &req.agent_id)?;
-        if let Some(tid) = req.trigger_id {
+        if let Some(tid) = req.trigger_id.as_deref() {
             let existing = self
                 .runner
-                .get_trigger_any(&tid)
+                .get_trigger_any(tid)
                 .map_err(hub_err)?
                 .ok_or_else(|| tool_err(format!("trigger {tid} not found")))?;
             if existing.kind != HubTriggerKind::Schedule {
                 return Err(tool_err(
-                    "403 forbidden: cannot toggle webhook triggers".to_string(),
+                    "403 forbidden: cannot edit webhook triggers".to_string(),
                 ));
             }
             let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+            if let Some(aid) = req.agent_id.as_deref() {
+                let _ = self.load_worker_in_workspace(&orch, aid)?;
+            }
+            let edits = req.spec.is_some()
+                || req.prompt.is_some()
+                || req.timezone.is_some()
+                || req.agent_id.is_some();
+            if edits {
+                let updated = self
+                    .runner
+                    .update_trigger(
+                        tid,
+                        UpdateTriggerRequest {
+                            agent_id: req.agent_id,
+                            spec: req.spec,
+                            timezone: req.timezone,
+                            prompt: req.prompt,
+                        },
+                    )
+                    .map_err(hub_err)?;
+                return json_out(&updated);
+            }
             let updated = self
                 .runner
-                .set_trigger_enabled(&tid, req.enabled)
+                .set_trigger_enabled(tid, req.enabled)
                 .map_err(hub_err)?;
             return json_out(&updated);
         }
+        let agent_id = req.agent_id.ok_or_else(|| {
+            tool_err("hub-trigger_set requires agent_id when creating a trigger".to_string())
+        })?;
+        let _ = self.load_worker_in_workspace(&orch, &agent_id)?;
+        let spec = req.spec.ok_or_else(|| {
+            tool_err("hub-trigger_set requires spec when creating a trigger".to_string())
+        })?;
+        let prompt = req.prompt.ok_or_else(|| {
+            tool_err("hub-trigger_set requires prompt when creating a trigger".to_string())
+        })?;
         let created = self
             .runner
             .create_trigger(CreateTriggerRequest {
-                agent_id: req.agent_id,
+                agent_id,
                 kind: HubTriggerKind::Schedule,
-                spec: req.spec,
-                prompt: req.prompt,
+                spec,
+                prompt,
                 enabled: req.enabled,
                 auth_mode: None,
-                timezone: req.timezone,
+                timezone: req.timezone.and_then(|opt| opt),
             })
             .map_err(hub_err)?;
         json_out(&created.trigger)
@@ -557,6 +593,29 @@ impl HubManagerToolset {
         let orch = self.load_orchestrator()?;
         let tasks = self.runner.list_tasks(&orch.workspace).map_err(hub_err)?;
         json_out(&tasks)
+    }
+
+    async fn handle_task_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            task_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let task = self
+            .runner
+            .store()
+            .hub()
+            .get_task(&req.task_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("task {} not found", req.task_id)))?;
+        if task.workspace != orch.workspace {
+            return Err(tool_err(
+                "403 forbidden: cross-workspace task mutation denied".to_string(),
+            ));
+        }
+        self.runner.delete_task(&req.task_id).map_err(hub_err)?;
+        json_out(&serde_json::json!({ "deleted": true, "task_id": req.task_id }))
     }
 
     async fn handle_assign(&self, args: &str) -> Result<ToolOutput, ToolError> {
@@ -999,6 +1058,25 @@ impl HubManagerToolset {
         json_out(&stopped)
     }
 
+    async fn handle_run_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            run_id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let run = self
+            .runner
+            .store()
+            .hub()
+            .get_run(&req.run_id)
+            .map_err(|e| tool_err(e.to_string()))?
+            .ok_or_else(|| tool_err(format!("run {} not found", req.run_id)))?;
+        let _ = self.load_worker_in_workspace(&orch, &run.agent_id)?;
+        self.runner.delete_run(&req.run_id).map_err(hub_err)?;
+        json_out(&serde_json::json!({ "deleted": true, "run_id": req.run_id }))
+    }
+
     async fn handle_message_orchestrator(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
@@ -1231,8 +1309,8 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_TRIGGER_SET,
-                "Create or toggle a schedule trigger on a worker (no webhooks).",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":"string"},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":["agent_id","spec","prompt"]}),
+                "Create, edit, or toggle a schedule trigger on a worker (no webhooks). Pass trigger_id to edit spec, prompt, timezone, or agent_id; omit edits to toggle enabled. Pass agent_id, spec, and prompt to create a new trigger.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":["string","null"]},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":[]}),
             ),
             def(
                 TOOL_TRIGGER_REMOVE,
@@ -1248,6 +1326,11 @@ impl Toolset for HubManagerToolset {
                 TOOL_TASK_LIST,
                 "List workspace tasks in hub_tasks.",
                 serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_TASK_REMOVE,
+                "Delete a workspace task from hub_tasks.",
+                serde_json::json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}),
             ),
             def(
                 TOOL_ASSIGN,
@@ -1302,6 +1385,11 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_STOP,
                 "Cancel an active or queued worker run.",
+                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
+            ),
+            def(
+                TOOL_RUN_REMOVE,
+                "Delete a finished, failed, cancelled, or interrupted worker run from history. Stop active runs first.",
                 serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
             ),
             def(
@@ -1362,6 +1450,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_TRIGGER_REMOVE
                 | TOOL_TASK_UPSERT
                 | TOOL_TASK_LIST
+                | TOOL_TASK_REMOVE
                 | TOOL_ASSIGN
                 | TOOL_OBSERVE
                 | TOOL_FOLLOW
@@ -1373,6 +1462,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_LIST_PERMISSION_REQUESTS
                 | TOOL_DECIDE_PERMISSION_REQUEST
                 | TOOL_STOP
+                | TOOL_RUN_REMOVE
                 | TOOL_MESSAGE_ORCHESTRATOR
                 | TOOL_CHECKPOINT_CREATE
                 | TOOL_CHECKPOINT_LIST
@@ -1414,6 +1504,7 @@ impl Toolset for HubManagerToolset {
             TOOL_TRIGGER_REMOVE => self.handle_trigger_remove(args).await,
             TOOL_TASK_UPSERT => self.handle_task_upsert(args).await,
             TOOL_TASK_LIST => self.handle_task_list().await,
+            TOOL_TASK_REMOVE => self.handle_task_remove(args).await,
             TOOL_ASSIGN => self.handle_assign(args).await,
             TOOL_OBSERVE => self.handle_observe(args).await,
             TOOL_FOLLOW => self.handle_follow(args).await,
@@ -1425,6 +1516,7 @@ impl Toolset for HubManagerToolset {
             TOOL_LIST_PERMISSION_REQUESTS => self.handle_list_permission_requests(args).await,
             TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
             TOOL_STOP => self.handle_stop(args).await,
+            TOOL_RUN_REMOVE => self.handle_run_remove(args).await,
             TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
             TOOL_CHECKPOINT_CREATE => self.handle_checkpoint_create(args).await,
             TOOL_CHECKPOINT_LIST => self.handle_checkpoint_list(args).await,

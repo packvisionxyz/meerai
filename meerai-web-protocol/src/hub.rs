@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ApprovalModeDto, SessionStatus, TranscriptEntryDto};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubAgentRole {
     Orchestrator,
@@ -10,6 +11,7 @@ pub enum HubAgentRole {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubAgentState {
     Active,
@@ -17,6 +19,7 @@ pub enum HubAgentState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubToolProfile {
     Full,
@@ -37,6 +40,7 @@ impl HubToolProfile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubWorkspaceIsolation {
     SharedLock,
@@ -44,6 +48,7 @@ pub enum HubWorkspaceIsolation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubNotifyMode {
     Always,
@@ -52,6 +57,7 @@ pub enum HubNotifyMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubTriggerKind {
     Schedule,
@@ -59,6 +65,7 @@ pub enum HubTriggerKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubWebhookAuthMode {
     Bearer,
@@ -66,6 +73,7 @@ pub enum HubWebhookAuthMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubTaskStatus {
     Open,
@@ -76,6 +84,7 @@ pub enum HubTaskStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubRunOrigin {
     Manual,
@@ -85,6 +94,7 @@ pub enum HubRunOrigin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubRunState {
     Queued,
@@ -97,6 +107,7 @@ pub enum HubRunState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubParkedReason {
     Approval,
@@ -105,6 +116,7 @@ pub enum HubParkedReason {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
     #[default]
@@ -114,6 +126,7 @@ pub enum TrustState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum TrustTargetKind {
     Mcp,
@@ -124,6 +137,7 @@ pub enum TrustTargetKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubCostWindow {
     #[default]
@@ -133,6 +147,7 @@ pub enum HubCostWindow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum InboxItemKind {
     Approval,
@@ -140,6 +155,7 @@ pub enum InboxItemKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubApprovalKind {
     ToolCall,
@@ -149,6 +165,7 @@ pub enum HubApprovalKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum HubApprovalDecision {
     Accept,
@@ -159,6 +176,7 @@ pub enum HubApprovalDecision {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubGrantScope {
     Turn,
@@ -166,6 +184,7 @@ pub enum HubGrantScope {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubRewindScope {
     Both,
@@ -174,6 +193,7 @@ pub enum HubRewindScope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubStatusDto {
     pub enabled: bool,
     pub workspaces: usize,
@@ -182,6 +202,7 @@ pub struct HubStatusDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceDiscoveryDto {
     pub workspace: String,
     pub has_agents_md: bool,
@@ -204,6 +225,7 @@ pub struct WorkspaceDiscoveryDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubPermissionLevel {
     Deny,
@@ -230,6 +252,7 @@ impl HubPermissionLevel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubDirAccess {
     None,
@@ -256,36 +279,42 @@ impl HubDirAccess {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubMcpGrant {
     pub server: String,
     pub permission: HubPermissionLevel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubDirGrant {
     pub path: String,
     pub permission: HubDirAccess,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubSubagentGrant {
     pub agent_type: String,
     pub permission: HubPermissionLevel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubToolGrant {
     pub tool: String,
     pub permission: HubPermissionLevel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubEnvGrant {
     pub name: String,
     pub permission: HubPermissionLevel,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubNetworkPolicy {
     #[serde(default)]
     pub mode: crate::settings::NetworkAccessMode,
@@ -294,6 +323,7 @@ pub struct HubNetworkPolicy {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubAgentCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<HubMcpGrant>,
@@ -321,6 +351,7 @@ impl HubAgentCapabilities {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubPermissionRequestKind {
     Mcp,
@@ -341,6 +372,7 @@ impl HubPermissionRequestKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubPermissionRequestStatus {
     PendingOrchestrator,
@@ -350,6 +382,7 @@ pub enum HubPermissionRequestStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubPermissionRequestDto {
     pub id: String,
     pub workspace: String,
@@ -368,6 +401,7 @@ pub struct HubPermissionRequestDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DecidePermissionRequest {
     pub approve: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +413,7 @@ pub struct DecidePermissionRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubEnvRequestKind {
     RequestAccess,
@@ -397,6 +432,7 @@ impl HubEnvRequestKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubEnvRequestStatus {
     PendingOrchestrator,
@@ -407,6 +443,7 @@ pub enum HubEnvRequestStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubEnvRequestDto {
     pub id: String,
     pub workspace: String,
@@ -429,6 +466,7 @@ pub struct HubEnvRequestDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceEnvEntryDto {
     pub key: String,
     #[serde(default)]
@@ -439,6 +477,7 @@ pub struct WorkspaceEnvEntryDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SetWorkspaceEnvRequest {
     pub workspace: String,
     pub key: String,
@@ -450,12 +489,14 @@ pub struct SetWorkspaceEnvRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeleteWorkspaceEnvRequest {
     pub workspace: String,
     pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ProvideHubEnvRequest {
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,6 +508,7 @@ pub struct ProvideHubEnvRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DecideHubEnvRequest {
     pub approve: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -474,6 +516,7 @@ pub struct DecideHubEnvRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubAgentDto {
     pub id: String,
     pub name: String,
@@ -507,6 +550,7 @@ pub struct HubAgentDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceOverviewDto {
     pub workspace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -525,6 +569,7 @@ pub struct WorkspaceOverviewDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RegisterWorkspaceRequest {
     pub path: String,
     #[serde(default)]
@@ -538,22 +583,26 @@ pub struct RegisterWorkspaceRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RemoveWorkspaceRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TrustWorkspaceRequest {
     pub workspace: String,
     pub kind: TrustTargetKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ImportBlueprintRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct BlueprintImportResponse {
     pub workspace: String,
     pub sha256: String,
@@ -565,6 +614,7 @@ pub struct BlueprintImportResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CreateAgentRequest {
     pub name: String,
     pub workspace: String,
@@ -606,6 +656,7 @@ pub struct CreateAgentRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpdateAgentRequest {
     #[serde(
         default,
@@ -690,6 +741,7 @@ pub struct UpdateAgentRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkerTemplateDto {
     pub id: String,
     pub title: String,
@@ -702,17 +754,20 @@ pub struct WorkerTemplateDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SeedStarterWorkersRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SeedStarterWorkersResponse {
     pub workspace: String,
     pub created: Vec<HubAgentDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubTaskDto {
     pub id: String,
     pub workspace: String,
@@ -728,6 +783,7 @@ pub struct HubTaskDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpsertTaskRequest {
     #[serde(default)]
     pub id: Option<String>,
@@ -746,6 +802,7 @@ pub struct UpsertTaskRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubRunDto {
     pub id: String,
     pub agent_id: String,
@@ -765,24 +822,38 @@ pub struct HubRunDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RunNowRequest {
     pub prompt: String,
     #[serde(default)]
     pub new_thread: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::PromptAttachmentDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, rename = "HubSubmitPromptRequest")
+)]
 pub struct SubmitPromptRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::PromptAttachmentDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RunStartedResponse {
     pub run: HubRunDto,
     pub session_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct AmendRunRequest {
     #[serde(default)]
     pub steer: Option<String>,
@@ -795,11 +866,13 @@ pub struct AmendRunRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct EditQueuedRunRequest {
     pub prompt: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ContinueRunRequest {
     pub prompt: String,
     #[serde(default)]
@@ -809,6 +882,7 @@ pub struct ContinueRunRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubTriggerDto {
     pub id: String,
     pub agent_id: String,
@@ -825,6 +899,7 @@ pub struct HubTriggerDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CreateTriggerRequest {
     pub agent_id: String,
     pub kind: HubTriggerKind,
@@ -839,6 +914,7 @@ pub struct CreateTriggerRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TriggerCreatedResponse {
     #[serde(flatten)]
     pub trigger: HubTriggerDto,
@@ -849,6 +925,7 @@ pub struct TriggerCreatedResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WebhookTokenResponse {
     pub trigger_id: String,
     pub auth_mode: HubWebhookAuthMode,
@@ -857,17 +934,20 @@ pub struct WebhookTokenResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ToggleTriggerRequest {
     pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubApprovalPreviewDto {
     pub title: String,
     pub detail: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubQuestionOptionDto {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -875,6 +955,7 @@ pub struct HubQuestionOptionDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubQuestionPromptDto {
     pub header: String,
     pub question: String,
@@ -885,12 +966,14 @@ pub struct HubQuestionPromptDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubQuestionAnswerDto {
     pub header: String,
     pub selected: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct InboxItemDto {
     pub kind: InboxItemKind,
     pub workspace: String,
@@ -912,6 +995,7 @@ pub struct InboxItemDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DecideApprovalRequest {
     pub decision: HubApprovalDecision,
     #[serde(default)]
@@ -923,6 +1007,7 @@ pub struct DecideApprovalRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct AnswerQuestionRequest {
     #[serde(default)]
     pub answers: Option<Vec<HubQuestionAnswerDto>>,
@@ -933,6 +1018,7 @@ pub struct AnswerQuestionRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct InboxActionResponse {
     pub resolved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -940,6 +1026,7 @@ pub struct InboxActionResponse {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubThreadSummaryDto {
     pub session_id: String,
     pub agent_id: String,
@@ -962,12 +1049,14 @@ pub struct HubThreadSummaryDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubAgentThreadsResponse {
     pub agent_id: String,
     pub threads: Vec<HubThreadSummaryDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubSessionEventsResponse {
     pub session_id: String,
     pub live: bool,
@@ -988,18 +1077,21 @@ pub struct HubSessionEventsResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RewindSessionRequest {
     pub turn_id: String,
     pub scope: HubRewindScope,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CompactSessionRequest {
     #[serde(default)]
     pub focus: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SetHubSessionModelRequest {
     pub provider: String,
     pub model: String,
@@ -1010,11 +1102,13 @@ pub struct SetHubSessionModelRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SetHubSessionModeRequest {
     pub mode: ApprovalModeDto,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubWorkspaceLinkDto {
     pub from_workspace: String,
     pub to_workspace: String,
@@ -1023,6 +1117,7 @@ pub struct HubWorkspaceLinkDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceLinkRequest {
     pub from_workspace: String,
     pub to_workspace: String,
@@ -1031,12 +1126,14 @@ pub struct WorkspaceLinkRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeleteWorkspaceLinkRequest {
     pub from_workspace: String,
     pub to_workspace: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ClearNotificationsRequest {
     #[serde(default)]
     pub workspace: Option<String>,
@@ -1045,12 +1142,14 @@ pub struct ClearNotificationsRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct AckAllNotificationsRequest {
     #[serde(default)]
     pub workspace: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubNotificationDto {
     pub id: String,
     pub workspace: String,
@@ -1066,6 +1165,7 @@ pub struct HubNotificationDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubWorkspaceStateDto {
     Active,
@@ -1073,6 +1173,7 @@ pub enum HubWorkspaceStateDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubDirPermissionDto {
     Read,
@@ -1080,12 +1181,14 @@ pub enum HubDirPermissionDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubWorkspaceDirDto {
     pub path: String,
     pub permission: HubDirPermissionDto,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct HubWorkspaceDto {
     pub id: String,
     pub name: String,
@@ -1109,6 +1212,7 @@ pub struct HubWorkspaceDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CreateWorkspaceRequest {
     pub name: String,
     pub path: String,
@@ -1123,11 +1227,13 @@ pub struct CreateWorkspaceRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceLifecycleRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ResetWorkspaceCounts {
     pub runs: usize,
     pub tasks: usize,
@@ -1135,11 +1241,13 @@ pub struct ResetWorkspaceCounts {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ResetWorkspaceResponse {
     pub cleared: ResetWorkspaceCounts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct GenerateInstructionsRequest {
     pub prompt: String,
     #[serde(default)]
@@ -1151,11 +1259,13 @@ pub struct GenerateInstructionsRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct GenerateInstructionsResponse {
     pub instructions: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceMcpTransportKind {
     Stdio,
@@ -1164,6 +1274,7 @@ pub enum WorkspaceMcpTransportKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceMcpAuthKind {
     #[default]
@@ -1174,6 +1285,7 @@ pub enum WorkspaceMcpAuthKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceMcpAuthStatus {
     Ready,
@@ -1184,6 +1296,7 @@ pub enum WorkspaceMcpAuthStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceMcpItemDto {
     pub name: String,
     pub transport: WorkspaceMcpTransportKind,
@@ -1222,6 +1335,7 @@ pub struct WorkspaceMcpItemDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceSubagentItemDto {
     pub id: String,
     pub source: String,
@@ -1238,6 +1352,7 @@ pub struct WorkspaceSubagentItemDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceToolCategory {
     Builtin,
@@ -1245,6 +1360,7 @@ pub enum WorkspaceToolCategory {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceToolEffect {
     Read,
@@ -1255,6 +1371,7 @@ pub enum WorkspaceToolEffect {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceToolItemDto {
     pub name: String,
     pub id: String,
@@ -1271,6 +1388,7 @@ pub struct WorkspaceToolItemDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceCatalogDto {
     pub workspace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1304,6 +1422,7 @@ pub struct WorkspaceCatalogDto {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceTelegramStatusDto {
     pub configured: bool,
     pub enabled: bool,
@@ -1333,6 +1452,7 @@ pub struct WorkspaceTelegramStatusDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SaveWorkspaceTelegramRequest {
     pub workspace: String,
     pub enabled: bool,
@@ -1362,16 +1482,19 @@ pub struct SaveWorkspaceTelegramRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ClearWorkspaceTelegramTokenRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TestWorkspaceTelegramRequest {
     pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TestWorkspaceTelegramResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1381,6 +1504,7 @@ pub struct TestWorkspaceTelegramResponse {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpdateWorkspaceBudgetRequest {
     pub workspace: String,
     #[serde(
@@ -1394,12 +1518,14 @@ pub struct UpdateWorkspaceBudgetRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpdateWorkspaceNetworkRequest {
     pub workspace: String,
     pub network_policy: HubNetworkPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpsertWorkspaceMcpRequest {
     pub workspace: String,
     pub name: String,
@@ -1439,6 +1565,7 @@ pub struct UpsertWorkspaceMcpRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ToggleWorkspaceMcpRequest {
     pub workspace: String,
     pub name: String,
@@ -1446,18 +1573,21 @@ pub struct ToggleWorkspaceMcpRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeleteWorkspaceMcpRequest {
     pub workspace: String,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct StartWorkspaceMcpAuthRequest {
     pub workspace: String,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct StartWorkspaceMcpAuthResponse {
     pub workspace: String,
     pub name: String,
@@ -1467,6 +1597,7 @@ pub struct StartWorkspaceMcpAuthResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CompleteWorkspaceMcpAuthRequest {
     pub workspace: String,
     pub name: String,
@@ -1474,6 +1605,7 @@ pub struct CompleteWorkspaceMcpAuthRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct SaveWorkspaceMcpCredentialsRequest {
     pub workspace: String,
     pub name: String,
@@ -1484,12 +1616,14 @@ pub struct SaveWorkspaceMcpCredentialsRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ClearWorkspaceMcpAuthRequest {
     pub workspace: String,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpsertWorkspaceSubagentRequest {
     pub workspace: String,
     pub id: String,
@@ -1503,6 +1637,7 @@ pub struct UpsertWorkspaceSubagentRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ToggleWorkspaceSubagentRequest {
     pub workspace: String,
     pub id: String,
@@ -1510,12 +1645,14 @@ pub struct ToggleWorkspaceSubagentRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeleteWorkspaceSubagentRequest {
     pub workspace: String,
     pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpsertWorkspaceToolRequest {
     pub workspace: String,
     pub id: String,
@@ -1532,6 +1669,7 @@ pub struct UpsertWorkspaceToolRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ToggleWorkspaceToolRequest {
     pub workspace: String,
     pub name: String,
@@ -1539,12 +1677,14 @@ pub struct ToggleWorkspaceToolRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DeleteWorkspaceToolRequest {
     pub workspace: String,
     pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpdateWorkspaceDirsRequest {
     pub workspace: String,
     #[serde(default)]
@@ -1552,6 +1692,7 @@ pub struct UpdateWorkspaceDirsRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct UpdateWorkspaceModelsRequest {
     pub workspace: String,
     #[serde(default)]
@@ -1567,6 +1708,7 @@ pub struct UpdateWorkspaceModelsRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HubCleanupScope {
     IdleSessions,
@@ -1574,6 +1716,7 @@ pub enum HubCleanupScope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CleanupWorkspaceRequest {
     pub workspace: String,
     pub scope: HubCleanupScope,
@@ -1582,29 +1725,146 @@ pub struct CleanupWorkspaceRequest {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CleanupWorkspaceResponse {
     pub deleted_sessions: usize,
     pub deleted_runs: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CopyProvidersFromAgentResponse {
     pub copied: usize,
     pub skipped: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct DirectoryEntryDto {
     pub name: String,
     pub path: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct BrowseDirectoriesResponse {
     pub current_path: String,
     pub parent_path: Option<String>,
     pub home_path: Option<String>,
     pub entries: Vec<DirectoryEntryDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UpdateTriggerRequest {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub timezone: Option<Option<String>>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum BoardColor {
+    #[default]
+    Neutral,
+    Accent,
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BoardNodePosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BoardGroup {
+    pub id: String,
+    pub title: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    #[serde(default)]
+    pub color: BoardColor,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct BoardNote {
+    pub id: String,
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    #[serde(default)]
+    pub color: BoardColor,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WorkspaceBoard {
+    pub version: u32,
+    #[serde(default)]
+    pub nodes: std::collections::BTreeMap<String, BoardNodePosition>,
+    #[serde(default)]
+    pub collapsed_lanes: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<BoardGroup>,
+    #[serde(default)]
+    pub notes: Vec<BoardNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WorkspaceBoardResponse {
+    pub board: WorkspaceBoard,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SaveWorkspaceBoardRequest {
+    pub workspace: String,
+    pub board: WorkspaceBoard,
+    #[serde(default)]
+    pub base_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WorkspaceBlueprintResponse {
+    pub yaml: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ExportBlueprintRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub base_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ExportBlueprintResponse {
+    pub sha256: String,
+    pub yaml: String,
 }
 
 fn default_mcp_timeout() -> u64 {
@@ -1620,6 +1880,7 @@ fn default_telegram_poll_timeout() -> u64 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum HubSseEvent {
     WorkspaceUpdated {

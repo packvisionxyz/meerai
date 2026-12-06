@@ -22,10 +22,26 @@ enum DiagnosticReason {
     ConsecutiveFailingSteps(usize),
 }
 
+impl DiagnosticReason {
+    fn kind(&self) -> BreakerKind {
+        match self {
+            DiagnosticReason::Identical => BreakerKind::RepeatedToolFailure,
+            DiagnosticReason::SameToolError(_) => BreakerKind::RepeatedSameToolError,
+            DiagnosticReason::ConsecutiveFailingSteps(_) => BreakerKind::RepeatedFailingSteps,
+        }
+    }
+}
+
 enum BreakerSignal {
     None,
     InjectDiagnostic(DiagnosticReason),
-    FailTurn,
+    FailTurn(BreakerKind),
+}
+
+enum ReadSignal {
+    None,
+    Diagnostic,
+    Fail,
 }
 
 fn normalized_failure(failure: &str) -> String {
@@ -53,10 +69,11 @@ impl FailureTracker {
             self.same_tool_error_injected = false;
         }
 
-        if (self.injected && self.consecutive > 3)
-            || (self.same_tool_error_injected && self.same_tool_error_count > 4)
-        {
-            return BreakerSignal::FailTurn;
+        if self.injected && self.consecutive > 3 {
+            return BreakerSignal::FailTurn(BreakerKind::RepeatedToolFailure);
+        }
+        if self.same_tool_error_injected && self.same_tool_error_count > 4 {
+            return BreakerSignal::FailTurn(BreakerKind::RepeatedSameToolError);
         }
 
         if !self.injected && self.consecutive == 3 {
@@ -80,7 +97,7 @@ impl FailureTracker {
         }
         self.failing_steps += 1;
         if self.failing_steps_injected && self.failing_steps >= 6 {
-            return BreakerSignal::FailTurn;
+            return BreakerSignal::FailTurn(BreakerKind::RepeatedFailingSteps);
         }
         if !self.failing_steps_injected && self.failing_steps == 5 {
             self.failing_steps_injected = true;
@@ -93,6 +110,65 @@ impl FailureTracker {
 
     fn record_success(&mut self) {
         *self = Self::default();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReadTracker {
+    seen: HashMap<String, usize>,
+    drift_steps: usize,
+    drift_diagnosed: bool,
+}
+
+impl ReadTracker {
+    pub(super) fn record_read(&mut self, name: &str, args: &str) -> usize {
+        let count = self.seen.entry(format!("{name}:{args}")).or_insert(0);
+        *count += 1;
+        *count
+    }
+
+    pub(super) fn record_step(&mut self, read_only: bool) -> usize {
+        if !read_only {
+            self.drift_steps = 0;
+            self.drift_diagnosed = false;
+            return 0;
+        }
+        self.drift_steps += 1;
+        self.drift_steps
+    }
+
+    pub(super) fn take_drift_diagnostic(&mut self) -> bool {
+        if self.drift_diagnosed || self.drift_steps < READ_ONLY_DRIFT_DIAGNOSTIC_STEPS {
+            return false;
+        }
+        self.drift_diagnosed = true;
+        true
+    }
+}
+
+impl MultiTurnAgent {
+    async fn note_repeated_read(
+        &mut self,
+        name: &str,
+        args: &str,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> ReadSignal {
+        let count = self.read_tracker.record_read(name, args);
+        if count >= REPEATED_READ_FAIL_COUNT {
+            return ReadSignal::Fail;
+        }
+        if count == REPEATED_READ_DIAGNOSTIC_COUNT {
+            self.log_event(
+                event_tx,
+                SessionEvent::CircuitBreaker {
+                    kind: BreakerKind::RepeatedRead,
+                    action: BreakerAction::DiagnosticInjected,
+                },
+            )
+            .await;
+            return ReadSignal::Diagnostic;
+        }
+        ReadSignal::None
     }
 }
 
@@ -1010,6 +1086,30 @@ impl MultiTurnAgent {
                 batch_notes.push(hint);
             }
 
+            if effect == EffectClass::Read && matches!(status, ItemStatus::Succeeded) {
+                match self
+                    .note_repeated_read(&tool_call.fn_name, &args_str, event_tx)
+                    .await
+                {
+                    ReadSignal::None => {}
+                    ReadSignal::Diagnostic => batch_notes.push(REPEATED_READ_NOTICE.to_string()),
+                    ReadSignal::Fail => {
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::CircuitBreaker {
+                                kind: BreakerKind::RepeatedRead,
+                                action: BreakerAction::TurnFailed,
+                            },
+                        )
+                        .await;
+                        return Err(TurnError::loop_detected(anyhow!(
+                            "loop detected: repeated identical read ({})",
+                            tool_call.fn_name
+                        )));
+                    }
+                }
+            }
+
             if self.post_edit_diagnostics
                 && matches!(status, ItemStatus::Succeeded)
                 && POST_EDIT_DIAGNOSTIC_TOOLS.contains(&tool_call.fn_name.as_str())
@@ -1090,7 +1190,7 @@ impl MultiTurnAgent {
                                 self.log_event(
                                     event_tx,
                                     SessionEvent::CircuitBreaker {
-                                        kind: BreakerKind::RepeatedToolFailure,
+                                        kind: reason.kind(),
                                         action: BreakerAction::DiagnosticInjected,
                                     },
                                 )
@@ -1117,11 +1217,11 @@ impl MultiTurnAgent {
                                 };
                                 batch_notes.push(notice);
                             }
-                            BreakerSignal::FailTurn => {
+                            BreakerSignal::FailTurn(kind) => {
                                 self.log_event(
                                     event_tx,
                                     SessionEvent::CircuitBreaker {
-                                        kind: BreakerKind::RepeatedToolFailure,
+                                        kind,
                                         action: BreakerAction::TurnFailed,
                                     },
                                 )
@@ -1155,7 +1255,7 @@ impl MultiTurnAgent {
                     self.log_event(
                         event_tx,
                         SessionEvent::CircuitBreaker {
-                            kind: BreakerKind::RepeatedToolFailure,
+                            kind: BreakerKind::RepeatedFailingSteps,
                             action: BreakerAction::DiagnosticInjected,
                         },
                     )
@@ -1170,11 +1270,11 @@ impl MultiTurnAgent {
                     ));
                 }
                 BreakerSignal::InjectDiagnostic(_) => {}
-                BreakerSignal::FailTurn => {
+                BreakerSignal::FailTurn(kind) => {
                     self.log_event(
                         event_tx,
                         SessionEvent::CircuitBreaker {
-                            kind: BreakerKind::RepeatedToolFailure,
+                            kind,
                             action: BreakerAction::TurnFailed,
                         },
                     )
@@ -1794,6 +1894,7 @@ impl DecisionCtx<'_> {
                 AgentCommand::AnswerQuestion { .. }
                 | AgentCommand::Rewind { .. }
                 | AgentCommand::SubmitPrompt(_)
+                | AgentCommand::SubmitPromptWithImages { .. }
                 | AgentCommand::SetModel { .. }
                 | AgentCommand::SetPlanUsage { .. }
                 | AgentCommand::SpawnSubagent { .. }
@@ -1838,6 +1939,7 @@ impl DecisionCtx<'_> {
                 AgentCommand::Approve { .. }
                 | AgentCommand::Rewind { .. }
                 | AgentCommand::SubmitPrompt(_)
+                | AgentCommand::SubmitPromptWithImages { .. }
                 | AgentCommand::SetModel { .. }
                 | AgentCommand::SetPlanUsage { .. }
                 | AgentCommand::SpawnSubagent { .. }
@@ -2079,6 +2181,7 @@ impl DecisionCtx<'_> {
             | AgentCommand::AnswerQuestion { .. }
             | AgentCommand::Rewind { .. }
             | AgentCommand::SubmitPrompt(_)
+            | AgentCommand::SubmitPromptWithImages { .. }
             | AgentCommand::SetModel { .. }
             | AgentCommand::SpawnSubagent { .. }
             | AgentCommand::CancelSubagent { .. }

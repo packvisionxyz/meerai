@@ -117,8 +117,16 @@ pub fn discover_workspace_files(workspace: &dyn WorkspaceQuery) -> Vec<String> {
     workspace.list_files()
 }
 
+pub fn discover_workspace_dirs(workspace: &dyn WorkspaceQuery) -> Vec<String> {
+    workspace.list_dirs()
+}
+
 pub fn local_workspace_files(workspace_root: &Path) -> Vec<String> {
     LocalWorkspace::new(workspace_root).list_files()
+}
+
+pub fn local_workspace_dirs(workspace_root: &Path) -> Vec<String> {
+    LocalWorkspace::new(workspace_root).list_dirs()
 }
 
 pub fn search_files(files: &[String], query: &str) -> Vec<SearchMatch> {
@@ -163,19 +171,23 @@ pub fn resolve_preview_path(
     relative_path: &str,
 ) -> Option<std::path::PathBuf> {
     let rel = Path::new(relative_path);
-    if rel.is_absolute()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
-    {
+    let root_canon = fs::canonicalize(workspace_root).ok()?;
+    if rel.is_absolute() {
+        let target_canon = fs::canonicalize(rel).ok()?;
+        return target_canon
+            .starts_with(&root_canon)
+            .then_some(target_canon);
+    }
+    if rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    }) {
         return None;
     }
-    let root_canon = fs::canonicalize(workspace_root).ok()?;
     let candidate = workspace_root.join(rel);
     let target_canon = fs::canonicalize(&candidate).ok()?;
     if target_canon.starts_with(&root_canon) {
@@ -183,6 +195,15 @@ pub fn resolve_preview_path(
     } else {
         None
     }
+}
+
+pub fn resolve_attachment_path(workspace_root: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    resolve_preview_path(workspace_root, trimmed)
 }
 
 pub fn build_search_preview(
@@ -367,5 +388,43 @@ mod tests {
         };
         let preview = build_search_preview(&ws.root, &item, 10);
         assert_eq!(preview.lines[0].1, "(binary or unreadable file)");
+    }
+
+    #[test]
+    fn resolve_preview_path_accepts_absolute_paths_inside_the_workspace() {
+        let ws = TempSearchDir::new("preview-absolute");
+        ws.write("ok.txt", "safe");
+        let absolute = ws.root.join("ok.txt");
+        let resolved = resolve_preview_path(&ws.root, &absolute.to_string_lossy());
+        assert_eq!(resolved, Some(std::fs::canonicalize(&absolute).unwrap()));
+    }
+
+    #[test]
+    fn resolve_preview_path_rejects_absolute_paths_outside_the_workspace() {
+        let ws = TempSearchDir::new("preview-absolute-outside");
+        ws.write("ok.txt", "safe");
+        let outside = std::env::temp_dir().join("meerai-outside-preview.txt");
+        std::fs::write(&outside, "secret").unwrap();
+        assert_eq!(
+            resolve_preview_path(&ws.root, &outside.to_string_lossy()),
+            None
+        );
+        std::fs::remove_file(&outside).unwrap();
+    }
+
+    #[test]
+    fn resolve_attachment_path_accepts_backslash_separators() {
+        let ws = TempSearchDir::new("attachment-backslash");
+        ws.write("src/ok.txt", "safe");
+        let resolved = resolve_attachment_path(&ws.root, "src\\ok.txt");
+        assert_eq!(
+            resolved,
+            Some(std::fs::canonicalize(ws.root.join("src/ok.txt")).unwrap())
+        );
+        assert_eq!(
+            resolve_attachment_path(&ws.root, "src\\"),
+            Some(std::fs::canonicalize(ws.root.join("src")).unwrap())
+        );
+        assert_eq!(resolve_attachment_path(&ws.root, ""), None);
     }
 }

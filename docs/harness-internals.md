@@ -15,14 +15,15 @@ This file is not injected into the model prompt.
 
 ## 1. Overview
 
-Rust workspace for Pack Vision's terminal agent harness: eighteen library
-crates plus the `meerai` binary (built by `meerai-cli`). Milestones M1–M13
-are implemented: session log, item protocol, coding and retrieval tools,
-policy engine, context engine, prompt composition, subagent runtime, CLI
-forking, project-root config discovery, TUI replay, configurable retention,
-redaction, OS sandbox, injection screening, keychain storage, CI audit,
-conditional signing, definitions discovery, checkpoints/rewind v1, hooks
-v1 with an explicit trust gate, and the `agy` ACP client. M14 and the
+Rust workspace for Pack Vision's terminal agent harness. `cargo metadata
+--no-deps` is the crate list; the `meerai` binary is built by `meerai-cli`.
+Milestones M1–M13 and M15 are implemented: session log, item protocol,
+coding and retrieval tools, policy engine, context engine, prompt
+composition, subagent runtime, CLI forking, project-root config discovery,
+TUI replay, configurable retention, redaction, OS sandbox, injection
+screening, keychain storage, CI audit, conditional signing, definitions
+discovery, checkpoints/rewind v1, hooks v1 with an explicit trust gate, the
+`agy`/`claude`/`codex` ACP client, and OpenAI plan usage. M14 and the
 remaining backlog are tracked in [harness-spec.md](harness-spec.md) §4.1.
 
 ## 2. Implemented
@@ -31,9 +32,10 @@ remaining backlog are tracked in [harness-spec.md](harness-spec.md) §4.1.
 
 Dependency spine: `core -> macros`, `core -> session -> agents -> cli`,
 `core -> policy -> agents/common/tui`, `core -> tools -> cli`,
-`common -> client -> tui/cli`, `client -> providers -> cli`,
-`common -> skills -> agents/cli`, `agents -> acp -> cli`, and
-`input -> tui/web-client`. The diagram and build surfaces are in
+`common -> skills -> agents/cli`, `agents -> acp -> cli`,
+`input -> tui`, `host -> engine -> cli`, `hub -> web -> cli`, and
+`web-protocol -> web-core -> web`. `make crate-boundaries` checks the
+selected direct production edges. The diagram and build surfaces are in
 [architecture.md](architecture.md).
 
 - `meerai-core` — `Toolset` trait (`effect_of`, `effect_of_call`,
@@ -106,8 +108,8 @@ Dependency spine: `core -> macros`, `core -> session -> agents -> cli`,
 - `meerai-tui` — modal TUI split into `ui/` panels and `app/` modules;
   `workspace::WorkspaceQuery` seam (no `meerai-tools`/`meerai-providers`
   dependency). Behavior and invariants: [tui-design.md](tui-design.md).
-- `meerai-acp` — `AGY` preset, `connect`/`connect_with`, `AcpHandshake`,
-  typed `AcpEvent`, `AcpWorker`, permission replies, cancel,
+- `meerai-acp` — `AGY`/`CLAUDE`/`CODEX` presets, `connect`/`connect_with`,
+  `AcpHandshake`, typed `AcpEvent`, `AcpWorker`, permission replies, cancel,
   `session/load`, stderr tail. Only `meerai-cli` depends on it.
 - `meerai-mcp` — MCP client on `rmcp` 3.12 (`client` +
   `transport-child-process` + `transport-streamable-http-client-reqwest`,
@@ -120,6 +122,23 @@ Dependency spine: `core -> macros`, `core -> session -> agents -> cli`,
   `Arc` connection per server with one attempt at a time and `retire()`/`is_retired()` for revocation, `setup` builds the `/mcp` report, and `stderr` keeps a bounded tail of a stdio child's
   stderr. Env expansion is deferred to `client::spawn_plan`, so a secret never enters the
   parsed config. Only `meerai-cli` depends on it; `meerai-tui` must not.
+- `meerai-commands` — the slash-command table shared by the TUI and the
+  browser client, with per-entry `clients` and `takes_arg` metadata.
+- `meerai-engine` — runtime composition: shared `SessionHost`, `EngineAcpSpawner`,
+  and the isolated `RuntimeProfile::{Agent, Hub}` runtimes.
+- `meerai-host` — `SessionOpener`, `OpenedSession`, `WorkspaceQuery`,
+  `SessionRegistry`, diff review, theme resolution, and workspace search.
+- `meerai-hub` — Hub engine (`HubEngine`, `HubRunner`, scheduler, dispatcher,
+  `hub-*` toolset). No socket, no lock, no static assets.
+- `meerai-autonomy` — development-only supervisor binary and library for
+  staged self-upgrade and rollback ([autonomy.md](autonomy.md)).
+- `meerai-web` — `hyper` HTTP/SSE server, `ServeAuth`, `web.lock`, and the
+  embedded browser bundle.
+- `meerai-web-protocol` — serde-only browser DTOs; builds for
+  `wasm32-unknown-unknown`.
+- `meerai-web-core` — `wasm-bindgen` helpers for Markdown, syntax tokens, and
+  command completion.
+- `meerai-web-bindgen` — build helper that runs `wasm-bindgen-cli-support`.
 - `meerai-cli` — `meerai` binary: flags, headless runner,
   `auth`/`sessions`/`hooks`/`acp doctor` subcommands, TUI launcher, host
   wiring.
@@ -366,8 +385,8 @@ implementation invariants.
   boundary.
 - Projection clearing is a rule, not a rewrite:
   `ProjectionPolicy::clear_old_tool_results` (default true) stubs results
-  outside `verbatim_window_turns` (the window floors at 1); the call stays
-  paired and a spilled stub names its blob. The same-model summarizer
+  outside `verbatim_window_turns`; the call stays paired and a spilled stub
+  names its blob. The same-model summarizer
   keeps the parent clearing policy; a distinct summarizer disables
   clearing. Never clear at log-write time or delete a result.
   `ProjectionPolicy` fields: `strip_ephemera`, `prune_reasoning`,
@@ -407,13 +426,28 @@ implementation invariants.
   captured call fills a streamed call that carried no thought signature.
 - Breakers: the 3rd identical failing call injects a diagnostic, the 4th
   fails with `LoopDetected` (key: name + args + normalized failure text;
-  success resets). The 3rd identical batch injects a diagnostic, the 5th
-  fails; edit/write-only batches also log
+  success resets) and logs `RepeatedToolFailure`. The same tool failing
+  with the same error text but different arguments logs
+  `RepeatedSameToolError`: the 4th injects a diagnostic and the 5th fails.
+  Five consecutive steps whose calls all fail log `RepeatedFailingSteps`:
+  the 5th injects a diagnostic and the 6th fails. The 3rd identical batch
+  injects a diagnostic, the 5th fails; edit/write-only batches also log
   `CircuitBreaker { RepeatedIdenticalEdit }` (other batches log the
   runtime message only). `NoProgress` diagnoses at 8 write steps without a
   file change and fails at 12; a read-only step never increments it; disabled
   in `plan` and without a write tool; a `subagent-run`/`acp-run` delegation
-  resets it.
+  resets it. `RepeatedRead` counts successful read calls per turn by
+  name + args, so interleaved repeats that the adjacent-batch check misses
+  still count: the 4th injects a diagnostic and the 6th fails with
+  `LoopDetected`. `ReadOnlyDrift` counts consecutive steps whose calls are
+  all `Read`: the 16th injects a diagnostic and the 24th fails; any write,
+  delegation, or non-read step resets it. Both fail the turn with or
+  without a harness; `log_event` is a no-op without one, so the
+  `CircuitBreaker` events appear only in a harnessed session.
+- Breaker scope: `FailureTracker` and `ReadTracker` reset at the start of
+  every turn, so no breaker state crosses a turn boundary. A recovery turn
+  therefore starts clean and cannot re-trip the breaker that failed the
+  previous turn. `clear_rewind_state` and `reset` also clear both.
 - Healing: `Session::open_inner` runs `heal_dangling_tool_calls`, then
   closes open turns (`TurnEnded { Interrupted }`) and open compactions
   (`CompactionEnded { Failed }`). `run_turn` heals again after `TurnEnded`
@@ -469,6 +503,13 @@ implementation invariants.
   the threshold the loop logs a `CircuitBreaker` diagnostic and injects
   `NO_PROGRESS_NOTICE`. The value is clamped to at least 3 so the notice
   always stays reachable. Read-only turns never trip it.
+- Read-only breakers: `RepeatedRead` and `ReadOnlyDrift` close the gap that
+  `NoProgress` leaves open, because a loop of *different* successful reads
+  trips neither the identical-batch check nor `NoProgress`. Thresholds are
+  fixed constants (`REPEATED_READ_DIAGNOSTIC_COUNT` 4,
+  `REPEATED_READ_FAIL_COUNT` 6, `READ_ONLY_DRIFT_DIAGNOSTIC_STEPS` 16,
+  `READ_ONLY_DRIFT_FAIL_STEPS` 24), not settings. The drift thresholds stay
+  above the 13-step read-only case that `tests/policy.rs` pins.
 - Context telemetry: `ContextBreakdown` is computed from the projected
   event log plus `tool_schema_tokens` and the system/memory prompt split.
   `MultiTurnAgent` emits `AgentEvent::ContextUpdated` after each step,
@@ -482,8 +523,7 @@ implementation invariants.
   stores it per record, adds it to the session detail, and rebroadcasts
   `RegistryEventKind::LoopUpdated`. The worker logs
   `SessionEvent::LoopUpdated` at turn end; `meerai_session::last_loop`
-  restores it in `build_agent` and host `register_opened`. Legacy
-  `GoalUpdated` events still deserialize and map to `LoopState`.
+  restores it in `build_agent` and host `register_opened`.
   `AgentEvent::LoopContinued` announces an automatic follow-up turn and
   renders as a system row.
 - Auto-approval notice: in `auto` mode a tool with no matching rule and an
@@ -737,19 +777,24 @@ uses host guards, and LSP servers are unsandboxed.
 
 Implementation-level targets are owned by their documents: incremental
 projection and stable prefix ordering
-([token-efficiency.md](token-efficiency.md) §3), `meerai serve` and the
-provider trait ([architecture.md](architecture.md) §3), M14 and ACP
-preset catalog ([acp.md](acp.md) §3), MCP surfaces and definition mapping
+([token-efficiency.md](token-efficiency.md) §3), the provider trait
+([architecture.md](architecture.md) §2), M14 and ACP preset catalog
+([acp.md](acp.md) §3), MCP surfaces and definition mapping
 ([harness-spec.md](harness-spec.md) §3).
 
 ## 4. Reference: documentation map
 
+The ownership map in [_template.md](_template.md) §4 is the single list of
+which document owns which fact. This table only points at the entry points a
+contributor needs first.
+
 | Topic | File |
 | --- | --- |
-| Document standard and template | [_template.md](_template.md) |
 | Product behavior, milestones, backlog | [harness-spec.md](harness-spec.md) |
 | Crate architecture and build surfaces | [architecture.md](architecture.md) |
 | TUI design and keybindings | [tui-design.md](tui-design.md) |
+| Browser companion | [browser-ui.md](browser-ui.md) |
+| Agent and Hub profile split | [agent-vs-hub.md](agent-vs-hub.md) |
 | Security controls and residual risk | [threat-model.md](threat-model.md) |
 | ACP client and trust boundary | [acp.md](acp.md) |
 | Token-efficiency initiative | [token-efficiency.md](token-efficiency.md) |

@@ -17,23 +17,26 @@ use hyper_util::rt::TokioIo;
 use meerai_agents::{AgentCommand, TurnId};
 use meerai_host::diff::{build_file_diff, list_git_changes, stage_file, unstage_file};
 use meerai_host::search::{
-    SearchMatch, SearchMode, build_search_preview, discover_workspace_files, resolve_preview_path,
-    search_content, search_files,
+    SearchMatch, SearchMode, build_search_preview, discover_workspace_dirs,
+    discover_workspace_files, resolve_attachment_path, resolve_preview_path, search_content,
+    search_files,
 };
 use meerai_host::{
-    ChatGptLoginStatus, HostAction, HostActionContext, HostError, ProjectMemory, RegistryEventKind,
-    SessionOpener, SessionRegistry, SubscribeResult, execute_host_action, render_context,
+    ChatGptLoginStatus, HostAction, HostActionContext, HostError, LocalWorkspace, ProjectMemory,
+    PromptAttachment, PromptAttachmentKind, RegistryEventKind, SessionOpener, SessionRegistry,
+    SubscribeResult, execute_host_action, render_context,
 };
 
 use meerai_session::{RequestId, SessionEvent, SessionId};
 use meerai_web_protocol::{
     ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, BackendKind,
     BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest, ChatGptLoginStartResponse,
-    CreateSessionRequest, CreateSessionResponse, ForkSessionRequest, HostActionRequest,
-    HostActionResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, QuestionAnswerRequest,
-    ReloadResponse, RewindRequest, RewindResponse, RoutesResponse, RunShellRequest,
-    RunShellResponse, SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest,
-    SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
+    CreateSessionRequest, CreateSessionResponse, ForkSessionRequest, FsEntryDto, FsEntryKindDto,
+    FsListResponse, FsShortcutDto, HostActionRequest, HostActionResponse, McpServerInfoDto,
+    MemoriesResponse, PacksResponse, PromptAttachmentDto, PromptAttachmentKindDto,
+    QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RoutesResponse,
+    RunShellRequest, RunShellResponse, SessionEventsResponse, SessionHistoryResponse,
+    SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
     SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
     SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
 };
@@ -79,7 +82,7 @@ mod embedded {
 }
 
 const CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; font-src 'self'";
-const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
+const MAX_JSON_BODY_BYTES: usize = 32 * 1024 * 1024;
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const SSE_CHANNEL_CAPACITY: usize = 256;
 
@@ -425,10 +428,12 @@ async fn dispatch_privileged_route(
             match path {
                 "/api/sessions/history" => return handle_sessions_history(state).await,
                 "/api/workspace/files" => return handle_workspace_files(state).await,
+                "/api/fs/list" => return handle_fs_list(state, &req).await,
                 "/api/workspace/search" => return handle_workspace_search(state, &req).await,
                 "/api/workspace/preview" => return handle_workspace_preview(state, &req).await,
                 "/api/workspace/changes" => return handle_workspace_changes(state).await,
                 "/api/workspace/diff" => return handle_workspace_diff(state, &req).await,
+                "/api/workspace/reveal" => return handle_workspace_reveal(state).await,
                 "/api/providers" => return handle_get_providers(state).await,
                 "/api/memories" => return handle_memories(state, &req).await,
                 "/api/routes" => return handle_routes(state).await,

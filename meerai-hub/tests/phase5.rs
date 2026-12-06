@@ -1676,6 +1676,115 @@ async fn multi_llm_worker_creation_update_and_assign_preserve_provider_and_model
 }
 
 #[tokio::test]
+async fn orchestrator_can_edit_triggers_and_delete_tasks_and_runs() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-5-manage");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-manage")
+        .orchestrator
+        .unwrap();
+    let toolset = HubManagerToolset::new(Arc::clone(engine.runner()), orch.id.clone());
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "scheduler-worker",
+        "ask",
+        HubToolProfile::Full,
+        HubNotifyMode::Never,
+        None,
+    );
+
+    let trig_out = toolset
+        .invoke(
+            "hub-trigger_set",
+            &serde_json::json!({
+                "agent_id": worker.id,
+                "spec": "every 15m",
+                "prompt": "Check status"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let trig: HubTrigger = tool_json(trig_out);
+
+    let edited_out = toolset
+        .invoke(
+            "hub-trigger_set",
+            &serde_json::json!({
+                "trigger_id": trig.id,
+                "spec": "every 30m",
+                "prompt": "Check status and report"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let edited: HubTrigger = tool_json(edited_out);
+    assert_eq!(edited.spec, "every 30m");
+    assert_eq!(edited.prompt, "Check status and report");
+
+    let task_out = toolset
+        .invoke(
+            "hub-task_upsert",
+            &serde_json::json!({
+                "title": "Temporary task",
+                "goal": "Will be deleted"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let task: HubTask = tool_json(task_out);
+    let deleted_task: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-task_remove",
+                &serde_json::json!({ "task_id": task.id }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(deleted_task["deleted"], true);
+    assert!(store.hub().get_task(&task.id).unwrap().is_none());
+
+    let run = engine
+        .runner()
+        .run_manual(&worker.id, "Do work".to_string())
+        .await
+        .unwrap();
+    let hw = wait_for_worker(&opener, &run.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+    let tx = hw.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from("t-manage"),
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    let deleted_run: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-run_remove",
+                &serde_json::json!({ "run_id": run.id }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(deleted_run["deleted"], true);
+    assert!(store.hub().get_run(&run.id).unwrap().is_none());
+
+    engine.shutdown();
+}
+
+#[tokio::test]
 async fn reconcile_skips_auto_wakeup_and_queued_resume_when_orchestrator_run_interrupted() {
     let dir = TempDir::new().unwrap();
     let ws = dir.path().join("biz-5-broken-orch");
@@ -2112,4 +2221,161 @@ async fn hub_continue_refuses_after_three_consecutive_failed_runs_on_thread() {
     }
 
     engine.shutdown();
+}
+
+#[tokio::test]
+async fn update_trigger_preserves_webhook_token_and_enforces_same_workspace() {
+    use meerai_common::secrets::{Credential, SecretStore};
+    use meerai_hub::{CreateTriggerRequest, HubRunner, UpdateTriggerRequest};
+    use meerai_store::{HubTriggerKind, HubWebhookAuthMode};
+
+    let db_dir = TempDir::new().unwrap();
+    let dir1 = TempDir::new().unwrap();
+    let dir2 = TempDir::new().unwrap();
+
+    let store = Store::open(db_dir.path().join("store.db")).unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let runner = HubRunner::with_secrets(
+        store.clone(),
+        SessionRegistry::new(),
+        opener,
+        secrets.clone(),
+        None,
+        default_runtime(),
+    )
+    .unwrap();
+
+    let ws1 = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: dir1.path().to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-1".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    let ws2 = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: dir2.path().to_string_lossy().to_string(),
+            orchestrator_name: Some("orch-2".into()),
+            create_orchestrator: true,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+
+    let a1 = runner
+        .create_agent(CreateAgentRequest {
+            name: "w1".into(),
+            workspace: ws1.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let a2 = runner
+        .create_agent(CreateAgentRequest {
+            name: "w2".into(),
+            workspace: ws1.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+    let other_ws_agent = runner
+        .create_agent(CreateAgentRequest {
+            name: "other".into(),
+            workspace: ws2.workspace.clone(),
+            role: HubAgentRole::Worker,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Content,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let created = runner
+        .create_trigger(CreateTriggerRequest {
+            agent_id: a1.id.clone(),
+            kind: HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            prompt: "initial".into(),
+            enabled: true,
+            auth_mode: Some(HubWebhookAuthMode::Bearer),
+            timezone: None,
+        })
+        .unwrap();
+    let orig_token = created.webhook_token.unwrap();
+
+    let cross = runner.update_trigger(
+        &created.trigger.id,
+        UpdateTriggerRequest {
+            agent_id: Some(other_ws_agent.id),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(cross, Err(HubError::Forbidden(_))));
+
+    let updated = runner
+        .update_trigger(
+            &created.trigger.id,
+            UpdateTriggerRequest {
+                agent_id: Some(a2.id.clone()),
+                prompt: Some("updated prompt".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.agent_id, a2.id);
+    assert_eq!(updated.prompt, "updated prompt");
+    assert_eq!(updated.id, created.trigger.id);
+    let stored = secrets
+        .read_credential(&format!("hub:webhook:{}", created.trigger.id))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stored, Credential::Webhook(t) if t == orig_token));
 }

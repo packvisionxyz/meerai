@@ -73,7 +73,7 @@ sections that do not apply. Keep the section order.
 | **Status** | Verified against the tree on YYYY-MM-DD |
 | **Audience** | <who reads this: users, contributors, operators, security reviewers> |
 | **Scope** | <crates, surfaces, or behaviors covered> |
-| **Related** | [sibling.md](sibling.md) · [AGENTS.md](../AGENTS.md) |
+| **Related** | [harness-spec.md](harness-spec.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
 
@@ -135,14 +135,21 @@ Each fact has one owning document. Others link to it.
 | Document | Owns |
 | --- | --- |
 | [harness-spec.md](harness-spec.md) | Product behavior: design principles, session log, item protocol, turn loop, context engine, permissions, safety nets, agents/skills/subagents, retrieval, milestone status table, recorded decisions. |
-| [architecture.md](architecture.md) | Crate layout, dependency direction, build surfaces, protocol and configuration summary (links to spec/internals for depth), target layout. |
+| [architecture.md](architecture.md) | Crate layout, dependency direction, build surfaces, design boundaries. |
 | [harness-internals.md](harness-internals.md) | Implementation reference: macro conventions, configuration mechanics, loop internals, traps and invariants, security posture summary. |
 | [tui-design.md](tui-design.md) | TUI behavior: layout, modes, keybindings, overlays, rendering invariants, planned UX. |
-| [browser-ui.md](browser-ui.md) | Local browser companion: implemented `meerai serve` host, protocol, server, and Leptos DOM client; parity status, build, security rules, and remaining polish. |
+| [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
+| [browser-ui-react-plan.md](browser-ui-react-plan.md) | Browser rewrite plan: target architecture, parity inventory, Hub Flow board, phases and exit gates. |
+| [agent-vs-hub.md](agent-vs-hub.md) | Agent and Hub profile split: shared components, isolated stores and vaults, `<workspace>/.meerai/` behavior per mode, profile invariants. |
+| [hub.md](hub.md) | Hub engine: data model, daemon lifecycle, inbox, budgets, orchestrator/worker org, `hub-*` toolset, requirements, phases. |
+| [hub-autonomy-skeleton.md](hub-autonomy-skeleton.md) | Hub autonomous kernel and per-workspace Telegram bridge: phase A scope and follow-up backlog. |
+| [autonomy.md](autonomy.md) | `meerai-autonomy`: staged upgrade and rollback protocol, loopback MCP control seam, guardrails, runtime artifacts. |
 | [acp.md](acp.md) | ACP: protocol reference, the implemented `agy` client, `acp-run`, trust boundary, planned presets and M14. |
 | [threat-model.md](threat-model.md) | Security: assets, trust boundaries, untrusted inputs, implemented controls, residual risks. |
 | [token-efficiency.md](token-efficiency.md) | Token-cost and self-healing initiative: implemented phases with evidence, decisions, planned phases. |
 | [openai-chatgpt-plan-usage.md](openai-chatgpt-plan-usage.md) | OpenAI ChatGPT plan usage: credential model, Sign in with ChatGPT flow, plan request profile, error map, phases. |
+| [sqlite-vault-control-plane-plan.md](sqlite-vault-control-plane-plan.md) | Security vault, embedded SQLite store, and harness control plane: crate changes, phased execution, verification. |
+| [refactor-review.md](refactor-review.md) | Refactor review record: findings, applied changes, remaining work. |
 
 Cross-cutting facts:
 

@@ -23,13 +23,20 @@ use meerai_store::{
     HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
     HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
     HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind, HubTelegramItemStatus,
-    HubToolProfile, HubTrigger, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceDir,
-    HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
+    HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode,
+    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
     NewHubPermissionRequest, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
 
-use crate::blueprint::import_workspace_blueprint;
+use crate::blueprint::{
+    ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
+    import_workspace_blueprint, preview_workspace_blueprint,
+};
+use crate::board::{
+    BoardSaveOutcome, WorkspaceBoard, WorkspaceBoardResponse, read_workspace_board,
+    save_workspace_board,
+};
 use crate::discovery::{
     TrustState, canonicalize_workspace, default_orchestrator_name, inspect_workspace,
     resolve_stored_workspace_path, trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
@@ -43,7 +50,7 @@ use crate::dto::{
     InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
     RegisterWorkspaceRequest, SaveWorkspaceTelegramRequest, SessionEventsResponse,
     TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, TriggerCreatedResponse,
-    TrustTargetKind, UpdateAgentRequest, UpdateWorkspaceBudgetRequest,
+    TrustTargetKind, UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
     UpdateWorkspaceNetworkRequest, UpsertTaskRequest, WebhookPayload, WebhookTokenResponse,
     WorkerTemplateDto, WorkspaceCatalogDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
     WorkspaceTelegramStatusDto,
@@ -2137,6 +2144,207 @@ impl HubRunner {
         Err(HubError::NotFound(format!("trigger {id} not found")))
     }
 
+    pub fn update_trigger(
+        &self,
+        id: &str,
+        req: UpdateTriggerRequest,
+    ) -> Result<HubTrigger, HubError> {
+        let hub = self.store.hub();
+        if let Some(existing) = hub.get_trigger(id)? {
+            let current_agent = hub.get_agent(&existing.agent_id)?.ok_or_else(|| {
+                HubError::NotFound(format!("agent {} not found", existing.agent_id))
+            })?;
+            let target_agent = if let Some(ref next_aid) = req.agent_id {
+                let candidate = hub
+                    .get_agent(next_aid)?
+                    .ok_or_else(|| HubError::NotFound(format!("agent {next_aid} not found")))?;
+                if candidate.workspace != current_agent.workspace {
+                    return Err(HubError::Forbidden(
+                        "cannot re-target trigger to an agent in another workspace".to_string(),
+                    ));
+                }
+                candidate
+            } else {
+                current_agent
+            };
+
+            let next_prompt = req
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or(existing.prompt.as_str())
+                .to_string();
+            let next_tz = match &req.timezone {
+                Some(opt) => opt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                None => existing.timezone.clone(),
+            };
+            if let Some(tz) = next_tz.as_deref() {
+                parse_timezone(tz).map_err(HubError::BadRequest)?;
+            }
+
+            let (next_spec, next_fire_patch) = if existing.kind == HubTriggerKind::Schedule {
+                if next_prompt.is_empty() {
+                    return Err(HubError::BadRequest(
+                        "schedule trigger prompt cannot be empty".to_string(),
+                    ));
+                }
+                let spec_str = req
+                    .spec
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(existing.spec.as_str())
+                    .to_string();
+                let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
+                let computed = parsed
+                    .next_after_in_tz(now_millis(), next_tz.as_deref())
+                    .ok_or_else(|| {
+                        HubError::BadRequest(
+                            "schedule trigger has no upcoming fire time".to_string(),
+                        )
+                    })?;
+                (Some(spec_str), Some(Some(computed)))
+            } else {
+                (None, None)
+            };
+
+            let updated = hub
+                .update_trigger(
+                    id,
+                    &HubTriggerPatch {
+                        agent_id: Some(target_agent.id),
+                        spec: next_spec,
+                        timezone: Some(next_tz),
+                        prompt: Some(next_prompt),
+                        next_fire_ms: next_fire_patch,
+                    },
+                )?
+                .ok_or_else(|| HubError::NotFound(format!("trigger {id} not found")))?;
+            self.emit_sse(HubSseEvent::TriggerUpdated {
+                trigger: updated.clone(),
+            });
+            return Ok(updated);
+        }
+
+        let Some((ws, existing)) = find_cron_trigger(&self.store, id)? else {
+            return Err(HubError::NotFound(format!("trigger {id} not found")));
+        };
+        let target_agent = if let Some(ref next_aid) = req.agent_id {
+            let candidate = hub
+                .get_agent(next_aid)?
+                .ok_or_else(|| HubError::NotFound(format!("agent {next_aid} not found")))?;
+            if candidate.workspace != ws {
+                return Err(HubError::Forbidden(
+                    "cannot re-target trigger to an agent in another workspace".to_string(),
+                ));
+            }
+            candidate
+        } else {
+            hub.get_agent(&existing.agent_id)?.ok_or_else(|| {
+                HubError::NotFound(format!("agent {} not found", existing.agent_id))
+            })?
+        };
+        let next_prompt = req
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(existing.prompt.as_str())
+            .to_string();
+        if next_prompt.is_empty() {
+            return Err(HubError::BadRequest(
+                "schedule trigger prompt cannot be empty".to_string(),
+            ));
+        }
+        let next_tz = match &req.timezone {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => existing.timezone.clone(),
+        };
+        if let Some(tz) = next_tz.as_deref() {
+            parse_timezone(tz).map_err(HubError::BadRequest)?;
+        }
+        let spec_str = req
+            .spec
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(existing.spec.as_str())
+            .to_string();
+        let parsed = ScheduleSpec::parse(&spec_str).map_err(HubError::BadRequest)?;
+        let next_fire_ms = parsed
+            .next_after_in_tz(now_millis(), next_tz.as_deref())
+            .ok_or_else(|| {
+                HubError::BadRequest("schedule trigger has no upcoming fire time".to_string())
+            })?;
+        let updated = upsert_cron_trigger_in_config(
+            &self.store,
+            &ws,
+            WorkspaceCronConfig {
+                id: existing.id,
+                agent: target_agent.name,
+                spec: spec_str,
+                timezone: next_tz,
+                prompt: next_prompt,
+                enabled: existing.enabled,
+            },
+            Some(next_fire_ms),
+        )?;
+        self.emit_sse(HubSseEvent::TriggerUpdated {
+            trigger: updated.clone(),
+        });
+        Ok(updated)
+    }
+
+    fn resolve_registered_workspace_path(&self, workspace: &str) -> Result<String, HubError> {
+        let resolved = resolve_stored_workspace_path(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if self.store.hub().get_workspace_by_path(&resolved)?.is_none() {
+            return Err(HubError::NotFound(format!(
+                "workspace '{resolved}' is not registered"
+            )));
+        }
+        Ok(resolved)
+    }
+
+    pub fn get_workspace_board(&self, workspace: &str) -> Result<WorkspaceBoardResponse, HubError> {
+        let resolved = self.resolve_registered_workspace_path(workspace)?;
+        read_workspace_board(Path::new(&resolved))
+    }
+
+    pub fn save_workspace_board(
+        &self,
+        workspace: &str,
+        board: WorkspaceBoard,
+        base_sha256: Option<&str>,
+    ) -> Result<BoardSaveOutcome, HubError> {
+        let resolved = self.resolve_registered_workspace_path(workspace)?;
+        save_workspace_board(Path::new(&resolved), board, base_sha256)
+    }
+
+    pub fn preview_workspace_blueprint(
+        &self,
+        workspace: &str,
+    ) -> Result<WorkspaceBlueprintResponse, HubError> {
+        let resolved = self.resolve_registered_workspace_path(workspace)?;
+        preview_workspace_blueprint(&self.store, Path::new(&resolved))
+    }
+
+    pub fn export_workspace_blueprint(
+        &self,
+        workspace: &str,
+        base_sha256: Option<&str>,
+    ) -> Result<ExportBlueprintOutcome, HubError> {
+        let resolved = self.resolve_registered_workspace_path(workspace)?;
+        export_workspace_blueprint(&self.store, Path::new(&resolved), base_sha256)
+    }
+
     pub async fn ingest_webhook(
         &self,
         trigger_id: &str,
@@ -2313,8 +2521,19 @@ impl HubRunner {
     }
 
     pub async fn run_new_thread(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
+        self.run_new_thread_with_attachments(agent_id, prompt, Vec::new())
+            .await
+    }
+
+    pub async fn run_new_thread_with_attachments(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        attachments: Vec<meerai_host::PromptAttachment>,
+    ) -> Result<HubRun, HubError> {
         let key = meerai_store::new_hub_thread_key()?;
-        self.run_in_thread(agent_id, Some(&key), prompt).await
+        self.run_in_thread(agent_id, Some(&key), prompt, attachments)
+            .await
     }
 
     async fn run_in_thread(
@@ -2322,11 +2541,15 @@ impl HubRunner {
         agent_id: &str,
         thread_key: Option<&str>,
         prompt: String,
+        attachments: Vec<meerai_host::PromptAttachment>,
     ) -> Result<HubRun, HubError> {
-        let prompt = prompt.trim().to_string();
-        if prompt.is_empty() {
+        let normalized = meerai_host::normalize_prompt_attachments(&attachments)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
             return Err(HubError::BadRequest("prompt is empty".to_string()));
         }
+        let images = meerai_host::attachment_images(&normalized);
+        let prompt = meerai_host::format_prompt_with_attachments(&prompt, &normalized);
         let hub = self.store.hub();
         let agent = hub
             .get_agent(agent_id)?
@@ -2344,12 +2567,28 @@ impl HubRunner {
             let title = title_from_prompt(&prompt);
             let _ = hub_store.set_thread_title_if_empty(session_id.as_str(), &title);
         }
-        self.supervisor
-            .enqueue_run(&agent, session_id, prompt, HubRunOrigin::Manual)
+        self.supervisor.enqueue_run_with_images(
+            &agent,
+            session_id,
+            prompt,
+            images,
+            HubRunOrigin::Manual,
+        )
     }
 
     pub async fn run_manual(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
-        self.run_in_thread(agent_id, None, prompt).await
+        self.run_manual_with_attachments(agent_id, prompt, Vec::new())
+            .await
+    }
+
+    pub async fn run_manual_with_attachments(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        attachments: Vec<meerai_host::PromptAttachment>,
+    ) -> Result<HubRun, HubError> {
+        self.run_in_thread(agent_id, None, prompt, attachments)
+            .await
     }
 
     pub async fn submit_session_prompt(
@@ -2357,10 +2596,25 @@ impl HubRunner {
         session_id: &str,
         prompt: String,
     ) -> Result<HubRun, HubError> {
-        let prompt = prompt.trim().to_string();
-        if prompt.is_empty() {
+        self.submit_session_prompt_with_attachments(session_id, prompt, None, Vec::new())
+            .await
+    }
+
+    pub async fn submit_session_prompt_with_attachments(
+        &self,
+        session_id: &str,
+        prompt: String,
+        display: Option<String>,
+        attachments: Vec<meerai_host::PromptAttachment>,
+    ) -> Result<HubRun, HubError> {
+        let normalized = meerai_host::normalize_prompt_attachments(&attachments)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
             return Err(HubError::BadRequest("prompt is empty".to_string()));
         }
+        let _ = display;
+        let images = meerai_host::attachment_images(&normalized);
+        let prompt = meerai_host::format_prompt_with_attachments(&prompt, &normalized);
         let hub = self.store.hub();
         let sid = SessionId::from(session_id);
         let owner = hub
@@ -2386,7 +2640,7 @@ impl HubRunner {
             self.sync_live_agent(&agent, false);
         }
         self.supervisor
-            .enqueue_run(&agent, sid, prompt, HubRunOrigin::Manual)
+            .enqueue_run_with_images(&agent, sid, prompt, images, HubRunOrigin::Manual)
     }
 
     pub async fn list_inbox(

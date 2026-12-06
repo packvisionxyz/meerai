@@ -171,8 +171,12 @@ pub enum ApprovalDecision {
 #[serde(rename_all = "snake_case")]
 pub enum BreakerKind {
     RepeatedToolFailure,
+    RepeatedSameToolError,
+    RepeatedFailingSteps,
     RepeatedIdenticalEdit,
     NoProgress,
+    RepeatedRead,
+    ReadOnlyDrift,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

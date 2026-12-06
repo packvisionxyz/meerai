@@ -6,7 +6,7 @@ Compares interactive Agent mode (`RuntimeProfile::Agent`) and autonomous Hub mod
 | --- | --- |
 | **Status** | Verified against the tree on 2026-12-03 |
 | **Audience** | Contributors, operators, security reviewers, and browser/TUI users |
-| **Scope** | `meerai-common/src/profile.rs`, `meerai-engine/src/{runtime,hub,host,host/opener,toolsets,custom_tools}.rs`, `meerai-mcp/src/{setup,workspace_config,auth}.rs`, `meerai-hub/src/{runner,workspace,workspace_catalog,blueprint,discovery,profile}.rs`, `meerai-web/src/server/hub.rs`, `meerai-web-client/src/views/hub/` |
+| **Scope** | `meerai-common/src/profile.rs`, `meerai-engine/src/{runtime,hub,host,host/opener,toolsets,custom_tools}.rs`, `meerai-mcp/src/{setup,workspace_config,auth}.rs`, `meerai-hub/src/{runner,workspace,workspace_catalog,blueprint,discovery,profile}.rs`, `meerai-web/src/server/hub.rs`, `meerai-web/app/` |
 | **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [threat-model.md](threat-model.md) · [harness-internals.md](harness-internals.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
@@ -82,7 +82,8 @@ Defined in [`meerai-common/src/profile.rs`](../meerai-common/src/profile.rs) and
 | `<workspace>/.meerai/tools/*.yml` | Ignored (Hub-only) | Loaded and managed from Hub Workspace Settings via [`meerai-common/src/workspace_tools.rs`](../meerai-common/src/workspace_tools.rs); runs inside `ExecutionWorld` (`CustomWorkspaceToolset` in [`meerai-engine/src/custom_tools.rs`](../meerai-engine/src/custom_tools.rs)) as `PermissionAction::Shell` / `EffectClass::Execute` (disabled in `plan` & `readonly`) |
 | `<workspace>/.meerai/skills/**` | Loaded with user/pack/fallback skills for `skill-load` | Loaded workspace-only (with `.agents/skills`, `.claude/skills`) for `skill-load` |
 | `<workspace>/.meerai/hooks.json` | Loaded only when trusted by project path or `MEERAI_TRUST_PROJECT_HOOKS` | **Never auto-trusted**; requires explicit operator trust action in Hub Workspace Settings |
-| `<workspace>/.meerai/hub.yml` | Ignored | Team blueprint (`orchestrator` + `workers`); **never auto-imported** on startup, requires explicit import in Hub Workspace Settings |
+| `<workspace>/.meerai/hub.yml` | Ignored | Team blueprint (`orchestrator` + `workers`); **never auto-imported** on startup, requires explicit import in Hub Workspace Settings; operator export clamps `auto` worker mode to `ask` and writes no secrets or trust flags |
+| `<workspace>/.meerai/board.json` | Ignored | UI-only spatial layout, sticky notes, and groups for Hub Flow Board (`base_sha256` optimistic lock); grants zero runtime capabilities or trust |
 
 ### 5.2 External Working Directories (Outside Workspace Root)
 
@@ -101,9 +102,19 @@ In Hub workspaces, operators can register additional directories outside `<works
 
 ### 6.2 MCP trust and secret storage split
 
-1. **Standalone Agent / TUI trust:** Project `.mcp.json` trust binds to the SHA-256 hash of file bytes; editing the file drops trust and prompts again. Headless/non-interactive runs remain untrusted.
-2. **Hub workspace trust:** Hub workspaces auto-trust workspace MCP config on clean workspace creation (`create_workspace`) and Workspace Settings / trigger edits. Pre-existing `.mcp.json` files and `.meerai/config.jsonc` cron schedules on existing directories stay `NeedsTrust` until explicitly reviewed in the **Review workspace trust** modal (`HubTrustReview`) or Workspace settings (**Trust workspace MCP** / **Trust crons**).
-3. **Secrets stay out of JSON files and transcripts:** Connect-time `${VAR}` / `{env:VAR}` / `${VAR|default}` expansion runs in `meerai-mcp`, and Hub UI-configured MCP credentials (OAuth 2.1 tokens, Bearer tokens, and Env secrets) are encrypted inside Hub's SQLite `vault_secrets` (`kind = 'mcp'`) using `McpAuthResolver` ([`meerai-mcp/src/auth.rs`](../meerai-mcp/src/auth.rs), [`meerai-hub/src/workspace_catalog.rs`](../meerai-hub/src/workspace_catalog.rs)) — never written into `.mcp.json` or `.meerai/mcp.json`. Likewise, workspace environment variables and API secrets live encrypted in `vault_secrets` (`kind = 'env'`) and are injected dynamically as `$VAR` only into each explicitly granted worker's subprocesses (`code-shell`, `sac-run_script`, `.meerai/tools/*.yml`); `hub-env_get` returns raw values only for non-secret vars and pauses via `HubParkedReason::Env` (`hub-env_get` / `hub-env_set`) until fulfilled by the operator or orchestrator.
+Trust binds to the SHA-256 of the file bytes in both modes, so editing the file drops trust. The
+difference is who grants it: Agent prompts once per project and stays untrusted in headless runs;
+Hub auto-trusts on clean workspace creation and Workspace Settings edits, while pre-existing
+`.mcp.json` files and `.meerai/config.jsonc` crons stay `NeedsTrust` until reviewed. Controls and
+residual risk: [threat-model.md](threat-model.md) §2.10.
+
+Secrets never enter JSON files or transcripts. Connect-time `${VAR}` / `{env:VAR}` /
+`${VAR|default}` expansion runs in `meerai-mcp`; Hub MCP credentials (OAuth 2.1, Bearer, Env) are
+encrypted in Hub `vault_secrets` (`kind = 'mcp'`) via `McpAuthResolver`
+([`meerai-mcp/src/auth.rs`](../meerai-mcp/src/auth.rs)). Workspace env values live in
+`vault_secrets` (`kind = 'env'`) and are injected as `$VAR` only into an explicitly granted
+worker's subprocesses; `hub-env_get` returns raw values only for non-secret keys and parks the run
+via `HubParkedReason::Env` until the operator or orchestrator fulfils it.
 
 ### 6.3 Hub governance rules
 

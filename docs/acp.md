@@ -150,7 +150,7 @@ label (`worker.rs`):
 
 | Surface | Behavior |
 | --- | --- |
-| `meerai --acp` | TUI bound to the `agy` adapter. Bare flag; there is no preset argument. Conflicts with `--agent`/`--skill`; `--mode` is ignored with a warning |
+| `meerai --acp` | TUI bound to the `agy` adapter. Bare flag; there is no preset argument, so `agy` is the only preset reachable from the CLI. Conflicts with `--agent`/`--skill`; `--mode` is ignored with a warning |
 | `meerai --acp --prompt "..."` | headless turn through the adapter |
 | `meerai acp doctor` | spawn, `initialize`, print preset, command, protocol, agent, `loadSession`, auth, modes, session id, and the stderr tail; exit |
 | TUI `/acp` | open a new ACP tab (argument ignored; `agy` is the only preset) |
@@ -209,10 +209,10 @@ still has its own tools and policy.
 
 ### 2.9 Tests
 
-37 in-crate unit tests cover the preset catalog and every pure mapping
-(text, thought, tool call, tool call update, plan, usage, permission kind,
-stop reason) plus the worker. Two ignored live tests need `agy` installed
-and authenticated:
+In-crate unit tests cover the preset catalog and every pure mapping (text,
+thought, tool call, tool call update, plan, usage, permission kind, stop
+reason) plus the worker. Two ignored live tests need `agy` installed and
+authenticated:
 
 ```sh
 cargo test -p meerai-acp --test live_agy -- --ignored
@@ -230,8 +230,7 @@ for the tab command, badge, and header.
 | Item | Description | Gate |
 | --- | --- | --- |
 | User preset catalog (`acp.yml`) | `~/.config/meerai/acp.yml` presets (`command`, `args`, `label`, `env` with `${VAR\|default}` expansion). User config only; a project `acp` block must be ignored so a repository cannot launch a process. Unknown presets fail with the known list | Config design |
-| OpenCode preset | `opencode acp` (official, ACP v1, ndjson over stdio). Proven reachable in the P0 spike | Preset catalog |
-| OpenCode / Gemini presets | `opencode acp`, `gemini --experimental-acp` (flag spelling to verify); later Cursor, Copilot, Qwen, Kimi, Kiro, Goose, Augment, OpenHands | Preset catalog; one preset each, no code change |
+| OpenCode / Gemini presets | `opencode acp` (official, ACP v1, ndjson over stdio; proven reachable in the P0 spike) and `gemini --experimental-acp` (flag spelling to verify); later Cursor, Copilot, Qwen, Kimi, Kiro, Goose, Augment, OpenHands | Preset catalog; one preset each, no code change |
 | Usage surfacing | Feed `usage_update.used`/`.size` to the statusline and print `usage: context=<used>/<size> (reported by <harness>)` in headless ACP runs. `usage_update.cost` stays ignored; meerai does not report USD for ACP | Worker wiring (`AcpEvent::Usage` exists and is discarded today) |
 | Resume recap | When the agent cannot `session/load`, send a short labeled recap built from the last turns instead of silently starting fresh | Prompt design |
 | Stderr log file | Move the tail to `<session-dir>/acp-stderr.log`, passed through `redact_text` before writing | Redaction seam |

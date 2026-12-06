@@ -7,17 +7,16 @@ secretary plus subordinate workers) without a terminal attached.
 
 | | |
 | --- | --- |
-| **Status** | Hub mode is implemented. The current architecture mounts `meerai-hub` through `meerai-web`; the baseline in §2 and rollout phases describe the original design, not an audit of current behavior. |
+| **Status** | Hub mode is implemented. `meerai-web` mounts `meerai-hub`; §2 and §9 record the original design and rollout, not an audit of current behavior. |
 | **Audience** | Maintainers of `meerai-hub`, `meerai-cli`, `meerai-host`, `meerai-agents`, `meerai-session`, `meerai-store`, `meerai-mcp`, and security review |
 | **Scope** | `meerai-hub` as the hub **engine** (no socket, no lock, `HubEngine::dispatch`), mounted by `meerai-web` under `/api/hub/` on the same port, store schema v3, `"hub"` in `meerai-mcp` `RESERVED_SERVER_NAMES`, and shared-layer hooks in `meerai-agents`, `meerai-session`, `meerai-store`, and `meerai-host`. `meerai web` and `meerai tui` are the two top-level commands; there is no `meerai hub`. `meerai-tui` keeps zero hub code and zero `meerai-hub` dependency. |
 | **Related** | [architecture.md](architecture.md) · [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [threat-model.md](threat-model.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
 
-Today `meerai serve` is a viewer tied to `meerai-web` and `meerai-web-client`. It takes one
-`OpenedSession` on the command line and blocks on Ctrl-C (`meerai-cli/src/main.rs:1147`, `:1178`).
-Every session that a browser can reach dies with the process, and `meerai-tui` / `meerai-web` are
-interactive single-session clients rather than a multi-workspace daemon.
+Hub mode is implemented. This document keeps the design record: the data model, the daemon
+lifecycle, the orchestrator/worker organization, and the `hub-*` toolset. §2 records the state the
+design started from, not an audit of current behavior.
 
 The outcome this document targets: **one single-instance hub engine with its own
 workspace-first UI shows all registered workspaces; each workspace represents a business, company,
@@ -53,16 +52,16 @@ state intact, holds pending approvals and escalated questions durably until an o
 them, enforces per-agent spend, write isolation, and concurrency bounds, requires zero changes to
 `meerai-tui` or `meerai-web`, and `make verify` is green.
 
-**Position inside the current non-goals.** [architecture.md](architecture.md) §4.2 and
+**Position inside the current non-goals.** [architecture.md](architecture.md) §3.1 and
 [harness-spec.md](harness-spec.md) §3 exclude "remote or multi-user browser hosting, actor
 frameworks, and bot integrations". The hub is none of those: it is a standalone local supervisor
 in `meerai-hub` (separate from `meerai-web` and [browser-ui.md](browser-ui.md)), staying
 loopback-only, single-operator, in-process over `tokio` tasks and `SessionRegistry`, with no
 built-in chat-bot SDKs (external channels connect via generic keyed webhooks and MCP servers).
 
-## 2. Current state (evidence)
+## 2. Baseline before the hub (evidence)
 
-### 2.1 What already supports a hub
+### 2.1 What already supported a hub
 
 | Capability | Where | Why it matters |
 | --- | --- | --- |
@@ -80,18 +79,18 @@ built-in chat-bot SDKs (external channels connect via generic keyed webhooks and
 | Workspace directory discovery | `meerai-common/src/definitions.rs:10-15`, `meerai-mcp/src/config.rs:10`, `.meerai/settings.yml`, `.meerai/hooks.json`, `AGENTS.md` | Instructions, agent roles, skills, settings, hooks, and tighten-only `.mcp.json` already load per workspace root |
 | Secret storage | AEAD vault, keychain DEK or passphrase (`meerai-providers/src/secrets/vault.rs`) | Webhook tokens have encrypted storage without plaintext on disk |
 
-### 2.2 What blocks a hub today
+### 2.2 What blocked a hub
 
 | # | Gap | Evidence |
 | --- | --- | --- |
-| 1 | `serve` cannot start without a session, and exits on Ctrl-C; there is no single-instance hub lockfile, no `meerai hub` / `hub add` / `hub sync` commands, no `meerai-hub` crate, and `"hub"` is not yet reserved in `RESERVED_SERVER_NAMES` (`meerai-mcp/src/config.rs:17-28`) | `meerai-cli/src/main.rs:1147`, `:1178`; `meerai-mcp/src/config.rs:17-28` |
-| 2 | No scheduler for agent work: no `cron` or `webhook` symbol exists in any `*.rs` file, no scheduler crate is in `Cargo.lock`, and the only `scheduled`/`trigger` hits are browser `requestAnimationFrame` delta-flushing and SQLite FTS triggers | tree-wide search; `Cargo.lock` |
-| 3 | No agent or hub-task entity: only sessions exist, with no name, roster, role, instructions, pause state, task ledger, or trigger binding | `meerai-store/src/v1.sql:31` |
+| 1 | The server could not start without a session and exited on Ctrl-C; there was no single-instance lockfile, no `meerai-hub` crate, and `"hub"` was not reserved in `RESERVED_SERVER_NAMES` (`meerai-mcp/src/config.rs:17-28`) | `meerai-cli/src/main.rs:1147`, `:1178`; `meerai-mcp/src/config.rs:17-28` |
+| 2 | No scheduler for agent work: no `cron` or `webhook` symbol existed in any `*.rs` file, no scheduler crate was in `Cargo.lock`, and the only `scheduled`/`trigger` hits were browser `requestAnimationFrame` delta-flushing and SQLite FTS triggers | tree-wide search; `Cargo.lock` |
+| 3 | No agent or hub-task entity: only sessions existed, with no name, roster, role, instructions, pause state, task ledger, or trigger binding | `meerai-store/src/v1.sql:31` |
 | 4 | Both `ApprovalRequested` (`tools.rs:1617-1656`) and `QuestionAsked` (`tools.rs:1159`, `:1237`) block indefinitely on an in-memory `inbox.recv()` future; neither can survive a restart, `Approve`/`AnswerQuestion` are ignored when idle (`worker.rs:466-467`), and missing `inbox` immediately declines approvals | `meerai-agents/src/multi_turn_agent/tools.rs:1159`, `:1237`, `:1617-1656`; `worker.rs:466-467` |
 | 5 | `RoutingCoordinator` acquires permits only around individual `collect_stream` LLM requests (`turn.rs:1071-1093`) and compaction (`compaction.rs:384`), not whole turns, and holds only one global in-memory `SpendState` that resets on restart | `meerai-agents/src/routing.rs:27-34`; `turn.rs:1071-1093`; `compaction.rs:384`; `meerai-cli/src/main.rs:1703` |
 | 6 | `usage_ledger` already has an `agent_id` column (`v1.sql:120`), but `record_usage_row` passes `None` (`meerai-agents/src/multi_turn_agent/mod.rs:1064`) and `UsageRepo::total_cost` queries only by `session_id` (`meerai-store/src/usage.rs:90`) | `meerai-store/src/v1.sql:120`; `meerai-store/src/usage.rs:90`; `mod.rs:1064` |
 | 7 | A live session's transcript is unbounded in memory and cloned on every detail read | `meerai-host/src/registry.rs:386`; `SessionRecord::to_detail` (`:403`) |
-| 8 | Nothing in `meerai-hub` exists yet to serve the standalone workspace-first UI or bind a dedicated webhook ingress route with per-trigger token verification | `meerai-web/src/server.rs:125` (existing `serve` server only) |
+| 8 | No `meerai-hub` crate existed to serve the workspace-first UI or bind a webhook ingress route with per-trigger token verification | `meerai-web/src/server.rs:125` (the only server at the time) |
 | 9 | In-turn subagents (`subagent-run`) are depth-1 children whose `cmd_tx` is dropped when the tool call awaits completion (`subagent.rs:859`); they cannot outlive the parent turn or accept external steering | `meerai-agents/src/subagent.rs:859`; `mod.rs:786` |
 | 10 | A turn is bounded by `max_turn_secs` (1800 s default, checked against wall-clock elapsed time in `turn_deadline_exceeded` at `mod.rs:129-132`, `turn.rs:495`, `:918`) and `MAX_LOOP_TURNS = 4` (`loop_engine.rs:5`) | `meerai-agents/src/harness.rs:61`; `mod.rs:129-132`; `turn.rs:495`, `:918` |
 | 11 | Live amend has two specific gaps: (a) `turn.rs:355` captures `plan_mode` once before the step loop and reuses it at `turn.rs:644`, so a live `SetPermissionMode` mid-turn does not refresh the model's tool definitions until the next turn; (b) `AgentCommand` (`events.rs:268-351`) has no live budget-update variant, and `spawn_worker` moves `MultiTurnAgent` into a task (`worker.rs:51-60`), so a live budget change must arrive via `cmd_tx` | `meerai-agents/src/multi_turn_agent/turn.rs:355`, `:644`; `events.rs:268-351`; `worker.rs:51-60` |
@@ -101,7 +100,8 @@ built-in chat-bot SDKs (external channels connect via generic keyed webhooks and
 | 15 | Global spend-cap wipe: `enforce_spend_cap` (`meerai-agents/src/multi_turn_agent/compaction.rs:510-512`) calls `coordinator.set_cap(None)` on `ApprovalDecision::AcceptForSession`, which would disable a shared `RoutingCoordinator` USD cap for every agent in the hub | `meerai-agents/src/multi_turn_agent/compaction.rs:510-512` |
 | 16 | No per-agent tool/MCP least-privilege scoping or keyed webhook thread routing: `sessions` has no `external_thread_key` for multi-customer conversations, and `CliSessionHost` registers the same toolsets and MCP servers on every non-read-only session | `meerai-store/src/v1.sql:31`; `meerai-cli/src/main.rs:1626-1663` |
 
-Gaps 4–7 and 10–16 are the load-bearing ones. The rest are wiring.
+Gaps 4–7 and 10–16 were the load-bearing ones; the rest were wiring. All are closed by the phases
+in §9.
 
 ## 3. Decisions
 
@@ -350,7 +350,7 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 8.
+### D4 — Database. One `Store`, schema version 11.
 
 The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
 each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
@@ -358,11 +358,13 @@ is the base schema, version 2 adds `sessions.provider`, version 3 adds the hub t
 adds per-session and per-hub-agent `effort`/`temperature` columns plus the `hub_workspaces` and
 `hub_workspace_dirs` tables, version 5 drops the unused `hub_workspaces.root_dir` column,
 version 6 adds `hub_agents.capabilities_json` and the `hub_permission_requests` table, version
-7 adds `default_effort` and `default_temperature` columns to `hub_workspaces`, and version 8 adds
+7 adds `default_effort` and `default_temperature` columns to `hub_workspaces`, version 8 adds
 `cost_window` on `hub_agents`, `max_cost_usd` and `cost_window` on `hub_workspaces`, `timezone` on
-`hub_triggers`, plus `hub_notifications`, `hub_escalated_questions`, `hub_webhook_dedup`,
-`hub_telegram_state`, and `hub_telegram_items`. No second database file, because the hub's cost,
-task, and identity rows must join `sessions` and `usage_ledger` for FK and for one read path.
+`hub_triggers`, plus `hub_escalated_questions`, `hub_webhook_dedup`, `hub_telegram_state`, and
+`hub_telegram_items`, version 9 moves run notifications out of SQLite into
+`<workspace>/.meerai/notifications.jsonc`, version 10 adds the workspace env vault tables, and
+version 11 adds `hub_workspaces.network_policy_json`. No second database file, because the hub's
+cost, task, and identity rows must join `sessions` and `usage_ledger` for FK and for one read path.
 
 The database always lives in the app data directory, never inside a workspace. A workspace keeps its
 config, agents, skills, and instructions as plain files under `<workspace>/.meerai`, so removing the
@@ -374,7 +376,7 @@ second location.
 ### D5 — Process shape. One single-instance daemon, lightweight `tokio` tasks, no actor framework.
 
 One hub engine serves all workspaces, guarded by a single-instance lockfile in the
-data directory (`$XDG_DATA_HOME/meerai/hub.lock`). Starting `meerai web` in a directory starts the
+data directory (`$XDG_DATA_HOME/meerai/web.lock`). Starting `meerai web` in a directory starts the
 daemon (or refuses cleanly if already running), binds `meerai-hub`'s own loopback HTTP/SSE server
 with an empty `SessionRegistry`, registers that canonical directory if absent, and runs the
 startup reconciler, scheduler tick task, and dispatcher/supervisor loop over `tokio::sync`
@@ -410,8 +412,7 @@ row owners for one fact.
 ingress, scheduler, dispatcher, manager toolset, idle compaction driver, and embedded
 workspace-first UI. It shares core workspace crates (`meerai-store`, `meerai-session`,
 `meerai-agents`, `meerai-policy`, `meerai-providers`, `meerai-host`) and has **zero** dependency
-on or edits to `meerai-tui`, `meerai-web`, `meerai-web-client`, `meerai-web-protocol`, or
-`meerai-commands`.
+on or edits to `meerai-tui`, `meerai-web`, `meerai-web-protocol`, or `meerai-commands`.
 
 ### D10 — Workspace directory feeding & optional `.meerai/hub.yml` blueprint.
 
@@ -426,7 +427,7 @@ UI **Import blueprint**, bound to SHA-256). Imported agents default to `ask` (or
 
 ## 4. Target behavior
 
-### 4.1 Data model (`v3.sql` plus `v4.sql`–`v10.sql` workspace, capability, sampling, budget, timezone, ops, Telegram, and Hub env vault tables/columns)
+### 4.1 Data model (`v3.sql` plus `v4.sql`–`v11.sql` workspace, capability, sampling, budget, timezone, ops, Telegram, env vault, and network tables/columns)
 
 ```sql
 CREATE TABLE hub_agents (
@@ -538,16 +539,15 @@ CREATE TABLE hub_workspace_links (
 
 ### 4.2 Daemon lifecycle
 
-1. `meerai web [--port N] [--user NAME] [--password PASS] [--auth]` acquires the hub single-instance
-   lockfile, opens the store, builds one shared `RoutingCoordinator` (with **no** shared USD cap,
+1. `meerai web [--port N] [--user NAME] [--password PASS] [--auth]` acquires the single-instance
+   `web.lock`, opens the store, builds one shared `RoutingCoordinator` (with **no** shared USD cap,
    §4.4), initializes the hub active-run semaphore, per-workspace write locks, and dispatcher,
-   and starts **one** loopback server that serves both the
-   harness API and the hub API. The hub runs as `meerai_hub::HubEngine`, mounted on the same port
-   under `/api/hub/`; it binds no socket and takes no second lock. There is no separate `meerai hub`
-   command: the web client switches mode in the app, and mode switching selects that mode's config
-   directory, data directory, credential store, and store database. `hub add` and `hub sync` are
-   replaced by the Hub UI (New workspace, and Import Blueprint for a SHA-256-trusted
-   `.meerai/hub.yml`).
+   and starts **one** loopback server that serves both the harness API and the hub API. The hub
+   runs as `meerai_hub::HubEngine`, mounted on the same port under `/api/hub/`; it binds no socket
+   and takes no second lock. There is no separate `meerai hub` command: the web client switches
+   mode in the app, and mode switching selects that mode's config directory, data directory,
+   credential store, and store database. Workspace registration and blueprint import happen in the
+   Hub UI (New workspace, and Import Blueprint for a SHA-256-trusted `.meerai/hub.yml`).
 2. **Reconciler.** On startup, every `hub_runs` row in `running` or `parked` is marked `interrupted`
    (with error `"interrupted by hub restart"`), and dangling tool calls in those sessions are closed
    via `heal_dangling_tool_calls` on next open. A restart never silently resumes an in-memory turn
@@ -558,7 +558,7 @@ CREATE TABLE hub_workspace_links (
    reconciler enqueues one `hub_restarted` `chain` wake-up for that workspace's active orchestrator
    unless that orchestrator's own latest run is broken (`interrupted`, `failed`, or `cancelled`),
    letting the Hub UI open a recovery dialog (continue, compact, new session, or inspect) instead.
-3. **Scheduler & workspace JSONC state.** Scheduled crons and workspace model/budget defaults live in `<workspace>/.meerai/config.jsonc` (validated against `site/schemas/workspace-config.schema.json`; runtime `next_fire_ms` state lives in SQLite `config` under `hub_cron_runtime_state`), while webhook triggers remain in `hub_triggers`. Each workspace's `<workspace>/.meerai/notifications.jsonc` stores durable run notifications (SQLite `v9.sql` drops `hub_notifications` and clears legacy schedule rows from `hub_triggers`), and pre-existing `.meerai/config.jsonc` crons remain `NeedsTrust` until explicitly SHA-256 trusted. The tick loop selects due enabled cron entries for trusted workspaces: for an active agent it first prepares the thread (created inside the agent's worktree when `workspace_isolation = git_worktree`), then advances `next_fire_ms` and inserts the `queued` run. Disabled crons or paused agents still advance `next_fire_ms` past `now` without enqueuing runs so they never accumulate a fire backlog. A thread that cannot be prepared leaves the occurrence pending for the next tick and surfaces the error. `Supervisor` skips manager chain wake-ups on operator-cancelled runs (`HubRunState::Cancelled`), suppresses duplicate `Parked` chain wake-ups for the same `HubParkedReason` on one run, and rebuilds live worker `PolicyEngine` state on the next run when agent permissions change while parked or running.
+3. **Scheduler & workspace JSONC state.** Scheduled crons and workspace model/budget defaults live in `<workspace>/.meerai/config.jsonc` (validated against `site/schemas/workspace-config.schema.json`; runtime `next_fire_ms` state lives in SQLite `config` under `hub_cron_runtime_state`), while webhook triggers remain in `hub_triggers`. Each workspace's `<workspace>/.meerai/notifications.jsonc` stores durable run notifications (`v9.sql` drops `hub_notifications` and clears legacy schedule rows from `hub_triggers`), and pre-existing `.meerai/config.jsonc` crons remain `NeedsTrust` until explicitly SHA-256 trusted. The tick loop selects due enabled cron entries for trusted workspaces: for an active agent it first prepares the thread (created inside the agent's worktree when `workspace_isolation = git_worktree`), then advances `next_fire_ms` and inserts the `queued` run. Disabled crons or paused agents still advance `next_fire_ms` past `now` without enqueuing runs so they never accumulate a fire backlog. A thread that cannot be prepared leaves the occurrence pending for the next tick and surfaces the error. `Supervisor` skips manager chain wake-ups on operator-cancelled runs (`HubRunState::Cancelled`), suppresses duplicate `Parked` chain wake-ups for the same `HubParkedReason` on one run, and rebuilds live worker `PolicyEngine` state on the next run when agent permissions change while parked or running.
 4. **Dispatcher and supervisor.** Subscribes to `SessionRegistry`'s **lossless lifecycle channel**
    (and watches `last_event_at_ms` on a stall-watchdog tick). For each queued run:
    - check agent `state == active`, rolling persisted spend (`usage_ledger`) against both per-agent
@@ -714,9 +714,9 @@ operator approval updates both the orchestrator ceiling and the worker capabilit
 | `hub-agent_create` | Create a persistent subordinate (`name`, `workspace`, optional `template` in `explorer \| planner \| implementer \| reviewer \| integrator \| support \| content`, `definition`, `instructions`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `cost_window`, `run_deadline_secs`) | `workspace` must equal or sit inside the orchestrator's canonical workspace (cross-workspace refused `403`); `approval_mode`, `tool_profile`, `capabilities`, `allowed_tools`, and `permissions_yaml` cannot loosen past orchestrator ceilings; `max_cost_usd` <= orchestrator remaining budget and `cost_window` >= orchestrator strictness when capped; workspace roster count < `hub.max_workers` |
 | `hub-agent_update` | Update subordinate `instructions`, `definition`, `provider`, `model`, `approval_mode`, `tool_profile`, `allowed_tools`, `permissions_yaml`, `capabilities`, `workspace_isolation`, `notify_manager`, `max_cost_usd`, `cost_window`, `run_deadline_secs`, or `state` (`active \| paused`); explicit `null` clears optional fields and refreshes idle live sessions | Same workspace and ceiling clamping rules; cannot promote to `orchestrator` |
 | `hub-agent_remove` | Delete a worker (with confirmation if active) | Only `role = worker` in the orchestrator's workspace; cancels active runs first |
-| `hub-trigger_set` | Create or update a `schedule` trigger (`cron` or `every`, optional IANA `timezone`, `prompt`, `enabled`) on a worker | `schedule` only, same workspace; **never** creates or reads `webhook` triggers or tokens |
+| `hub-trigger_set` | Create, edit, or toggle a `schedule` trigger (`cron` or `every`, optional IANA `timezone`, `prompt`, `enabled`) on a worker. Pass `trigger_id` with `spec`, `prompt`, `timezone`, or `agent_id` to edit; pass `trigger_id` alone to toggle `enabled`; pass `agent_id`, `spec`, and `prompt` to create | `schedule` only, same workspace; **never** creates or reads `webhook` triggers or tokens |
 | `hub-trigger_remove` | Delete a worker's `schedule` trigger | `schedule` only, same workspace |
-| `hub-task_upsert` / `hub-task_list` | Create, update (`open \| in_progress \| blocked \| done \| cancelled`), assign, and list durable workspace orders in `hub_tasks` | Scoped to the orchestrator's workspace |
+| `hub-task_upsert` / `hub-task_list` / `hub-task_remove` | Create, update (`open \| in_progress \| blocked \| done \| cancelled`), assign, list, and delete durable workspace orders in `hub_tasks` | Scoped to the orchestrator's workspace |
 | `hub-assign` | Enqueue a task run (`prompt`, optional `task_id`) on an existing worker by `agent_id`/`name`, or create-and-run a new worker (optionally from `template`, `max_cost_usd`, `cost_window`); returns `(agent_id, run_id)` immediately without awaiting | Target must be in the orchestrator's workspace; clamps any newly created worker fields to orchestrator ceilings; checks budget and concurrency |
 | `hub-observe` | Read workspace roster status, `hub_tasks`, active/recent `hub_runs` (`state`, `parked_reason`, `steps_used`, `active_tool`, `last_event_at_ms`, `stalled`, `cost`, `duration`), and pending inbox summary | Read-only, scoped to the orchestrator's workspace |
 | `hub-follow` | Pull the bounded tail of a worker's thread (capped at `hub.report_max_chars`, default 4 000 chars) plus thread/run id | Read-only, same workspace; never pushes full transcript into orchestrator context |
@@ -735,6 +735,7 @@ operator approval updates both the orchestrator ceiling and the worker capabilit
 | `hub-env_set` | Prompt the human operator (suspending cleanly via `HubParkedReason::Env`) to store/update an env var or secret in Hub `vault_secrets` (`kind = 'env'`) | Available to both orchestrators and workers; secret values stay out of transcripts and tool outputs |
 | `hub-decide_env_request` | Approve (`grant`), deny (`deny`), or escalate (`ask_user`) a worker's `hub-env_get` request for an already-stored workspace env var | Same workspace; `grant` refused `403` if outside orchestrator's `env_vars` ceiling when restricted |
 | `hub-stop` | Cancel a worker's active or queued run (`AgentCommand::Cancel`, run moves to `cancelled`) | Only `role = worker` in the orchestrator's workspace |
+| `hub-run_remove` | Delete a finished, failed, cancelled, or interrupted worker run from history | Only `role = worker` in the orchestrator's workspace; active runs must be stopped first |
 | `hub-message_orchestrator` | Send a bounded message (`target_workspace`, `subject`, `message`) to another workspace's active orchestrator | Requires an enabled directed link in `hub_workspace_links` (`403` otherwise); capped at `hub.report_max_chars`; screened via `screen_untrusted_text`; shares `hub.max_chain_depth`; never accesses target files, roster, or workers |
 | `hub-suggest_tool` | Check host/workspace tool availability and build setup suggestions (plus optional operator notification) for runtimes (`nodejs`, `uv`, `nvm`), MCP servers (`browse` from `https://github.com/anomalyco/browse`), or coding choices (ACP `agy`/`claude`/other vs. a dedicated coding worker) | Read-only, same workspace; emits only an informational operator notification when `notify_user` is enabled |
 
@@ -792,9 +793,9 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
   only when needed), steers/continues/rewinds/answers if within its authority, updates `hub_tasks`,
   and posts a concise outcome or blocker report to its own operator thread.
 
-### 4.7 Hub UI (native Leptos workspace mode in `meerai-web-client`)
+### 4.7 Hub UI (workspace mode in `meerai-web/app`)
 
-`meerai-hub` is a pure-Rust, UI-agnostic library crate (`HubEngine`, `HubRunner`, scheduler, durable tasks/triggers/inbox; zero HTTP dependencies, zero static assets). `meerai-web` mounts `/api/hub/*` routes on the same loopback server behind `ServeAuth` (except webhook ingest at `POST /api/hub/hooks/{id}`, which authenticates by trigger secret), and `meerai-web-client` renders all Hub tabs natively in Leptos using `meerai-web-client/styles/app.css` `--m-*` tokens:
+`meerai-hub` is a pure-Rust, UI-agnostic library crate (`HubEngine`, `HubRunner`, scheduler, durable tasks/triggers/inbox; zero HTTP dependencies, zero static assets). `meerai-web` mounts `/api/hub/*` routes on the same loopback server behind `ServeAuth` (except webhook ingest at `POST /api/hub/hooks/{id}`, which authenticates by trigger secret), and `meerai-web/app` renders Hub tabs using `--m-*` tokens in `src/index.css`:
 
 | Surface | Content | Endpoint |
 | --- | --- | --- |
@@ -803,17 +804,18 @@ support live amend, per-agent usage tracking, and crash-safe supervision:
 | Chat | Direct operator chat with the selected workspace's orchestrator (and per-worker detail navigation from Work / Team views without crowding the top session tab bar) using browser-style session tabs in the top bar (`HubTabStrip` with per-session status dot, `+` new-session tab, and `×` close/delete confirmation), Markdown rendering, load-earlier history, and per-row `Rewind`. The composer and transcript reuse the Agent components (`views/composer_controls.rs`, `views/transcript.rs` `TranscriptScroll`): a model chip (selectable before or after opening a thread), a sampling chip that cycles effort, an approval-mode chip, a live run status that doubles as `Stop`, active-agent composer placeholder, Enter to send, Shift+Enter for a newline, a `/`-command hint row, and the same `80px` near-bottom auto-follow + floating `↓ Latest` jump button when scrolled up. In-thread approvals and questions reuse `render_inbox_item` alongside the right-side Pending/Permission requests panel. Maintenance actions are slash commands: `/compact [focus]`, `/cancel`, `/mode plan\|ask\|auto`, `/model`, `/rewind [both\|code\|conversation]`, `/new [first message]`, `/delete`, and `/help`. Recovery/resume prompts for finished (`done`) or broken (`failed`, `cancelled`, `interrupted`) orchestrator sessions open `HubSessionRecoveryModal` so the operator can resume/continue, inspect, compact, or start a new session (and broken runs also surface in the header `Recovery needed` pill, the `Alerts` popover, and `Ops` rather than inline inside chat history). `/delete` opens `HubConfirmModal`, then removes the thread row, its runs/permissions, and its on-disk transcript | `GET/api/hub/agents/{id}/threads`, `GET /api/hub/sessions/{id}/events`, `POST /api/hub/sessions/{id}/{prompt\|compact\|rewind\|cancel\|model\|mode}`, `DELETE /api/hub/sessions/{id}`, `POST /api/hub/agents/{id}/run` (`new_thread: true` for `/new`) |
 | Team | The whole team for the selected workspace: a roster row with the workspace path, the orchestrator section, then the workers. `+ New worker` opens `HubAgentModal` with a **Role** choice, per-agent `effort`, `temperature`, `max_cost_usd`, rolling `cost_window` (`lifetime \| daily \| monthly`), and scoped capability pickers (`+ Pick MCP`, `+ Pick Subagent`, `+ Pick Tool`, `+ Pick Env Var`, `+ Pick External Dir`), and a visible `Workspace:` line. The orchestrator card exposes `Open chat`, `Run`, and an overflow `⋯` menu (`Configure`, `Pause`/`Resume`, and `Delete` via `HubConfirmModal`); a worker card exposes `Run`, `Open chat`, and the same `⋯` overflow menu. Provider, model, effort, and temperature inherit from workspace defaults unless overridden | `GET/POST /api/hub/agents`, `POST /api/hub/agents/{id}/{update\|pause\|resume\|delete\|run}`, `GET /api/hub/agents/{id}/threads` |
 | Work | One tab for delivery: the durable task board (`open \| in_progress \| blocked \| done \| cancelled`) with assignee picker, quick `Mark done`/`Reopen`, and `Delete`, followed by run history grouped by `session_id` with `Clean up sessions` / `Clear finished runs` cleanup triggers (`HubConfirmModal`), session-level header badges (`active`, `done`, `failed/stopped`, total cost) plus `Inspect session` and `Delete session` confirmation once per session, and per-run rows showing origin/state/cost, errors, `Stop`, inline `Amend` (`running`), inline `Continue` (`failed \| cancelled \| interrupted` only), and 1-click `Clear` (`done \| failed \| cancelled \| interrupted`) without deleting the chat session | `GET/POST /api/hub/tasks`, `DELETE /api/hub/tasks/{id}`, `GET/POST /api/hub/runs`, `DELETE /api/hub/runs/{id}`, `POST /api/hub/runs/{id}/{stop\|amend\|continue\|queued-prompt\|steer-queued}`, `POST /api/hub/workspaces/cleanup`, `DELETE /api/hub/sessions/{id}` |
-| Triggers | Cron schedules (with optional IANA `timezone`) and webhooks (`bearer \| hmac_sha256`, optional `idempotency_key`), visible webhook endpoint path + `Copy URL`, one-time secret reveal/copy banner, `Enable`/`Disable`, `Rotate`/`Revoke` token, and `HubConfirmModal` delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|delete\|rotate-token\|revoke-token}` |
+| Triggers | Cron schedules (with optional IANA `timezone`) and webhooks (`bearer \| hmac_sha256`, optional `idempotency_key`), visible webhook endpoint path + `Copy URL`, one-time secret reveal/copy banner, `Enable`/`Disable`, `Edit` (cron spec/timezone or target agent & prompt), `Rotate`/`Revoke` token, and `HubConfirmModal` delete confirmation | `GET/POST /api/hub/triggers`, `POST /api/hub/triggers/{id}/{toggle\|update\|delete\|rotate-token\|revoke-token}` |
 | Ops | Session recovery card (when the latest orchestrator run ended interrupted/failed/cancelled), pending approvals, escalated worker permission requests, pending env variable/secret requests, and questions across workspaces plus durable run notifications with Acknowledge. The tab carries a count badge, so parked work is never silent | `GET /api/hub/inbox`, `POST /api/hub/inbox/{sid}/{approvals\|questions}/{rid}`, `GET /api/hub/permission-requests`, `POST /api/hub/permission-requests/{id}/decide`, `GET /api/hub/env-requests`, `POST /api/hub/env-requests/{id}/{provide\|decide}`, `GET /api/hub/notifications`, `POST /api/hub/notifications/{id}/ack` |
-| Workspace / Settings | Configuration only, never creation. The `Workspace` tab holds the selected workspace's `Provider & models` card (workspace default provider, model, `default_effort`, and `default_temperature` plus per-agent overrides or `Apply to all agents`), `Workspace Spend Budget` card (`max_cost_usd` + `cost_window`), `Network Sandbox` card (`Deny` / regex `Allowlist` / `AllowAll` workspace default), `Environment & Secrets` card (`HubWorkspaceEnvCard` backed by Hub SQLite `vault_secrets` `kind = 'env'`), `Telegram Bot Bridge` card (config in `.meerai/telegram.yml`, vault token, `Trust Telegram config`, test, clear), path, discovery, `.mcp.json` / hook / custom tools / Telegram trust, blueprint import, MCP/subagent/tool/external-dir settings, lifecycle (`Start`, `Stop`), session/run cleanup (`Clean up idle sessions`, `Clear finished runs`), and Danger Zone (`Reset workspace`, `Delete workspace`) backed by `HubConfirmModal`. The topbar `Settings` modal carries `Connect providers` (connect API keys, base URLs, and ChatGPT OAuth in the isolated Hub vault, without model selection) and `Appearance` (shared browser color scheme) | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,cleanup,delete,models,budget,network,dirs}`, `GET /api/hub/workspaces/env`, `POST /api/hub/workspaces/env/{set,delete}`, `POST /api/hub/workspaces/telegram/{save,test,clear-token}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
+| Workspace / Settings | Configuration only, never creation. The `Workspace` tab holds the selected workspace's `Provider & models` card (workspace default provider, model, `default_effort`, and `default_temperature` plus per-agent overrides or `Apply to all agents`), `Workspace Spend Budget` card (`max_cost_usd` + `cost_window`), `Network Sandbox` card (`Deny` / regex `Allowlist` / `AllowAll` workspace default), `Environment & Secrets` card (`HubWorkspaceEnvCard` backed by Hub SQLite `vault_secrets` `kind = 'env'`), `Telegram Bot Bridge` card (config in `.meerai/telegram.yml`, vault token, `Trust Telegram config`, test, clear), path, discovery, `.mcp.json` / hook / custom tools / Telegram trust, `.meerai/hub.yml` blueprint preview/export/import, `.meerai/board.json` layout persistence, MCP/subagent/tool/external-dir settings, lifecycle (`Start`, `Stop`), session/run cleanup (`Clean up idle sessions`, `Clear finished runs`), and Danger Zone (`Reset workspace`, `Delete workspace`) backed by `HubConfirmModal`. The topbar `Settings` modal carries `Connect providers` (connect API keys, base URLs, and ChatGPT OAuth in the isolated Hub vault, without model selection) and `Appearance` (shared browser color scheme) | `GET /api/hub/workspaces`, `POST /api/hub/workspaces/{start,stop,reset,cleanup,delete,models,budget,network,dirs}`, `GET /api/hub/workspaces/env`, `POST /api/hub/workspaces/env/{set,delete}`, `POST /api/hub/workspaces/telegram/{save,test,clear-token}`, `POST /api/hub/workspaces/instructions`, `POST /api/hub/workspaces/trust`, `GET/POST /api/hub/workspaces/board`, `GET /api/hub/workspaces/blueprint`, `POST /api/hub/workspaces/blueprint/export`, `GET /api/hub/providers`, `POST /api/hub/agents/{id}/update` |
+| Flow Board | Interactive 5-lane spatial topology canvas (`Inputs`, `Manager`, `Workers`, `Subagents`, `Resources`, plus `Linked Workspaces`), drag-to-connect typed handles, inline node/edge inspector, sticky notes & groups, accessible `Outline` tree (`O`), live `Run trace`, cost tint, and `.meerai/hub.yml` blueprint export | Uses existing Hub mutation endpoints plus `GET/POST /api/hub/workspaces/board`, `GET /api/hub/workspaces/blueprint`, `POST /api/hub/workspaces/blueprint/export`, and `POST /api/hub/triggers/{id}/update` |
 
 ### 4.8 Hub as an unconditional mode of `meerai web`
 
 - `meerai-hub` is a pure-Rust engine (`HubEngine`, `HubRunner`, scheduler). It binds no socket, acquires no lock, and holds no static web assets.
 - `meerai-engine` boots isolated `RuntimeProfile::Agent` (`meerai`) and `RuntimeProfile::Hub` (`meerai/hub`, `MEERAI_HUB_VAULT_PASSPHRASE`) runtimes with separate config dirs, data dirs, SQLite stores, vaults, `ProviderCatalog`s, and `SessionRegistry` instances.
 - `meerai-web` enforces single-instance startup via `web.lock`, unconditionally mounts `/api/hub/*` alongside Agent routes on the same loopback port, and gates all non-webhook routes with `ServeAuth`. `POST /api/hub/hooks/{id}` bypasses `ServeAuth` and authenticates solely by the trigger's vault secret.
-- `meerai-web-client` switches modes with the top-bar `Agent | Hub` `.mode-switcher` (`Alt+1` / `Alt+2`, synced to `/` and `/hub`), rendering Hub tabs natively in Leptos and keeping Agent mode state intact across switches.
-- There is no `meerai hub` command, no `meerai serve`, and no TUI `/serve`. The two top-level UI commands are multi-instance `meerai tui` (`meerai`) and single-instance `meerai web`. `meerai auth [--hub]` and `meerai config [--hub]` target either profile explicitly.
+- `meerai-web/app` switches modes with the top-bar `Agent | Hub` `.mode-switcher` (`Alt+1` / `Alt+2`, synced to `/` and `/hub`), keeping Agent mode state intact across switches.
+- There is no `meerai hub` command. The two top-level UI commands are multi-instance `meerai tui` (`meerai`) and single-instance `meerai web`. `meerai auth [--hub]` and `meerai config [--hub]` target either profile explicitly.
 - `meerai-tui` has zero hub surface and zero `meerai-hub` dependency; Hub support in the TUI is deferred.
 
 ### 4.9 Business-role blueprints (composition without built-in bot SDKs)
@@ -1153,8 +1155,8 @@ orchestrator ping-pong loops indefinitely.
 | Offline / local-first | Stays local. The hub needs no network except the provider/MCP calls it already makes. |
 | Data lifecycle | Five new tables (`hub_agents`, `hub_triggers`, `hub_tasks`, `hub_runs`, `hub_workspace_links`) and two new columns on `sessions` (`agent_id`, `external_thread_key`), plus indexes in schema v3. Deleting an agent deletes its triggers, threads, runs, and ledger rows in one transaction. Deleting a thread alone is refused while the agent exists. Compaction shadows old events without deleting them. |
 | Contracts | `SessionEvent` and `AgentEvent` are unchanged. `AgentCommand` adds `SetBudget`. `vault_secrets` adds `kind = 'webhook'`. Hub wire DTOs live inside `meerai-hub` (not `meerai-web-protocol`). |
-| Crate boundaries | `meerai-hub` is the hub engine, wired into `meerai-cli` behind a `hub` feature and mounted by `meerai-web`. It depends on `meerai-store`, `meerai-session`, `meerai-agents`, `meerai-policy`, `meerai-providers`, `meerai-mcp`, and `meerai-host`. `meerai-web` depends on `meerai-hub`; `meerai-tui`, `meerai-web-client`, and `meerai-commands` do not. |
-| Surfaces | New crate `meerai-hub` (single-instance daemon, loopback HTTP/SSE server, embedded workspace-first UI, scheduler, dispatcher, manager toolset, workspace links, stall watchdog, idle compaction driver); `meerai-cli` (`hub`, `hub add`, `hub sync` subcommands behind `hub` feature, per-workspace loading, stripped/profile-scoped worker builder); `meerai-mcp` (reserve `"hub"` in `RESERVED_SERVER_NAMES`); `meerai-store` (v3, hub/task/link repo, `UsageRepo::total_cost_by_agent`); `meerai-session` (unresolved approval/question query, uncompacted-turn count helper); `meerai-agents` (dynamic `plan_mode` refresh in `turn.rs`, `AgentCommand::SetBudget`, `AgentHarness.agent_id`, `max_turn_secs = 0` support); `meerai-host` (lossless lifecycle channel, `WorkerExited` on pump close, bounded live entry window). |
+| Crate boundaries | `meerai-hub` is the hub engine, mounted by `meerai-web` through the `web` feature on `meerai-cli`. It depends on `meerai-store`, `meerai-session`, `meerai-agents`, `meerai-policy`, `meerai-providers`, `meerai-mcp`, and `meerai-host`. `meerai-web` depends on `meerai-hub`; `meerai-tui` and `meerai-commands` do not. |
+| Surfaces | New crate `meerai-hub` (engine, scheduler, dispatcher, manager toolset, workspace links, stall watchdog, idle compaction driver); `meerai-web` (mounts `/api/hub/*`, Hub UI); `meerai-cli` (per-workspace loading, stripped/profile-scoped worker builder); `meerai-mcp` (reserve `"hub"` in `RESERVED_SERVER_NAMES`); `meerai-store` (hub/task/link repos, `UsageRepo::cost_by_agent_since`); `meerai-session` (unresolved approval/question query, uncompacted-turn count helper); `meerai-agents` (dynamic `plan_mode` refresh in `turn.rs`, `AgentCommand::SetBudget`, `AgentHarness.agent_id`, `max_turn_secs = 0` support); `meerai-host` (lossless lifecycle channel, `WorkerExited` on pump close, bounded live entry window). |
 | Localization | None in the codebase; nothing new is user-visible prose outside docs. |
 | Failure states | Missing provider key: run fails with config error. Budget exhausted: run refused before submit or cancelled mid-run on `UsageUpdated` (idle auto-compaction skipped). Provider outage: existing retry and circuit breaker apply. Worker panic/exit: `WorkerExited` marks `failed` and wakes orchestrator. Process death: reconciler marks `interrupted` and wakes orchestrator (`hub_restarted`). Disk full: fails at log append. |
 | Observability | `hub_runs` and `hub_tasks` are the durable record: origin, task, parent run, state, parked reason, `last_event_at_ms`, duration, cost, and error survive restart. |
@@ -1198,7 +1200,7 @@ Each phase is independently shippable and verifiable. Verify order is `fmt → c
 | 2 | Reconciler, `hub_runs`, lossless lifecycle channel + `WorkerExited` crash detection, approvals & questions inbox (with interrupted re-run), `usage_ledger.agent_id` + mid-run spend cap (and `RoutingCoordinator` cap isolation), hub active-run semaphore + per-workspace write lock, `max_turn_secs = 0` + hub active-time deadline timer, bounded live transcript window + paginated replay | **Done** — Unattended runs that survive disconnects, never drop events, and never clobber files |
 | 3 | Cron and interval triggers with `prompt` and `BEGIN IMMEDIATE` claim-on-tick | **Done** — Time-driven work |
 | 4 | Webhook ingress with AEAD vault token (`kind = 'webhook'`), constant-time `bearer`/`hmac_sha256` check, keyed `thread_key` multi-conversation routing, and untrusted-input screening | **Done** — Event-driven and multi-customer channel work |
-| 5 | Role column, `hub_tasks` durable order board, injected workspace `RuntimeContext` brief, orchestrator manager toolset (`hub-agent_*`, `hub-trigger_set/remove`, `hub-task_*`, `hub-assign`, `hub-observe`, `hub-follow`, `hub-amend`, `hub-continue`, `hub-rewind`, `hub-answer_question`, `hub-escalate_question`, `hub-stop`, `hub-message_orchestrator`), `hub_workspace_links`, explicit-trust `.meerai/hub.yml` sync (`hub sync`), `notify_manager` modes (`always \| on_exception \| never`), coalesced `chain` wake-ups, stall watchdog, `hub_restarted` wake-up, manager-first question routing, dynamic `plan_mode` refresh + `AgentCommand::SetBudget`, automatic idle/turn-count compaction + manual compact, proactive reporting, notifications | **Done** — Each business/product workspace is run by one flat 2-level manager that tracks orders, recovers failures, and compacts long histories |
+| 5 | Role column, `hub_tasks` durable order board, injected workspace `RuntimeContext` brief, orchestrator manager toolset (`hub-agent_*`, `hub-trigger_set/remove`, `hub-task_*`, `hub-assign`, `hub-observe`, `hub-follow`, `hub-amend`, `hub-continue`, `hub-rewind`, `hub-answer_question`, `hub-escalate_question`, `hub-stop`, `hub-run_remove`, `hub-message_orchestrator`), `hub_workspace_links`, explicit-trust `.meerai/hub.yml` sync (`hub sync`), `notify_manager` modes (`always \| on_exception \| never`), coalesced `chain` wake-ups, stall watchdog, `hub_restarted` wake-up, manager-first question routing, dynamic `plan_mode` refresh + `AgentCommand::SetBudget`, automatic idle/turn-count compaction + manual compact, proactive reporting, notifications | **Done** — Each business/product workspace is run by one flat 2-level manager that tracks orders, recovers failures, and compacts long histories |
 | 6 | Full worker isolation: roster/trigger refusal for worker sessions (`403`), `hub-*` gated by role, reserve `"hub"` in `meerai-mcp` `RESERVED_SERVER_NAMES`, stripped/profile-scoped worker builder (`tool_profile`, `allowed_tools_json`, tighten-only `permissions_yaml`, omitting `workspace-cd` and gating `subagent-run`/`acp-run` by capability & `Full` profile), optional `git_worktree` isolation, partial unique index for one active orchestrator per workspace, deny-by-default `hub_workspace_links`, cross-workspace `403` isolation, per-workspace untrusted-project enforcement | **Done** — Least-privilege workers for both code and external business roles with zero scope escape |
 | A | Autonomous kernel & Telegram integration ([hub-autonomy-skeleton.md](hub-autonomy-skeleton.md)): schema v8 durable `hub_notifications` / `hub_escalated_questions` / `hub_webhook_dedup`, rolling `daily \| monthly \| lifetime` spend caps on agents & workspaces, IANA timezone cron triggers, blueprint `capabilities` clamping, SHA-256 trusted `.meerai/tools/*.yml` gating for `support`/`content`, and per-workspace outbound Telegram Bot API polling bridge (`/api/hub/workspaces/budget`, `/api/hub/workspaces/telegram/*`) | **Done** — Unattended Hub runs survive restarts, enforce rolling budgets, and page/receive operator approvals & replies on Telegram |
 
@@ -1245,8 +1247,8 @@ a schedule that fires into an unobservable process is worse than no schedule at 
 10. **Loopback only.** No non-loopback bind option, no TLS, no reverse-proxy assumption inside
     `meerai-hub` (public webhooks enter via operator-managed tunnel/relay).
 11. **Standalone crate boundary.** `meerai-hub` lives in its own crate with its own loopback server
-    and workspace-first UI, mounted by `meerai-web` in hub mode. `meerai-tui`,
-    `meerai-web-client`, and `meerai-web-protocol` carry zero hub code or dependencies, except that
+    and workspace-first UI, mounted by `meerai-web` in hub mode. `meerai-tui` and
+    `meerai-web-protocol` carry zero hub code or dependencies, except that
     `meerai-web` mounts the hub engine when a hub engine is configured.
 12. **Flat 2-level org per business/product workspace; opt-in allowlisted messaging only.**
     Enforced by SQLite partial unique index and strict workspace scoping (cross-workspace

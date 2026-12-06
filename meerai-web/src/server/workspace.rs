@@ -4,14 +4,235 @@ pub(super) async fn handle_workspace_files(state: &AppState) -> Response<RespBod
     let Some(ws) = state.opener.workspace_query() else {
         return json_response(
             StatusCode::OK,
-            &WorkspaceFilesResponse { files: Vec::new() },
+            &WorkspaceFilesResponse {
+                files: Vec::new(),
+                dirs: Vec::new(),
+            },
         );
     };
-    let files = tokio::task::spawn_blocking(move || discover_workspace_files(ws.as_ref()))
-        .await
-        .unwrap_or_default();
-    json_response(StatusCode::OK, &WorkspaceFilesResponse { files })
+    let (files, dirs) = tokio::task::spawn_blocking(move || {
+        (
+            discover_workspace_files(ws.as_ref()),
+            discover_workspace_dirs(ws.as_ref()),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    json_response(StatusCode::OK, &WorkspaceFilesResponse { files, dirs })
 }
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_dir())
+}
+
+fn path_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let Some(rest) = text.strip_prefix("//?/") else {
+        return text;
+    };
+    match rest.strip_prefix("UNC/") {
+        Some(unc) => format!("//{unc}"),
+        None => rest.to_string(),
+    }
+}
+
+fn fs_shortcuts(home: Option<&std::path::Path>) -> Vec<FsShortcutDto> {
+    let mut shortcuts = Vec::new();
+    if let Some(home) = home {
+        let mut candidates = vec![("Home".to_string(), home.to_path_buf())];
+        for label in ["Documents", "Downloads", "Desktop"] {
+            let direct = home.join(label);
+            let redirected = home.join("OneDrive").join(label);
+            let path = if direct.is_dir() {
+                direct
+            } else if redirected.is_dir() {
+                redirected
+            } else {
+                continue;
+            };
+            candidates.push((label.to_string(), path));
+        }
+        shortcuts.extend(
+            candidates
+                .into_iter()
+                .filter(|(_, path)| path.is_dir())
+                .map(|(label, path)| FsShortcutDto {
+                    label,
+                    path: path_text(&std::fs::canonicalize(&path).unwrap_or(path)),
+                }),
+        );
+    }
+    shortcuts.extend(drive_roots());
+    shortcuts
+}
+
+fn drive_roots() -> Vec<FsShortcutDto> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    (b'A'..=b'Z')
+        .map(|letter| format!("{}:/", letter as char))
+        .filter(|root| std::path::Path::new(root).is_dir())
+        .map(|root| FsShortcutDto {
+            label: root.trim_end_matches('/').to_string(),
+            path: root,
+        })
+        .collect()
+}
+
+fn resolve_fs_target(
+    requested: Option<&str>,
+    home: Option<&std::path::Path>,
+    workspace_root: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    let fallback = || {
+        workspace_root
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| home.map(std::path::Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("/"))
+    };
+    let Some(raw) = requested.map(str::trim).filter(|text| !text.is_empty()) else {
+        return fallback();
+    };
+    if raw == "~" {
+        return home
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(fallback);
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        && let Some(home) = home
+    {
+        return home.join(rest);
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if let Some(drive) = drive_relative(raw) {
+        return drive;
+    }
+    workspace_root
+        .map(|root| root.join(path))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+fn drive_relative(raw: &str) -> Option<std::path::PathBuf> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let rest = &raw[2..];
+    if !rest.is_empty() && !rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let drive = format!("{}:/", &raw[..1]);
+    let joined = format!("{drive}{}", rest.trim_start_matches(['/', '\\']));
+    Some(std::path::PathBuf::from(joined))
+}
+
+fn list_fs_entries(current: &std::path::Path) -> Result<Vec<FsEntryDto>, String> {
+    let read_dir =
+        std::fs::read_dir(current).map_err(|err| format!("cannot read directory: {err}"))?;
+    let mut entries = Vec::new();
+    for entry_res in read_dir {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        let kind = if file_type.is_dir() {
+            FsEntryKindDto::Dir
+        } else if file_type.is_file() {
+            FsEntryKindDto::File
+        } else if file_type.is_symlink() {
+            let target = entry.path();
+            if target.is_dir() {
+                FsEntryKindDto::Dir
+            } else if target.is_file() {
+                FsEntryKindDto::File
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        entries.push(FsEntryDto {
+            name,
+            path: path_text(&entry.path()),
+            kind,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let a_dir = a.kind == FsEntryKindDto::Dir;
+        let b_dir = b.kind == FsEntryKindDto::Dir;
+        b_dir
+            .cmp(&a_dir)
+            .then_with(|| a.name.starts_with('.').cmp(&b.name.starts_with('.')))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+    });
+    entries.truncate(500);
+    Ok(entries)
+}
+
+pub(super) async fn handle_fs_list(
+    state: &AppState,
+    req: &Request<Incoming>,
+) -> Response<RespBody> {
+    let params = parse_query_params(req.uri().query());
+    let requested = params.get("path").cloned();
+    let workspace_root = state.opener.workspace_root();
+    let listing = tokio::task::spawn_blocking(move || {
+        let home = home_dir();
+        let target = resolve_fs_target(
+            requested.as_deref(),
+            home.as_deref(),
+            workspace_root.as_deref(),
+        );
+        let resolved = if target.is_dir() {
+            target
+        } else {
+            target
+                .ancestors()
+                .find(|path| path.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| home.clone())
+                .unwrap_or(target)
+        };
+        let current = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        let entries = list_fs_entries(&current)?;
+        Ok::<FsListResponse, String>(FsListResponse {
+            parent_path: current.parent().map(path_text),
+            home_path: home
+                .as_ref()
+                .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+                .map(|path| path_text(&path)),
+            shortcuts: fs_shortcuts(home.as_deref()),
+            current_path: path_text(&current),
+            entries,
+        })
+    })
+    .await;
+    match listing {
+        Ok(Ok(response)) => json_response(StatusCode::OK, &response),
+        Ok(Err(message)) => json_error(StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest, &message),
+        Err(_) => internal_error("directory listing task failed"),
+    }
+}
+
 pub(super) async fn handle_workspace_search(
     state: &AppState,
     req: &Request<Incoming>,
@@ -257,6 +478,24 @@ pub(super) async fn handle_host_action(
     }
 }
 
+pub(super) async fn handle_workspace_reveal(state: &AppState) -> Response<RespBody> {
+    let Some(root) = state.opener.workspace_root() else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "workspace root unavailable",
+        );
+    };
+    match meerai_host::reveal_in_file_manager(&root) {
+        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
 async fn mcp_server_rows(state: &AppState, project_root: &Path) -> Option<Vec<McpServerInfoDto>> {
     let servers = state.opener.mcp_servers(project_root).await.ok()?;
     Some(
@@ -272,4 +511,132 @@ async fn mcp_server_rows(state: &AppState, project_root: &Path) -> Option<Vec<Mc
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("meerai-fs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolve_fs_target_accepts_absolute_home_and_relative_paths() {
+        let home = std::path::Path::new("/home/dev");
+        let workspace = std::path::Path::new("/repo/demo");
+        assert_eq!(
+            resolve_fs_target(Some("/etc"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("/etc")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("~"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("/home/dev")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("~/Documents"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("/home/dev/Documents")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("src/lib"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("/repo/demo/src/lib")
+        );
+        assert_eq!(
+            resolve_fs_target(None, Some(home), Some(workspace)),
+            std::path::PathBuf::from("/repo/demo")
+        );
+    }
+
+    #[test]
+    fn resolve_fs_target_accepts_windows_drive_and_unc_paths() {
+        let home = std::path::Path::new("/home/dev");
+        let workspace = std::path::Path::new("/repo/demo");
+        assert_eq!(
+            resolve_fs_target(Some("C:/Users/dev"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("C:/Users/dev")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("D:"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("D:/")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("D:\\"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("D:/")
+        );
+        assert_eq!(
+            resolve_fs_target(Some("//server/share"), Some(home), Some(workspace)),
+            std::path::PathBuf::from("//server/share")
+        );
+    }
+
+    #[test]
+    fn drive_relative_ignores_names_that_only_look_like_drives() {
+        assert_eq!(drive_relative("C:"), Some(std::path::PathBuf::from("C:/")));
+        assert_eq!(
+            drive_relative("C:/Users"),
+            Some(std::path::PathBuf::from("C:/Users"))
+        );
+        assert_eq!(
+            drive_relative("C:\\Users"),
+            Some(std::path::PathBuf::from("C:/Users"))
+        );
+        assert_eq!(drive_relative("src/lib"), None);
+        assert_eq!(drive_relative("cargo"), None);
+        assert_eq!(drive_relative("1:/x"), None);
+    }
+
+    #[test]
+    fn path_text_strips_windows_verbatim_prefixes() {
+        assert_eq!(path_text(std::path::Path::new("/repo/demo")), "/repo/demo");
+        assert_eq!(
+            path_text(std::path::Path::new("//?/C:/Users/dev")),
+            "C:/Users/dev"
+        );
+        assert_eq!(
+            path_text(std::path::Path::new("//?/UNC/server/share")),
+            "//server/share"
+        );
+    }
+
+    #[test]
+    fn list_fs_entries_sorts_directories_first_and_skips_hidden_last() {
+        let dir = temp_dir("list");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("README.md"), "hi").unwrap();
+        std::fs::write(dir.join(".env.example"), "x").unwrap();
+
+        let entries = list_fs_entries(&dir).unwrap();
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["src", "README.md", ".env.example"]);
+        assert_eq!(entries[0].kind, FsEntryKindDto::Dir);
+        assert_eq!(entries[1].kind, FsEntryKindDto::File);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fs_shortcuts_only_include_existing_directories() {
+        let home = temp_dir("shortcuts");
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        let shortcuts = fs_shortcuts(Some(&home));
+        let labels: Vec<&str> = shortcuts.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["Home", "Documents"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn fs_shortcuts_fall_back_to_onedrive_redirected_folders() {
+        let home = temp_dir("shortcuts-onedrive");
+        std::fs::create_dir_all(home.join("OneDrive").join("Documents")).unwrap();
+        let shortcuts = fs_shortcuts(Some(&home));
+        let documents = shortcuts
+            .iter()
+            .find(|item| item.label == "Documents")
+            .expect("Documents shortcut");
+        assert!(documents.path.ends_with("/OneDrive/Documents"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }

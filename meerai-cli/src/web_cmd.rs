@@ -18,7 +18,7 @@ use crate::cli::WebStartCommand;
 pub(crate) async fn run_web(
     web_cmd: WebStartCommand,
     agent_host: Arc<SessionHost>,
-    opened_agent: OpenedSession,
+    opened_agent: Option<OpenedSession>,
     agent_paths: &RuntimePaths,
     workspace_root: PathBuf,
     cli_provider: Option<String>,
@@ -38,7 +38,9 @@ pub(crate) async fn run_web(
 
     let resolved = resolve_serve_auth(web_cmd.username, web_cmd.password, web_cmd.auth)?;
     let agent_registry = SessionRegistry::new();
-    agent_registry.register_opened(opened_agent);
+    if let Some(opened_agent) = opened_agent {
+        agent_registry.register_opened(opened_agent);
+    }
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], web_cmd.port.unwrap_or(DEFAULT_SERVE_PORT)));
     let lock_dir = agent_paths

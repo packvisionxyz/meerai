@@ -384,11 +384,17 @@ pub struct RunNowRequest {
     pub prompt: String,
     #[serde(default)]
     pub new_thread: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<meerai_host::PromptAttachment>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubmitPromptRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<meerai_host::PromptAttachment>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -528,6 +534,18 @@ pub struct WebhookPayload {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToggleTriggerRequest {
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTriggerRequest {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub spec: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub timezone: Option<Option<String>>,
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

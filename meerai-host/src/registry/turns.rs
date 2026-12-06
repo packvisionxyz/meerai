@@ -1,5 +1,174 @@
 use super::*;
 
+const MAX_ATTACHMENT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+fn normalize_attachment_image(
+    item: &PromptAttachment,
+) -> Result<(Option<String>, Option<String>), HostError> {
+    let (Some(encoded), Some(mime)) = (&item.image_base64, &item.mime_type) else {
+        if item.image_base64.is_some() || item.mime_type.is_some() {
+            return Err(HostError::InvalidInput(
+                "attachment image requires both base64 data and a MIME type".to_string(),
+            ));
+        }
+        return Ok((None, None));
+    };
+    if item.kind != PromptAttachmentKind::File {
+        return Err(HostError::InvalidInput(
+            "only file attachments may include image data".to_string(),
+        ));
+    }
+    let mime = mime.trim().to_ascii_lowercase();
+    let allowed = matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    );
+    if !allowed {
+        return Err(HostError::InvalidInput(
+            "attachment image MIME type is not supported".to_string(),
+        ));
+    }
+    let max_encoded_len = MAX_ATTACHMENT_IMAGE_BYTES.div_ceil(3) * 4;
+    if encoded.len() > max_encoded_len {
+        return Err(HostError::InvalidInput(
+            "attachment image is too large".to_string(),
+        ));
+    }
+    use base64::Engine;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| HostError::InvalidInput("attachment image is not valid base64".to_string()))?;
+    if decoded.len() > MAX_ATTACHMENT_IMAGE_BYTES {
+        return Err(HostError::InvalidInput(
+            "attachment image is too large".to_string(),
+        ));
+    }
+    Ok((Some(encoded.clone()), Some(mime)))
+}
+
+pub fn normalize_prompt_attachments(
+    attachments: &[PromptAttachment],
+) -> Result<Vec<PromptAttachment>, HostError> {
+    let mut out = Vec::with_capacity(attachments.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in attachments {
+        let trimmed = item.path.trim();
+        if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
+            return Err(HostError::InvalidInput(
+                "attachment path must be a non-empty single-line path".to_string(),
+            ));
+        }
+        let mut normalized = trimmed.replace('\\', "/");
+        if item.kind == PromptAttachmentKind::Dir && normalized.len() > 1 {
+            normalized = normalized.trim_end_matches('/').to_string();
+        }
+        if normalized.is_empty() {
+            return Err(HostError::InvalidInput(
+                "attachment path must not be empty".to_string(),
+            ));
+        }
+        let (image_base64, mime_type) = normalize_attachment_image(item)?;
+        let entry = PromptAttachment {
+            path: normalized,
+            kind: item.kind,
+            image_base64,
+            mime_type,
+        };
+        if seen.insert(entry.clone()) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+fn format_attachment_lines(attachments: &[PromptAttachment]) -> String {
+    attachments
+        .iter()
+        .map(|item| {
+            let label = match item.kind {
+                PromptAttachmentKind::File => "file",
+                PromptAttachmentKind::Dir => "dir",
+            };
+            format!("- [{label}] {}", item.path)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn attachment_images(attachments: &[PromptAttachment]) -> Vec<meerai_agents::PromptImage> {
+    attachments
+        .iter()
+        .filter_map(|item| {
+            let (encoded, mime) = (item.image_base64.as_ref()?, item.mime_type.as_ref()?);
+            Some(meerai_agents::PromptImage {
+                mime_type: mime.clone(),
+                image_base64: encoded.clone(),
+                name: Some(item.path.clone()),
+            })
+        })
+        .collect()
+}
+
+fn has_mention_token(text: &str, path: &str) -> bool {
+    let target = path.replace('\\', "/");
+    let target = target.trim_end_matches('/');
+    text.split_whitespace().any(|token| {
+        let Some(mention) = token.strip_prefix('@') else {
+            return false;
+        };
+        let mention = mention.replace('\\', "/");
+        let mention = mention.trim_end_matches('/');
+        if mention.is_empty() {
+            return false;
+        }
+        if mention == target {
+            return true;
+        }
+        mention.contains('/') && target.ends_with(&format!("/{mention}"))
+    })
+}
+
+pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PromptAttachment]) -> String {
+    let trimmed = prompt.trim();
+    if attachments.is_empty() {
+        return trimmed.to_string();
+    }
+    let lines = format_attachment_lines(attachments);
+    if trimmed.is_empty() {
+        format!("Inspect the attached context:\n{lines}")
+    } else {
+        format!("{trimmed}\n\nAttached context:\n{lines}")
+    }
+}
+
+pub fn format_display_with_attachments(
+    display: Option<&str>,
+    prompt: &str,
+    attachments: &[PromptAttachment],
+) -> String {
+    let base = display
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| prompt.trim());
+    if attachments.is_empty() {
+        return base.to_string();
+    }
+    let unmentioned: Vec<PromptAttachment> = attachments
+        .iter()
+        .filter(|item| !has_mention_token(base, &item.path))
+        .cloned()
+        .collect();
+    if unmentioned.is_empty() {
+        return base.to_string();
+    }
+    let lines = format_attachment_lines(&unmentioned);
+    if base.is_empty() {
+        format!("Attached context:\n{lines}")
+    } else {
+        format!("{base}\n\nAttached context:\n{lines}")
+    }
+}
+
 impl SessionRegistry {
     pub fn submit_prompt(
         &self,
@@ -10,6 +179,56 @@ impl SessionRegistry {
         self.submit_prompt_with_source(session_id, prompt, display, None)
     }
 
+    pub fn submit_prompt_with_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        self.submit_prompt_with_source_and_attachments(
+            session_id,
+            prompt,
+            display,
+            None,
+            attachments,
+        )
+    }
+
+    pub fn submit_prompt_with_source_and_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        source: Option<PromptSourceKind>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        let normalized = normalize_prompt_attachments(&attachments)?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
+            return Err(HostError::EmptyPrompt);
+        }
+        let final_prompt = format_prompt_with_attachments(&prompt, &normalized);
+        let final_display =
+            format_display_with_attachments(display.as_deref(), &prompt, &normalized);
+        self.submit_command_with_source(
+            session_id,
+            final_prompt,
+            attachment_images(&normalized),
+            Some(final_display),
+            source,
+        )
+    }
+
+    pub fn submit_command_with_images(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
+        source: Option<PromptSourceKind>,
+    ) -> Result<(), HostError> {
+        self.submit_command_with_source(session_id, prompt, images, None, source)
+    }
+
     pub fn submit_prompt_with_source(
         &self,
         session_id: &SessionId,
@@ -17,7 +236,18 @@ impl SessionRegistry {
         display: Option<String>,
         source: Option<PromptSourceKind>,
     ) -> Result<(), HostError> {
-        let prompt = prompt.trim().to_string();
+        self.submit_command_with_source(session_id, prompt, Vec::new(), display, source)
+    }
+
+    fn submit_command_with_source(
+        &self,
+        session_id: &SessionId,
+        raw_prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
+        display: Option<String>,
+        source: Option<PromptSourceKind>,
+    ) -> Result<(), HostError> {
+        let prompt = raw_prompt.trim().to_string();
         if prompt.is_empty() {
             return Err(HostError::EmptyPrompt);
         }
@@ -74,10 +304,30 @@ impl SessionRegistry {
             cmd_tx
         };
 
-        cmd_tx
-            .send(AgentCommand::SubmitPrompt(prompt))
-            .map_err(|_| HostError::WorkerClosed)
+        let command = if images.is_empty() {
+            AgentCommand::SubmitPrompt(prompt)
+        } else {
+            AgentCommand::SubmitPromptWithImages { prompt, images }
+        };
+        cmd_tx.send(command).map_err(|_| HostError::WorkerClosed)
     }
+    pub fn steer_prompt_with_attachments(
+        &self,
+        session_id: &SessionId,
+        prompt: String,
+        display: Option<String>,
+        attachments: Vec<PromptAttachment>,
+    ) -> Result<(), HostError> {
+        let normalized = normalize_prompt_attachments(&attachments)?;
+        if prompt.trim().is_empty() && normalized.is_empty() {
+            return Err(HostError::EmptyPrompt);
+        }
+        let final_prompt = format_prompt_with_attachments(&prompt, &normalized);
+        let final_display =
+            format_display_with_attachments(display.as_deref(), &prompt, &normalized);
+        self.steer_prompt(session_id, final_prompt, Some(final_display))
+    }
+
     pub fn steer_prompt(
         &self,
         session_id: &SessionId,

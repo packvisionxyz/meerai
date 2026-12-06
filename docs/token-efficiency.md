@@ -76,9 +76,8 @@ Old tool results leave the working context without touching the log.
 
 - `ProjectionPolicy::clear_old_tool_results` (default `true`) replaces tool
   results outside `context.verbatim_window_turns` (default 4) with a short
-  stub. The call stays paired, the newest window stays verbatim (even with a
-  zero window), and a spilled stub names its blob
-  (`meerai-session/src/projection.rs`).
+  stub. The call stays paired, the newest window stays verbatim, and a
+  spilled stub names its blob (`meerai-session/src/projection.rs`).
 - The log keeps every result. Clearing is a projection rule, never a
   log-write rewrite.
 - The same-model summarizer keeps the parent clearing policy so its cached
@@ -124,17 +123,10 @@ Completion can be gated on an external verifier, and loops are bounded.
   lines are recognized; other commands use a command-level baseline. The
   command auto-detects `cargo test` or `npm test`. `--reset-baseline` deletes
   the baseline and returns without installing a hook.
-- Circuit breakers (`multi_turn_agent/{turn,tools}.rs`):
-  - **RepeatedToolFailure** — the 3rd identical failing call injects a
-    model-visible diagnostic; the 4th fails the turn with `LoopDetected`.
-  - **Identical batches** — the 3rd identical batch injects a diagnostic;
-    the 5th fails the turn. Edit/write-only batches also log
-    `CircuitBreaker { RepeatedIdenticalEdit }` events; other batches log the
-    diagnostic as a runtime message only.
-  - **NoProgress** — 8 write steps without a file change inject a diagnostic;
-    12 fail the turn. A read-only step never increments the counter. Disabled
-    in `plan` mode and when no write tool is registered; a
-    `subagent-run`/`acp-run` delegation resets the counter.
+- Circuit breakers (`multi_turn_agent/{turn,tools}.rs`): `RepeatedToolFailure`,
+  identical batches, `NoProgress`, `RepeatedRead`, and `ReadOnlyDrift`.
+  Thresholds and reset rules are owned by
+  [harness-internals.md](harness-internals.md) §2.4.
 - A provider stream that fails after content discards the started
   `AgentMessage`/`Reasoning` items (`AgentEvent::ItemDiscarded`) and retries
   under the transient classification. No partial text reaches the session
@@ -209,11 +201,9 @@ Implemented in `meerai-tools/src/world.rs`, `code/shell.rs`,
 [threat-model.md](threat-model.md).
 
 - **Sensitive-path masking.** The Seatbelt profile and bwrap arguments deny
-  reads (and writes in `WorkspaceWrite`) on sensitive host paths (`~/.ssh`,
-  `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `.netrc`, `_netrc`, `.npmrc`,
-  `.pypirc`, `.git-credentials`, meerai config/data dirs) and on bounded
-  workspace sensitive files (`is_sensitive_path`, depth ≤ 5, max 256 files,
-  including gitignored `.env*`). bwrap masks them after `--bind`.
+  reads (and writes in `WorkspaceWrite`) on sensitive host paths and on
+  bounded workspace sensitive files (`is_sensitive_path`, depth ≤ 5, max 256
+  files, including gitignored `.env*`).
 - **Environment scrubbing and stream caps.** `scrub_command_env` strips 25
   named credential variables and 17 secret/token/password/credential
   suffixes, case-insensitively. `run_command` caps captured stdout/stderr at
@@ -225,10 +215,11 @@ Implemented in `meerai-tools/src/world.rs`, `code/shell.rs`,
   `sandbox.require_for_scripts` (tighten-only from a project file) refuse
   `HostWorld` when no OS sandbox is available.
 - **Strict environment and resource limits.** `sandbox.strict_env` clears
-  the child environment and keeps only `PATH`, `HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `TERM`, `TMPDIR`, `PWD`, `LANG`, and `LC_*`; the secret scrub also
-  runs on the child environment. On Unix, `pre_exec` sets `RLIMIT_FSIZE`
-  (1 GiB) and `RLIMIT_CORE` (0).
+  the child environment to an allowlist; the secret scrub also runs on the
+  child environment. On Unix, `pre_exec` sets `RLIMIT_FSIZE` (1 GiB) and
+  `RLIMIT_CORE` (0).
+
+Exact path lists, allowlists, and residual risk: [threat-model.md](threat-model.md) §2.3–§2.4.
 
 ## 3. Planned
 

@@ -830,15 +830,257 @@ async fn repeated_same_tool_error_with_varying_args_triggers_breaker_and_ends_tu
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::CircuitBreaker {
-            kind: BreakerKind::RepeatedToolFailure,
+            kind: BreakerKind::RepeatedSameToolError,
             action: BreakerAction::DiagnosticInjected,
         }
     )));
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::CircuitBreaker {
-            kind: BreakerKind::RepeatedToolFailure,
+            kind: BreakerKind::RepeatedSameToolError,
             action: BreakerAction::TurnFailed,
+        }
+    )));
+    let kinds: Vec<BreakerKind> = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::CircuitBreaker { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !kinds.contains(&BreakerKind::RepeatedToolFailure),
+        "unexpected breaker kinds: {kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn interleaved_repeated_reads_trip_the_repeated_read_breaker() {
+    let read = |index: usize| {
+        let path = if index.is_multiple_of(2) {
+            "src/a.rs"
+        } else {
+            "src/b.rs"
+        };
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("read-{index}"),
+            fn_name: "code-read_file".to_string(),
+            fn_arguments: serde_json::json!({ "path": path }),
+            thought_signatures: None,
+        }]))]
+    };
+    let streamer = Arc::new(FakeStreamer::new((0..12).map(read).collect()));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "code",
+            "code-read_file",
+            "content",
+            EffectClass::Read,
+        ))],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 20,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let error = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .expect_err("repeated identical reads must fail");
+    assert!(
+        format!("{error:#}").contains("repeated identical read (code-read_file)"),
+        "the breaker must name the repeated read: {error:#}"
+    );
+
+    let breakers: Vec<(BreakerKind, BreakerAction)> = session_events(&session)
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::CircuitBreaker { kind, action } => Some((*kind, *action)),
+            _ => None,
+        })
+        .collect();
+    assert!(breakers.contains(&(BreakerKind::RepeatedRead, BreakerAction::DiagnosticInjected)));
+    assert!(breakers.contains(&(BreakerKind::RepeatedRead, BreakerAction::TurnFailed)));
+}
+
+#[tokio::test]
+async fn repeated_reads_across_turns_do_not_trip_the_repeated_read_breaker() {
+    let read = |index: usize| {
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("read-{index}"),
+            fn_name: "code-read_file".to_string(),
+            fn_arguments: serde_json::json!({ "path": "src/a.rs" }),
+            thought_signatures: None,
+        }]))]
+    };
+    let mut turns: Vec<Vec<ChatStreamEvent>> = Vec::new();
+    for turn in 0..6 {
+        turns.push(read(turn));
+        turns.push(vec![ChatStreamEvent::End(text_end("done"))]);
+    }
+    let streamer = Arc::new(FakeStreamer::new(turns));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "code",
+            "code-read_file",
+            "content",
+            EffectClass::Read,
+        ))],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 20,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for turn in 0..6 {
+        let out = agent
+            .prompt_streaming("go", &tx, CancellationToken::new())
+            .await
+            .unwrap_or_else(|error| {
+                panic!("turn {turn} must not trip a breaker: {error:#}");
+            });
+        assert_eq!(out, "done");
+    }
+    assert!(!session_events(&session).iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::RepeatedRead,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn distinct_reads_still_trip_the_read_only_drift_breaker() {
+    let read = |index: usize| {
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("read-{index}"),
+            fn_name: "code-read_file".to_string(),
+            fn_arguments: serde_json::json!({ "path": format!("src/{index}.rs") }),
+            thought_signatures: None,
+        }]))]
+    };
+    let streamer = Arc::new(FakeStreamer::new((0..24).map(read).collect()));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "code",
+            "code-read_file",
+            "content",
+            EffectClass::Read,
+        ))],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 40,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let error = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .expect_err("read-only drift must fail");
+    assert!(
+        format!("{error:#}").contains("consecutive read-only steps"),
+        "the breaker must report read-only drift: {error:#}"
+    );
+
+    let breakers: Vec<(BreakerKind, BreakerAction)> = session_events(&session)
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::CircuitBreaker { kind, action } => Some((*kind, *action)),
+            _ => None,
+        })
+        .collect();
+    assert!(breakers.contains(&(
+        BreakerKind::ReadOnlyDrift,
+        BreakerAction::DiagnosticInjected
+    )));
+    assert!(breakers.contains(&(BreakerKind::ReadOnlyDrift, BreakerAction::TurnFailed)));
+}
+
+#[tokio::test]
+async fn a_write_resets_the_read_only_drift_counter() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..14)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("read-{index}"),
+                fn_name: "code-read_file".to_string(),
+                fn_arguments: serde_json::json!({ "path": format!("src/{index}.rs") }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+        call_id: "edit-0".to_string(),
+        fn_name: "code-edit_file".to_string(),
+        fn_arguments: serde_json::json!({
+            "path": "src/0.rs",
+            "old_text": "old",
+            "new_text": "new"
+        }),
+        thought_signatures: None,
+    }]))]);
+    for index in 0..14 {
+        batches.push(vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: format!("read-b-{index}"),
+            fn_name: "code-read_file".to_string(),
+            fn_arguments: serde_json::json!({ "path": format!("src/b{index}.rs") }),
+            thought_signatures: None,
+        }]))]);
+    }
+    batches.push(vec![ChatStreamEvent::End(text_end("done"))]);
+
+    let streamer = Arc::new(FakeStreamer::new(batches));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![
+            Box::new(StaticToolset::new(
+                "code",
+                "code-read_file",
+                "content",
+                EffectClass::Read,
+            )),
+            Box::new(StaticToolset::new(
+                "code",
+                "code-edit_file",
+                "edited",
+                EffectClass::Write,
+            )),
+        ],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 60,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+    assert!(!session_events(&session).iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::ReadOnlyDrift,
+            ..
         }
     )));
 }

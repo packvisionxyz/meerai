@@ -502,6 +502,7 @@ async fn ac4_rejects_missing_wrong_user_and_wrong_secret_with_401() {
     let prompt_body = serde_json::to_vec(&SubmitPromptRequest {
         prompt: "should fail".to_string(),
         display: None,
+        attachments: Vec::new(),
     })
     .unwrap();
     let r_secret = send_raw_request(
@@ -540,6 +541,7 @@ async fn ac5_rejects_bad_origin_content_type_host_and_options_preflight() {
     let prompt_body = serde_json::to_vec(&SubmitPromptRequest {
         prompt: "blocked".to_string(),
         display: None,
+        attachments: Vec::new(),
     })
     .unwrap();
 
@@ -638,6 +640,7 @@ async fn ac3_rejects_prompt_while_turn_running() {
     let first_body = serde_json::to_vec(&SubmitPromptRequest {
         prompt: "first prompt".to_string(),
         display: None,
+        attachments: Vec::new(),
     })
     .unwrap();
     let first = send_raw_request(
@@ -661,6 +664,7 @@ async fn ac3_rejects_prompt_while_turn_running() {
     let second_body = serde_json::to_vec(&SubmitPromptRequest {
         prompt: "second prompt".to_string(),
         display: None,
+        attachments: Vec::new(),
     })
     .unwrap();
     let second = send_raw_request(
@@ -737,6 +741,7 @@ async fn ac1_end_to_end_stream_replay_resync_and_snapshot() {
     let prompt_body = serde_json::to_vec(&SubmitPromptRequest {
         prompt: "explain meerai".to_string(),
         display: None,
+        attachments: Vec::new(),
     })
     .unwrap();
     let post = send_raw_request(
@@ -1208,30 +1213,149 @@ async fn creates_sessions_and_handles_missing_and_static_routes() {
                 .get("content-type")
                 .is_some_and(|v| v.contains("text/html"))
         );
-        let wasm = send_raw_request(
+        assert!(root.headers.contains_key("content-security-policy"));
+        assert_eq!(
+            root.headers
+                .get("x-content-type-options")
+                .map(String::as_str),
+            Some("nosniff")
+        );
+        assert_eq!(
+            root.headers.get("x-frame-options").map(String::as_str),
+            Some("DENY")
+        );
+        assert_eq!(
+            root.headers.get("referrer-policy").map(String::as_str),
+            Some("no-referrer")
+        );
+
+        for route in ["/hub", "/hub/"] {
+            let hub_page = send_raw_request(
+                server.addr,
+                "GET",
+                route,
+                &[("Host", &host), ("Authorization", &auth)],
+                b"",
+            )
+            .await;
+            assert_eq!(hub_page.status, 200, "route {route} should serve SPA HTML");
+            assert!(
+                hub_page
+                    .headers
+                    .get("content-type")
+                    .is_some_and(|v| v.contains("text/html"))
+            );
+            assert_eq!(hub_page.body, root.body);
+        }
+
+        let body = String::from_utf8_lossy(&root.body);
+        let script_src = body
+            .split("src=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .find(|src| src.ends_with(".js"))
+            .expect("embedded index.html should reference a JS entry module");
+        let script_path = if script_src.starts_with('/') {
+            script_src.to_string()
+        } else {
+            format!("/{script_src}")
+        };
+        let js = send_raw_request(
             server.addr,
             "GET",
-            "/app_bg.wasm",
+            &script_path,
             &[("Host", &host), ("Authorization", &auth)],
             b"",
         )
         .await;
-        assert_eq!(wasm.status, 200);
+        assert_eq!(js.status, 200);
+        assert!(
+            js.headers
+                .get("content-type")
+                .is_some_and(|v| v.contains("javascript"))
+        );
+
+        if let Some(css_href) = body
+            .split("href=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .find(|href| href.ends_with(".css"))
+        {
+            let css_path = if css_href.starts_with('/') {
+                css_href.to_string()
+            } else {
+                format!("/{css_href}")
+            };
+            let css = send_raw_request(
+                server.addr,
+                "GET",
+                &css_path,
+                &[("Host", &host), ("Authorization", &auth)],
+                b"",
+            )
+            .await;
+            assert_eq!(css.status, 200);
+            assert!(
+                css.headers
+                    .get("content-type")
+                    .is_some_and(|v| v.contains("text/css"))
+            );
+        }
+
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .join("target")
+            .join("web")
+            .join("assets");
+        if let Ok(entries) = std::fs::read_dir(&assets_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.ends_with(".wasm") {
+                    let wasm = send_raw_request(
+                        server.addr,
+                        "GET",
+                        &format!("/assets/{name_str}"),
+                        &[("Host", &host), ("Authorization", &auth)],
+                        b"",
+                    )
+                    .await;
+                    assert_eq!(wasm.status, 200);
+                    assert_eq!(
+                        wasm.headers.get("content-type").map(String::as_str),
+                        Some("application/wasm")
+                    );
+                }
+            }
+        }
+
+        let favicon = send_raw_request(
+            server.addr,
+            "GET",
+            "/favicon.svg",
+            &[("Host", &host), ("Authorization", &auth)],
+            b"",
+        )
+        .await;
+        assert_eq!(favicon.status, 200);
         assert_eq!(
-            wasm.headers.get("content-type").map(String::as_str),
-            Some("application/wasm")
+            favicon.headers.get("content-type").map(String::as_str),
+            Some("image/svg+xml")
         );
     }
 
-    let traversal = send_raw_request(
-        server.addr,
-        "GET",
-        "/../Cargo.toml",
-        &[("Host", &host), ("Authorization", &auth)],
-        b"",
-    )
-    .await;
-    assert_eq!(traversal.status, 400);
+    for bad_path in ["/../Cargo.toml", "/%2e%2e/Cargo.toml"] {
+        let traversal = send_raw_request(
+            server.addr,
+            "GET",
+            bad_path,
+            &[("Host", &host), ("Authorization", &auth)],
+            b"",
+        )
+        .await;
+        assert_eq!(traversal.status, 400);
+    }
 
     server.shutdown().await.unwrap();
 }

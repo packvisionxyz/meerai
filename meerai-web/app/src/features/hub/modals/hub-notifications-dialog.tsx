@@ -1,0 +1,195 @@
+import {
+  BellIcon,
+  CheckCheckIcon,
+  Delete02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons"
+import { HugeiconsIcon } from "@hugeicons/react"
+
+import type { HubNotificationDto } from "@/protocol/generated"
+
+import { StatusBadge } from "@/components/status-badge.tsx"
+import { Badge } from "@/components/ui/badge.tsx"
+import { Button } from "@/components/ui/button.tsx"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog.tsx"
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@/components/ui/hover-card.tsx"
+import * as hubApi from "@/transport/hub-api.ts"
+
+export interface HubNotificationsDialogProps {
+  open: boolean
+  workspace: string
+  notifications: ReadonlyArray<HubNotificationDto>
+  onClose: () => void
+}
+
+export function HubNotificationsDialog({
+  open,
+  workspace,
+  notifications,
+  onClose,
+}: HubNotificationsDialogProps) {
+  const wsNotifs = notifications.filter((n) => n.workspace === workspace)
+  const unreadCount = wsNotifs.filter((n) => !n.acknowledged).length
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="sm:max-w-lg!">
+        <DialogHeader>
+          <div className="flex items-center gap-2">
+            <HugeiconsIcon
+              icon={BellIcon}
+              strokeWidth={2}
+              className="text-primary size-4"
+              aria-hidden="true"
+            />
+            <DialogTitle>Notifications ({wsNotifs.length})</DialogTitle>
+            {unreadCount > 0 && (
+              <StatusBadge tone="warning">{unreadCount} unread</StatusBadge>
+            )}
+          </div>
+          <DialogDescription>
+            Worker completion and run alert activity for this workspace.
+          </DialogDescription>
+        </DialogHeader>
+
+        {wsNotifs.length > 0 && (
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => void hubApi.ackAllNotifications({ workspace })}
+            >
+              <HugeiconsIcon
+                icon={CheckCheckIcon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+              <span>Ack all</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                void hubApi.clearNotifications({
+                  workspace,
+                  only_acknowledged: true,
+                })
+              }
+            >
+              Clear acked
+            </Button>
+          </div>
+        )}
+
+        {wsNotifs.length === 0 ? (
+          <p className="text-muted-foreground py-8 text-center text-xs">
+            No notifications for this workspace.
+          </p>
+        ) : (
+          <div className="divide-border/60 border-border/60 max-h-[55svh] min-w-0 divide-y overflow-x-hidden overflow-y-auto border-y">
+            {wsNotifs.map((n) => (
+              <div
+                key={n.id}
+                className="flex min-w-0 items-start justify-between gap-3 py-3 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-foreground truncate font-semibold">
+                      {n.agent_name}
+                    </span>
+                    <StatusBadge
+                      tone={n.state === "done" ? "success" : "secondary"}
+                    >
+                      {n.state}
+                    </StatusBadge>
+                    {n.acknowledged && <Badge variant="outline">acked</Badge>}
+                  </div>
+                  {n.summary.length > 90 ? (
+                    <HoverCard>
+                      <HoverCardTrigger
+                        render={
+                          <p
+                            title={n.summary}
+                            className="text-muted-foreground line-clamp-2 cursor-help leading-relaxed [overflow-wrap:anywhere] break-words"
+                          >
+                            {n.summary}
+                          </p>
+                        }
+                      />
+                      <HoverCardContent
+                        side="top"
+                        align="start"
+                        className="w-80 max-w-[90vw] [overflow-wrap:anywhere] break-words"
+                      >
+                        {n.summary}
+                      </HoverCardContent>
+                    </HoverCard>
+                  ) : (
+                    <p
+                      title={n.summary}
+                      className="text-muted-foreground line-clamp-2 leading-relaxed [overflow-wrap:anywhere] break-words"
+                    >
+                      {n.summary}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {!n.acknowledged && (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label="Acknowledge notification"
+                      onClick={() => void hubApi.ackNotification(n.id)}
+                    >
+                      <HugeiconsIcon
+                        icon={Tick02Icon}
+                        strokeWidth={2}
+                        className="text-success size-3.5"
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Dismiss notification"
+                    onClick={() => void hubApi.dismissNotification(n.id)}
+                  >
+                    <HugeiconsIcon
+                      icon={Delete02Icon}
+                      strokeWidth={2}
+                      className="text-destructive size-3.5"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button type="button" size="sm" variant="secondary" onClick={onClose}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

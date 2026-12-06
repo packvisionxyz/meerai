@@ -18,7 +18,7 @@ pub use db::Store;
 pub use hub::{
     HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
     HubParkedReason, HubRepo, HubRun, HubRunOrigin, HubRunState, HubTask, HubTaskPatch,
-    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
     HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubRun,
     NewHubTask, NewHubTrigger, new_hub_thread_key,
 };

@@ -580,6 +580,12 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "tui"))]
     let (reuse_empty, restore_ids): (Option<SessionId>, Vec<SessionId>) = (None, Vec::new());
 
+    let web_without_session = is_web
+        && cli.prompt.is_none()
+        && !cli.continue_session
+        && cli.resume.is_none()
+        && cli.fork.is_none();
+
     let session = if cli.continue_session {
         let root = default_sessions_root();
         let id = continue_session_id(&root).await?;
@@ -590,6 +596,8 @@ async fn main() -> Result<()> {
     } else if let Some(raw) = cli.fork.as_deref() {
         let root = default_sessions_root();
         fork_session(&root, &workspace_root, raw, None).await?
+    } else if web_without_session {
+        Session::memory(SessionId::new(), workspace_root.clone())
     } else if let Some(id) = reuse_empty {
         match Session::open(&session_config, id, workspace_root.clone()).await {
             Ok(session) => session,
@@ -655,8 +663,10 @@ async fn main() -> Result<()> {
             .unwrap_or(approval_mode)
     };
     let _ = session.set_approval_mode(approval_mode.label()).await;
-    prune_empty_sessions(session.id(), &restore_ids).await;
-    auto_prune_sessions(&settings, session.id(), &restore_ids).await;
+    if !web_without_session {
+        prune_empty_sessions(session.id(), &restore_ids).await;
+        auto_prune_sessions(&settings, session.id(), &restore_ids).await;
+    }
 
     let use_acp = cli.acp || session_is_acp;
     if use_acp && matches!(approval_mode, ApprovalMode::Plan) {
@@ -900,6 +910,7 @@ async fn main() -> Result<()> {
         Some(CliSubcommand::Web(cmd)) => Some(cmd),
         _ => None,
     } {
+        let opened = (!web_without_session).then_some(opened);
         return web_cmd::run_web(
             web_cmd,
             host,

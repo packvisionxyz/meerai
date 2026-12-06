@@ -41,6 +41,7 @@ struct QueuedRun {
     agent_id: String,
     session_id: SessionId,
     prompt: String,
+    images: Vec<meerai_agents::PromptImage>,
     origin: HubRunOrigin,
     chain_depth: u32,
 }
@@ -334,7 +335,18 @@ impl HubSupervisor {
         prompt: String,
         origin: HubRunOrigin,
     ) -> Result<HubRun, HubError> {
-        self.enqueue_run_full(agent, session_id, prompt, origin, None, None)
+        self.enqueue_run_with_images(agent, session_id, prompt, Vec::new(), origin)
+    }
+
+    pub fn enqueue_run_with_images(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
+        origin: HubRunOrigin,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_full_with_images(agent, session_id, prompt, images, origin, None, None)
     }
 
     pub fn enqueue_run_with_trigger(
@@ -357,10 +369,32 @@ impl HubSupervisor {
         trigger_id: Option<String>,
         parent_run_id: Option<String>,
     ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_depth(
+        self.enqueue_run_full_with_images(
             agent,
             session_id,
             prompt,
+            Vec::new(),
+            origin,
+            trigger_id,
+            parent_run_id,
+        )
+    }
+
+    pub fn enqueue_run_full_with_images(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        parent_run_id: Option<String>,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_depth_and_images(
+            agent,
+            session_id,
+            prompt,
+            images,
             origin,
             trigger_id,
             parent_run_id,
@@ -401,7 +435,7 @@ impl HubSupervisor {
             return Ok(run);
         }
         self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
-        self.push_queued(&run, agent.id, 0)?;
+        self.push_queued(&run, agent.id, 0, Vec::new())?;
         self.dispatch_notify.notify_one();
         Ok(run)
     }
@@ -431,6 +465,7 @@ impl HubSupervisor {
         run: &HubRun,
         agent_id: String,
         chain_depth: u32,
+        images: Vec<meerai_agents::PromptImage>,
     ) -> Result<(), HubError> {
         let mut state = self
             .state
@@ -444,6 +479,7 @@ impl HubSupervisor {
             agent_id,
             session_id: SessionId::from(run.session_id.as_str()),
             prompt: run.prompt.clone(),
+            images,
             origin: run.origin,
             chain_depth,
         });
@@ -456,6 +492,30 @@ impl HubSupervisor {
         agent: &HubAgent,
         session_id: SessionId,
         prompt: String,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_depth_and_images(
+            agent,
+            session_id,
+            prompt,
+            Vec::new(),
+            origin,
+            trigger_id,
+            parent_run_id,
+            chain_depth,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_run_with_depth_and_images(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        images: Vec<meerai_agents::PromptImage>,
         origin: HubRunOrigin,
         trigger_id: Option<String>,
         parent_run_id: Option<String>,
@@ -483,7 +543,7 @@ impl HubSupervisor {
         self.emit_sse(HubSseEvent::RunUpdated {
             run: queued.clone(),
         });
-        self.push_queued(&queued, agent.id.clone(), chain_depth)?;
+        self.push_queued(&queued, agent.id.clone(), chain_depth, images)?;
         self.dispatch_notify.notify_one();
         Ok(queued)
     }
@@ -914,12 +974,22 @@ impl HubSupervisor {
             HubRunOrigin::Schedule => PromptSourceKind::Schedule,
             HubRunOrigin::Webhook => PromptSourceKind::Webhook,
         };
-        if let Err(err) = self.registry.submit_prompt_with_source(
-            &queued.session_id,
-            queued.prompt,
-            None,
-            Some(prompt_source),
-        ) {
+        let submit = if queued.images.is_empty() {
+            self.registry.submit_prompt_with_source(
+                &queued.session_id,
+                queued.prompt,
+                None,
+                Some(prompt_source),
+            )
+        } else {
+            self.registry.submit_command_with_images(
+                &queued.session_id,
+                queued.prompt,
+                queued.images,
+                Some(prompt_source),
+            )
+        };
+        if let Err(err) = submit {
             if let Ok(mut state) = self.state.lock()
                 && let Some(mut active) = state.active.remove(&queued.session_id)
                 && let Some(handle) = active.deadline_task.take()

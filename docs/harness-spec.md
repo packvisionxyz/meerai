@@ -63,7 +63,8 @@ context keeps only what the next step needs.
 
 ### 2.1 Layered architecture
 
-All boxes below exist in the tree; the SDK/server client is planned (§3).
+All boxes below exist in the tree. The browser client is specified in
+[browser-ui.md](browser-ui.md).
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -85,6 +86,11 @@ All boxes below exist in the tree; the SDK/server client is planned (§3).
 │ meerai-core — Toolset · ToolOutput · ToolObservation · FileDiff (genai)  │
 │ meerai-common — settings · definitions · hooks · ProviderCatalog · SecretStore │
 │ meerai-providers — genai client · VaultSecretStore · OAuth                   │
+├──────────────────────────────────────────────────────────────────────────┤
+│ meerai-host — SessionOpener · SessionRegistry · WorkspaceQuery           │
+│ meerai-engine — runtime composition for Agent and Hub profiles           │
+│ meerai-web — HTTP/SSE server · meerai-web-protocol · meerai-web-core     │
+│ meerai-hub — Hub engine (browser-only mode)                              │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -95,7 +101,7 @@ Crate roles and dependency direction: [architecture.md](architecture.md).
 #### Event vocabulary
 
 `SessionEvent` (`meerai-session/src/event.rs`, adjacent serde tagging) has
-24 variants in four groups:
+27 variants in four groups:
 
 ```rust
 // structure (log-only, never projected into messages[])
@@ -126,8 +132,9 @@ ApprovalDecided   { request_id, decision, scope }
 QuestionAsked     { request_id, questions }
 QuestionAnswered  { request_id, answers }
 RewindApplied     { turn_id, scope, restored, replaced }
+ConversationReset { }
 HookFired         { event, decision, detail }
-GoalUpdated       { state }   # legacy
+ContextTurnPinned { turn_id, pinned }
 LoopUpdated       { state }
 CheckpointCreated { checkpoint_id, turn_id, paths }
 CircuitBreaker    { kind, action }
@@ -206,8 +213,7 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
   beside its tool calls in one message.
 - **Age-based clearing:** results outside the verbatim window become
   short stubs that keep the call paired and name the spill blob; the
-  newest window stays verbatim (the window floors at 1). The log keeps
-  every result.
+  newest window stays verbatim. The log keeps every result.
 
 #### Forking and rewind
 
@@ -249,7 +255,9 @@ pub enum AgentEvent {
     TurnCompleted { turn_id, reason },
     Error         { code, message },
     HookCompleted { event, decision, reason },
+    AutoApproved  { tool, effect },
     ContextUpdated { breakdown },
+    SamplingUpdated { effort, temperature },
     LoopUpdated   { state },
     LoopContinued { turn, max_turns },
 }
@@ -269,6 +277,7 @@ pub enum SessionItem {
 pub enum ItemDelta {
     AgentText(String), ReasoningSummary(String), CommandOutput(String),
     PlanUpdated(Vec<PlanStep>), StatusChanged(ItemStatus),
+    SubagentProgress { .. },
 }
 ```
 
@@ -286,15 +295,17 @@ Contract rules:
    globs. A `ToolCall` item moves `Proposed → Pending → InProgress →` a
    terminal status.
 3. Headless mode serializes the same enum as NDJSON (`--json`); the TUI
-   folds it into `AppState`. One protocol, three clients (TUI, headless,
-   future server).
-4. `AgentCommand` is the client→loop channel: `SubmitPrompt`, `Steer`
-   (append input to the in-flight turn), `Approve`, `AnswerQuestion`,
-   `Rewind`, `SetModel`, `SetPermissionMode`, `Compact`, `ApplyAgent`,
-   `ApplySkill`, `Reload`, `SetHooks`, `Cancel`, `Reset`, `Quit`. There is
-   no `Fork` or `Revert` command; fork UX lives in the CLI and the TUI
-   session opener. `spawn_worker` handles `SetPermissionMode` and
-   `Compact` even while idle.
+   folds it into `AppState`; the browser receives it through
+   `meerai-web-protocol`. One protocol, three clients.
+4. `AgentCommand` is the client→loop channel: `SubmitPrompt`,
+   `SubmitPromptWithImages`, `Steer` (append input to the in-flight turn),
+   `Approve`, `AnswerQuestion`, `Rewind`, `SetModel`, `SetPlanUsage`,
+   `SetSampling`, `SetPermissionMode`, `UpdatePolicy`, `SetBudget`,
+   `Compact`, `SetProjectionOverrides`, `InspectContext`, `SetTurnPinned`,
+   `SpawnSubagent`, `CancelSubagent`, `ApplyAgent`, `ApplySkill`, `Reload`,
+   `SetHooks`, `Cancel`, `Reset`, `Quit`. There is no `Fork` or `Revert`
+   command; fork UX lives in the CLI and the TUI session opener.
+   `spawn_worker` handles `SetPermissionMode` and `Compact` even while idle.
 5. `QuestionAsked` is an interaction request, not a permission (§2.3.1).
 6. `Plan` items are produced by the ACP worker; the native loop has no
    plan producer yet (§3).
@@ -431,6 +442,7 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `reasoning_pruning` | true | strip settled-step reasoning from projections |
 | `prompt_caching` | true | request-level `CacheControl::Ephemeral`; cache counts reported |
 | `max_steps_per_turn` | 0 (unlimited) | optional cap; a set cap strips tools and asks for a summary on its final step |
+| `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
 | `no_progress_fail_steps` | 12 | fail the turn after this many write steps with no file change; read-only steps do not count; the diagnostic notice fires at two thirds |
 | `tool_timeout_ms` | 120 000 | per-tool wall clock |
 | `max_turn_secs` | 1800 | per-turn wall clock; `0` disables |
@@ -440,7 +452,7 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `rollback_on_verify_failure` | false | auto-mode snapshot restore on a verify block |
 | `post_edit_diagnostics` | false | LSP diagnostics after successful edits |
 | `temperature` | `0.20` (medium tier) | sampling temperature, 0.0..=2.0 |
-| `effort` | `medium` | reasoning tier: `low` 0.00, `medium` 0.20, `high` 0.50, `extrahigh` 0.70, `max` 0.90 |
+| `effort` | `medium` | reasoning tier: `low` 0.00, `medium` 0.20, `high` 0.50, `extrahigh` 0.70, `max` 0.90; `extra-high`, `extra_high`, and `xhigh` parse to `extrahigh` |
 
 `effort` sets the temperature for its tier when `temperature` is unset, and
 is also sent as the provider reasoning-effort hint (`extrahigh` maps to
@@ -617,13 +629,12 @@ permissions:
   `sandbox.strict_env` allowlists the child environment. A sandboxed shell
   command whose output matches a write-denial marker offers one
   `ApprovalKind::SandboxEscape`; an accepted rerun uses
-  `SandboxPolicy::Unrestricted` with the same environment scrub. Turn and
-  session grants cover later shell calls in that scope. `plan` mode and
-  `sandbox.require_for_shell` never offer it, and the `unsandboxed` flag is
-  hidden from the model schema. The trait is a
-  seam: a remote/container world can replace host execution without
-  changing toolsets. Security effects and residual risks:
-  [threat-model.md](threat-model.md).
+  `SandboxPolicy::Unrestricted` with the same environment scrub. `plan` mode
+  and `sandbox.require_for_shell` never offer it, and the `unsandboxed` flag
+  is hidden from the model schema. The trait is a seam: a remote/container
+  world can replace host execution without changing toolsets. Per-platform
+  detail, limits, and residual risks: [threat-model.md](threat-model.md)
+  §2.3 and §5.
 
 ### 2.7 Safety nets
 
@@ -657,24 +668,21 @@ model. Full contract and trust model:
   `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`,
   `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`,
   `SessionEnd`, `TurnFailed`.
-- **Definition:** user `~/.config/meerai/hooks.json` and project
-  `.meerai/hooks.json`; entries
+- **Definition and execution:** user `~/.config/meerai/hooks.json` and
+  project `.meerai/hooks.json`; entries
   `{ event, matcher, if, command, baseline_file, timeout_ms, fail_closed }`.
-- **Execution:** `sh -c` with JSON on stdin; exit 0 passes, exit 2 blocks
-  (stderr becomes the model-visible reason), other codes pass with a
-  recorded reason. JSON stdout decisions:
-  `hookSpecificOutput.permissionDecision` for `PreToolUse`;
-  `decision: "block"` for `Stop` (continue-the-turn-once). Hooks for one
-  event run concurrently with a 10 s default timeout (60 s max); failures
-  fail open unless `fail_closed`. Every firing logs `HookFired` and emits
-  `HookCompleted`.
-- **Trust:** project hooks run only after explicit trust (env flag, user
-  setting, trusted-project list, or the one-time TUI prompt). A project
-  file cannot trust itself.
-- **Tighten-only:** hooks may tighten or ask, never loosen `plan`, an
-  explicit `deny`/`ask` rule, or the outside-workspace approval.
+  `sh -c` with JSON on stdin; exit 0 passes, exit 2 blocks (stderr becomes
+  the model-visible reason), other codes pass with a recorded reason. Hooks
+  for one event run concurrently with a 10 s default timeout (60 s max);
+  failures fail open unless `fail_closed`. Every firing logs `HookFired` and
+  emits `HookCompleted`.
+- **Trust and limits:** project hooks run only after explicit trust; a
+  project file cannot trust itself. Hooks may tighten or ask, never loosen
+  `plan`, an explicit `deny`/`ask` rule, or the outside-workspace approval.
   `SessionStart`/`SessionEnd` are log-only; `TurnFailed` is observational.
-  Hooks run outside `ExecutionWorld`. `/reload` re-reads both files.
+  Hooks run outside `ExecutionWorld`. `/reload` re-reads both files. The
+  full contract, decision JSON, and residual risk are owned by
+  [threat-model.md](threat-model.md) §2.7.
 
 #### Stop hook and verification
 
@@ -699,22 +707,30 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
   (`Accept` raises the cap by one context window; `AcceptForSession`
   removes it; `Decline` fails the turn). USD spend caps are planned.
 - Breakers: the 3rd identical failing call injects a diagnostic and the
-  4th fails the turn (`LoopDetected`); the 3rd identical batch injects a
-  diagnostic and the 5th fails (edit/write-only batches also log
-  `CircuitBreaker { RepeatedIdenticalEdit }`); `NoProgress` diagnoses at 8
+  4th fails the turn (`LoopDetected`, `RepeatedToolFailure`); the same tool
+  failing with the same error text but different arguments logs
+  `RepeatedSameToolError` (diagnose 4, fail 5); five consecutive all-failing
+  steps log `RepeatedFailingSteps` (diagnose 5, fail 6); the 3rd identical
+  batch injects a diagnostic and the 5th fails (edit/write-only batches also
+  log `CircuitBreaker { RepeatedIdenticalEdit }`); `NoProgress` diagnoses at 8
   write steps without a file change and fails at 12, disabled in `plan`
-  and without a write tool, reset by delegation. A read-only step never
-  increments the counter.
+  and without a write tool, reset by delegation. `RepeatedRead` diagnoses
+  the 4th successful repeat of the same read call and fails the 6th;
+  `ReadOnlyDrift` diagnoses the 16th consecutive all-read step and fails
+  the 24th. All breaker counters reset at the start of each turn, so a
+  recovery turn starts clean. Thresholds and implementation:
+  [harness-internals.md](harness-internals.md) §2.4.
 
 #### Inline guardrails
 
 - **Secret redaction (best effort):** `redact_run` rewrites every tool run
-  before spill, log, UI, and model text (9 patterns;
-  [threat-model.md](threat-model.md) §2.4). The original is discarded;
-  paths are not redacted; no guarantee.
+  before spill, log, UI, and model text. The original is discarded; paths
+  are not redacted; no guarantee. Patterns and limits:
+  [threat-model.md](threat-model.md) §2.4 and §5.1.
 - **Injection screening (heuristic):** `screen_run`/`screen_untrusted_text`
-  flag override phrases and spoofed role markers (10 patterns) and wrap
-  flagged text in an `<untrusted_content>` warning block. Best effort.
+  flag override phrases and spoofed role markers and wrap flagged text in an
+  `<untrusted_content>` warning block. Best effort
+  ([threat-model.md](threat-model.md) §2.5).
 - **Schema validation:** arguments are normalized, coerced to the
   schemars schema, and deserialized before dispatch; invalid arguments
   return a structured `WrongArguments` observation without executing and
@@ -725,9 +741,8 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
 Path guards, sensitive-file blocks, `plan` hard read-only, approval gates,
 headless fail-fast, env scrub, redaction, screening, session permissions,
 retention, budgets, `ExecutionWorld`, keychain storage, `cargo-deny` CI
-audit, conditional release signing, and the written threat model are
-implemented. The landed/backlog split and residual risks are owned by
-[threat-model.md](threat-model.md).
+audit, and conditional release signing are implemented. Controls and
+residual risks are owned by [threat-model.md](threat-model.md).
 
 ### 2.8 Agents and subagents
 
@@ -763,7 +778,8 @@ Review the current changes. List findings by severity with file:line references.
   parent rules; `allow` entries are dropped with a warning and an invalid block
   is dropped. `tools` and `allowed-tools` warn and are not applied. Invalid
   frontmatter warns and skips; missing frontmatter uses the file/directory name
-  and the body.
+  and the body. Parsing and merge mechanics:
+  [harness-internals.md](harness-internals.md) §2.3.
 - Skills load progressively. The system prompt appends a `## Skills` block with
   `<id>: <description>` for each skill that has a description and does not set
   `disable-model-invocation`, capped at 8 KiB and screened as untrusted. The
@@ -804,7 +820,6 @@ Review the current changes. List findings by severity with file:line references.
 - `SessionEvent::LoopUpdated` is durable but not model-visible.
   `meerai_session::last_loop` restores it in `build_agent` and in host
   `register_opened`, so the model state and the panel survive `--resume`.
-  Legacy `SessionEvent::GoalUpdated` is still read and mapped to `LoopState`.
 - `AgentEvent::LoopUpdated` is the live signal. The TUI stores it on the tab;
   the host stores it on the session record, exposes it in the session detail,
   and rebroadcasts it as `RegistryEventKind::LoopUpdated` /
@@ -860,11 +875,10 @@ permission set, and tool subset, exposed as one `subagent-run` tool.
 - Stream requests carry a 30 s header timeout and a 120 s per-chunk read
   timeout (heartbeats reset the read timer). A silent stall or a fully
   empty stream is a transient failure and retries; a stream with usage
-  but no content is a normal end. An empty stream reports a diagnostic
-  block with the provider, model, stop reason, event count, elapsed time,
-  and a hint. A stop reason of `content_filter`, `max_tokens`, or
-  `stop_sequence` is a non-retryable provider error, and captured
-  reasoning counts as content.
+  but no content is a normal end. A stop reason of `content_filter`,
+  `max_tokens`, or `stop_sequence` is a non-retryable provider error, and
+  captured reasoning counts as content. Stream and retry mechanics:
+  [harness-internals.md](harness-internals.md) §2.4.
 - Context overflow routes to compaction and retries once, only when
   compaction applied.
 - The worker queues one recovery turn after a retryable provider or
@@ -898,8 +912,8 @@ halts the remaining batch (later calls marked `Cancelled`).
 
 - **The log is the trace.** `replay_from_events` produces the human
   projection; `derive_messages` purity lets an offline runner replay any
-  logged session against a new model/harness version. `meerai export` is
-  planned (§3).
+  logged session against a new model/harness version. `meerai sessions
+  export <ID> [--jsonl]` prints a stored log.
 - **Usage and cost:** `UsageUpdated` carries per-step and cumulative
   usage with cache counts; `est_cost_usd` is computed when the catalog
   has both per-million prices, otherwise `None`. Headless prints a
@@ -915,25 +929,24 @@ halts the remaining batch (later calls marked `Cancelled`).
 
 `meerai --acp` drives `agy acp` as an external engine; `AcpWorker` maps
 typed ACP events into `AgentEvent` and mirrors the session log
-(`harness: acp:agy`, `remote_session_id`); `--continue`/`--resume` use
+(`harness: acp:<preset>`, `remote_session_id`); `--continue`/`--resume` use
 `session/load`; `acp doctor` prints the handshake; the native agent can
-delegate one task via `acp-run`. Permissions are advisory: meerai policy,
-path guards, redaction, and the sandbox do not apply to the external
-process, and `plan` refuses ACP. Full specification and trust boundary:
-[acp.md](acp.md).
+delegate one task via `acp-run` to `agy`, `claude`, or `codex`. Permissions
+are advisory: meerai policy, path guards, redaction, and the sandbox do not
+apply to the external process, and `plan` refuses ACP. Full specification
+and trust boundary: [acp.md](acp.md).
 
 ## 3. Planned
 
 | Item | Description | Gate |
 | --- | --- | --- |
 | MCP surfaces | Elicitation, sampling, and roots prompts; MCP resources and prompts; live `notifications/tools/list_changed` re-admission | MCP demand |
-| `meerai export` | Export a session log for evals and audit (`--json`) | CLI milestone |
 | TUI polish | Select mode, Space leader, `:` command mode, transcript search, `Summarize from here`, inline viewport | [tui-design.md](tui-design.md) §3 |
 | Definition mapping | Map definition `tools`/`permissions` to toolsets | Security review |
 | M14 — `meerai acp` | meerai as an ACP agent for editors | [acp.md](acp.md) §3.1 |
 | ACP presets | User-config preset catalog (`acp.yml`), OpenCode/Gemini/Claude/Codex adapters | [acp.md](acp.md) §3 |
 | M15 — OpenAI plan usage | In-TUI sign-in modal, multi-account switching, live provider spike | [openai-chatgpt-plan-usage.md](openai-chatgpt-plan-usage.md) |
-| Browser client polish | Delta coalescing, definition chips, ACP badge, browser automation, and an accessibility audit; the host, protocol, server, and Leptos client are implemented | [Browser UI](browser-ui.md) §3 |
+| Browser client polish | Delta coalescing, definition chips, ACP badge, browser automation, and an accessibility audit; the host, protocol, server, and React client are implemented | [Browser UI](browser-ui.md) §3 |
 | Incremental projection | Tail-incremental `derive_messages`, frozen/shared messages, stable multi-section prefix | Projection purity |
 | Recovery depth | Per-turn recovery budget, model escalation, verifier-gated retry ladder | [token-efficiency.md](token-efficiency.md) §3 |
 | Dual-agent verification gate | Automatic read-only reviewer pass before completion on high-risk deliverables | Eval evidence |
@@ -976,7 +989,7 @@ policies, or tools on the same spine.
 | M6 | Checkpoints + rewind | Pre-write capture, `/rewind` menu, staged restore with rollback | Implemented v1 (shell edits, gitignored files, summarize-from-here planned) |
 | M7 | Hooks | 13-event set, JSON stdin/exit-2 contract, trust gate, concurrent timeouts, `HookFired`, tighten-only integration | Implemented v1 |
 | M8 | Subagent runtime | Child sessions, depth-1 isolation, built-ins, forwarded approvals, usage rollup, `SubagentRun` items | Implemented |
-| M9 | CLI + resume/fork | `meerai-cli`, `--prompt`/`--json`/`--continue`/`--resume`/`--fork`, `sessions fork`, auth/sessions | Implemented (`export` planned; TUI `/fork` implemented) |
+| M9 | CLI + resume/fork | `meerai-cli`, `--prompt`/`--json`/`--continue`/`--resume`/`--fork`, `sessions fork`, `sessions export`, auth/sessions | Implemented |
 | M10 | Retrieval v2/v3 | `repo_map`, LSP stdio tools, `search_as_code`, opt-in post-edit diagnostics | Implemented |
 | M11 | Security & supply chain | Guards, sensitive blocks, sandbox, keychain, redaction, screening, budgets, retention, CI audit, threat model, conditional signing | Implemented (signing secrets operator-configured; Windows host guards) |
 | M12 | Agents & skills discovery | Read-only `.agents`/`.claude` discovery, progressive skill loading via `skill-load`, mentions | Implemented (tool/permission mapping planned) |

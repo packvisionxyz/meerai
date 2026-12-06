@@ -81,7 +81,8 @@ composer, and a one-row statusline.
   that reports no cache details shows `n/a`. The block does not show a
   cumulative cache ratio: the percentage is always the last request, and a
   fork or a resumed stored session shows `n/a` until a new request reports
-  usage.
+  usage. The browser shows the same diagnostic categories under **Diagnose**
+  in the thread header or through `/diagnose`. It uses a dash for unavailable values.
 - File Changes is shown by default. A click on its header, or the
   `[hide]`/`[show]` action, collapses it to three rows (header only). The
   collapsed header keeps the changed-file count. Hiding either panel gives
@@ -240,7 +241,7 @@ Typing `/` opens completion. The implemented handler set
 | `/auth` | Credential sources and the default provider (status only; `/connect` configures) |
 | `/connect`, `/provider` | Configure or switch provider |
 | `/models`, `/model [name]` | Pick or set the model |
-| `/effort [low\|medium\|high]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
+| `/effort [low\|medium\|high\|extrahigh\|max]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
 | `/temp` | Cycle the per-session temperature through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2`, then wrap. Never rewrites the effort |
 | `/sampling` | Sampling panel: reasoning effort and temperature override together. Left/Right cycle the effort tier; Tab moves between the two fields. The tier row lists only the levels the active model accepts (`low`/`medium`/`high`/`extra high`/`max`). |
 | `/temperature` | Sampling panel focused on the temperature override. Left/Right cycle the tier and `l`/`m`/`h`/`x` pick it directly from either field; the tier row is clickable. The cycle stays inside the model's accepted levels. Type `default` to clear the override. |
@@ -284,7 +285,8 @@ append a System instruction at the next step boundary. Unknown or missing
 ids print a System error and send nothing. `/tv`, `/find`, `/q`, `/ctx`,
 `/routes`, `/subagents`, and `/vault` are handled aliases and stay out of the
 table so completion shows one name per command. `/update` is also reachable
-from the statusline hint.
+from the statusline hint. Completion lists one name per command; the aliases
+stay dispatch-only.
 
 The table itself lives in `meerai-commands`, shared with the browser client, so
 both clients list the same commands with the same argument hints. Each entry
@@ -510,10 +512,9 @@ state compactly: a `MCP (n)` header with a `failed` or `need trust` count, then
 at most two rows (failures and untrusted first) and a `+N more` line. The full
 list lives in the modal. `/mcp trust`, `/mcp untrust`, and `/mcp reload` act on
 the selected session's project, not the launch directory. The sidebar and the
-statusline fill from the host
-snapshot at launch, so both show servers before the first `/mcp` command. A
-server reads `configured` until a client connects it, then `connected` or
-`failed`.
+statusline fill from the host snapshot at launch, so both show servers before
+the first `/mcp` command. A server reads `configured` until a client connects
+it, then `connected` or `failed`.
 The agent detail is a full-pane overlay over the chat transcript area. `Esc`
 closes it back to the chat. It renders the child conversation with the normal
 transcript styles: Markdown, code highlighting, reasoning, tool rows and
@@ -528,9 +529,6 @@ A subagent run can carry an optional `name` (`subagent-run` or `acp-run`
 argument, `/subagent --name`, or the spawn panel `Name` field). The transcript
 header, `Runs` row, agent detail title, and web agent card show the name with the
 preset in parentheses; without a name they show the preset.
-
-The sidebar `AGENTS` block stays display-only: it lists the main agent and the
-subagents with their status, but a row is not clickable.
 
 The model picker (`/model`, `ctrl+o`) lists catalog, saved, and recent
 models. Typing filters the list as a case-insensitive substring match on the
@@ -626,7 +624,7 @@ boundary and behavior.
 | `Summarize from here` | Rewind-menu option that compacts from a chosen turn | Compaction UX |
 | Inline viewport | Render inside the existing terminal scrollback instead of the alternate screen | Rendering architecture |
 | Statusline step counters | Per-turn step index alongside usage | Statusline design |
-| Completion parity | List `/update`, `/tv`, `/find`, `/q` in slash completion and `/help` | Small fix |
+| Completion parity | List `/update` in slash completion and `/help` | Small fix |
 
 ## 4. Reference: implementation architecture
 

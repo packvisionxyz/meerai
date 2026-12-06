@@ -1,4 +1,5 @@
 pub mod blueprint;
+pub mod board;
 pub mod checkpoints;
 pub mod context;
 pub mod discovery;
@@ -31,7 +32,15 @@ pub use checkpoints::{
     CheckpointRestoreReport, CheckpointSummary,
 };
 
-pub use blueprint::import_workspace_blueprint;
+pub use blueprint::{
+    ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
+    import_workspace_blueprint, preview_workspace_blueprint,
+};
+pub use board::{
+    BoardColor, BoardGroup, BoardNodePosition, BoardNote, BoardSaveOutcome,
+    SaveWorkspaceBoardRequest, WorkspaceBoard, WorkspaceBoardResponse, read_workspace_board,
+    save_workspace_board,
+};
 pub use context::{
     build_orchestrator_runtime_context, count_uncompacted_turns, idle_compact_focus,
 };
@@ -51,8 +60,9 @@ pub use dto::{
     PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest,
     RunStartedResponse, SeedStarterWorkersRequest, SeedStarterWorkersResponse,
     SessionEventsResponse, SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse,
-    TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpsertTaskRequest, WebhookPayload,
-    WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest, WorkspaceOverviewDto,
+    TrustTargetKind, TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest,
+    UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
+    WorkspaceLinkRequest, WorkspaceOverviewDto,
 };
 pub use dto::{
     CleanupWorkspaceRequest, CleanupWorkspaceResponse, ClearWorkspaceTelegramTokenRequest,

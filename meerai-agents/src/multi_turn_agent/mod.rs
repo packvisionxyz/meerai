@@ -37,8 +37,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{
     AbortCause, AgentCommand, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, CallId,
-    ErrorCode, GrantScope, ItemDelta, ItemId, ItemStatus, QuestionRequest, RequestId, RewindScope,
-    SessionItem, SubagentSpec, TurnEndReason, TurnId, TurnTrigger,
+    ErrorCode, GrantScope, ItemDelta, ItemId, ItemStatus, PromptImage, QuestionRequest, RequestId,
+    RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId, TurnTrigger,
 };
 use crate::harness::AgentHarness;
 use crate::hooks::{HookArgs, HookContext, HookEngine, HookReport};
@@ -75,10 +75,19 @@ const EMPTY_STREAM_ERROR: &str =
 
 const MAX_PROVIDER_ATTEMPTS: usize = 3;
 const PROVIDER_BACKOFF_MS: u64 = 250;
+const RATE_LIMIT_BACKOFF_MS: u64 = 2_000;
+const MAX_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_PRESSURE_COMPACTIONS_PER_TURN: usize = 2;
 const MAX_RECOVERY_ATTEMPTS: usize = 1;
 const NO_PROGRESS_FAIL_STEPS: usize = 12;
 const NO_PROGRESS_NOTICE: &str = "No file change in the last few steps. Make a concrete edit, run a check, or end the turn with what you have.";
+
+const REPEATED_READ_DIAGNOSTIC_COUNT: usize = 4;
+const REPEATED_READ_FAIL_COUNT: usize = 6;
+const READ_ONLY_DRIFT_DIAGNOSTIC_STEPS: usize = 16;
+const READ_ONLY_DRIFT_FAIL_STEPS: usize = 24;
+const REPEATED_READ_NOTICE: &str = "You already read this exact target and got the same result. Use the result you have, change the arguments, or end the turn.";
+const READ_ONLY_DRIFT_NOTICE: &str = "Many consecutive steps only read. Stop exploring: make the change, run the check, or end the turn with what you have.";
 
 const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -124,7 +133,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use tools::FailureTracker;
+use tools::{FailureTracker, ReadTracker};
 pub use worker::spawn_worker;
 pub(super) fn turn_deadline_exceeded(started: Instant, max_turn_secs: u64, now: Instant) -> bool {
     max_turn_secs != 0
@@ -438,6 +447,7 @@ pub struct MultiTurnAgent {
     pub(super) pending_steers: VecDeque<String>,
     pub(super) pending_compact: Option<PendingCompaction>,
     pub(in crate::multi_turn_agent) failure_tracker: FailureTracker,
+    pub(in crate::multi_turn_agent) read_tracker: ReadTracker,
     pub(super) injected_instruction_dirs: HashSet<PathBuf>,
     pub(super) outside_grants: HashSet<PathBuf>,
     pub(super) sandbox_escape: Option<GrantScope>,
@@ -501,6 +511,7 @@ impl MultiTurnAgent {
             pending_steers: VecDeque::new(),
             pending_compact: None,
             failure_tracker: FailureTracker::default(),
+            read_tracker: ReadTracker::default(),
             injected_instruction_dirs: HashSet::new(),
             outside_grants: HashSet::new(),
             sandbox_escape: None,
@@ -1363,6 +1374,7 @@ impl MultiTurnAgent {
         self.pending_steers.clear();
         self.pending_compact = None;
         self.failure_tracker = FailureTracker::default();
+        self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
         self.outside_grants.clear();
         self.sandbox_escape = None;
@@ -1377,6 +1389,7 @@ impl MultiTurnAgent {
         self.pending_steers.clear();
         self.pending_compact = None;
         self.failure_tracker = FailureTracker::default();
+        self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
         self.outside_grants.clear();
         self.sandbox_escape = None;
@@ -1397,7 +1410,9 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: CancellationToken,
     ) -> Result<String> {
-        let (_, outcome) = self.run_turn(prompt, event_tx, cancel, None).await;
+        let (_, outcome) = self
+            .run_turn(prompt, Vec::new(), event_tx, cancel, None)
+            .await;
         outcome.map_err(|err| err.source)
     }
 
@@ -1409,7 +1424,7 @@ impl MultiTurnAgent {
         commands: &mut mpsc::UnboundedReceiver<AgentCommand>,
     ) -> Result<String> {
         let (_, outcome) = self
-            .run_turn(prompt, event_tx, cancel, Some(commands))
+            .run_turn(prompt, Vec::new(), event_tx, cancel, Some(commands))
             .await;
         outcome.map_err(|err| err.source)
     }
