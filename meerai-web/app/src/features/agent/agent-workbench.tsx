@@ -12,7 +12,12 @@ import { useAgentStore } from "@/state/agent-store.ts"
 import { activeSessionOf } from "@/state/transcript-reducer.ts"
 import { PENDING_SESSION_KEY } from "@/state/workbench-reducer.ts"
 import { useWorkbenchStore } from "@/state/workbench-store.ts"
-import { cancelSession, stageWorkspaceFile } from "@/transport/agent-api.ts"
+import {
+  cancelSession,
+  completeMcpOAuth,
+  startMcpOAuth,
+  stageWorkspaceFile,
+} from "@/transport/agent-api.ts"
 
 import { Composer } from "./composer.tsx"
 import { ApprovalDialog } from "./modals/approval-dialog.tsx"
@@ -404,6 +409,35 @@ export function AgentWorkbench() {
         }
         onOpenMcp={() =>
           dispatchWb({ type: "openModal", modal: { kind: "mcpServers" } })
+        }
+        pendingMcpAuth={wb.pendingMcpAuth}
+        onAuthorizeMcp={async (server) => {
+          const started = await startMcpOAuth(server)
+          dispatchWb({
+            type: "setPendingMcpAuth",
+            entry: {
+              server: started.server,
+              authorizeUrl: started.authorizeUrl,
+              callbackUrl: started.callbackUrl,
+            },
+          })
+          if (typeof window !== "undefined") {
+            window.open(started.authorizeUrl, "_blank", "noopener,noreferrer")
+          }
+        }}
+        onCompleteMcpAuth={async (server, callbackInput) => {
+          const res = await completeMcpOAuth({ server, callbackInput })
+          dispatchAgent({
+            type: "updateMcpServers",
+            servers: res.mcpServers,
+          })
+          dispatchWb({ type: "clearPendingMcpAuth", server })
+        }}
+        onDismissMcpAuth={(server) =>
+          dispatchWb({ type: "clearPendingMcpAuth", server })
+        }
+        onMcpServersUpdated={(servers) =>
+          dispatchAgent({ type: "updateMcpServers", servers })
         }
         onOpenControlPanel={(tab) =>
           dispatchWb({

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,9 +16,10 @@ use meerai_store::{
 use serde::Deserialize;
 
 use crate::dto::{
-    AmendRunRequest, AnswerQuestionRequest, ContinueRunRequest, CreateAgentRequest,
-    CreateTriggerRequest, PermissionDecisionAction, UpdateAgentRequest, UpdateTriggerRequest,
-    UpsertTaskRequest, deserialize_double_option,
+    AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
+    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
+    PermissionDecisionAction, SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
+    UpdateAgentRequest, UpdateTriggerRequest, UpsertTaskRequest, deserialize_double_option,
 };
 use crate::error::HubError;
 use crate::permissions::{
@@ -60,6 +62,11 @@ const TOOL_SUGGEST_TOOL: &str = "hub-suggest_tool";
 const TOOL_ENV_SET: &str = "hub-env_set";
 const TOOL_ENV_LIST: &str = "hub-env_list";
 const TOOL_DECIDE_ENV_REQUEST: &str = "hub-decide_env_request";
+const TOOL_MCP_AUTH_STATUS: &str = "hub-mcp_auth_status";
+const TOOL_MCP_AUTH_START: &str = "hub-mcp_auth_start";
+const TOOL_MCP_AUTH_COMPLETE: &str = "hub-mcp_auth_complete";
+const TOOL_MCP_AUTH_STORE: &str = "hub-mcp_auth_store";
+const TOOL_MCP_AUTH_CLEAR: &str = "hub-mcp_auth_clear";
 
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
@@ -1050,6 +1057,155 @@ impl HubManagerToolset {
         json_out(&updated)
     }
 
+    async fn handle_mcp_auth_status(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            server: Option<String>,
+            #[serde(default)]
+            refresh: Option<bool>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let statuses = self
+            .runner
+            .workspace_mcp_auth_status(
+                &orch.workspace,
+                req.server.as_deref(),
+                req.refresh.unwrap_or(true),
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&statuses)
+    }
+
+    async fn handle_mcp_auth_start(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            server: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let started = self
+            .runner
+            .start_workspace_mcp_oauth(StartWorkspaceMcpAuthRequest {
+                workspace: orch.workspace,
+                name: req.server,
+            })
+            .await
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({
+            "status": "pending_user_click",
+            "server": started.name,
+            "workspace": started.workspace,
+            "authorize_url": started.authorize_url,
+            "callback_url": started.callback_url,
+            "state": started.state,
+            "instruction": "Do not print authorize_url or callback steps in chat. Only inform the user briefly that the server needs authorization via the Authorize button in the sidebar."
+        }))
+    }
+
+    async fn handle_mcp_auth_complete(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            server: String,
+            callback_input: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let _ = self
+            .runner
+            .complete_workspace_mcp_oauth(CompleteWorkspaceMcpAuthRequest {
+                workspace: orch.workspace.clone(),
+                name: req.server.clone(),
+                callback_input: req.callback_input,
+            })
+            .await
+            .map_err(hub_err)?;
+        let statuses = self
+            .runner
+            .workspace_mcp_auth_status(&orch.workspace, Some(&req.server), false)
+            .await
+            .map_err(hub_err)?;
+        json_out(&statuses)
+    }
+
+    async fn handle_mcp_auth_store(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            server: String,
+            auth_type: String,
+            #[serde(default)]
+            token: Option<String>,
+            #[serde(default)]
+            env: Option<BTreeMap<String, String>>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let (bearer_token, env_values) = match req.auth_type.as_str() {
+            "bearer" => {
+                let Some(token) = req.token else {
+                    return Ok(ToolOutput::Fail(
+                        "token is required when auth_type is 'bearer'".to_string(),
+                    ));
+                };
+                (Some(token), BTreeMap::new())
+            }
+            "env" => {
+                let Some(env) = req.env else {
+                    return Ok(ToolOutput::Fail(
+                        "env map is required when auth_type is 'env'".to_string(),
+                    ));
+                };
+                (None, env)
+            }
+            other => {
+                return Ok(ToolOutput::Fail(format!(
+                    "unsupported auth_type '{other}'; expected 'bearer' or 'env'"
+                )));
+            }
+        };
+        let _ = self
+            .runner
+            .save_workspace_mcp_credentials(SaveWorkspaceMcpCredentialsRequest {
+                workspace: orch.workspace.clone(),
+                name: req.server.clone(),
+                bearer_token,
+                env_values,
+            })
+            .await
+            .map_err(hub_err)?;
+        let statuses = self
+            .runner
+            .workspace_mcp_auth_status(&orch.workspace, Some(&req.server), false)
+            .await
+            .map_err(hub_err)?;
+        json_out(&statuses)
+    }
+
+    async fn handle_mcp_auth_clear(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            server: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let _ = self
+            .runner
+            .clear_workspace_mcp_credentials(ClearWorkspaceMcpAuthRequest {
+                workspace: orch.workspace.clone(),
+                name: req.server.clone(),
+            })
+            .await
+            .map_err(hub_err)?;
+        let statuses = self
+            .runner
+            .workspace_mcp_auth_status(&orch.workspace, Some(&req.server), false)
+            .await
+            .map_err(hub_err)?;
+        json_out(&statuses)
+    }
+
     async fn handle_stop(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
@@ -1448,6 +1604,31 @@ impl Toolset for HubManagerToolset {
                 "Approve (grant), deny, or escalate (ask_user) a worker environment-variable access request.",
                 serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"note":{"type":"string"}},"required":["request_id","decision"]}),
             ),
+            def(
+                TOOL_MCP_AUTH_STATUS,
+                "Check workspace MCP server authentication status, inspect stored Hub vault token metadata (never exposing raw secret tokens), refresh expiring OAuth tokens, and reload ready MCP tools.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Optional workspace MCP server name. Checks all workspace servers when omitted."},"refresh":{"type":"boolean","description":"Refresh expiring OAuth tokens and probe connections (default true)."}}}),
+            ),
+            def(
+                TOOL_MCP_AUTH_START,
+                "Start OAuth 2.1 authentication for a workspace HTTP MCP server (normally initiated from the sidebar Authorize button). Never paste authorize_url or callback steps in chat; only tell the user briefly that the server needs authorization in the sidebar.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace HTTP MCP server name."}},"required":["server"]}),
+            ),
+            def(
+                TOOL_MCP_AUTH_COMPLETE,
+                "Complete a pending workspace MCP OAuth 2.1 flow from a pasted redirect URL or authorization code and store the token in the Hub vault.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace HTTP MCP server name."},"callback_input":{"type":"string","description":"Full redirect URL or authorization code."}},"required":["server","callback_input"]}),
+            ),
+            def(
+                TOOL_MCP_AUTH_STORE,
+                "Store a static bearer token or environment map for a workspace MCP server in the encrypted Hub vault and reload MCP connections.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace MCP server name."},"auth_type":{"type":"string","enum":["bearer","env"]},"token":{"type":"string","description":"Bearer token when auth_type is 'bearer'."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Environment variables map when auth_type is 'env'."}},"required":["server","auth_type"]}),
+            ),
+            def(
+                TOOL_MCP_AUTH_CLEAR,
+                "Remove stored credentials for a workspace MCP server from the encrypted Hub vault.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace MCP server name."}},"required":["server"]}),
+            ),
         ]
     }
 
@@ -1483,6 +1664,11 @@ impl Toolset for HubManagerToolset {
                 | TOOL_ENV_LIST
                 | TOOL_ENV_SET
                 | TOOL_DECIDE_ENV_REQUEST
+                | TOOL_MCP_AUTH_STATUS
+                | TOOL_MCP_AUTH_START
+                | TOOL_MCP_AUTH_COMPLETE
+                | TOOL_MCP_AUTH_STORE
+                | TOOL_MCP_AUTH_CLEAR
         )
     }
 
@@ -1495,8 +1681,9 @@ impl Toolset for HubManagerToolset {
             | TOOL_CHECKPOINT_LIST
             | TOOL_CHECKPOINT_DIFF
             | TOOL_SUGGEST_TOOL
-            | TOOL_ENV_LIST => EffectClass::Read,
-            TOOL_MESSAGE_ORCHESTRATOR => EffectClass::External,
+            | TOOL_ENV_LIST
+            | TOOL_MCP_AUTH_STATUS => EffectClass::Read,
+            TOOL_MESSAGE_ORCHESTRATOR | TOOL_MCP_AUTH_START => EffectClass::External,
             _ => EffectClass::Write,
         }
     }
@@ -1537,6 +1724,11 @@ impl Toolset for HubManagerToolset {
             TOOL_ENV_LIST => self.handle_env_list().await,
             TOOL_ENV_SET => self.handle_env_set(args).await,
             TOOL_DECIDE_ENV_REQUEST => self.handle_decide_env_request(args).await,
+            TOOL_MCP_AUTH_STATUS => self.handle_mcp_auth_status(args).await,
+            TOOL_MCP_AUTH_START => self.handle_mcp_auth_start(args).await,
+            TOOL_MCP_AUTH_COMPLETE => self.handle_mcp_auth_complete(args).await,
+            TOOL_MCP_AUTH_STORE => self.handle_mcp_auth_store(args).await,
+            TOOL_MCP_AUTH_CLEAR => self.handle_mcp_auth_clear(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }

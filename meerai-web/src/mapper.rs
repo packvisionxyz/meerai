@@ -10,7 +10,8 @@ use meerai_common::settings::{
 use meerai_core::EffectClass;
 use meerai_host::{
     Backend, ChatGptLoginStatus, DiffRowKind, FileChangeEntry, FileDiffView, ForgetModel,
-    HostAuthKind, HostDefinitionsDiagnostics, HostError, HostInfoSnapshot, HostProvidersSnapshot,
+    HostAuthKind, HostDefinitionsDiagnostics, HostError, HostInfoSnapshot, HostMcpAuthEvent,
+    HostMcpAuthKind, HostMcpAuthStatus, HostMcpServerInfo, HostProvidersSnapshot,
     HostSettingsUpdate, InstalledPack, LiveEntry, LiveSessionDetail, LiveSessionSummary,
     ModelRoute, ProjectMemory, PromptSourceKind, RegistryEventKind, RegistrySnapshot,
     ResolvedThemeHex, SearchMatch, SearchMode, SearchPreview, SessionStatus as HostSessionStatus,
@@ -27,14 +28,15 @@ use meerai_web_protocol::{
     ContextBreakdownDto, ContextSettingsDto, DefinitionInfoDto, DefinitionsDiagnosticsDto,
     DiffCellDto, DiffRowDto, DiffRowKindDto, EffectClassDto, EffortDto, FileChangeDto,
     FileDiffResponse, GrantScopeDto, HostInfoDto, LoopDto, LoopItemDto, LoopItemStatusDto,
-    LoopPhaseDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, PromptSourceKindDto,
-    ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto,
-    QuestionRequestDto, RewindScopeDto, RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto,
-    SearchModeDto, SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto,
-    SettingsSnapshotDto, ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse,
-    ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto,
-    UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto,
-    WorkspacePreviewResponse, WorkspaceSearchMatchDto, WorkspaceSearchResponse,
+    LoopPhaseDto, McpAuthKindDto, McpAuthStateDto, McpAuthStatusDto, McpServerInfoDto, MemoryDto,
+    ModelItemDto, PackDto, PromptSourceKindDto, ProviderItemDto, ProvidersResponse,
+    QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto,
+    RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, SessionDetailDto,
+    SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
+    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, ThemeOverrideDto,
+    ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto, UnifiedLineKindDto,
+    UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
+    WorkspaceSearchMatchDto, WorkspaceSearchResponse,
 };
 use serde::Serialize;
 
@@ -664,7 +666,89 @@ pub fn map_view_event(kind: RegistryEventKind) -> ViewEvent {
                 message: None,
             },
         },
+        RegistryEventKind::McpAuthUpdated { event, mcp_servers } => {
+            let mapped_servers = mcp_servers.into_iter().map(map_mcp_server_info).collect();
+            match event {
+                HostMcpAuthEvent::Started {
+                    server,
+                    authorize_url,
+                    callback_url,
+                    state: _,
+                } => ViewEvent::McpAuthUpdated {
+                    server,
+                    state: McpAuthStateDto::Started,
+                    authorize_url: Some(authorize_url),
+                    callback_url: Some(callback_url),
+                    message: None,
+                    mcp_servers: mapped_servers,
+                },
+                HostMcpAuthEvent::Completed { server } => ViewEvent::McpAuthUpdated {
+                    server,
+                    state: McpAuthStateDto::Completed,
+                    authorize_url: None,
+                    callback_url: None,
+                    message: None,
+                    mcp_servers: mapped_servers,
+                },
+                HostMcpAuthEvent::Failed { server, message } => ViewEvent::McpAuthUpdated {
+                    server,
+                    state: McpAuthStateDto::Failed,
+                    authorize_url: None,
+                    callback_url: None,
+                    message: Some(message),
+                    mcp_servers: mapped_servers,
+                },
+                HostMcpAuthEvent::Cleared { server } => ViewEvent::McpAuthUpdated {
+                    server,
+                    state: McpAuthStateDto::Cleared,
+                    authorize_url: None,
+                    callback_url: None,
+                    message: None,
+                    mcp_servers: mapped_servers,
+                },
+            }
+        }
         RegistryEventKind::HostDisconnected => ViewEvent::HostDisconnected,
+    }
+}
+
+pub fn map_mcp_server_info(server: HostMcpServerInfo) -> McpServerInfoDto {
+    McpServerInfoDto {
+        name: server.name,
+        kind: server.kind,
+        enabled: server.enabled,
+        status: server.status.label().to_string(),
+        tools: server.tools,
+        detail: server.detail,
+    }
+}
+
+fn map_mcp_auth_kind(kind: HostMcpAuthKind) -> McpAuthKindDto {
+    match kind {
+        HostMcpAuthKind::None => McpAuthKindDto::None,
+        HostMcpAuthKind::Bearer => McpAuthKindDto::Bearer,
+        HostMcpAuthKind::Env => McpAuthKindDto::Env,
+        HostMcpAuthKind::Oauth => McpAuthKindDto::Oauth,
+    }
+}
+
+pub fn map_mcp_auth_status(item: HostMcpAuthStatus) -> McpAuthStatusDto {
+    McpAuthStatusDto {
+        server: item.server,
+        kind: item.kind,
+        enabled: item.enabled,
+        status: item.status.label().to_string(),
+        configured_auth: map_mcp_auth_kind(item.configured_auth),
+        stored_auth: map_mcp_auth_kind(item.stored_auth),
+        has_token: item.has_token,
+        has_refresh_token: item.has_refresh_token,
+        expired: item.expired,
+        refreshed: item.refreshed,
+        expires_at_ms: item.expires_at_ms,
+        scopes: item.scopes,
+        env_keys: item.env_keys,
+        tools: item.tools,
+        detail: item.detail,
     }
 }
 

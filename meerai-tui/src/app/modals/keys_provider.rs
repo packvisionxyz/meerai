@@ -6,7 +6,7 @@ impl AppState {
         modal: ActiveModal,
         key: KeyEvent,
         has_ctrl: bool,
-        _has_alt: bool,
+        has_alt: bool,
     ) -> bool {
         match modal {
             ActiveModal::ProviderSelect {
@@ -194,6 +194,58 @@ impl AppState {
                     provider_id,
                     provider_name,
                     url,
+                    input,
+                    error,
+                    busy,
+                });
+                true
+            }
+            ActiveModal::McpOAuth {
+                server,
+                url,
+                callback_url,
+                mut input,
+                mut error,
+                mut busy,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.modal = None;
+                        return true;
+                    }
+                    KeyCode::Char('y') if has_ctrl => {
+                        self.copy_text_to_clipboard(&url);
+                        self.status_notice =
+                            Some("MCP authorize URL copied to clipboard".to_string());
+                    }
+                    KeyCode::Char('o') if !has_alt && (has_ctrl || input.is_empty()) => {
+                        if let Err(err) = meerai_host::open_external_url(&url) {
+                            error = Some(format!("Could not open browser: {err}"));
+                        } else {
+                            self.status_notice =
+                                Some(format!("Opened browser for MCP \"{server}\""));
+                        }
+                    }
+                    _ => match handle_text_key(&mut input, key, 64, false, false) {
+                        TextAction::Submit => {
+                            let trimmed = input.trim().to_string();
+                            if !trimmed.is_empty() && !busy {
+                                busy = true;
+                                error = None;
+                                self.handle_slash_command(&format!("/mcp auth {server} {trimmed}"));
+                                input.clear();
+                            }
+                        }
+                        TextAction::Edited => {
+                            error = None;
+                        }
+                        TextAction::Ignored => {}
+                    },
+                }
+                self.modal = Some(ActiveModal::McpOAuth {
+                    server,
+                    url,
+                    callback_url,
                     input,
                     error,
                     busy,

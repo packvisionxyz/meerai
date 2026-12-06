@@ -6,6 +6,7 @@ mod files;
 mod hub_env;
 mod hub_permissions;
 mod hub_telegram;
+mod mcp_cache;
 mod memory;
 mod packs;
 mod routes;
@@ -34,6 +35,7 @@ pub use hub_permissions::{
 pub use hub_telegram::{
     HubTelegramItem, HubTelegramItemKind, HubTelegramItemStatus, NewHubTelegramItem,
 };
+pub use mcp_cache::{CachedMcpTool, McpCacheEntry, McpCacheRepo};
 pub use meerai_core::network::NetworkAccessMode;
 pub use memory::{
     DEFAULT_MEMORY_PROMPT_BYTES, MemoryRepo, NewProjectMemory, ProjectMemory, ProjectMemoryKind,

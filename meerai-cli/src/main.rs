@@ -829,6 +829,7 @@ async fn main() -> Result<()> {
         default_provider: active_provider.clone(),
         default_model: active_model.clone(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        mcp_runtime: Default::default(),
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,

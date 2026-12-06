@@ -1971,6 +1971,18 @@ pub enum HubSseEvent {
         only_acknowledged: bool,
     },
     InboxUpdated,
+    McpOauthPending {
+        workspace: String,
+        server: String,
+        authorize_url: String,
+        callback_url: String,
+        state: String,
+    },
+    McpOauthResolved {
+        workspace: String,
+        server: String,
+        status: String,
+    },
     SessionUpdated {
         session_id: String,
     },

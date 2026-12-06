@@ -250,7 +250,10 @@ export class HubStreamManager {
       const sid = event.data.session_id
       const activeSid = this.hooks.getActiveChatSessionId()
       const inspectedSid = this.hooks.getInspectedSessionId?.() ?? null
-      if ((activeSid && activeSid === sid) || (inspectedSid && inspectedSid === sid)) {
+      if (
+        (activeSid && activeSid === sid) ||
+        (inspectedSid && inspectedSid === sid)
+      ) {
         this.scheduleSessionRefresh(sid)
       }
     }

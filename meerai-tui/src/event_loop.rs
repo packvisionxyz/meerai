@@ -9,8 +9,8 @@ use futures::StreamExt;
 use meerai_agents::{AgentCommand, AgentEvent, SessionItem};
 use meerai_core::env::now_millis;
 use meerai_host::{
-    HostActionContext, LiveEntry, LiveSessionDetail, RegistryEvent, RegistryEventKind,
-    SubscribeResult, execute_host_action,
+    HostActionContext, HostMcpAuthEvent, HostMcpServerInfo, LiveEntry, LiveSessionDetail,
+    RegistryEvent, RegistryEventKind, SubscribeResult, execute_host_action,
 };
 use meerai_session::{LoggedEvent, SessionId, SessionSummary};
 use tokio::sync::{broadcast, mpsc};
@@ -100,6 +100,10 @@ enum LoopMsg {
         key: String,
         result: Result<String>,
     },
+    McpAuthUpdated {
+        event: HostMcpAuthEvent,
+        servers: Vec<HostMcpServerInfo>,
+    },
     MemoriesLoaded(Result<Vec<meerai_host::ProjectMemory>>),
     RoutesLoaded(Result<meerai_host::RoutingSettings>),
     PacksLoaded(Result<Vec<meerai_host::InstalledPack>>),
@@ -122,6 +126,30 @@ pub async fn run_event_loop(
         drop(event_rx);
     } else {
         spawn_tab_forwarder(app.tab().tab_id, event_rx, loop_tx.clone());
+    }
+    if let Some(opener) = app.session_opener.clone()
+        && let Some(mut mcp_rx) = opener.subscribe_mcp_auth()
+    {
+        let tx = loop_tx.clone();
+        let default_root = app.workspace_root.clone();
+        tokio::spawn(async move {
+            loop {
+                match mcp_rx.recv().await {
+                    Ok(event) => {
+                        let root = opener
+                            .project_root_for(None)
+                            .await
+                            .unwrap_or(default_root.clone());
+                        let servers = opener.mcp_servers(&root).await.unwrap_or_default();
+                        if tx.send(LoopMsg::McpAuthUpdated { event, servers }).is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
     let mut last_status: Option<terminal::TerminalStatus> = None;
@@ -1361,16 +1389,7 @@ fn handle_loop_msg(
             servers,
         } => {
             if let Some(servers) = servers {
-                app.mcp_servers = servers
-                    .iter()
-                    .map(|server| crate::app::McpServerView {
-                        name: server.name.clone(),
-                        kind: server.kind.clone(),
-                        status: server.status.label().to_string(),
-                        tools: server.tools.clone(),
-                        error: server.detail.clone(),
-                    })
-                    .collect();
+                apply_mcp_server_views(app, &servers);
             }
             if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.tab_id == tab_id) {
                 tab.auto_follow = true;
@@ -1380,6 +1399,64 @@ fn handle_loop_msg(
                         text: format!("{error:#}"),
                         expanded: false,
                     }),
+                }
+            }
+            true
+        }
+        LoopMsg::McpAuthUpdated { event, servers } => {
+            if !servers.is_empty() {
+                apply_mcp_server_views(app, &servers);
+            }
+            match event {
+                HostMcpAuthEvent::Started {
+                    server,
+                    authorize_url,
+                    callback_url,
+                    ..
+                } => {
+                    app.modal = Some(ActiveModal::McpOAuth {
+                        server,
+                        url: authorize_url,
+                        callback_url,
+                        input: Default::default(),
+                        error: None,
+                        busy: false,
+                    });
+                }
+                HostMcpAuthEvent::Completed { server } => {
+                    if matches!(
+                        &app.modal,
+                        Some(ActiveModal::McpOAuth { server: current, .. }) if current == &server
+                    ) {
+                        app.modal = None;
+                    }
+                    app.status_notice = Some(format!("Authenticated MCP server \"{server}\""));
+                }
+                HostMcpAuthEvent::Failed { server, message } => {
+                    if let Some(ActiveModal::McpOAuth {
+                        server: current,
+                        error,
+                        busy,
+                        ..
+                    }) = &mut app.modal
+                        && current == &server
+                    {
+                        *error = Some(message);
+                        *busy = false;
+                    } else {
+                        app.status_notice = Some(format!(
+                            "MCP authentication failed for \"{server}\": {message}"
+                        ));
+                    }
+                }
+                HostMcpAuthEvent::Cleared { server } => {
+                    if matches!(
+                        &app.modal,
+                        Some(ActiveModal::McpOAuth { server: current, .. }) if current == &server
+                    ) {
+                        app.modal = None;
+                    }
+                    app.status_notice = Some(format!("Cleared credentials for MCP \"{server}\""));
                 }
             }
             true
@@ -1399,6 +1476,19 @@ fn handle_loop_msg(
             true
         }
     }
+}
+
+fn apply_mcp_server_views(app: &mut AppState, servers: &[HostMcpServerInfo]) {
+    app.mcp_servers = servers
+        .iter()
+        .map(|server| crate::app::McpServerView {
+            name: server.name.clone(),
+            kind: server.kind.clone(),
+            status: server.status.label().to_string(),
+            tools: server.tools.clone(),
+            error: server.detail.clone(),
+        })
+        .collect();
 }
 
 fn mount_opened_session(

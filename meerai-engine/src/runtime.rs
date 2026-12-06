@@ -236,6 +236,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         default_provider: active_provider.clone(),
         default_model: active_model.clone(),
         mcp: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+        mcp_runtime: Default::default(),
         shared_routing: cfg.shared_routing,
         hub_toolset_factory: cfg.hub_toolset_factory,
         hub_env_resolver_factory: cfg.hub_env_resolver_factory,

@@ -374,6 +374,24 @@ impl AppState {
                         self.modal = None;
                         return true;
                     }
+                    KeyCode::Char('a') => {
+                        let ordered = crate::app::ordered_mcp_views(&self.mcp_servers);
+                        if let Some(srv) = ordered.get(selected) {
+                            let name = srv.name.clone();
+                            self.handle_slash_command(&format!("/mcp auth {name}"));
+                            self.modal = None;
+                            return true;
+                        }
+                    }
+                    KeyCode::Char('x') => {
+                        let ordered = crate::app::ordered_mcp_views(&self.mcp_servers);
+                        if let Some(srv) = ordered.get(selected) {
+                            let name = srv.name.clone();
+                            self.handle_slash_command(&format!("/mcp clear {name}"));
+                            self.modal = None;
+                            return true;
+                        }
+                    }
                     _ => {}
                 }
                 self.modal = Some(ActiveModal::McpServers { selected });

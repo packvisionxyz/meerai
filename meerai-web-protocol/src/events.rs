@@ -135,6 +135,18 @@ pub enum ViewEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    McpAuthUpdated {
+        server: String,
+        state: McpAuthStateDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorize_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        callback_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default)]
+        mcp_servers: Vec<McpServerInfoDto>,
+    },
     ResyncRequired,
     HostDisconnected,
 }

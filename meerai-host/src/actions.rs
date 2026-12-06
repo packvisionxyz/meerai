@@ -58,6 +58,23 @@ pub enum HostAction {
     McpTrustProject,
     McpRevokeProject,
     McpReload,
+    McpAuthStatus {
+        server: Option<String>,
+    },
+    McpAuthStart {
+        server: String,
+    },
+    McpAuthComplete {
+        server: String,
+        callback_input: String,
+    },
+    McpAuthStoreBearer {
+        server: String,
+        token: String,
+    },
+    McpAuthClear {
+        server: String,
+    },
     InstallPack {
         source: String,
         rev: Option<String>,
@@ -105,7 +122,15 @@ impl HostAction {
     pub fn touches_mcp(&self) -> bool {
         matches!(
             self,
-            Self::ListMcpServers | Self::McpTrustProject | Self::McpRevokeProject | Self::McpReload
+            Self::ListMcpServers
+                | Self::McpTrustProject
+                | Self::McpRevokeProject
+                | Self::McpReload
+                | Self::McpAuthStatus { .. }
+                | Self::McpAuthStart { .. }
+                | Self::McpAuthComplete { .. }
+                | Self::McpAuthStoreBearer { .. }
+                | Self::McpAuthClear { .. }
         )
     }
 }
@@ -137,13 +162,7 @@ pub fn parse_host_action(raw: &str) -> Option<HostAction> {
         "/routing" | "/routes" => parse_routing(rest),
         "/packs" => Some(HostAction::ListPacks),
         "/pack" => parse_pack(rest),
-        "/mcp" => match rest.trim() {
-            "" | "list" => Some(HostAction::ListMcpServers),
-            "trust" => Some(HostAction::McpTrustProject),
-            "untrust" | "revoke" => Some(HostAction::McpRevokeProject),
-            "reload" => Some(HostAction::McpReload),
-            _ => None,
-        },
+        "/mcp" => parse_mcp(rest),
         "/definitions" | "/skills" => Some(HostAction::Definitions),
         "/subagent" | "/subagents" => parse_subagent(rest),
         "/open" => parse_open(rest),
@@ -159,6 +178,54 @@ fn parse_open(rest: &str) -> Option<HostAction> {
         path: reference.path,
         line: reference.line,
     })
+}
+
+fn parse_mcp(rest: &str) -> Option<HostAction> {
+    let trimmed = rest.trim();
+    match trimmed {
+        "" | "list" => return Some(HostAction::ListMcpServers),
+        "trust" => return Some(HostAction::McpTrustProject),
+        "untrust" | "revoke" => return Some(HostAction::McpRevokeProject),
+        "reload" => return Some(HostAction::McpReload),
+        "status" => return Some(HostAction::McpAuthStatus { server: None }),
+        _ => {}
+    }
+    let (sub, arg) = trimmed.split_once(char::is_whitespace)?;
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return None;
+    }
+    match sub {
+        "status" => Some(HostAction::McpAuthStatus {
+            server: Some(arg.to_string()),
+        }),
+        "auth" => match arg.split_once(char::is_whitespace) {
+            Some((server, callback)) => {
+                let server = server.trim();
+                let callback = callback.trim();
+                (!server.is_empty() && !callback.is_empty()).then(|| HostAction::McpAuthComplete {
+                    server: server.to_string(),
+                    callback_input: callback.to_string(),
+                })
+            }
+            None => Some(HostAction::McpAuthStart {
+                server: arg.to_string(),
+            }),
+        },
+        "token" => {
+            let (server, token) = arg.split_once(char::is_whitespace)?;
+            let server = server.trim();
+            let token = token.trim();
+            (!server.is_empty() && !token.is_empty()).then(|| HostAction::McpAuthStoreBearer {
+                server: server.to_string(),
+                token: token.to_string(),
+            })
+        }
+        "clear" | "logout" => Some(HostAction::McpAuthClear {
+            server: arg.to_string(),
+        }),
+        _ => None,
+    }
 }
 
 fn parse_id(rest: &str) -> Option<String> {
@@ -535,6 +602,90 @@ pub async fn execute_host_action(ctx: HostActionContext<'_>, action: HostAction)
             let servers = ctx.opener.mcp_reload(ctx.mcp_project_root).await?;
             Ok(render_mcp_servers(&servers))
         }
+        HostAction::McpAuthStatus { server } => {
+            let statuses = ctx
+                .opener
+                .mcp_auth_status(ctx.mcp_project_root, server.as_deref(), true)
+                .await?;
+            if statuses.is_empty() {
+                return Ok("No matching MCP servers configured.".to_string());
+            }
+            let lines: Vec<String> = statuses
+                .into_iter()
+                .map(|s| {
+                    let token_note = if s.has_token {
+                        format!(
+                            "token stored ({}{})",
+                            match s.stored_auth {
+                                crate::session::HostMcpAuthKind::Oauth => "oauth",
+                                crate::session::HostMcpAuthKind::Bearer => "bearer",
+                                crate::session::HostMcpAuthKind::Env => "env",
+                                crate::session::HostMcpAuthKind::None => "none",
+                            },
+                            if s.refreshed { ", refreshed" } else { "" }
+                        )
+                    } else {
+                        "no stored token".to_string()
+                    };
+                    format!(
+                        "- {} [{}] [{}] ({})",
+                        s.server,
+                        s.kind,
+                        s.status.label(),
+                        token_note
+                    )
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        HostAction::McpAuthStart { server } => {
+            let started = ctx
+                .opener
+                .mcp_auth_start(ctx.mcp_project_root, &server)
+                .await?;
+            Ok(format!(
+                "MCP OAuth started for '{}'. Click to open in browser or copy this URL into another browser:\n{}\n\nCallback listener: {}",
+                started.server, started.authorize_url, started.callback_url
+            ))
+        }
+        HostAction::McpAuthComplete {
+            server,
+            callback_input,
+        } => {
+            let status = ctx
+                .opener
+                .mcp_auth_complete(ctx.mcp_project_root, &server, &callback_input)
+                .await?;
+            Ok(format!(
+                "Authenticated MCP server '{}' (status: {}, {} tools).",
+                status.server,
+                status.status.label(),
+                status.tools.len()
+            ))
+        }
+        HostAction::McpAuthStoreBearer { server, token } => {
+            let status = ctx
+                .opener
+                .mcp_auth_store_bearer(ctx.mcp_project_root, &server, &token)
+                .await?;
+            Ok(format!(
+                "Stored bearer credential for MCP server '{}' (status: {}, {} tools).",
+                status.server,
+                status.status.label(),
+                status.tools.len()
+            ))
+        }
+        HostAction::McpAuthClear { server } => {
+            let status = ctx
+                .opener
+                .mcp_auth_clear(ctx.mcp_project_root, &server)
+                .await?;
+            Ok(format!(
+                "Cleared stored credentials for MCP server '{}' (status: {}).",
+                status.server,
+                status.status.label()
+            ))
+        }
         HostAction::InstallPack { source, rev } => {
             let pack = ctx.opener.install_pack(&source, rev.as_deref()).await?;
             Ok(format!("Installed pack {} at {}", pack.id, pack.pinned_rev))
@@ -875,6 +1026,25 @@ mod tests {
         assert_eq!(
             parse_host_action("/mcp reload"),
             Some(HostAction::McpReload)
+        );
+        assert_eq!(
+            parse_host_action("/mcp auth packvision"),
+            Some(HostAction::McpAuthStart {
+                server: "packvision".to_string()
+            })
+        );
+        assert_eq!(
+            parse_host_action("/mcp auth packvision http://127.0.0.1:9/cb?code=1"),
+            Some(HostAction::McpAuthComplete {
+                server: "packvision".to_string(),
+                callback_input: "http://127.0.0.1:9/cb?code=1".to_string()
+            })
+        );
+        assert_eq!(
+            parse_host_action("/mcp clear packvision"),
+            Some(HostAction::McpAuthClear {
+                server: "packvision".to_string()
+            })
         );
         assert_eq!(parse_host_action("/mcp bogus"), None);
         assert_eq!(

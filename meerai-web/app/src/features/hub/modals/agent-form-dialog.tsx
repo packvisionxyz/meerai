@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react"
+import { Search01Icon } from "@hugeicons/core-free-icons"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { type ReactNode, useEffect, useMemo, useState } from "react"
 
 import type {
+  EffortDto,
   HubAgentCapabilities,
   HubAgentDto,
   HubCostWindow,
@@ -14,6 +17,7 @@ import type {
   WorkspaceCatalogDto,
 } from "@/protocol/generated"
 
+import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
   Dialog,
@@ -31,10 +35,26 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select.tsx"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs.tsx"
 import { Textarea } from "@/components/ui/textarea.tsx"
+import { cn } from "@/lib/utils.ts"
 import { createHubAgent, updateHubAgent } from "@/transport/hub-api.ts"
 
 const EMPTY_VALUE = "__default__"
+const EFFORT_OPTIONS: ReadonlyArray<EffortDto> = [
+  "low",
+  "medium",
+  "high",
+  "extrahigh",
+  "max",
+]
+
+type ConfigTab = "general" | "execution" | "capabilities"
 
 export interface AgentFormDialogProps {
   open: boolean
@@ -60,6 +80,121 @@ function defaultCaps(agent?: HubAgentDto): HubAgentCapabilities {
   )
 }
 
+function FormField({
+  label,
+  htmlFor,
+  hint,
+  children,
+}: {
+  label: string
+  htmlFor?: string
+  hint?: string
+  children: ReactNode
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor={htmlFor}
+          className="text-muted-foreground text-2xs block font-medium"
+        >
+          {label}
+        </label>
+        {hint && <span className="text-faint text-3xs">{hint}</span>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function ConfigSection({
+  title,
+  description,
+  children,
+}: {
+  title: string
+  description?: string
+  children: ReactNode
+}) {
+  return (
+    <section className="border-border bg-surface-subtle/60 space-y-3 rounded-2xl border p-3.5">
+      <div>
+        <h3 className="text-foreground text-xs font-semibold">{title}</h3>
+        {description && (
+          <p className="text-muted-foreground text-2xs mt-0.5">{description}</p>
+        )}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function GrantRow({
+  label,
+  title,
+  badge,
+  active,
+  children,
+}: {
+  label: string
+  title?: string
+  badge?: string
+  active: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 transition-colors",
+        active
+          ? "border-primary/40 bg-surface-active/40"
+          : "border-border/60 bg-card/60",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="text-2xs truncate font-mono" title={title ?? label}>
+          {label}
+        </span>
+        {badge && (
+          <Badge variant="outline" className="text-3xs shrink-0 px-1 py-0">
+            {badge}
+          </Badge>
+        )}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function PermissionSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: HubPermissionLevel | ""
+  onChange: (next: HubPermissionLevel | "") => void
+}) {
+  return (
+    <Select
+      value={value || EMPTY_VALUE}
+      onValueChange={(v) =>
+        onChange((!v || v === EMPTY_VALUE ? "" : v) as HubPermissionLevel | "")
+      }
+    >
+      <SelectTrigger size="sm" aria-label={label} className="w-24 shrink-0">
+        <SelectValue>{value || "inherit"}</SelectValue>
+      </SelectTrigger>
+      <SelectContent alignItemWithTrigger={false}>
+        <SelectItem value={EMPTY_VALUE}>inherit</SelectItem>
+        <SelectItem value="allow">allow</SelectItem>
+        <SelectItem value="ask">ask</SelectItem>
+        <SelectItem value="deny">deny</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
+
 export function AgentFormDialog({
   open,
   workspace,
@@ -73,6 +208,8 @@ export function AgentFormDialog({
   const isEditing = Boolean(editingAgent)
   const isOrchestrator = editingAgent?.role === "orchestrator"
 
+  const [tab, setTab] = useState<ConfigTab>("general")
+  const [capQuery, setCapQuery] = useState("")
   const [name, setName] = useState("")
   const [provider, setProvider] = useState("")
   const [model, setModel] = useState("")
@@ -94,6 +231,8 @@ export function AgentFormDialog({
 
   useEffect(() => {
     if (!open) return
+    setTab("general")
+    setCapQuery("")
     setError(null)
     if (editingAgent) {
       setName(editingAgent.name)
@@ -136,11 +275,77 @@ export function AgentFormDialog({
     setCaps(defaultCaps())
   }, [open, editingAgent, template])
 
-  if (!open) return null
-
-  const availableModels = (providers?.models ?? []).filter(
-    (m) => !provider || m.provider === provider,
+  const availableModels = useMemo(
+    () =>
+      (providers?.models ?? []).filter(
+        (m) => !provider || m.provider === provider,
+      ),
+    [providers?.models, provider],
   )
+
+  const effortChoices = useMemo(() => {
+    if (!effort || EFFORT_OPTIONS.includes(effort as EffortDto)) {
+      return EFFORT_OPTIONS
+    }
+    return [effort, ...EFFORT_OPTIONS]
+  }, [effort])
+
+  const overrideCount =
+    (caps.subagents?.length ?? 0) +
+    (caps.mcp_servers?.length ?? 0) +
+    (caps.tools?.length ?? 0) +
+    (caps.working_dirs?.length ?? 0) +
+    (caps.env_vars?.length ?? 0)
+
+  const query = capQuery.trim().toLowerCase()
+  const filteredSubagents = useMemo(
+    () =>
+      (catalog?.subagents ?? []).filter(
+        (s) =>
+          !query ||
+          s.id.toLowerCase().includes(query) ||
+          (s.description ?? "").toLowerCase().includes(query),
+      ),
+    [catalog?.subagents, query],
+  )
+  const filteredMcpServers = useMemo(
+    () =>
+      (catalog?.mcp_servers ?? []).filter(
+        (m) => !query || m.name.toLowerCase().includes(query),
+      ),
+    [catalog?.mcp_servers, query],
+  )
+  const filteredEnvVars = useMemo(
+    () =>
+      (catalog?.env_vars ?? []).filter(
+        (e) =>
+          !query ||
+          e.key.toLowerCase().includes(query) ||
+          e.description.toLowerCase().includes(query),
+      ),
+    [catalog?.env_vars, query],
+  )
+  const filteredExternalDirs = useMemo(
+    () =>
+      (catalog?.external_dirs ?? []).filter(
+        (d) => !query || d.path.toLowerCase().includes(query),
+      ),
+    [catalog?.external_dirs, query],
+  )
+  const filteredTools = useMemo(
+    () =>
+      [...(catalog?.tools ?? [])]
+        .filter(
+          (t) =>
+            !query ||
+            t.id.toLowerCase().includes(query) ||
+            t.description.toLowerCase().includes(query),
+        )
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    [catalog?.tools, query],
+  )
+
+  if (!open) return null
 
   const setMcpPerm = (server: string, perm: HubPermissionLevel | "") => {
     setCaps((prev) => {
@@ -199,6 +404,17 @@ export function AgentFormDialog({
     })
   }
 
+  const resetGrants = () => {
+    setCaps((prev) => ({
+      mcp_servers: [],
+      working_dirs: [],
+      subagents: [],
+      tools: [],
+      env_vars: [],
+      network: prev.network ?? null,
+    }))
+  }
+
   const handleSubmit = async () => {
     if (submitting) return
     const parsedTemp = temperature.trim() ? Number(temperature.trim()) : null
@@ -206,10 +422,16 @@ export function AgentFormDialog({
       parsedTemp !== null &&
       (Number.isNaN(parsedTemp) || parsedTemp < 0 || parsedTemp > 2)
     ) {
+      setTab("general")
       setError("Temperature must be between 0.0 and 2.0")
       return
     }
     const parsedCost = maxCostUsd.trim() ? Number(maxCostUsd.trim()) : null
+    if (parsedCost !== null && (Number.isNaN(parsedCost) || parsedCost < 0)) {
+      setTab("execution")
+      setError("Max cost must be a non-negative number")
+      return
+    }
     const parsedDeadline = Number(deadlineSecs.trim()) || 600
 
     setSubmitting(true)
@@ -234,6 +456,7 @@ export function AgentFormDialog({
         onSaved(updated)
       } else {
         if (!name.trim()) {
+          setTab("general")
           setError("Worker name is required")
           setSubmitting(false)
           return
@@ -270,10 +493,17 @@ export function AgentFormDialog({
     }
   }
 
+  const hasVisibleCapabilities =
+    filteredSubagents.length > 0 ||
+    filteredMcpServers.length > 0 ||
+    filteredEnvVars.length > 0 ||
+    filteredExternalDirs.length > 0 ||
+    filteredTools.length > 0
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-2xl!">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88svh] flex-col overflow-hidden sm:max-w-3xl!">
+        <DialogHeader className="shrink-0">
           <DialogTitle>
             {isEditing
               ? `Configure ${editingAgent?.name}`
@@ -286,499 +516,543 @@ export function AgentFormDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65svh] space-y-3.5 overflow-y-auto pr-1 text-xs">
-          {!isEditing && (
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-name"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Worker name
-              </label>
-              <Input
-                id="agent-form-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="implementer"
-                autoFocus
-              />
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-provider"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Provider override
-              </label>
-              <Select
-                value={provider || EMPTY_VALUE}
-                onValueChange={(v) => {
-                  setProvider(!v || v === EMPTY_VALUE ? "" : v)
-                  setModel("")
-                }}
-              >
-                <SelectTrigger id="agent-form-provider" className="w-full">
-                  <SelectValue>
-                    {(providers?.providers ?? []).find((p) => p.id === provider)
-                      ?.displayName ?? "Workspace default"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value={EMPTY_VALUE}>Workspace default</SelectItem>
-                  {(providers?.providers ?? []).map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.displayName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-model"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Model override
-              </label>
-              <Select
-                value={model || EMPTY_VALUE}
-                onValueChange={(v) =>
-                  setModel(!v || v === EMPTY_VALUE ? "" : v)
-                }
-              >
-                <SelectTrigger id="agent-form-model" className="w-full">
-                  <SelectValue>
-                    {model || "Workspace / provider default"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value={EMPTY_VALUE}>
-                    Workspace / provider default
-                  </SelectItem>
-                  {availableModels.map((m) => (
-                    <SelectItem key={`${m.provider}/${m.id}`} value={m.id}>
-                      {m.id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-approval"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Approval mode
-              </label>
-              <Select
-                value={approvalMode}
-                disabled={isOrchestrator}
-                onValueChange={(v) => {
-                  if (v) setApprovalMode(v)
-                }}
-              >
-                <SelectTrigger id="agent-form-approval" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value="ask">ask</SelectItem>
-                  <SelectItem value="auto">auto</SelectItem>
-                  <SelectItem value="plan">plan</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-tool-profile"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Tool profile
-              </label>
-              <Select
-                value={toolProfile}
-                onValueChange={(v) => {
-                  if (v) setToolProfile(v as HubToolProfile)
-                }}
-              >
-                <SelectTrigger id="agent-form-tool-profile" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value="full">full</SelectItem>
-                  <SelectItem value="content">content</SelectItem>
-                  <SelectItem value="support">support</SelectItem>
-                  <SelectItem value="readonly">readonly</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-isolation"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Workspace isolation
-              </label>
-              <Select
-                value={isolation}
-                onValueChange={(v) => {
-                  if (v) setIsolation(v as HubWorkspaceIsolation)
-                }}
-              >
-                <SelectTrigger id="agent-form-isolation" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value="shared_lock">shared_lock</SelectItem>
-                  <SelectItem value="git_worktree">git_worktree</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="agent-form-notify"
-                className="text-muted-foreground text-2xs block font-medium"
-              >
-                Notify manager
-              </label>
-              <Select
-                value={notifyManager}
-                onValueChange={(v) => {
-                  if (v) setNotifyManager(v as HubNotifyMode)
-                }}
-              >
-                <SelectTrigger id="agent-form-notify" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectItem value="always">always</SelectItem>
-                  <SelectItem value="on_exception">on_exception</SelectItem>
-                  <SelectItem value="never">never</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <span className="text-muted-foreground text-2xs block font-medium">
-                Effort / Temp
-              </span>
-              <div className="flex gap-1.5">
-                <Input
-                  aria-label="Reasoning effort"
-                  value={effort}
-                  onChange={(e) => setEffort(e.target.value)}
-                  placeholder="effort"
-                />
-                <Input
-                  aria-label="Temperature"
-                  inputMode="decimal"
-                  value={temperature}
-                  onChange={(e) => setTemperature(e.target.value)}
-                  placeholder="temp"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <span className="text-muted-foreground text-2xs block font-medium">
-                Max cost USD / window / deadline
-              </span>
-              <div className="flex gap-1.5">
-                <Input
-                  aria-label="Max cost USD"
-                  inputMode="decimal"
-                  value={maxCostUsd}
-                  onChange={(e) => setMaxCostUsd(e.target.value)}
-                  placeholder="$"
-                />
-                <Select
-                  value={costWindow}
-                  onValueChange={(v) => {
-                    if (v) setCostWindow(v as HubCostWindow)
-                  }}
+        <Tabs
+          value={tab}
+          onValueChange={(v) => setTab(v as ConfigTab)}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <TabsList className="shrink-0">
+            <TabsTrigger value="general">General</TabsTrigger>
+            <TabsTrigger value="execution">Execution & Limits</TabsTrigger>
+            <TabsTrigger value="capabilities">
+              <span>Capabilities</span>
+              {overrideCount > 0 && (
+                <Badge
+                  variant="secondary"
+                  className="text-3xs ml-1 px-1.5 py-0 font-mono"
                 >
-                  <SelectTrigger
-                    aria-label="Cost window"
-                    className="w-28 shrink-0"
+                  {overrideCount}
+                </Badge>
+              )}
+            </TabsTrigger>
+          </TabsList>
+
+          <div className="min-h-0 flex-1 overflow-y-auto pt-2 pr-1 text-xs">
+            <TabsContent value="general" className="space-y-3.5 pb-1">
+              {!isEditing && (
+                <ConfigSection title="Identity">
+                  <FormField label="Worker name" htmlFor="agent-form-name">
+                    <Input
+                      id="agent-form-name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="implementer"
+                      autoFocus
+                    />
+                  </FormField>
+                </ConfigSection>
+              )}
+
+              <ConfigSection
+                title="Model & Sampling"
+                description="Leave unset to inherit workspace defaults."
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField
+                    label="Provider override"
+                    htmlFor="agent-form-provider"
                   >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent alignItemWithTrigger={false}>
-                    <SelectItem value="daily">daily</SelectItem>
-                    <SelectItem value="monthly">monthly</SelectItem>
-                    <SelectItem value="lifetime">lifetime</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Input
-                  aria-label="Run deadline seconds"
-                  inputMode="numeric"
-                  value={deadlineSecs}
-                  onChange={(e) => setDeadlineSecs(e.target.value)}
-                  placeholder="secs"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="agent-form-instructions"
-              className="text-muted-foreground text-2xs block font-medium"
-            >
-              Instructions
-            </label>
-            <Textarea
-              id="agent-form-instructions"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              rows={4}
-              placeholder="Role prompt and constraints…"
-            />
-          </div>
-
-          {catalog && (
-            <div className="border-border bg-surface-subtle/60 space-y-2.5 rounded-2xl border p-3.5">
-              <div className="text-muted-foreground font-medium">
-                Capability Grants
-              </div>
-
-              {catalog.subagents.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-faint text-2xs">Subagents</div>
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {catalog.subagents.map((s) => {
-                      const val =
-                        caps.subagents?.find((g) => g.agent_type === s.id)
-                          ?.permission ?? ""
-                      return (
-                        <div
-                          key={s.id}
-                          className="flex items-center justify-between gap-2 py-1"
-                        >
-                          <span className="text-2xs truncate font-mono">
-                            {s.id}
-                          </span>
-                          <Select
-                            value={val || EMPTY_VALUE}
-                            onValueChange={(v) =>
-                              setSubagentPerm(
-                                s.id,
-                                (!v || v === EMPTY_VALUE ? "" : v) as
-                                  | HubPermissionLevel
-                                  | "",
-                              )
-                            }
-                          >
-                            <SelectTrigger size="sm" className="w-24">
-                              <SelectValue>{val || "inherit"}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent alignItemWithTrigger={false}>
-                              <SelectItem value={EMPTY_VALUE}>
-                                inherit
-                              </SelectItem>
-                              <SelectItem value="allow">allow</SelectItem>
-                              <SelectItem value="ask">ask</SelectItem>
-                              <SelectItem value="deny">deny</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {catalog.mcp_servers.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-faint text-2xs">MCP Servers</div>
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {catalog.mcp_servers.map((m) => {
-                      const val =
-                        caps.mcp_servers?.find((g) => g.server === m.name)
-                          ?.permission ?? ""
-                      return (
-                        <div
-                          key={m.name}
-                          className="flex items-center justify-between gap-2 py-1"
-                        >
-                          <span className="text-2xs truncate font-mono">
-                            {m.name}
-                          </span>
-                          <Select
-                            value={val || EMPTY_VALUE}
-                            onValueChange={(v) =>
-                              setMcpPerm(
-                                m.name,
-                                (!v || v === EMPTY_VALUE ? "" : v) as
-                                  | HubPermissionLevel
-                                  | "",
-                              )
-                            }
-                          >
-                            <SelectTrigger size="sm" className="w-24">
-                              <SelectValue>{val || "inherit"}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent alignItemWithTrigger={false}>
-                              <SelectItem value={EMPTY_VALUE}>
-                                inherit
-                              </SelectItem>
-                              <SelectItem value="allow">allow</SelectItem>
-                              <SelectItem value="ask">ask</SelectItem>
-                              <SelectItem value="deny">deny</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {catalog.tools.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-faint text-2xs">Workspace Tools</div>
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {catalog.tools.map((t) => {
-                      const val =
-                        caps.tools?.find((g) => g.tool === t.id)?.permission ??
-                        ""
-                      return (
-                        <div
-                          key={t.id}
-                          className="flex items-center justify-between gap-2 py-1"
-                        >
-                          <span className="text-2xs truncate font-mono">
-                            {t.id}
-                          </span>
-                          <Select
-                            value={val || EMPTY_VALUE}
-                            onValueChange={(v) =>
-                              setToolPerm(
-                                t.id,
-                                (!v || v === EMPTY_VALUE ? "" : v) as
-                                  | HubPermissionLevel
-                                  | "",
-                              )
-                            }
-                          >
-                            <SelectTrigger size="sm" className="w-24">
-                              <SelectValue>{val || "inherit"}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent alignItemWithTrigger={false}>
-                              <SelectItem value={EMPTY_VALUE}>
-                                inherit
-                              </SelectItem>
-                              <SelectItem value="allow">allow</SelectItem>
-                              <SelectItem value="ask">ask</SelectItem>
-                              <SelectItem value="deny">deny</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {catalog.external_dirs.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-faint text-2xs">
-                    External Directories
-                  </div>
-                  {catalog.external_dirs.map((d) => {
-                    const val =
-                      caps.working_dirs?.find((g) => g.path === d.path)
-                        ?.permission ?? ""
-                    return (
-                      <div
-                        key={d.path}
-                        className="flex items-center justify-between gap-2 py-1"
+                    <Select
+                      value={provider || EMPTY_VALUE}
+                      onValueChange={(v) => {
+                        setProvider(!v || v === EMPTY_VALUE ? "" : v)
+                        setModel("")
+                      }}
+                    >
+                      <SelectTrigger
+                        id="agent-form-provider"
+                        className="w-full"
                       >
-                        <span className="text-2xs truncate font-mono">
-                          {d.path}
-                        </span>
-                        <Select
-                          value={val || EMPTY_VALUE}
-                          onValueChange={(v) =>
-                            setDirPerm(
-                              d.path,
-                              (!v || v === EMPTY_VALUE ? "" : v) as
-                                | HubDirAccess
-                                | "",
-                            )
-                          }
-                        >
-                          <SelectTrigger size="sm" className="w-28">
-                            <SelectValue>{val || "none"}</SelectValue>
-                          </SelectTrigger>
-                          <SelectContent alignItemWithTrigger={false}>
-                            <SelectItem value={EMPTY_VALUE}>none</SelectItem>
-                            <SelectItem value="read">read</SelectItem>
-                            <SelectItem value="read_write">
-                              read_write
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
+                        <SelectValue>
+                          {(providers?.providers ?? []).find(
+                            (p) => p.id === provider,
+                          )?.displayName ?? "Workspace default"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value={EMPTY_VALUE}>
+                          Workspace default
+                        </SelectItem>
+                        {(providers?.providers ?? []).map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.displayName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
 
-              {catalog.env_vars.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-faint text-2xs">
-                    Environment Variables
-                  </div>
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {catalog.env_vars.map((env) => {
-                      const val =
-                        caps.env_vars?.find((g) => g.name === env.key)
-                          ?.permission ?? ""
-                      return (
-                        <div
-                          key={env.key}
-                          className="flex items-center justify-between gap-2 py-1"
-                        >
-                          <span className="text-2xs truncate font-mono">
-                            {env.key}
-                          </span>
-                          <Select
-                            value={val || EMPTY_VALUE}
-                            onValueChange={(v) =>
-                              setEnvPerm(
-                                env.key,
-                                (!v || v === EMPTY_VALUE ? "" : v) as
-                                  | HubPermissionLevel
-                                  | "",
-                              )
-                            }
+                  <FormField label="Model override" htmlFor="agent-form-model">
+                    <Select
+                      value={model || EMPTY_VALUE}
+                      onValueChange={(v) =>
+                        setModel(!v || v === EMPTY_VALUE ? "" : v)
+                      }
+                    >
+                      <SelectTrigger id="agent-form-model" className="w-full">
+                        <SelectValue>
+                          {model || "Workspace / provider default"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value={EMPTY_VALUE}>
+                          Workspace / provider default
+                        </SelectItem>
+                        {availableModels.map((m) => (
+                          <SelectItem
+                            key={`${m.provider}/${m.id}`}
+                            value={m.id}
                           >
-                            <SelectTrigger size="sm" className="w-24">
-                              <SelectValue>{val || "inherit"}</SelectValue>
-                            </SelectTrigger>
-                            <SelectContent alignItemWithTrigger={false}>
-                              <SelectItem value={EMPTY_VALUE}>
-                                inherit
-                              </SelectItem>
-                              <SelectItem value="allow">allow</SelectItem>
-                              <SelectItem value="ask">ask</SelectItem>
-                              <SelectItem value="deny">deny</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )
-                    })}
-                  </div>
+                            {m.id}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Reasoning effort"
+                    htmlFor="agent-form-effort"
+                  >
+                    <Select
+                      value={effort || EMPTY_VALUE}
+                      onValueChange={(v) =>
+                        setEffort(!v || v === EMPTY_VALUE ? "" : v)
+                      }
+                    >
+                      <SelectTrigger id="agent-form-effort" className="w-full">
+                        <SelectValue>
+                          {effort || "Workspace default"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value={EMPTY_VALUE}>
+                          Workspace default
+                        </SelectItem>
+                        {effortChoices.map((eff) => (
+                          <SelectItem key={eff} value={eff}>
+                            {eff}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Temperature"
+                    htmlFor="agent-form-temperature"
+                    hint="0.0 – 2.0"
+                  >
+                    <Input
+                      id="agent-form-temperature"
+                      aria-label="Temperature"
+                      inputMode="decimal"
+                      value={temperature}
+                      onChange={(e) => setTemperature(e.target.value)}
+                      placeholder="Workspace default"
+                    />
+                  </FormField>
                 </div>
+              </ConfigSection>
+
+              <ConfigSection
+                title="Role Prompt"
+                description="Appended to this agent's system instructions."
+              >
+                <FormField
+                  label="Instructions"
+                  htmlFor="agent-form-instructions"
+                >
+                  <Textarea
+                    id="agent-form-instructions"
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    rows={5}
+                    placeholder="Role prompt and constraints…"
+                  />
+                </FormField>
+              </ConfigSection>
+            </TabsContent>
+
+            <TabsContent value="execution" className="space-y-3.5 pb-1">
+              <ConfigSection
+                title="Execution & Coordination"
+                description="Controls tool access, workspace locking, and manager notifications."
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField
+                    label="Approval mode"
+                    htmlFor="agent-form-approval"
+                    hint={isOrchestrator ? "Fixed for CEO" : undefined}
+                  >
+                    <Select
+                      value={approvalMode}
+                      disabled={isOrchestrator}
+                      onValueChange={(v) => {
+                        if (v) setApprovalMode(v)
+                      }}
+                    >
+                      <SelectTrigger
+                        id="agent-form-approval"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="ask">ask</SelectItem>
+                        <SelectItem value="auto">auto</SelectItem>
+                        <SelectItem value="plan">plan</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Tool profile"
+                    htmlFor="agent-form-tool-profile"
+                  >
+                    <Select
+                      value={toolProfile}
+                      onValueChange={(v) => {
+                        if (v) setToolProfile(v as HubToolProfile)
+                      }}
+                    >
+                      <SelectTrigger
+                        id="agent-form-tool-profile"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="full">full</SelectItem>
+                        <SelectItem value="content">content</SelectItem>
+                        <SelectItem value="support">support</SelectItem>
+                        <SelectItem value="readonly">readonly</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Workspace isolation"
+                    htmlFor="agent-form-isolation"
+                  >
+                    <Select
+                      value={isolation}
+                      onValueChange={(v) => {
+                        if (v) setIsolation(v as HubWorkspaceIsolation)
+                      }}
+                    >
+                      <SelectTrigger
+                        id="agent-form-isolation"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="shared_lock">shared_lock</SelectItem>
+                        <SelectItem value="git_worktree">
+                          git_worktree
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField label="Notify manager" htmlFor="agent-form-notify">
+                    <Select
+                      value={notifyManager}
+                      onValueChange={(v) => {
+                        if (v) setNotifyManager(v as HubNotifyMode)
+                      }}
+                    >
+                      <SelectTrigger id="agent-form-notify" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="always">always</SelectItem>
+                        <SelectItem value="on_exception">
+                          on_exception
+                        </SelectItem>
+                        <SelectItem value="never">never</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                </div>
+              </ConfigSection>
+
+              <ConfigSection
+                title="Budget & Timeouts"
+                description="Spend limits and maximum single-run duration."
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <FormField
+                    label="Max cost (USD)"
+                    htmlFor="agent-form-max-cost"
+                  >
+                    <Input
+                      id="agent-form-max-cost"
+                      aria-label="Max cost USD"
+                      inputMode="decimal"
+                      value={maxCostUsd}
+                      onChange={(e) => setMaxCostUsd(e.target.value)}
+                      placeholder="Unlimited"
+                    />
+                  </FormField>
+
+                  <FormField
+                    label="Cost window"
+                    htmlFor="agent-form-cost-window"
+                  >
+                    <Select
+                      value={costWindow}
+                      onValueChange={(v) => {
+                        if (v) setCostWindow(v as HubCostWindow)
+                      }}
+                    >
+                      <SelectTrigger
+                        id="agent-form-cost-window"
+                        aria-label="Cost window"
+                        className="w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="daily">daily</SelectItem>
+                        <SelectItem value="monthly">monthly</SelectItem>
+                        <SelectItem value="lifetime">lifetime</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Run deadline (secs)"
+                    htmlFor="agent-form-deadline"
+                  >
+                    <Input
+                      id="agent-form-deadline"
+                      aria-label="Run deadline seconds"
+                      inputMode="numeric"
+                      value={deadlineSecs}
+                      onChange={(e) => setDeadlineSecs(e.target.value)}
+                      placeholder="600"
+                    />
+                  </FormField>
+                </div>
+              </ConfigSection>
+            </TabsContent>
+
+            <TabsContent value="capabilities" className="space-y-3.5 pb-1">
+              {!catalog ? (
+                <div className="border-border bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
+                  Workspace capability catalog is not loaded yet.
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-48 flex-1">
+                      <HugeiconsIcon
+                        icon={Search01Icon}
+                        strokeWidth={2}
+                        className="text-faint pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                      <Input
+                        aria-label="Filter capability grants"
+                        value={capQuery}
+                        onChange={(e) => setCapQuery(e.target.value)}
+                        placeholder="Filter subagents, MCP servers, tools, dirs, env…"
+                        className="pl-8"
+                      />
+                    </div>
+                    {overrideCount > 0 && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={resetGrants}
+                      >
+                        Reset {overrideCount}{" "}
+                        {overrideCount === 1 ? "override" : "overrides"}
+                      </Button>
+                    )}
+                  </div>
+
+                  {!hasVisibleCapabilities && (
+                    <div className="border-border bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
+                      No capabilities match "{capQuery.trim()}".
+                    </div>
+                  )}
+
+                  {filteredSubagents.length > 0 && (
+                    <ConfigSection title="Subagents">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {filteredSubagents.map((s) => {
+                          const val =
+                            caps.subagents?.find((g) => g.agent_type === s.id)
+                              ?.permission ?? ""
+                          return (
+                            <GrantRow
+                              key={s.id}
+                              label={s.id}
+                              title={s.description ?? s.id}
+                              active={Boolean(val)}
+                            >
+                              <PermissionSelect
+                                label={`Subagent ${s.id} permission`}
+                                value={val}
+                                onChange={(next) => setSubagentPerm(s.id, next)}
+                              />
+                            </GrantRow>
+                          )
+                        })}
+                      </div>
+                    </ConfigSection>
+                  )}
+
+                  {filteredMcpServers.length > 0 && (
+                    <ConfigSection title="MCP Servers">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {filteredMcpServers.map((m) => {
+                          const val =
+                            caps.mcp_servers?.find((g) => g.server === m.name)
+                              ?.permission ?? ""
+                          return (
+                            <GrantRow
+                              key={m.name}
+                              label={m.name}
+                              active={Boolean(val)}
+                            >
+                              <PermissionSelect
+                                label={`MCP server ${m.name} permission`}
+                                value={val}
+                                onChange={(next) => setMcpPerm(m.name, next)}
+                              />
+                            </GrantRow>
+                          )
+                        })}
+                      </div>
+                    </ConfigSection>
+                  )}
+
+                  {filteredEnvVars.length > 0 && (
+                    <ConfigSection title="Environment Variables">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {filteredEnvVars.map((env) => {
+                          const val =
+                            caps.env_vars?.find((g) => g.name === env.key)
+                              ?.permission ?? ""
+                          return (
+                            <GrantRow
+                              key={env.key}
+                              label={env.key}
+                              title={env.description || env.key}
+                              active={Boolean(val)}
+                            >
+                              <PermissionSelect
+                                label={`Env ${env.key} permission`}
+                                value={val}
+                                onChange={(next) => setEnvPerm(env.key, next)}
+                              />
+                            </GrantRow>
+                          )
+                        })}
+                      </div>
+                    </ConfigSection>
+                  )}
+
+                  {filteredExternalDirs.length > 0 && (
+                    <ConfigSection title="External Directories">
+                      <div className="space-y-1.5">
+                        {filteredExternalDirs.map((d) => {
+                          const val =
+                            caps.working_dirs?.find((g) => g.path === d.path)
+                              ?.permission ?? ""
+                          return (
+                            <GrantRow
+                              key={d.path}
+                              label={d.path}
+                              active={Boolean(val)}
+                            >
+                              <Select
+                                value={val || EMPTY_VALUE}
+                                onValueChange={(v) =>
+                                  setDirPerm(
+                                    d.path,
+                                    (!v || v === EMPTY_VALUE ? "" : v) as
+                                      | HubDirAccess
+                                      | "",
+                                  )
+                                }
+                              >
+                                <SelectTrigger
+                                  size="sm"
+                                  aria-label={`Directory ${d.path} access`}
+                                  className="w-28 shrink-0"
+                                >
+                                  <SelectValue>{val || "none"}</SelectValue>
+                                </SelectTrigger>
+                                <SelectContent alignItemWithTrigger={false}>
+                                  <SelectItem value={EMPTY_VALUE}>
+                                    none
+                                  </SelectItem>
+                                  <SelectItem value="read">read</SelectItem>
+                                  <SelectItem value="read_write">
+                                    read_write
+                                  </SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </GrantRow>
+                          )
+                        })}
+                      </div>
+                    </ConfigSection>
+                  )}
+
+                  {filteredTools.length > 0 && (
+                    <ConfigSection title="Workspace Tools">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {filteredTools.map((t) => {
+                          const val =
+                            caps.tools?.find((g) => g.tool === t.id)
+                              ?.permission ?? ""
+                          return (
+                            <GrantRow
+                              key={t.id}
+                              label={t.id}
+                              title={t.description || t.id}
+                              badge={
+                                t.category === "custom" ? "custom" : undefined
+                              }
+                              active={Boolean(val)}
+                            >
+                              <PermissionSelect
+                                label={`Tool ${t.id} permission`}
+                                value={val}
+                                onChange={(next) => setToolPerm(t.id, next)}
+                              />
+                            </GrantRow>
+                          )
+                        })}
+                      </div>
+                    </ConfigSection>
+                  )}
+                </>
               )}
-            </div>
-          )}
+            </TabsContent>
+          </div>
+        </Tabs>
 
-          {error && <p className="text-destructive">{error}</p>}
-        </div>
+        {error && <p className="text-destructive shrink-0 text-xs">{error}</p>}
 
-        <DialogFooter>
+        <DialogFooter className="border-border/60 shrink-0 border-t pt-3">
           <Button type="button" size="sm" variant="outline" onClick={onClose}>
             Cancel
           </Button>

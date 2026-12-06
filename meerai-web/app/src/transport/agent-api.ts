@@ -10,6 +10,12 @@ import type {
   FileDiffResponse,
   FsListResponse,
   HostActionResponse,
+  McpAuthActionResponse,
+  McpAuthClearRequest,
+  McpAuthStatusResponse,
+  McpAuthStoreRequest,
+  McpOAuthCompleteRequest,
+  McpOAuthStartResponse,
   MemoriesResponse,
   PacksResponse,
   ProvidersResponse,
@@ -524,4 +530,62 @@ export async function fetchDefinitionsDiagnostics(
     "/api/definitions/diagnostics",
     opts(fetchImpl),
   )
+}
+
+export async function fetchMcpAuthStatus(
+  server?: string,
+  refresh = true,
+  fetchImpl?: FetchImpl,
+): Promise<McpAuthStatusResponse> {
+  const params = new URLSearchParams()
+  if (server) params.set("server", server)
+  params.set("refresh", String(refresh))
+  return apiRequest<McpAuthStatusResponse>(
+    `/api/mcp/auth/status?${params.toString()}`,
+    opts(fetchImpl),
+  )
+}
+
+export async function startMcpOAuth(
+  server: string,
+  fetchImpl?: FetchImpl,
+): Promise<McpOAuthStartResponse> {
+  return apiRequest<McpOAuthStartResponse>("/api/mcp/auth/start", {
+    method: "POST",
+    body: { server },
+    ...opts(fetchImpl),
+  })
+}
+
+export async function completeMcpOAuth(
+  body: McpOAuthCompleteRequest,
+  fetchImpl?: FetchImpl,
+): Promise<McpAuthActionResponse> {
+  return apiRequest<McpAuthActionResponse>("/api/mcp/auth/complete", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export async function storeMcpCredentials(
+  body: McpAuthStoreRequest,
+  fetchImpl?: FetchImpl,
+): Promise<McpAuthActionResponse> {
+  return apiRequest<McpAuthActionResponse>("/api/mcp/auth/credentials", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export async function clearMcpAuth(
+  body: McpAuthClearRequest,
+  fetchImpl?: FetchImpl,
+): Promise<McpAuthActionResponse> {
+  return apiRequest<McpAuthActionResponse>("/api/mcp/auth/clear", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
 }

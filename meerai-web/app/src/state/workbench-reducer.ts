@@ -89,6 +89,10 @@ export interface WorkbenchState {
   pendingSettings: PendingSessionSettings
   oauthAttempt: ChatGptLoginStartResponse | null
   oauthStatus: { providerId: string; state: ChatGptLoginStateDto } | null
+  pendingMcpAuth: Record<
+    string,
+    { server: string; authorizeUrl: string; callbackUrl: string }
+  >
 }
 
 export type WorkbenchAction =
@@ -142,6 +146,11 @@ export type WorkbenchAction =
   | { type: "resetPendingSettings" }
   | { type: "setOauthAttempt"; attempt: ChatGptLoginStartResponse | null }
   | { type: "setOauthStatus"; providerId: string; state: ChatGptLoginStateDto }
+  | {
+      type: "setPendingMcpAuth"
+      entry: { server: string; authorizeUrl: string; callbackUrl: string }
+    }
+  | { type: "clearPendingMcpAuth"; server: string }
 
 const MAX_PROMPT_HISTORY = 100
 
@@ -168,6 +177,7 @@ export function createInitialWorkbenchState(
     pendingSettings: { ...DEFAULT_PENDING_SETTINGS },
     oauthAttempt: null,
     oauthStatus: null,
+    pendingMcpAuth: {},
   }
 }
 
@@ -387,5 +397,19 @@ export function reduceWorkbenchState(
         ...state,
         oauthStatus: { providerId: action.providerId, state: action.state },
       }
+    case "setPendingMcpAuth":
+      return {
+        ...state,
+        pendingMcpAuth: {
+          ...state.pendingMcpAuth,
+          [action.entry.server]: action.entry,
+        },
+      }
+    case "clearPendingMcpAuth": {
+      if (!(action.server in state.pendingMcpAuth)) return state
+      const next = { ...state.pendingMcpAuth }
+      delete next[action.server]
+      return { ...state, pendingMcpAuth: next }
+    }
   }
 }

@@ -87,6 +87,11 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
             .iter()
             .filter(|srv| srv.needs_trust())
             .count();
+        let needs_auth = app
+            .mcp_servers
+            .iter()
+            .filter(|srv| srv.needs_auth())
+            .count();
         lines.push(Line::from(vec![
             Span::styled("MCP ", section_style),
             Span::styled(
@@ -103,6 +108,11 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
                     format!(" {untrusted} need trust"),
                     Style::default().fg(theme::p().warning),
                 )
+            } else if needs_auth > 0 {
+                Span::styled(
+                    format!(" {needs_auth} needs auth"),
+                    Style::default().fg(theme::p().warning),
+                )
             } else {
                 Span::raw("")
             },
@@ -113,6 +123,7 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
             .filter(|srv| srv.is_failed())
             .chain(app.mcp_servers.iter().filter(|srv| srv.is_undeclared()))
             .chain(app.mcp_servers.iter().filter(|srv| srv.needs_trust()))
+            .chain(app.mcp_servers.iter().filter(|srv| srv.needs_auth()))
             .chain(
                 app.mcp_servers
                     .iter()
@@ -122,16 +133,17 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
                 !srv.is_failed()
                     && !srv.is_connected()
                     && !srv.needs_trust()
+                    && !srv.needs_auth()
                     && !srv.is_undeclared()
             }))
             .collect();
-        const MAX_MCP_ROWS: usize = 2;
+        const MAX_MCP_ROWS: usize = 4;
         let hidden = ordered.len().saturating_sub(MAX_MCP_ROWS);
         ordered.truncate(MAX_MCP_ROWS);
         for srv in ordered {
             let color = if srv.is_failed() {
                 theme::p().error
-            } else if srv.needs_trust() {
+            } else if srv.needs_trust() || srv.needs_auth() {
                 theme::p().warning
             } else if srv.is_connected() {
                 theme::p().success

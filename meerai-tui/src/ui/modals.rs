@@ -36,6 +36,7 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::AuthMethodSelect { .. }
         | ActiveModal::ProviderConnection { .. }
         | ActiveModal::ChatGptLogin { .. }
+        | ActiveModal::McpOAuth { .. }
         | ActiveModal::ApiKeyInput { .. }
         | ActiveModal::ModelInput { .. } => render_provider_modal(app, frame, area, modal),
         ActiveModal::UserMessageActions { .. }

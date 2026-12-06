@@ -15,21 +15,18 @@ use meerai_common::definitions::{
     AgentDefinition, SkillDefinition, load_workspace_only_definitions,
 };
 use meerai_common::hooks::load_hooks_for_run;
-use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::profile::RuntimePaths;
 use meerai_common::providers::{
     ProviderCatalog, RuntimeProviderState, canonical_provider_id, resolve_credential,
 };
-use meerai_common::secrets::{Credential, McpCredential, SecretStore};
+use meerai_common::secrets::{Credential, SecretStore};
 use meerai_common::settings::{
     AppSettings, ContextSettings, find_project_root, load_project_settings, load_user_settings,
     merge_project_settings, save_user_settings,
 };
 use meerai_common::workspace_tools::load_workspace_custom_tools;
 use meerai_core::{PermissionAction, Toolset};
-use meerai_mcp::{
-    McpAuthConfig, McpAuthResolver, McpRegistry, McpServerConfig, ResolvedMcpAuth,
-    build_hub_workspace_setup, mcp_vault_key,
-};
+use meerai_mcp::McpRegistry;
 use meerai_policy::{
     ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionRule,
     ToolPermissionRule, parse_approval_mode,
@@ -44,6 +41,10 @@ use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tools::{CodeTools, ExecutionWorld, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 
 use crate::custom_tools::CustomWorkspaceToolset;
+use crate::mcp_auth::{
+    LiveMcpToolset, McpAuthRuntime, McpAuthService, McpAuthToolset, McpSearchToolset,
+    canonical_path_buf,
+};
 use crate::toolsets::{
     AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
     build_workspace_toolsets, build_workspace_toolsets_for_profile, last_loop_state,
@@ -213,6 +214,7 @@ pub struct SessionHost {
     pub default_provider: String,
     pub default_model: String,
     pub mcp: Arc<tokio::sync::Mutex<BTreeMap<PathBuf, McpRegistry>>>,
+    pub mcp_runtime: Arc<McpAuthRuntime>,
     pub shared_routing: Option<Arc<RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
@@ -946,29 +948,56 @@ impl SessionHost {
         let filter_mcp_by_caps = effective_caps
             .as_ref()
             .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
-        // Policy denies every `mcp` call in plan mode, so registering a server
-        // would spend prompt budget on tools that cannot run.
-        let mcp_toolsets = if plan_mode || effective_read_only {
-            Vec::new()
-        } else {
-            mcp_registry.toolsets_filtered(false).await
-        };
+        let mcp_auth_service = self.mcp_auth_service();
+        if !is_hub_agent && !effective_read_only {
+            initial_tools.push(Box::new(McpAuthToolset::new(
+                mcp_auth_service.clone(),
+                policy_project_root.clone(),
+            )));
+        }
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
-        for (server, connection) in mcp_toolsets {
-            if filter_mcp_by_caps
-                && effective_caps
-                    .as_ref()
-                    .is_some_and(|caps| !mcp_server_allowed(caps, &server))
-            {
-                continue;
+        let mut live_mcp: Vec<Arc<meerai_mcp::McpToolset>> = Vec::new();
+        if !plan_mode && !effective_read_only {
+            for config in mcp_registry.servers() {
+                if !config.is_connectable() {
+                    continue;
+                }
+                if !filter_mcp_by_caps
+                    || effective_caps
+                        .as_ref()
+                        .is_some_and(|caps| mcp_server_allowed(caps, &config.name))
+                {
+                    allowed_mcp_servers.push(config.name.clone());
+                }
+                if let Some(connection) = mcp_registry.cached(&config.name) {
+                    mcp_auth_service.record_discovered_tools(
+                        &policy_project_root,
+                        &config.name,
+                        connection.tools(),
+                    );
+                    live_mcp.push(Arc::new(McpRegistry::build_toolset(
+                        connection,
+                        config.timeout_ms,
+                    )));
+                }
             }
-            let Some(config) = mcp_registry.server(&server).cloned() else {
-                continue;
+            self.mcp_runtime
+                .update_live_toolsets(&policy_project_root, live_mcp);
+            let grants_filter = if filter_mcp_by_caps {
+                effective_caps.as_ref().map(|caps| caps.mcp_servers.clone())
+            } else {
+                None
             };
-            allowed_mcp_servers.push(server);
-            initial_tools.push(Box::new(McpRegistry::build_toolset(
-                connection,
-                config.timeout_ms,
+            initial_tools.push(Box::new(McpSearchToolset::new(
+                mcp_auth_service,
+                policy_project_root.clone(),
+                grants_filter.clone(),
+                false,
+            )));
+            initial_tools.push(Box::new(LiveMcpToolset::new(
+                Arc::clone(&self.mcp_runtime),
+                &policy_project_root,
+                grants_filter,
             )));
         }
         if let Some(caps) = &effective_caps
@@ -1198,104 +1227,43 @@ impl SessionHost {
         config
     }
 
+    pub fn mcp_auth_service(&self) -> McpAuthService {
+        McpAuthService {
+            paths: self.paths.clone(),
+            secrets: Arc::clone(&self.secrets),
+            mcp: Arc::clone(&self.mcp),
+            runtime: Arc::clone(&self.mcp_runtime),
+            fallback_settings: self.user_settings_snapshot(),
+        }
+    }
+
     pub async fn mcp_registry(&self, project_root: &Path) -> McpRegistry {
+        let canonical = canonical_path_buf(project_root);
+        let service = self.mcp_auth_service();
+        let report = service.setup_report(&canonical);
+        let refreshed_map = service
+            .refresh_expiring_tokens(&canonical, &report.configs, false)
+            .await;
         let mut guard = self.mcp.lock().await;
-        if let Some(registry) = guard.get(project_root) {
+        if refreshed_map.is_empty()
+            && let Some(registry) = guard.get(&canonical).or_else(|| guard.get(project_root))
+        {
             return registry.clone();
         }
-        let registry = if self.paths.profile == RuntimeProfile::Hub {
-            let user = self.user_settings_snapshot();
-            let trusted = user
-                .mcp
-                .as_ref()
-                .and_then(|mcp| mcp.trusted_hash(project_root));
-            let report = build_hub_workspace_setup(project_root, trusted);
-            let resolver = self.hub_mcp_auth_resolver(project_root, &report.configs);
-            McpRegistry::new(report.configs, project_root).with_auth_resolver(resolver)
-        } else {
-            let user = self.user_settings_snapshot();
-            let trusted = user
-                .mcp
-                .as_ref()
-                .and_then(|mcp| mcp.trusted_hash(project_root));
-            let report =
-                meerai_mcp::build_setup(self.paths.config_dir.as_deref(), project_root, trusted);
-            // Keep every merged server so reports can still explain a disabled or
-            // unsupported entry. Only connectable ones are ever started.
-            McpRegistry::new(report.configs, project_root)
-        };
-        guard.insert(project_root.to_path_buf(), registry.clone());
+        if let Some(old) = guard.remove(project_root) {
+            old.retire();
+        }
+        if let Some(old) = guard.remove(&canonical) {
+            old.retire();
+        }
+        let resolver = service.build_auth_resolver(&canonical, &report.configs);
+        let registry = McpRegistry::new(report.configs, &canonical).with_auth_resolver(resolver);
+        guard.insert(canonical, registry.clone());
         registry
     }
 
     pub async fn invalidate_mcp_registry(&self, project_root: &Path) {
-        let mut guard = self.mcp.lock().await;
-        if let Some(registry) = guard.remove(project_root) {
-            registry.retire();
-        }
-        let canonical = std::fs::canonicalize(project_root).ok();
-        if let Some(canon) = canonical
-            && let Some(registry) = guard.remove(&canon)
-        {
-            registry.retire();
-        }
-    }
-
-    fn hub_mcp_auth_resolver(
-        &self,
-        project_root: &Path,
-        configs: &[McpServerConfig],
-    ) -> McpAuthResolver {
-        let canonical = std::fs::canonicalize(project_root)
-            .unwrap_or_else(|_| project_root.to_path_buf())
-            .to_string_lossy()
-            .trim_end_matches(['/', '\\'])
-            .to_string();
-        let workspace_key = if canonical.is_empty() {
-            "/".to_string()
-        } else {
-            canonical
-        };
-        let secrets = Arc::clone(&self.secrets);
-        let configs = configs.to_vec();
-        Arc::new(move |server_name: &str| -> Option<ResolvedMcpAuth> {
-            let key = mcp_vault_key(&workspace_key, server_name);
-            let cred = secrets.read_credential(&key).ok().flatten()?;
-            let mcp_cred = cred.mcp()?;
-            let server_cfg = configs.iter().find(|s| s.name == server_name);
-            match mcp_cred {
-                McpCredential::Bearer { token } => {
-                    let header_name = match server_cfg.map(|s| &s.auth) {
-                        Some(McpAuthConfig::Bearer {
-                            header_name: Some(name),
-                        }) if !name.trim().is_empty() => name.trim().to_string(),
-                        _ => "Authorization".to_string(),
-                    };
-                    let header_value = if header_name.eq_ignore_ascii_case("authorization")
-                        && !token.to_ascii_lowercase().starts_with("bearer ")
-                    {
-                        format!("Bearer {token}")
-                    } else {
-                        token.clone()
-                    };
-                    Some(ResolvedMcpAuth {
-                        bearer_header: Some((header_name, header_value)),
-                        extra_env: BTreeMap::new(),
-                    })
-                }
-                McpCredential::OAuth { access_token, .. } => Some(ResolvedMcpAuth {
-                    bearer_header: Some((
-                        "Authorization".to_string(),
-                        format!("Bearer {access_token}"),
-                    )),
-                    extra_env: BTreeMap::new(),
-                }),
-                McpCredential::Env { values } => Some(ResolvedMcpAuth {
-                    bearer_header: None,
-                    extra_env: values.clone(),
-                }),
-            }
-        })
+        self.mcp_auth_service().invalidate(project_root).await;
     }
 
     pub fn load_merged_settings(&self) -> (AppSettings, AppSettings, Vec<String>) {

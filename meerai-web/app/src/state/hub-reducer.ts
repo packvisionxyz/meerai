@@ -127,6 +127,16 @@ export interface HubState {
   activeModal: HubModal | null
   revealedSecret: RevealedSecretBanner | null
   errorBanner: string | null
+  mcpOAuthPending: Record<
+    string,
+    {
+      workspace: string
+      server: string
+      authorize_url: string
+      callback_url: string
+      state: string
+    }
+  >
 }
 
 export type HubAction =
@@ -206,6 +216,7 @@ export type HubAction =
   | { type: "closeModal" }
   | { type: "setRevealedSecret"; secret: RevealedSecretBanner | null }
   | { type: "setError"; message: string | null }
+  | { type: "clearMcpOAuthPending"; workspace: string; server: string }
   | { type: "applyHubEvent"; event: HubSseEvent }
 
 export function createInitialHubState(): HubState {
@@ -243,6 +254,7 @@ export function createInitialHubState(): HubState {
     activeModal: null,
     revealedSecret: null,
     errorBanner: null,
+    mcpOAuthPending: {},
   }
 }
 
@@ -415,9 +427,7 @@ function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
     case "agent_updated":
       return { ...state, agents: upsertById(state.agents, event.data.agent) }
     case "agent_deleted": {
-      const remaining = state.agents.filter(
-        (a) => a.id !== event.data.agent_id,
-      )
+      const remaining = state.agents.filter((a) => a.id !== event.data.agent_id)
       if (state.activeChatAgentId !== event.data.agent_id) {
         return { ...state, agents: remaining }
       }
@@ -488,6 +498,23 @@ function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
           return event.data.only_acknowledged ? !n.acknowledged : false
         }),
       }
+    case "mcp_oauth_pending": {
+      const key = `${event.data.workspace}::${event.data.server}`
+      return {
+        ...state,
+        mcpOAuthPending: {
+          ...state.mcpOAuthPending,
+          [key]: event.data,
+        },
+      }
+    }
+    case "mcp_oauth_resolved": {
+      const key = `${event.data.workspace}::${event.data.server}`
+      if (!(key in state.mcpOAuthPending)) return state
+      const next = { ...state.mcpOAuthPending }
+      delete next[key]
+      return { ...state, mcpOAuthPending: next }
+    }
   }
 }
 
@@ -814,7 +841,10 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         )
       return {
         ...state,
-        openChatSessions: appendUnique(state.openChatSessions, action.sessionId),
+        openChatSessions: appendUnique(
+          state.openChatSessions,
+          action.sessionId,
+        ),
         activeChatSessionId: action.sessionId,
         activeChatAgentId: inferredAgentId ?? state.activeChatAgentId,
       }
@@ -904,6 +934,13 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return { ...state, revealedSecret: action.secret }
     case "setError":
       return { ...state, errorBanner: action.message }
+    case "clearMcpOAuthPending": {
+      const key = `${action.workspace}::${action.server}`
+      if (!(key in state.mcpOAuthPending)) return state
+      const next = { ...state.mcpOAuthPending }
+      delete next[key]
+      return { ...state, mcpOAuthPending: next }
+    }
     case "applyHubEvent":
       return reduceHubEvent(state, action.event)
   }

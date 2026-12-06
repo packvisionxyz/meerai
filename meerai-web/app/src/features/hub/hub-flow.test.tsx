@@ -723,4 +723,170 @@ describe("HubFlow", () => {
       )
     })
   })
+
+  it("shows only user-submitted manual queued runs in the composer queue", async () => {
+    mountHub()
+
+    await waitFor(() => {
+      expect(screen.getByText("latest hello")).toBeTruthy()
+    })
+
+    const baseRun = {
+      agent_id: "orch-1",
+      trigger_id: null,
+      task_id: null,
+      parent_run_id: null,
+      session_id: "hs-1",
+      state: "queued" as const,
+      parked_reason: null,
+      started_at_ms: 10,
+      ended_at_ms: null,
+      last_event_at_ms: 10,
+      est_cost_usd: null,
+      error: null,
+    }
+
+    for (const run of [
+      {
+        ...baseRun,
+        id: "run-chain",
+        prompt: "Worker 'builder' (w-1) run r-1 transitioned (completed): done",
+        origin: "chain" as const,
+      },
+      {
+        ...baseRun,
+        id: "run-delegated",
+        prompt: "Delegated task prompt",
+        origin: "manual" as const,
+        parent_run_id: "run-parent",
+        task_id: "task-1",
+      },
+      {
+        ...baseRun,
+        id: "run-schedule",
+        prompt: "Scheduled cron prompt",
+        origin: "schedule" as const,
+      },
+      {
+        ...baseRun,
+        id: "run-webhook",
+        prompt: "Webhook payload prompt",
+        origin: "webhook" as const,
+      },
+      {
+        ...baseRun,
+        id: "run-manual-user",
+        prompt: "User queued follow-up",
+        origin: "manual" as const,
+      },
+    ]) {
+      useHubStore.getState().dispatch({
+        type: "applyHubEvent",
+        event: { type: "run_updated", data: { run } },
+      })
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("User queued follow-up")).toBeTruthy()
+    })
+    expect(
+      screen.queryByText(/Worker 'builder' \(w-1\) run r-1 transitioned/),
+    ).toBeNull()
+    expect(screen.queryByText("Delegated task prompt")).toBeNull()
+    expect(screen.queryByText("Scheduled cron prompt")).toBeNull()
+    expect(screen.queryByText("Webhook payload prompt")).toBeNull()
+  })
+
+  it("shows MCP list with Authorize CTA in Hub chat sidebar instead of a top banner", async () => {
+    vi.stubGlobal("open", vi.fn())
+    const catalogWithMcp = {
+      workspace: "/repo/hub-demo",
+      cost_window: "daily",
+      telegram: {
+        configured: false,
+        enabled: false,
+        trust_state: "absent",
+        token_stored: false,
+        chat_id: 0,
+        allowed_user_ids: [],
+        notify_approvals: true,
+        notify_permissions: true,
+        notify_questions: true,
+        notify_failures: true,
+        notify_completions: true,
+        allow_chat: true,
+        poll_timeout_secs: 25,
+        connected: false,
+      },
+      mcp_servers: [
+        {
+          name: "packvision",
+          transport: "http",
+          enabled: true,
+          read_only: false,
+          timeout_ms: 30000,
+          source: ".mcp.json",
+          args: [],
+          env_keys: [],
+          url: "https://api.packvision.vn/mcp",
+          header_keys: [],
+          auth_kind: "none",
+          auth_env_keys: [],
+          oauth_scopes: [],
+          auth_status: "needs_auth",
+          auth_detail: "HTTP 401 WWW-Authenticate header noise",
+          tools: [],
+        },
+      ],
+      subagents: [],
+      tools: [],
+      env_vars: [],
+      external_dirs: [],
+      warnings: [],
+    }
+    const baseFetch = globalThis.fetch
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString()
+        if (url.startsWith("/api/hub/workspaces/catalog")) {
+          return new Response(JSON.stringify(catalogWithMcp), { status: 200 })
+        }
+        if (url === "/api/hub/workspaces/mcp/auth/start") {
+          return new Response(
+            JSON.stringify({
+              workspace: "/repo/hub-demo",
+              name: "packvision",
+              authorize_url: "https://api.packvision.vn/authorize?state=s1",
+              state: "s1",
+              callback_url: "http://127.0.0.1:54321/oauth/callback",
+            }),
+            { status: 200 },
+          )
+        }
+        return baseFetch(input, init)
+      },
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    mountHub()
+
+    await waitFor(() => {
+      expect(screen.getByText("packvision")).toBeTruthy()
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeTruthy()
+    })
+    expect(
+      screen.queryByText("HTTP 401 WWW-Authenticate header noise"),
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "Authorize" }))
+    await waitFor(() => {
+      expect(window.open).toHaveBeenCalledWith(
+        "https://api.packvision.vn/authorize?state=s1",
+        "_blank",
+        "noopener,noreferrer",
+      )
+      expect(screen.getByRole("link", { name: "Open" })).toBeTruthy()
+      expect(screen.getByRole("button", { name: "Copy URL" })).toBeTruthy()
+    })
+  })
 })

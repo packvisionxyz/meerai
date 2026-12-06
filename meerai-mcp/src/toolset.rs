@@ -138,6 +138,13 @@ impl McpToolset {
             .find(|tool| tool.runtime_name() == fn_name)
     }
 
+    pub fn admit_tool(&self, runtime_name: &str) -> bool {
+        if self.mode != AdmissionMode::Index {
+            return self.tool(runtime_name).is_some();
+        }
+        self.load_schema(runtime_name).status == meerai_core::ObservationStatus::Success
+    }
+
     fn is_loaded(&self, fn_name: &str) -> bool {
         self.read_loaded().names.contains(fn_name)
     }

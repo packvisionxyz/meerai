@@ -18,6 +18,8 @@ import type {
   HubThreadSummaryDto,
   InboxItemDto,
   PromptAttachmentDto,
+  WorkspaceCatalogDto,
+  WorkspaceMcpAuthStatus,
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
 import type { HubSessionViewState } from "@/state/hub-reducer.ts"
@@ -27,6 +29,7 @@ import { ComposerControls } from "@/components/composer-controls.tsx"
 import { Composer } from "@/components/composer.tsx"
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import {
@@ -78,6 +81,7 @@ function asEffort(raw: string | null | undefined): EffortDto | null {
 export interface HubChatViewProps {
   workspace: string
   workspaceOverview?: WorkspaceOverviewDto | null
+  catalog?: WorkspaceCatalogDto | null
   agents: ReadonlyArray<HubAgentDto>
   runs: ReadonlyArray<HubRunDto>
   inbox: ReadonlyArray<InboxItemDto>
@@ -85,6 +89,21 @@ export interface HubChatViewProps {
   envRequests: ReadonlyArray<HubEnvRequestDto>
   onOpenRecovery: (item: InboxItemDto) => void
   onRefreshInbox: () => void
+  onOpenWorkspaceMcp?: () => void
+}
+
+function mcpAuthTone(status: WorkspaceMcpAuthStatus) {
+  if (status === "authenticated" || status === "ready")
+    return "success" as const
+  if (status === "needs_auth") return "warning" as const
+  if (status === "failed") return "destructive" as const
+  return "secondary" as const
+}
+
+function mcpAuthLabel(status: WorkspaceMcpAuthStatus): string {
+  if (status === "needs_auth") return "needs auth"
+  if (status === "authenticated") return "authed"
+  return status
 }
 
 function toTranscriptTab(
@@ -125,6 +144,7 @@ function toTranscriptTab(
 export function HubChatView({
   workspace,
   workspaceOverview,
+  catalog,
   agents,
   runs,
   inbox,
@@ -132,6 +152,7 @@ export function HubChatView({
   envRequests,
   onOpenRecovery,
   onRefreshInbox,
+  onOpenWorkspaceMcp,
 }: HubChatViewProps) {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
@@ -142,6 +163,7 @@ export function HubChatView({
   const [envSecretInputs, setEnvSecretInputs] = useState<
     Record<string, string>
   >({})
+  const [mcpBusyServer, setMcpBusyServer] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false)
@@ -212,10 +234,7 @@ export function HubChatView({
   const activeView = activeSessionId
     ? (hub.sessionViews[activeSessionId] ?? null)
     : null
-  const transcriptTab = useMemo(
-    () => toTranscriptTab(activeView),
-    [activeView],
-  )
+  const transcriptTab = useMemo(() => toTranscriptTab(activeView), [activeView])
   const activeThreads: ReadonlyArray<HubThreadSummaryDto> = selectedAgentId
     ? (hub.threadsByAgent[selectedAgentId] ?? [])
     : []
@@ -369,6 +388,9 @@ export function HubChatView({
       runs.filter(
         (r) =>
           r.state === "queued" &&
+          r.origin === "manual" &&
+          !r.parent_run_id &&
+          !r.task_id &&
           (activeSessionId
             ? r.session_id === activeSessionId
             : r.agent_id === selectedAgentId),
@@ -578,7 +600,10 @@ export function HubChatView({
                     aria-label={`Switch chat to ${agent.name}`}
                     aria-pressed={selected}
                     onClick={() =>
-                      dispatchHub({ type: "selectChatAgent", agentId: agent.id })
+                      dispatchHub({
+                        type: "selectChatAgent",
+                        agentId: agent.id,
+                      })
                     }
                     className={cn(
                       "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors",
@@ -955,7 +980,161 @@ export function HubChatView({
           aria-label="Inline Hub requests"
           className="border-border bg-sidebar hidden w-[var(--rail-w)] shrink-0 flex-col border-l text-xs lg:flex"
         >
-          <div className="border-border/60 flex items-center justify-between border-b px-3.5 py-3">
+          <div className="border-border/60 border-b">
+            <div className="flex items-center justify-between px-3.5 py-2.5">
+              <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
+                MCP
+              </span>
+              {(() => {
+                const servers = catalog?.mcp_servers ?? []
+                const needsAuthCount = servers.filter(
+                  (s) => s.enabled && s.auth_status === "needs_auth",
+                ).length
+                return (
+                  <StatusBadge
+                    tone={needsAuthCount > 0 ? "warning" : "secondary"}
+                  >
+                    {needsAuthCount > 0
+                      ? `${needsAuthCount} auth`
+                      : servers.length}
+                  </StatusBadge>
+                )
+              })()}
+            </div>
+            <div className="max-h-60 space-y-1 overflow-y-auto px-2.5 pb-2.5">
+              {(catalog?.mcp_servers ?? []).length === 0 ? (
+                <p className="text-faint text-2xs px-1 py-0.5">
+                  No MCP servers configured.
+                </p>
+              ) : (
+                (catalog?.mcp_servers ?? []).map((srv) => {
+                  const pendingKey = `${workspace}::${srv.name}`
+                  const pending = hub.mcpOAuthPending[pendingKey]
+                  const needsAuth =
+                    srv.enabled && srv.auth_status === "needs_auth"
+                  const busy = mcpBusyServer === srv.name
+                  return (
+                    <div
+                      key={srv.name}
+                      className="hover:bg-surface-hover space-y-1.5 rounded-xl px-2 py-1.5 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={onOpenWorkspaceMcp}
+                          className="text-foreground text-2xs min-w-0 flex-1 truncate text-left font-medium"
+                        >
+                          {srv.name}
+                        </button>
+                        {needsAuth && !pending ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => {
+                              setMcpBusyServer(srv.name)
+                              void hubApi
+                                .startWorkspaceMcpAuth({
+                                  workspace,
+                                  name: srv.name,
+                                })
+                                .then((started) => {
+                                  dispatchHub({
+                                    type: "applyHubEvent",
+                                    event: {
+                                      type: "mcp_oauth_pending",
+                                      data: {
+                                        workspace: started.workspace,
+                                        server: started.name,
+                                        authorize_url: started.authorize_url,
+                                        callback_url: started.callback_url,
+                                        state: started.state,
+                                      },
+                                    },
+                                  })
+                                  if (typeof window !== "undefined") {
+                                    window.open(
+                                      started.authorize_url,
+                                      "_blank",
+                                      "noopener,noreferrer",
+                                    )
+                                  }
+                                })
+                                .catch((err) =>
+                                  dispatchHub({
+                                    type: "setError",
+                                    message:
+                                      err instanceof Error
+                                        ? err.message
+                                        : "OAuth start failed",
+                                  }),
+                                )
+                                .finally(() => setMcpBusyServer(null))
+                            }}
+                          >
+                            {busy ? "Starting…" : "Authorize"}
+                          </Button>
+                        ) : (
+                          <StatusBadge tone={mcpAuthTone(srv.auth_status)}>
+                            {mcpAuthLabel(srv.auth_status)}
+                          </StatusBadge>
+                        )}
+                      </div>
+                      {pending && (
+                        <McpOAuthPrompt
+                          compact
+                          server={srv.name}
+                          authorizeUrl={pending.authorize_url}
+                          busy={busy}
+                          onComplete={async (callbackInput) => {
+                            setMcpBusyServer(srv.name)
+                            try {
+                              const cat = await hubApi.completeWorkspaceMcpAuth(
+                                {
+                                  workspace,
+                                  name: srv.name,
+                                  callback_input: callbackInput,
+                                },
+                              )
+                              dispatchHub({
+                                type: "setWorkspaceCatalog",
+                                workspace,
+                                catalog: cat,
+                              })
+                              dispatchHub({
+                                type: "clearMcpOAuthPending",
+                                workspace,
+                                server: srv.name,
+                              })
+                            } catch (err) {
+                              dispatchHub({
+                                type: "setError",
+                                message:
+                                  err instanceof Error
+                                    ? err.message
+                                    : "OAuth completion failed",
+                              })
+                            } finally {
+                              setMcpBusyServer(null)
+                            }
+                          }}
+                          onDismiss={() =>
+                            dispatchHub({
+                              type: "clearMcpOAuthPending",
+                              workspace,
+                              server: srv.name,
+                            })
+                          }
+                        />
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="border-border/60 flex items-center justify-between border-b px-3.5 py-2.5">
             <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
               Requests
             </span>

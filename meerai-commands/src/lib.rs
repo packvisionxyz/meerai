@@ -255,8 +255,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     both(
         "/mcp",
-        "[list|trust|untrust|reload]",
-        "List MCP servers, or trust and reload this project",
+        "[list|trust|untrust|reload|auth|token|clear]",
+        "Manage MCP servers, project trust, and authentication",
         false,
     ),
     both(

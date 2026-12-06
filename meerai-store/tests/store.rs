@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 11),
+            ("user_version", 12),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "11");
+        assert_eq!(version, "12");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -117,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -167,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -211,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -1068,7 +1068,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1813,6 +1813,47 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
     assert_eq!(
         updated.network_policy.as_ref().map(|p| p.mode),
         Some(NetworkAccessMode::AllowAll)
+    );
+    Ok(())
+}
+
+#[test]
+fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
+    use meerai_store::CachedMcpTool;
+
+    let dir = TempDir::new()?;
+    let path = dir.path().join("v12.db");
+    drop(Store::open(&path)?);
+
+    let conn = Connection::open(&path)?;
+    conn.execute("DROP TABLE mcp_tool_cache", [])?;
+    conn.pragma_update(None, "user_version", 11)?;
+    conn.execute(
+        "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+
+    let store = Store::open(&path)?;
+    let repo = store.mcp_cache();
+    repo.upsert_server_tools(
+        "/tmp/ws",
+        "packvision",
+        &[CachedMcpTool {
+            server: "packvision".to_string(),
+            name: "list_ops".to_string(),
+            description: "List PackVision operations".to_string(),
+            schema: serde_json::json!({"type": "object"}),
+            read_only: true,
+        }],
+    )?;
+    let tools = repo.list_workspace_tools("/tmp/ws", None)?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "list_ops");
+    repo.delete_server_tools("/tmp/ws", "packvision")?;
+    assert!(
+        repo.list_workspace_tools("/tmp/ws", Some("packvision"))?
+            .is_empty()
     );
     Ok(())
 }

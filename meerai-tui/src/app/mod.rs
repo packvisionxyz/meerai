@@ -125,6 +125,14 @@ pub enum ActiveModal {
         error: Option<String>,
         busy: bool,
     },
+    McpOAuth {
+        server: String,
+        url: String,
+        callback_url: String,
+        input: TextInput,
+        error: Option<String>,
+        busy: bool,
+    },
     ApiKeyInput {
         provider_id: String,
         provider_name: String,
@@ -500,6 +508,10 @@ impl McpServerView {
         matches!(self.status.as_str(), "needs trust" | "untrusted")
     }
 
+    pub fn needs_auth(&self) -> bool {
+        matches!(self.status.as_str(), "needs auth" | "needs_auth")
+    }
+
     pub fn is_undeclared(&self) -> bool {
         self.status == "undeclared"
     }
@@ -518,6 +530,24 @@ impl McpServerView {
             &self.status
         }
     }
+}
+
+pub(crate) fn ordered_mcp_views(servers: &[McpServerView]) -> Vec<&McpServerView> {
+    servers
+        .iter()
+        .filter(|s| s.is_failed())
+        .chain(servers.iter().filter(|s| s.is_undeclared()))
+        .chain(servers.iter().filter(|s| s.needs_trust()))
+        .chain(servers.iter().filter(|s| s.needs_auth()))
+        .chain(servers.iter().filter(|s| s.is_connected()))
+        .chain(servers.iter().filter(|s| {
+            !s.is_failed()
+                && !s.is_connected()
+                && !s.needs_trust()
+                && !s.needs_auth()
+                && !s.is_undeclared()
+        }))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

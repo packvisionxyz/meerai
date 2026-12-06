@@ -12,11 +12,16 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 
-import type { FileChangeDto, HostInfoDto } from "@/protocol/generated"
+import type {
+  FileChangeDto,
+  HostInfoDto,
+  McpServerInfoDto,
+} from "@/protocol/generated"
 import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
+import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -26,6 +31,7 @@ import {
 } from "@/components/ui/collapsible.tsx"
 import { MEERAI_ATTACHMENT_MIME } from "@/lib/drop-attachments.ts"
 import { cn } from "@/lib/utils.ts"
+import { fetchMcpAuthStatus } from "@/transport/agent-api.ts"
 
 export interface WorkspaceInspectorProps {
   open: boolean
@@ -35,19 +41,45 @@ export interface WorkspaceInspectorProps {
   activeTab: SessionTabState | null
   sessionId: string | null
   fileChanges: ReadonlyArray<FileChangeDto>
+  pendingMcpAuth?: Record<
+    string,
+    { server: string; authorizeUrl: string; callbackUrl: string }
+  >
   onToggleSection: (section: "changes" | "diagnose") => void
   onRefreshChanges: () => void
   onToggleStage: (path: string, stage: boolean) => void
   onOpenDiff: (path: string, status: string) => void
   onOpenMcp: () => void
+  onAuthorizeMcp?: (server: string) => Promise<void>
+  onCompleteMcpAuth?: (server: string, callbackInput: string) => Promise<void>
+  onDismissMcpAuth?: (server: string) => void
+  onMcpServersUpdated?: (servers: McpServerInfoDto[]) => void
   onOpenControlPanel: (tab: "context" | "packs") => void
   onCloseInspector: () => void
+}
+
+function isMcpUnauthorized(status: string): boolean {
+  const s = status.toLowerCase()
+  return s === "needsauth" || s === "needs auth" || s === "expired"
+}
+
+function mcpStatusLabel(status: string): string {
+  if (status === "needsTrust") return "needs trust"
+  if (status === "needsAuth") return "needs auth"
+  return status
 }
 
 function statusVariant(status: string) {
   const s = status.toLowerCase()
   if (s === "connected" || s === "ready") return "success" as const
-  if (s === "needstrust" || s === "needs trust" || s === "untrusted")
+  if (
+    s === "needstrust" ||
+    s === "needs trust" ||
+    s === "untrusted" ||
+    s === "needsauth" ||
+    s === "needs auth" ||
+    s === "expired"
+  )
     return "warning" as const
   if (s === "failed" || s === "error") return "destructive" as const
   return "secondary" as const
@@ -159,16 +191,47 @@ export function WorkspaceInspector({
   activeTab,
   sessionId,
   fileChanges,
+  pendingMcpAuth = {},
   onToggleSection,
   onRefreshChanges,
   onToggleStage,
   onOpenDiff,
   onOpenMcp,
+  onAuthorizeMcp,
+  onCompleteMcpAuth,
+  onDismissMcpAuth,
+  onMcpServersUpdated,
   onOpenControlPanel,
   onCloseInspector,
 }: WorkspaceInspectorProps) {
   const [sessionOpen, setSessionOpen] = useState(true)
-  const [mcpOpen, setMcpOpen] = useState(false)
+  const [mcpOpen, setMcpOpen] = useState(true)
+  const [busyServer, setBusyServer] = useState<string | null>(null)
+  const [mcpError, setMcpError] = useState<string | null>(null)
+  const probedKeyRef = useRef<string>("")
+
+  const mcpServers = hostInfo?.mcpServers ?? []
+  const probeKey = mcpServers
+    .filter((s) => s.enabled && s.kind === "http" && s.status === "configured")
+    .map((s) => s.name)
+    .join(",")
+
+  useEffect(() => {
+    if (!open || !probeKey || !onMcpServersUpdated) return
+    if (probedKeyRef.current === probeKey) return
+    probedKeyRef.current = probeKey
+    let cancelled = false
+    void fetchMcpAuthStatus(undefined, true)
+      .then((res) => {
+        if (!cancelled && res.mcpServers?.length) {
+          onMcpServersUpdated(res.mcpServers)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, probeKey, onMcpServersUpdated])
 
   if (!open) return null
 
@@ -183,7 +246,6 @@ export function WorkspaceInspector({
   const formatTokens = (value: number | null | undefined) =>
     value?.toLocaleString() ?? "—"
   const loopState = activeTab?.loopState
-  const mcpServers = hostInfo?.mcpServers ?? []
 
   return (
     <>
@@ -411,31 +473,88 @@ export function WorkspaceInspector({
             open={mcpOpen}
             onOpenChange={setMcpOpen}
           >
+            {mcpError && (
+              <p className="text-destructive text-2xs px-1">{mcpError}</p>
+            )}
             {mcpServers.length === 0 ? (
               <Empty>No MCP servers configured.</Empty>
             ) : (
-              mcpServers.map((srv) => (
-                <button
-                  key={srv.name}
-                  type="button"
-                  onClick={onOpenMcp}
-                  className="hover:bg-surface-hover w-full space-y-1 rounded-xl px-2 py-1.5 text-left transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-foreground text-2xs truncate font-medium">
-                      {srv.name}
-                    </span>
-                    <StatusBadge tone={statusVariant(srv.status)}>
-                      {srv.status === "needsTrust" ? "needs trust" : srv.status}
-                    </StatusBadge>
+              mcpServers.map((srv) => {
+                const unauthorized =
+                  srv.enabled && isMcpUnauthorized(srv.status)
+                const pending = pendingMcpAuth[srv.name]
+                const busy = busyServer === srv.name
+                return (
+                  <div
+                    key={srv.name}
+                    className="hover:bg-surface-hover space-y-1.5 rounded-xl px-2 py-1.5 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={onOpenMcp}
+                        className="text-foreground text-2xs min-w-0 flex-1 truncate text-left font-medium"
+                      >
+                        {srv.name}
+                      </button>
+                      {unauthorized && onAuthorizeMcp && !pending ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => {
+                            setBusyServer(srv.name)
+                            setMcpError(null)
+                            void onAuthorizeMcp(srv.name)
+                              .catch((err) =>
+                                setMcpError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Authorization failed",
+                                ),
+                              )
+                              .finally(() => setBusyServer(null))
+                          }}
+                        >
+                          {busy ? "Starting…" : "Authorize"}
+                        </Button>
+                      ) : (
+                        <StatusBadge tone={statusVariant(srv.status)}>
+                          {mcpStatusLabel(srv.status)}
+                        </StatusBadge>
+                      )}
+                    </div>
+                    {pending && onCompleteMcpAuth && (
+                      <McpOAuthPrompt
+                        compact
+                        server={srv.name}
+                        authorizeUrl={pending.authorizeUrl}
+                        busy={busy}
+                        onComplete={async (cb) => {
+                          setBusyServer(srv.name)
+                          setMcpError(null)
+                          try {
+                            await onCompleteMcpAuth(srv.name, cb)
+                          } catch (err) {
+                            setMcpError(
+                              err instanceof Error
+                                ? err.message
+                                : "Authorization failed",
+                            )
+                          } finally {
+                            setBusyServer(null)
+                          }
+                        }}
+                        onDismiss={
+                          onDismissMcpAuth
+                            ? () => onDismissMcpAuth(srv.name)
+                            : undefined
+                        }
+                      />
+                    )}
                   </div>
-                  {srv.detail && (
-                    <p className="text-destructive text-2xs line-clamp-2">
-                      {srv.detail}
-                    </p>
-                  )}
-                </button>
-              ))
+                )
+              })
             )}
             <SectionLink onClick={onOpenMcp}>Manage MCP servers</SectionLink>
           </Section>

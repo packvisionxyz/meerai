@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::config::tool_name;
 
 pub use meerai_core::redact::detect_injection_signals;
@@ -25,7 +27,7 @@ fn cap_chars(text: &str, limit: usize) -> String {
     out
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct McpTool {
     pub server: String,
     pub name: String,

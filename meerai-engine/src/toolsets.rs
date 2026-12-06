@@ -245,6 +245,7 @@ impl CapabilityToolsToolset {
             || fn_name == "hub-env_get"
             || fn_name == "hub-env_set"
             || fn_name == "subagent-run"
+            || fn_name == crate::TOOL_MCP_SEARCH
             || fn_name.starts_with("mcp__")
         {
             return true;

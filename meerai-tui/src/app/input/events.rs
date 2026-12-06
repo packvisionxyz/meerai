@@ -37,7 +37,8 @@ impl AppState {
                             *selected = None;
                             *error = None;
                         }
-                        ActiveModal::ChatGptLogin { input, error, .. } => {
+                        ActiveModal::ChatGptLogin { input, error, .. }
+                        | ActiveModal::McpOAuth { input, error, .. } => {
                             input.insert_str(&clean);
                             *error = None;
                         }

@@ -1,7 +1,7 @@
 use crate::diff::{FileChangeEntry, UnifiedLine, tool_edit_diff};
 use crate::session::{
-    Backend, HostInfoSnapshot, HostReloadOutcome, OpenedSession, ResolvedAgentApplication,
-    ResolvedSkillApplication,
+    Backend, HostInfoSnapshot, HostMcpAuthEvent, HostMcpServerInfo, HostReloadOutcome,
+    OpenedSession, ResolvedAgentApplication, ResolvedSkillApplication,
 };
 use meerai_agents::{
     AgentCommand, AgentEvent, ApprovalRequest, ErrorCode, ItemDelta, ItemId, ItemStatus,
@@ -453,6 +453,10 @@ pub enum RegistryEventKind {
     },
     ProvidersUpdated,
     ChatGptLoginUpdated(ChatGptLoginStatus),
+    McpAuthUpdated {
+        event: HostMcpAuthEvent,
+        mcp_servers: Vec<HostMcpServerInfo>,
+    },
     HostDisconnected,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

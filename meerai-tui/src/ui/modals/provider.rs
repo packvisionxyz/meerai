@@ -351,6 +351,91 @@ pub(super) fn render_provider_modal(
                 rows[7],
             );
         }
+        ActiveModal::McpOAuth {
+            server,
+            url,
+            callback_url: _,
+            input,
+            error,
+            busy,
+        } => {
+            let popup = centered_rect_fixed(area, 68, 16);
+            dim_backdrop(frame, area, popup);
+            let title = format!("Authorize MCP ({server})");
+            let inner = dialog_frame(frame, app, popup, &title, true);
+
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+            let status = if busy {
+                "Completing authentication..."
+            } else {
+                "Press [o] to open browser or [ctrl+y] to copy URL."
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    status,
+                    Style::default().fg(theme::p().interactive),
+                )),
+                rows[0],
+            );
+
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    truncate_single_line(&url, inner.width as usize),
+                    Style::default().fg(theme::p().faint),
+                )),
+                rows[1],
+            );
+
+            if let Some(error) = error {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        error.clone(),
+                        Style::default().fg(theme::p().error),
+                    ))
+                    .wrap(Wrap { trim: false }),
+                    rows[2],
+                );
+            }
+
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "Or paste redirect URL / code",
+                    Style::default().fg(theme::p().muted),
+                )),
+                rows[3],
+            );
+            let input_area = input_band(frame, rows[4], true);
+            let value = if input.is_empty() {
+                Span::styled(
+                    "(optional if browser auto-returns)",
+                    Style::default().fg(theme::p().faint),
+                )
+            } else {
+                Span::styled(input.clone(), Style::default().fg(theme::p().text))
+            };
+            frame.render_widget(Paragraph::new(value), input_area);
+            place_input_cursor(frame, input_area, input.cursor_col());
+
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("o", "open browser"),
+                    ("ctrl+y", "copy URL"),
+                    ("Enter", "complete"),
+                    ("Esc", "close"),
+                ])),
+                rows[6],
+            );
+        }
         ActiveModal::ApiKeyInput {
             provider_id,
             provider_name,

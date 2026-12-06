@@ -2,11 +2,18 @@ pub mod custom_tools;
 pub mod host;
 #[cfg(feature = "hub")]
 pub mod hub;
+pub mod mcp_auth;
 pub mod runtime;
 pub mod streamer;
 pub mod toolsets;
 
 pub use custom_tools::CustomWorkspaceToolset;
+pub use mcp_auth::{
+    EngineMcpAuthKind, EngineMcpAuthStatus, EngineMcpOAuthStart, EngineMcpSearchResponse,
+    EngineMcpSearchServer, EngineMcpToolMatch, LiveMcpToolset, McpAuthNotice, McpAuthRuntime,
+    McpAuthService, McpAuthToolset, McpSearchToolset, TOOL_MCP_AUTH_CLEAR, TOOL_MCP_AUTH_COMPLETE,
+    TOOL_MCP_AUTH_START, TOOL_MCP_AUTH_STATUS, TOOL_MCP_AUTH_STORE, TOOL_MCP_SEARCH,
+};
 
 pub use host::{
     FALLBACK_PROVIDER, HubEnvResolverFactory, HubToolsetFactory, SessionHost, non_empty_env,

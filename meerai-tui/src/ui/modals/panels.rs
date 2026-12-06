@@ -492,17 +492,7 @@ pub(super) fn render_panels_modal(
             let hovered = app.hovered_modal_hit;
             let mut items: Vec<ListItem<'static>> = Vec::new();
 
-            let ordered: Vec<&crate::app::McpServerView> = app
-                .mcp_servers
-                .iter()
-                .filter(|server| server.is_failed())
-                .chain(app.mcp_servers.iter().filter(|s| s.is_undeclared()))
-                .chain(app.mcp_servers.iter().filter(|s| s.needs_trust()))
-                .chain(app.mcp_servers.iter().filter(|s| s.is_connected()))
-                .chain(app.mcp_servers.iter().filter(|s| {
-                    !s.is_failed() && !s.is_connected() && !s.needs_trust() && !s.is_undeclared()
-                }))
-                .collect();
+            let ordered = crate::app::ordered_mcp_views(&app.mcp_servers);
 
             for (row_index, server) in ordered.iter().enumerate() {
                 let (badge, color) = if server.is_connected() {
@@ -513,6 +503,8 @@ pub(super) fn render_panels_modal(
                     ("undeclared", theme::p().error)
                 } else if server.needs_trust() {
                     ("needs trust", theme::p().warning)
+                } else if server.needs_auth() {
+                    ("needs auth", theme::p().warning)
                 } else if server.status == "disabled" {
                     ("disabled", theme::p().faint)
                 } else if server.status == "unsupported" {
@@ -536,7 +528,9 @@ pub(super) fn render_panels_modal(
                     Span::styled(format!("  {badge}"), Style::default().fg(color)),
                     Span::styled(tool_count, Style::default().fg(theme::p().faint)),
                 ];
-                if let Some(error) = &server.error {
+                if let Some(error) = &server.error
+                    && server.is_failed()
+                {
                     spans.push(Span::styled(
                         format!(
                             "  {}",
@@ -569,16 +563,16 @@ pub(super) fn render_panels_modal(
             if has_rows {
                 register_list_hit_zones(app, body, state.offset(), ordered.len());
             }
-            let hints: Vec<(&str, &str)> = if untrusted > 0 {
-                vec![
-                    ("↑↓", "move"),
-                    ("t", "trust"),
-                    ("r", "reload"),
-                    ("Esc", "close"),
-                ]
-            } else {
-                vec![("↑↓", "move"), ("r", "reload"), ("Esc", "close")]
-            };
+            let mut hints: Vec<(&str, &str)> = vec![("↑↓", "move")];
+            if untrusted > 0 {
+                hints.push(("t", "trust"));
+            }
+            if has_rows {
+                hints.push(("a", "auth"));
+                hints.push(("x", "clear"));
+            }
+            hints.push(("r", "reload"));
+            hints.push(("Esc", "close"));
             frame.render_widget(Paragraph::new(key_hints_line(&hints)), rows[1]);
         }
         ActiveModal::RunDetail { run, scroll, .. } => match run {

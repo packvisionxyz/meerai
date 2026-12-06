@@ -38,6 +38,7 @@ import { Switch } from "@/components/ui/switch.tsx"
 import { BlueprintExportDialog } from "@/features/hub/flow/blueprint-export-dialog.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
+import { WorkspaceMcpSection } from "@/features/hub/workspace/workspace-mcp-section.tsx"
 import * as hubApi from "@/transport/hub-api.ts"
 
 const EMPTY_VALUE = "__default__"
@@ -121,8 +122,6 @@ export function HubWorkspaceView({
   const [networkMode, setNetworkMode] = useState<NetworkAccessMode>(
     catalog?.network_policy?.mode ?? "allowlist",
   )
-  const [mcpName, setMcpName] = useState("")
-  const [mcpCmdOrUrl, setMcpCmdOrUrl] = useState("")
   const [envKey, setEnvKey] = useState("")
   const [envValue, setEnvValue] = useState("")
   const [envSecret, setEnvSecret] = useState(true)
@@ -479,128 +478,14 @@ export function HubWorkspaceView({
           <div className="divide-border/60 divide-y">
             <SettingsRow
               title="MCP servers"
-              description="Manage stdio or HTTP MCP servers attached to this workspace."
+              description="Manage stdio or HTTP MCP servers and OAuth or token authentication."
             >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr_auto]">
-                <Input
-                  aria-label="MCP server ID"
-                  value={mcpName}
-                  onChange={(e) => setMcpName(e.target.value)}
-                  placeholder="server-id"
-                />
-                <Input
-                  aria-label="MCP command or URL"
-                  value={mcpCmdOrUrl}
-                  onChange={(e) => setMcpCmdOrUrl(e.target.value)}
-                  placeholder="Command or https://..."
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={!mcpName.trim() || !mcpCmdOrUrl.trim()}
-                  onClick={() => {
-                    const raw = mcpCmdOrUrl.trim()
-                    const isUrl = /^https?:\/\//i.test(raw)
-                    const parts = raw.split(/\s+/)
-                    void hubApi
-                      .upsertWorkspaceMcp({
-                        workspace: wsPath,
-                        name: mcpName.trim(),
-                        transport: isUrl ? "http" : "stdio",
-                        command: isUrl ? null : parts[0],
-                        args: isUrl ? [] : parts.slice(1),
-                        env: {},
-                        cwd: null,
-                        url: isUrl ? raw : null,
-                        headers: {},
-                        enabled: true,
-                        read_only: false,
-                        timeout_ms: 30000,
-                        auth_kind: "none",
-                        auth_header: null,
-                        auth_env_keys: [],
-                        oauth_client_id: null,
-                        oauth_scopes: [],
-                        oauth_authorization_url: null,
-                        oauth_token_url: null,
-                      })
-                      .then((cat) => {
-                        onCatalogUpdated(cat)
-                        setMcpName("")
-                        setMcpCmdOrUrl("")
-                      })
-                  }}
-                >
-                  Add
-                </Button>
-              </div>
-
-              {(catalog?.mcp_servers ?? []).length > 0 && (
-                <div className="divide-border/60 border-border/60 divide-y border-y">
-                  {(catalog?.mcp_servers ?? []).map((m) => (
-                    <div key={m.name} className="space-y-1 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-foreground font-medium">
-                          {m.name}
-                        </span>
-                        <Badge variant="outline">{m.transport}</Badge>
-                        <StatusBadge
-                          tone={
-                            m.auth_status === "failed"
-                              ? "destructive"
-                              : m.auth_status === "needs_auth"
-                                ? "warning"
-                                : "success"
-                          }
-                        >
-                          {m.auth_status}
-                        </StatusBadge>
-                        <div className="ml-auto flex items-center gap-2">
-                          <Switch
-                            aria-label={`Toggle MCP server ${m.name}`}
-                            checked={m.enabled}
-                            onCheckedChange={(enabled) =>
-                              void hubApi
-                                .toggleWorkspaceMcp({
-                                  workspace: wsPath,
-                                  name: m.name,
-                                  enabled,
-                                })
-                                .then(onCatalogUpdated)
-                            }
-                          />
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={`Delete MCP ${m.name}`}
-                            onClick={() =>
-                              void hubApi
-                                .deleteWorkspaceMcp({
-                                  workspace: wsPath,
-                                  name: m.name,
-                                })
-                                .then(onCatalogUpdated)
-                            }
-                          >
-                            <HugeiconsIcon
-                              icon={Delete02Icon}
-                              strokeWidth={2}
-                              className="text-destructive size-3.5"
-                              aria-hidden="true"
-                            />
-                          </Button>
-                        </div>
-                      </div>
-                      {m.auth_detail && (
-                        <p className="text-destructive text-2xs font-mono">
-                          {m.auth_detail}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+              <WorkspaceMcpSection
+                workspace={wsPath}
+                servers={catalog?.mcp_servers ?? []}
+                onCatalogUpdated={onCatalogUpdated}
+                onError={onError}
+              />
             </SettingsRow>
 
             <SettingsRow

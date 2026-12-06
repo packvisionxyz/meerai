@@ -3986,3 +3986,21 @@ fn user_and_turn_final_agent_render_clock_times() {
         "rows: {rows:#?}"
     );
 }
+
+#[test]
+fn renders_mcp_oauth_modal_with_open_browser_hint_url_and_paste_field() {
+    let mut app = test_app();
+    app.modal = Some(ActiveModal::McpOAuth {
+        server: "packvision".to_string(),
+        url: "https://api.packvision.vn/authorize?client_id=abc&state=st-1".to_string(),
+        callback_url: "http://127.0.0.1:43210/oauth/callback".to_string(),
+        input: TextInput::default(),
+        error: None,
+        busy: false,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("Authorize MCP (packvision)"));
+    assert!(screen.contains("Press [o] to open browser or [ctrl+y] to copy URL."));
+    assert!(screen.contains("open browser"));
+    assert!(screen.contains("ctrl+y"));
+}

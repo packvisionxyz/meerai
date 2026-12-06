@@ -13,6 +13,7 @@ impl AppState {
             | ActiveModal::AuthMethodSelect { .. }
             | ActiveModal::ProviderConnection { .. }
             | ActiveModal::ChatGptLogin { .. }
+            | ActiveModal::McpOAuth { .. }
             | ActiveModal::ApiKeyInput { .. }
             | ActiveModal::ModelInput { .. } => self.keys_provider(modal, key, has_ctrl, has_alt),
             ActiveModal::Approval { .. }
@@ -99,6 +100,9 @@ impl AppState {
             }
             (ActiveModal::ChatGptLogin { .. }, ModalHitKind::Close) => {
                 self.cancel_chatgpt_login();
+            }
+            (ActiveModal::McpOAuth { .. }, ModalHitKind::Close) => {
+                self.modal = None;
             }
             (
                 ActiveModal::ApiKeyInput {

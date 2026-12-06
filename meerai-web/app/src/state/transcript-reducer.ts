@@ -844,6 +844,25 @@ function reduceViewEvent(
         state: event.data.state,
       })
       break
+    case "mcpAuthUpdated":
+      if (nextState.hostInfo && event.data.mcpServers.length > 0) {
+        nextState = {
+          ...nextState,
+          hostInfo: {
+            ...nextState.hostInfo,
+            mcpServers: event.data.mcpServers,
+          },
+        }
+      }
+      effects.push({
+        type: "mcpAuthState",
+        server: event.data.server,
+        state: event.data.state,
+        authorizeUrl: event.data.authorizeUrl,
+        callbackUrl: event.data.callbackUrl,
+        message: event.data.message,
+      })
+      break
     case "resyncRequired":
       effects.push({ type: "resyncSnapshot" })
       break

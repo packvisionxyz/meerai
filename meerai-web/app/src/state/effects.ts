@@ -1,4 +1,7 @@
-import type { ChatGptLoginStateDto } from "@/protocol/generated"
+import type {
+  ChatGptLoginStateDto,
+  McpAuthStateDto,
+} from "@/protocol/generated"
 
 export type ToastKind = "info" | "success" | "warning" | "error"
 
@@ -19,5 +22,13 @@ export type UiEffect =
       type: "chatGptLoginState"
       providerId: string
       state: ChatGptLoginStateDto
+    }
+  | {
+      type: "mcpAuthState"
+      server: string
+      state: McpAuthStateDto
+      authorizeUrl?: string | null
+      callbackUrl?: string | null
+      message?: string | null
     }
   | { type: "drainSessionQueue"; sessionId: string }

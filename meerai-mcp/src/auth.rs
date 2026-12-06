@@ -33,6 +33,7 @@ pub enum HttpAuthProbe {
     Ready,
     NeedsAuth {
         resource_metadata_url: Option<String>,
+        scope: Option<String>,
         detail: String,
     },
     Unreachable(String),
@@ -84,6 +85,7 @@ pub async fn check_http_auth_requirement(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         let resource_metadata_url = extract_resource_metadata_url(www_auth);
+        let scope = extract_www_auth_param(www_auth, "scope");
         let detail = if www_auth.is_empty() {
             format!("HTTP {status} from MCP endpoint")
         } else {
@@ -91,6 +93,7 @@ pub async fn check_http_auth_requirement(
         };
         return HttpAuthProbe::NeedsAuth {
             resource_metadata_url,
+            scope,
             detail,
         };
     }
@@ -99,20 +102,36 @@ pub async fn check_http_auth_requirement(
 }
 
 pub fn extract_resource_metadata_url(header_value: &str) -> Option<String> {
-    let needle = "resource_metadata=";
-    let idx = header_value.find(needle)?;
-    let rest = &header_value[idx + needle.len()..];
-    let trimmed = rest.trim_start();
-    if let Some(quoted) = trimmed.strip_prefix('"') {
-        let end = quoted.find('"')?;
-        let candidate = quoted[..end].trim();
+    extract_www_auth_param(header_value, "resource_metadata")
+}
+
+pub fn extract_www_auth_param(header_value: &str, key: &str) -> Option<String> {
+    let lower = header_value.to_ascii_lowercase();
+    let needle = format!("{}=", key.to_ascii_lowercase());
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let idx = search_from + rel;
+        let boundary_ok = idx == 0
+            || lower.as_bytes()[idx - 1].is_ascii_whitespace()
+            || lower.as_bytes()[idx - 1] == b',';
+        if !boundary_ok {
+            search_from = idx + needle.len();
+            continue;
+        }
+        let rest = &header_value[idx + needle.len()..];
+        let trimmed = rest.trim_start();
+        if let Some(quoted) = trimmed.strip_prefix('"') {
+            let end = quoted.find('"')?;
+            let candidate = quoted[..end].trim();
+            return (!candidate.is_empty()).then(|| candidate.to_string());
+        }
+        let end = trimmed
+            .find(|ch: char| ch == ',' || ch.is_whitespace())
+            .unwrap_or(trimmed.len());
+        let candidate = trimmed[..end].trim();
         return (!candidate.is_empty()).then(|| candidate.to_string());
     }
-    let end = trimmed
-        .find(|ch: char| ch == ',' || ch.is_whitespace())
-        .unwrap_or(trimmed.len());
-    let candidate = trimmed[..end].trim();
-    (!candidate.is_empty()).then(|| candidate.to_string())
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,10 +140,14 @@ pub struct OAuthMetadata {
     pub token_endpoint: String,
     pub registration_endpoint: Option<String>,
     pub scopes_supported: Vec<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProtectedResourceMetadata {
+    #[serde(default)]
+    resource: Option<String>,
     #[serde(default)]
     authorization_servers: Vec<String>,
     #[serde(default)]
@@ -140,25 +163,94 @@ struct AuthServerMetadata {
     scopes_supported: Vec<String>,
 }
 
+fn push_unique(list: &mut Vec<String>, candidate: String) {
+    if !list.iter().any(|existing| existing == &candidate) {
+        list.push(candidate);
+    }
+}
+
+fn auth_server_metadata_candidates(base: &str) -> Vec<String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    let mut candidates = Vec::new();
+    if let Ok(parsed) = url::Url::parse(trimmed)
+        && let Some(host) = parsed.host_str()
+    {
+        let origin = format!(
+            "{}://{}{}",
+            parsed.scheme(),
+            host,
+            parsed.port().map(|p| format!(":{p}")).unwrap_or_default()
+        );
+        let path = parsed.path().trim_end_matches('/');
+        if !path.is_empty() {
+            push_unique(
+                &mut candidates,
+                format!("{origin}/.well-known/oauth-authorization-server{path}"),
+            );
+            push_unique(
+                &mut candidates,
+                format!("{origin}/.well-known/openid-configuration{path}"),
+            );
+            push_unique(
+                &mut candidates,
+                format!("{origin}{path}/.well-known/openid-configuration"),
+            );
+        }
+        push_unique(
+            &mut candidates,
+            format!("{origin}/.well-known/oauth-authorization-server"),
+        );
+        push_unique(
+            &mut candidates,
+            format!("{origin}/.well-known/openid-configuration"),
+        );
+        return candidates;
+    }
+    push_unique(
+        &mut candidates,
+        format!("{trimmed}/.well-known/oauth-authorization-server"),
+    );
+    push_unique(
+        &mut candidates,
+        format!("{trimmed}/.well-known/openid-configuration"),
+    );
+    candidates
+}
+
 pub async fn discover_oauth_metadata(
     server_url: &str,
     resource_metadata_url: Option<&str>,
     overrides: &McpAuthConfig,
 ) -> McpResult<OAuthMetadata> {
-    if let McpAuthConfig::OAuth {
-        authorization_url: Some(auth),
-        token_url: Some(token),
-        scopes,
-        ..
-    } = overrides
-        && !auth.trim().is_empty()
-        && !token.trim().is_empty()
-    {
+    let (override_auth, override_token, override_scopes) = match overrides {
+        McpAuthConfig::OAuth {
+            authorization_url,
+            token_url,
+            scopes,
+            ..
+        } => (
+            authorization_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            token_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            scopes.clone(),
+        ),
+        _ => (None, None, Vec::new()),
+    };
+
+    if let (Some(auth), Some(token)) = (&override_auth, &override_token) {
         return Ok(OAuthMetadata {
-            authorization_endpoint: auth.trim().to_string(),
-            token_endpoint: token.trim().to_string(),
+            authorization_endpoint: auth.clone(),
+            token_endpoint: token.clone(),
             registration_endpoint: None,
-            scopes_supported: scopes.clone(),
+            scopes_supported: override_scopes,
+            resource: Some(server_url.to_string()),
         });
     }
 
@@ -179,15 +271,46 @@ pub async fn discover_oauth_metadata(
 
     let mut auth_servers = Vec::new();
     let mut resource_scopes = Vec::new();
-    let prm_candidates = match resource_metadata_url {
-        Some(explicit) => vec![explicit.to_string()],
-        None => vec![format!("{origin}/.well-known/oauth-protected-resource")],
-    };
+    let mut resource_id: Option<String> = None;
+
+    let mut prm_candidates = Vec::new();
+    if let Some(explicit) = resource_metadata_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(joined) = parsed.join(explicit) {
+            push_unique(&mut prm_candidates, joined.to_string());
+        } else {
+            push_unique(&mut prm_candidates, explicit.to_string());
+        }
+    }
+    let path = parsed.path().trim_end_matches('/');
+    if !path.is_empty() {
+        push_unique(
+            &mut prm_candidates,
+            format!("{origin}/.well-known/oauth-protected-resource{path}"),
+        );
+    }
+    push_unique(
+        &mut prm_candidates,
+        format!("{origin}/.well-known/oauth-protected-resource"),
+    );
+
     for candidate in prm_candidates {
-        if let Ok(resp) = client.get(&candidate).send().await
+        if let Ok(resp) = client
+            .get(&candidate)
+            .header(http::header::ACCEPT, "application/json")
+            .send()
+            .await
             && resp.status().is_success()
             && let Ok(meta) = resp.json::<ProtectedResourceMetadata>().await
         {
+            if resource_id.is_none() {
+                resource_id = meta
+                    .resource
+                    .map(|r| r.trim().to_string())
+                    .filter(|r| !r.is_empty());
+            }
             auth_servers.extend(meta.authorization_servers);
             resource_scopes.extend(meta.scopes_supported);
             break;
@@ -199,19 +322,24 @@ pub async fn discover_oauth_metadata(
     }
 
     for base in auth_servers {
-        let trimmed = base.trim_end_matches('/');
-        for suffix in [
-            "/.well-known/oauth-authorization-server",
-            "/.well-known/openid-configuration",
-        ] {
-            let url = format!("{trimmed}{suffix}");
-            if let Ok(resp) = client.get(&url).send().await
+        for url in auth_server_metadata_candidates(&base) {
+            if let Ok(resp) = client
+                .get(&url)
+                .header(http::header::ACCEPT, "application/json")
+                .send()
+                .await
                 && resp.status().is_success()
                 && let Ok(meta) = resp.json::<AuthServerMetadata>().await
-                && let (Some(auth), Some(token)) =
-                    (meta.authorization_endpoint, meta.token_endpoint)
+                && let (Some(auth), Some(token)) = (
+                    override_auth.clone().or(meta.authorization_endpoint),
+                    override_token.clone().or(meta.token_endpoint),
+                )
             {
-                let mut scopes = meta.scopes_supported;
+                let mut scopes = if override_scopes.is_empty() {
+                    meta.scopes_supported
+                } else {
+                    override_scopes.clone()
+                };
                 if scopes.is_empty() {
                     scopes = resource_scopes.clone();
                 }
@@ -220,25 +348,10 @@ pub async fn discover_oauth_metadata(
                     token_endpoint: token,
                     registration_endpoint: meta.registration_endpoint,
                     scopes_supported: scopes,
+                    resource: resource_id.or_else(|| Some(server_url.to_string())),
                 });
             }
         }
-    }
-
-    if let McpAuthConfig::OAuth {
-        authorization_url,
-        token_url,
-        scopes,
-        ..
-    } = overrides
-        && let (Some(auth), Some(token)) = (authorization_url, token_url)
-    {
-        return Ok(OAuthMetadata {
-            authorization_endpoint: auth.clone(),
-            token_endpoint: token.clone(),
-            registration_endpoint: None,
-            scopes_supported: scopes.clone(),
-        });
     }
 
     Err(McpError::Protocol(format!(
@@ -272,6 +385,7 @@ pub async fn register_dynamic_client(
 
     let resp = client
         .post(registration_endpoint)
+        .header(http::header::ACCEPT, "application/json")
         .json(&body)
         .send()
         .await
@@ -309,6 +423,7 @@ pub struct PendingMcpOAuth {
     pub client_id: String,
     pub token_endpoint: String,
     pub scopes: Vec<String>,
+    pub resource: String,
     pub listener: TcpListener,
 }
 
@@ -316,6 +431,15 @@ pub async fn start_oauth_flow(
     server_url: &str,
     auth_cfg: &McpAuthConfig,
     resource_metadata_url: Option<&str>,
+) -> McpResult<PendingMcpOAuth> {
+    start_oauth_flow_with_probe_scopes(server_url, auth_cfg, resource_metadata_url, None).await
+}
+
+pub async fn start_oauth_flow_with_probe_scopes(
+    server_url: &str,
+    auth_cfg: &McpAuthConfig,
+    resource_metadata_url: Option<&str>,
+    probe_scopes: Option<&str>,
 ) -> McpResult<PendingMcpOAuth> {
     let metadata = discover_oauth_metadata(server_url, resource_metadata_url, auth_cfg).await?;
     let listener = TcpListener::bind((CALLBACK_HOST, 0))
@@ -348,10 +472,18 @@ pub async fn start_oauth_flow(
         },
     };
 
+    let probe_scope_list: Vec<String> = probe_scopes
+        .map(|s| s.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
     let scopes = match auth_cfg {
         McpAuthConfig::OAuth { scopes, .. } if !scopes.is_empty() => scopes.clone(),
+        _ if !probe_scope_list.is_empty() => probe_scope_list,
         _ => metadata.scopes_supported,
     };
+    let resource = metadata
+        .resource
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or_else(|| server_url.to_string());
 
     let state = random_url_token()?;
     let code_verifier = random_url_token()?;
@@ -371,7 +503,7 @@ pub async fn start_oauth_flow(
         query.append_pair("state", &state);
         query.append_pair("code_challenge", &code_challenge);
         query.append_pair("code_challenge_method", "S256");
-        query.append_pair("resource", server_url);
+        query.append_pair("resource", &resource);
         if !scopes.is_empty() {
             query.append_pair("scope", &scopes.join(" "));
         }
@@ -385,6 +517,7 @@ pub async fn start_oauth_flow(
         client_id,
         token_endpoint: metadata.token_endpoint,
         scopes,
+        resource,
         listener,
     })
 }
@@ -416,23 +549,50 @@ pub async fn exchange_oauth_code(
     redirect_uri: &str,
     default_scopes: &[String],
 ) -> McpResult<OAuthTokenResult> {
+    exchange_oauth_code_with_resource(
+        token_endpoint,
+        client_id,
+        code,
+        code_verifier,
+        redirect_uri,
+        default_scopes,
+        None,
+    )
+    .await
+}
+
+pub async fn exchange_oauth_code_with_resource(
+    token_endpoint: &str,
+    client_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    default_scopes: &[String],
+    resource: Option<&str>,
+) -> McpResult<OAuthTokenResult> {
     let client = reqwest::Client::builder()
         .timeout(OAUTH_HTTP_TIMEOUT)
         .build()
         .map_err(|error| McpError::Transport(format!("build OAuth token client: {error}")))?;
 
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
+    let body = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.extend_pairs([
             ("grant_type", "authorization_code"),
             ("code", code),
             ("redirect_uri", redirect_uri),
             ("client_id", client_id),
             ("code_verifier", code_verifier),
-        ])
-        .finish();
+        ]);
+        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty()) {
+            serializer.append_pair("resource", res);
+        }
+        serializer.finish()
+    };
 
     let resp = client
         .post(token_endpoint)
+        .header(http::header::ACCEPT, "application/json")
         .header(
             http::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
@@ -459,21 +619,44 @@ pub async fn refresh_oauth_token(
     refresh_token: &str,
     default_scopes: &[String],
 ) -> McpResult<OAuthTokenResult> {
+    refresh_oauth_token_with_resource(
+        token_endpoint,
+        client_id,
+        refresh_token,
+        default_scopes,
+        None,
+    )
+    .await
+}
+
+pub async fn refresh_oauth_token_with_resource(
+    token_endpoint: &str,
+    client_id: &str,
+    refresh_token: &str,
+    default_scopes: &[String],
+    resource: Option<&str>,
+) -> McpResult<OAuthTokenResult> {
     let client = reqwest::Client::builder()
         .timeout(OAUTH_HTTP_TIMEOUT)
         .build()
         .map_err(|error| McpError::Transport(format!("build OAuth refresh client: {error}")))?;
 
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
+    let body = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.extend_pairs([
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
             ("client_id", client_id),
-        ])
-        .finish();
+        ]);
+        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty()) {
+            serializer.append_pair("resource", res);
+        }
+        serializer.finish()
+    };
 
     let resp = client
         .post(token_endpoint)
+        .header(http::header::ACCEPT, "application/json")
         .header(
             http::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",

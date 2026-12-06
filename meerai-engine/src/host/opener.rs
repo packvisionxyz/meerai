@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -17,11 +18,12 @@ use meerai_common::settings::{EffortLevel, find_project_root};
 use meerai_core::Toolset;
 use meerai_host::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, HostAgentInfo, HostAuthKind,
-    HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpServerInfo,
-    HostMcpStatus, HostModelItem, HostPalette, HostProviderItem, HostProvidersSnapshot,
-    HostReloadOutcome, HostReloadPayload, HostSettingsUpdate, HostSettingsView,
-    HostShadowedDefinition, HostSkillInfo, OpenedSession, ResolvedAgentApplication,
-    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, current_branch,
+    HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent,
+    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
+    HostModelItem, HostPalette, HostProviderItem, HostProvidersSnapshot, HostReloadOutcome,
+    HostReloadPayload, HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo,
+    OpenedSession, ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication,
+    SessionOpener, current_branch,
 };
 use meerai_policy::{ApprovalMode, parse_approval_mode, rules_from_yaml};
 use meerai_providers::secrets::open_vault_for_store_with_env;
@@ -31,6 +33,10 @@ use meerai_session::{
 use meerai_skills::SKILL_TOOL;
 use meerai_tools::{CodeTools, LspToolset, RepoMapToolset, SearchAsCodeToolset};
 
+use crate::mcp_auth::{
+    EngineMcpAuthKind, EngineMcpAuthStatus, McpAuthNotice, McpAuthToolset, McpSearchToolset,
+    canonical_path_buf,
+};
 use crate::toolsets::{EngineAcpSpawner, build_workspace_toolsets, load_definitions_for_paths};
 
 use super::{SessionHost, open_browser};
@@ -240,6 +246,18 @@ impl SessionHost {
         let mut toolsets = build_workspace_toolsets(&code_tools, &repo_map, &lsp, &sac, false);
         toolsets.push(Box::new(meerai_agents::QuestionToolset));
         toolsets.push(Box::new(meerai_agents::WorkspaceToolset));
+        toolsets.push(Box::new(McpSearchToolset::new(
+            self.mcp_auth_service(),
+            self.workspace_root.clone(),
+            None,
+            false,
+        )));
+        if self.paths.profile == meerai_common::profile::RuntimeProfile::Agent {
+            toolsets.push(Box::new(McpAuthToolset::new(
+                self.mcp_auth_service(),
+                self.workspace_root.clone(),
+            )));
+        }
         toolsets.push(Box::new(meerai_agents::AcpRunToolset::new(
             std::sync::Arc::new(EngineAcpSpawner),
         )));
@@ -255,20 +273,30 @@ impl SessionHost {
     }
 
     async fn mcp_reports(&self, project_root: &Path) -> Vec<meerai_mcp::ServerReport> {
-        let registry = self.mcp.lock().await.get(project_root).cloned();
-        let Some(registry) = registry.filter(|registry| !registry.is_retired()) else {
-            return self.mcp_config_reports(project_root);
+        let canonical = canonical_path_buf(project_root);
+        let registry = {
+            let guard = self.mcp.lock().await;
+            guard
+                .get(&canonical)
+                .or_else(|| guard.get(project_root))
+                .cloned()
         };
-        let mut reports = registry.reports();
-        let known: std::collections::BTreeSet<String> =
-            reports.iter().map(|server| server.name.clone()).collect();
-        reports.extend(
+        let reports = if let Some(registry) = registry.filter(|reg| !reg.is_retired()) {
+            let mut list = registry.reports();
+            let known: std::collections::BTreeSet<String> =
+                list.iter().map(|server| server.name.clone()).collect();
+            list.extend(
+                self.mcp_config_reports(project_root)
+                    .into_iter()
+                    .filter(|server| !known.contains(&server.name)),
+            );
+            list.sort_by(|left, right| left.name.cmp(&right.name));
+            list
+        } else {
             self.mcp_config_reports(project_root)
-                .into_iter()
-                .filter(|server| !known.contains(&server.name)),
-        );
-        reports.sort_by(|left, right| left.name.cmp(&right.name));
-        reports
+        };
+        self.mcp_auth_service()
+            .overlay_cached_reports(project_root, reports)
     }
 
     fn mcp_config_reports(&self, project_root: &Path) -> Vec<meerai_mcp::ServerReport> {
@@ -309,6 +337,7 @@ impl SessionHost {
 
     async fn clear_mcp_cache(&self) {
         let previous = std::mem::take(&mut *self.mcp.lock().await);
+        self.mcp_runtime.clear_live_toolsets();
         for registry in previous.into_values() {
             registry.retire();
             registry.shutdown().await;
@@ -1376,9 +1405,10 @@ impl SessionOpener for SessionHost {
     }
 
     async fn mcp_reload(&self, project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {
-        self.clear_mcp_cache().await;
-        let registry = self.mcp_registry(project_root).await;
-        registry.toolsets().await;
+        let _ = self
+            .mcp_auth_service()
+            .reload_registry_and_live(project_root)
+            .await;
         Ok(self.mcp_snapshot(project_root).await)
     }
 
@@ -1386,9 +1416,162 @@ impl SessionOpener for SessionHost {
         self.invalidate_mcp_registry(project_root).await;
     }
 
+    fn subscribe_mcp_auth(&self) -> Option<tokio::sync::broadcast::Receiver<HostMcpAuthEvent>> {
+        let mut rx = self.mcp_runtime.subscribe();
+        let (tx, mapped_rx) = tokio::sync::broadcast::channel(64);
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(notice) => {
+                        let ev = match notice {
+                            McpAuthNotice::Started {
+                                server,
+                                authorize_url,
+                                callback_url,
+                                state,
+                            } => HostMcpAuthEvent::Started {
+                                server,
+                                authorize_url,
+                                callback_url,
+                                state,
+                            },
+                            McpAuthNotice::Completed { server } => {
+                                HostMcpAuthEvent::Completed { server }
+                            }
+                            McpAuthNotice::Failed { server, message } => {
+                                HostMcpAuthEvent::Failed { server, message }
+                            }
+                            McpAuthNotice::Cleared { server } => {
+                                HostMcpAuthEvent::Cleared { server }
+                            }
+                        };
+                        if tx.send(ev).is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Some(mapped_rx)
+    }
+
+    async fn mcp_auth_status(
+        &self,
+        project_root: &Path,
+        server: Option<&str>,
+        refresh: bool,
+    ) -> Result<Vec<HostMcpAuthStatus>> {
+        let items = self
+            .mcp_auth_service()
+            .auth_status(project_root, server, refresh)
+            .await?;
+        Ok(items.into_iter().map(map_auth_status).collect())
+    }
+
+    async fn mcp_auth_start(&self, project_root: &Path, server: &str) -> Result<HostMcpOAuthStart> {
+        let started = self
+            .mcp_auth_service()
+            .auth_start(project_root, server)
+            .await?;
+        Ok(HostMcpOAuthStart {
+            server: started.server,
+            authorize_url: started.authorize_url,
+            callback_url: started.callback_url,
+            state: started.state,
+        })
+    }
+
+    async fn mcp_auth_complete(
+        &self,
+        project_root: &Path,
+        server: &str,
+        callback_input: &str,
+    ) -> Result<HostMcpAuthStatus> {
+        let status = self
+            .mcp_auth_service()
+            .auth_complete(project_root, server, callback_input)
+            .await?;
+        Ok(map_auth_status(status))
+    }
+
+    async fn mcp_auth_store_bearer(
+        &self,
+        project_root: &Path,
+        server: &str,
+        token: &str,
+    ) -> Result<HostMcpAuthStatus> {
+        let status = self
+            .mcp_auth_service()
+            .auth_store_bearer(project_root, server, token)
+            .await?;
+        Ok(map_auth_status(status))
+    }
+
+    async fn mcp_auth_store_env(
+        &self,
+        project_root: &Path,
+        server: &str,
+        values: BTreeMap<String, String>,
+    ) -> Result<HostMcpAuthStatus> {
+        let status = self
+            .mcp_auth_service()
+            .auth_store_env(project_root, server, values)
+            .await?;
+        Ok(map_auth_status(status))
+    }
+
+    async fn mcp_auth_clear(&self, project_root: &Path, server: &str) -> Result<HostMcpAuthStatus> {
+        let status = self
+            .mcp_auth_service()
+            .auth_clear(project_root, server)
+            .await?;
+        Ok(map_auth_status(status))
+    }
+
     async fn read_session_blob(&self, id: &SessionId, blob_key: &str) -> Result<String> {
         meerai_session::read_session_blob(&self.session_config, id, blob_key)
             .await?
             .with_context(|| format!("no spilled blob {blob_key} for session {id}"))
+    }
+}
+
+fn map_auth_kind(kind: EngineMcpAuthKind) -> HostMcpAuthKind {
+    match kind {
+        EngineMcpAuthKind::None => HostMcpAuthKind::None,
+        EngineMcpAuthKind::Bearer => HostMcpAuthKind::Bearer,
+        EngineMcpAuthKind::Env => HostMcpAuthKind::Env,
+        EngineMcpAuthKind::Oauth => HostMcpAuthKind::Oauth,
+    }
+}
+
+fn map_auth_status(item: EngineMcpAuthStatus) -> HostMcpAuthStatus {
+    let status = match item.status.as_str() {
+        "disabled" => HostMcpStatus::Disabled,
+        "unsupported" => HostMcpStatus::Unsupported,
+        "needs trust" => HostMcpStatus::Untrusted,
+        "undeclared" => HostMcpStatus::Undeclared,
+        "needs auth" => HostMcpStatus::NeedsAuth,
+        "configured" => HostMcpStatus::Configured,
+        "connected" => HostMcpStatus::Connected,
+        _ => HostMcpStatus::Failed,
+    };
+    HostMcpAuthStatus {
+        server: item.server,
+        kind: item.kind,
+        enabled: item.enabled,
+        status,
+        configured_auth: map_auth_kind(item.configured_auth),
+        stored_auth: map_auth_kind(item.stored_auth),
+        has_token: item.has_token,
+        has_refresh_token: item.has_refresh_token,
+        expired: item.expired,
+        refreshed: item.refreshed,
+        expires_at_ms: item.expires_at_ms,
+        scopes: item.scopes,
+        env_keys: item.env_keys,
+        tools: item.tools,
+        detail: item.detail,
     }
 }

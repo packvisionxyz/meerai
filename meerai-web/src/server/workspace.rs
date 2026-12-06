@@ -496,21 +496,198 @@ pub(super) async fn handle_workspace_reveal(state: &AppState) -> Response<RespBo
     }
 }
 
+pub(super) async fn mcp_project_root(state: &AppState) -> PathBuf {
+    let active_session_id = state.registry.snapshot().active_session_id;
+    let project_root = state
+        .opener
+        .workspace_root()
+        .unwrap_or_else(|| PathBuf::from("."));
+    state
+        .opener
+        .project_root_for(active_session_id.as_ref())
+        .await
+        .unwrap_or(project_root)
+}
+
 async fn mcp_server_rows(state: &AppState, project_root: &Path) -> Option<Vec<McpServerInfoDto>> {
     let servers = state.opener.mcp_servers(project_root).await.ok()?;
     Some(
         servers
             .into_iter()
-            .map(|server| McpServerInfoDto {
-                name: server.name,
-                kind: server.kind,
-                enabled: server.enabled,
-                status: server.status.label().to_string(),
-                tools: server.tools,
-                detail: server.detail,
-            })
+            .map(mapper::map_mcp_server_info)
             .collect(),
     )
+}
+
+pub(super) async fn handle_mcp_auth_status(
+    state: &AppState,
+    req: &Request<Incoming>,
+) -> Response<RespBody> {
+    let params = parse_query_params(req.uri().query());
+    let server = params.get("server").cloned();
+    let refresh = params
+        .get("refresh")
+        .map(|val| !matches!(val.as_str(), "false" | "0"))
+        .unwrap_or(true);
+    let root = mcp_project_root(state).await;
+    match state
+        .opener
+        .mcp_auth_status(&root, server.as_deref(), refresh)
+        .await
+    {
+        Ok(items) => {
+            let mcp_servers = mcp_server_rows(state, &root).await.unwrap_or_default();
+            json_response(
+                StatusCode::OK,
+                &McpAuthStatusResponse {
+                    servers: items.into_iter().map(mapper::map_mcp_auth_status).collect(),
+                    mcp_servers,
+                },
+            )
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_mcp_auth_start(
+    state: &AppState,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: McpOAuthStartRequest = match parse_json(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let root = mcp_project_root(state).await;
+    match state.opener.mcp_auth_start(&root, &body.server).await {
+        Ok(started) => json_response(
+            StatusCode::OK,
+            &McpOAuthStartResponse {
+                server: started.server,
+                authorize_url: started.authorize_url,
+                callback_url: started.callback_url,
+                state: started.state,
+            },
+        ),
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_mcp_auth_complete(
+    state: &AppState,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: McpOAuthCompleteRequest = match parse_json(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let root = mcp_project_root(state).await;
+    match state
+        .opener
+        .mcp_auth_complete(&root, &body.server, &body.callback_input)
+        .await
+    {
+        Ok(status) => {
+            let mcp_servers = mcp_server_rows(state, &root).await.unwrap_or_default();
+            json_response(
+                StatusCode::OK,
+                &McpAuthActionResponse {
+                    server: mapper::map_mcp_auth_status(status),
+                    mcp_servers,
+                },
+            )
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_mcp_auth_credentials(
+    state: &AppState,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: McpAuthStoreRequest = match parse_json(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let root = mcp_project_root(state).await;
+    let res = if let Some(token) = body
+        .bearer_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        state
+            .opener
+            .mcp_auth_store_bearer(&root, &body.server, token)
+            .await
+    } else if !body.env.is_empty() {
+        state
+            .opener
+            .mcp_auth_store_env(&root, &body.server, body.env)
+            .await
+    } else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "provide bearerToken or non-empty env values",
+        );
+    };
+    match res {
+        Ok(status) => {
+            let mcp_servers = mcp_server_rows(state, &root).await.unwrap_or_default();
+            json_response(
+                StatusCode::OK,
+                &McpAuthActionResponse {
+                    server: mapper::map_mcp_auth_status(status),
+                    mcp_servers,
+                },
+            )
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_mcp_auth_clear(
+    state: &AppState,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: McpAuthClearRequest = match parse_json(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let root = mcp_project_root(state).await;
+    match state.opener.mcp_auth_clear(&root, &body.server).await {
+        Ok(status) => {
+            let mcp_servers = mcp_server_rows(state, &root).await.unwrap_or_default();
+            json_response(
+                StatusCode::OK,
+                &McpAuthActionResponse {
+                    server: mapper::map_mcp_auth_status(status),
+                    mcp_servers,
+                },
+            )
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &format!("{err:#}"),
+        ),
+    }
 }
 
 #[cfg(test)]

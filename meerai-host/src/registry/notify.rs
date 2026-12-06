@@ -57,6 +57,19 @@ impl SessionRegistry {
             RegistryEventKind::ChatGptLoginUpdated(status),
         );
     }
+    pub fn emit_mcp_auth(
+        &self,
+        event: crate::session::HostMcpAuthEvent,
+        mcp_servers: Vec<crate::session::HostMcpServerInfo>,
+    ) {
+        let Ok(mut state) = self.lock_state() else {
+            return;
+        };
+        state.push_event(
+            &self.inner.broadcast_tx,
+            RegistryEventKind::McpAuthUpdated { event, mcp_servers },
+        );
+    }
     pub async fn shutdown_all(&self) {
         let handles = {
             let Ok(mut state) = self.lock_state() else {

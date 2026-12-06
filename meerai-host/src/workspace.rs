@@ -97,6 +97,43 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn open_external_url(url: &str) -> std::io::Result<()> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "external URL must use http:// or https://",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(trimmed);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", ""]).arg(trimmed);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(trimmed);
+        command
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn build_matcher(pattern: &str, literal_fallback: bool) -> Result<RegexMatcher, String> {
     RegexMatcherBuilder::new()
         .case_smart(true)

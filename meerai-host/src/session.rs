@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -121,6 +121,69 @@ pub struct HostMcpServerInfo {
     pub tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostMcpAuthKind {
+    #[default]
+    None,
+    Bearer,
+    Env,
+    Oauth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostMcpAuthStatus {
+    pub server: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub status: HostMcpStatus,
+    pub configured_auth: HostMcpAuthKind,
+    pub stored_auth: HostMcpAuthKind,
+    pub has_token: bool,
+    pub has_refresh_token: bool,
+    pub expired: bool,
+    pub refreshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostMcpOAuthStart {
+    pub server: String,
+    pub authorize_url: String,
+    pub callback_url: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "data")]
+pub enum HostMcpAuthEvent {
+    Started {
+        server: String,
+        authorize_url: String,
+        callback_url: String,
+        state: String,
+    },
+    Completed {
+        server: String,
+    },
+    Failed {
+        server: String,
+        message: String,
+    },
+    Cleared {
+        server: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +615,62 @@ pub trait SessionOpener: Send + Sync {
     }
 
     async fn invalidate_mcp(&self, _project_root: &Path) {}
+
+    fn subscribe_mcp_auth(&self) -> Option<tokio::sync::broadcast::Receiver<HostMcpAuthEvent>> {
+        None
+    }
+
+    async fn mcp_auth_status(
+        &self,
+        _project_root: &Path,
+        _server: Option<&str>,
+        _refresh: bool,
+    ) -> Result<Vec<HostMcpAuthStatus>> {
+        Ok(Vec::new())
+    }
+
+    async fn mcp_auth_start(
+        &self,
+        _project_root: &Path,
+        _server: &str,
+    ) -> Result<HostMcpOAuthStart> {
+        anyhow::bail!("mcp authentication is not supported by this client")
+    }
+
+    async fn mcp_auth_complete(
+        &self,
+        _project_root: &Path,
+        _server: &str,
+        _callback_input: &str,
+    ) -> Result<HostMcpAuthStatus> {
+        anyhow::bail!("mcp authentication is not supported by this client")
+    }
+
+    async fn mcp_auth_store_bearer(
+        &self,
+        _project_root: &Path,
+        _server: &str,
+        _token: &str,
+    ) -> Result<HostMcpAuthStatus> {
+        anyhow::bail!("mcp authentication is not supported by this client")
+    }
+
+    async fn mcp_auth_store_env(
+        &self,
+        _project_root: &Path,
+        _server: &str,
+        _values: BTreeMap<String, String>,
+    ) -> Result<HostMcpAuthStatus> {
+        anyhow::bail!("mcp authentication is not supported by this client")
+    }
+
+    async fn mcp_auth_clear(
+        &self,
+        _project_root: &Path,
+        _server: &str,
+    ) -> Result<HostMcpAuthStatus> {
+        anyhow::bail!("mcp authentication is not supported by this client")
+    }
 
     async fn read_session_blob(&self, _id: &SessionId, _blob_key: &str) -> Result<String> {
         anyhow::bail!("session blob inspection is not supported by this client")

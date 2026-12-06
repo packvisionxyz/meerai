@@ -120,6 +120,7 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
         default_provider: expected_provider,
         default_model: "gpt-4o".to_string(),
         mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        mcp_runtime: Default::default(),
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,

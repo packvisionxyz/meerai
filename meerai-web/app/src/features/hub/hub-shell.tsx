@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
 import { cn } from "@/lib/utils.ts"
 import { useHubStore } from "@/state/hub-store.ts"
+import * as hubApi from "@/transport/hub-api.ts"
 import { HubStreamManager } from "@/transport/hub-sse.ts"
 
 import { HubChatView } from "./chat/hub-chat-view.tsx"
@@ -466,7 +467,12 @@ export function HubShell() {
             onOpenAgentForm={(agent, template) =>
               dispatchHub({
                 type: "openModal",
-                modal: { kind: "agentForm", workspace: wsPath, agent, template },
+                modal: {
+                  kind: "agentForm",
+                  workspace: wsPath,
+                  agent,
+                  template,
+                },
               })
             }
             onOpenOps={() => {
@@ -494,6 +500,7 @@ export function HubShell() {
           <HubChatView
             workspace={wsPath}
             workspaceOverview={selectedWs}
+            catalog={catalog}
             agents={hub.agents}
             runs={hub.runs}
             inbox={hub.inbox}
@@ -506,6 +513,9 @@ export function HubShell() {
               })
             }
             onRefreshInbox={() => void streamRef.current?.refreshInbox()}
+            onOpenWorkspaceMcp={() =>
+              dispatchHub({ type: "setActiveTab", tab: "workspace" })
+            }
           />
         ) : hub.activeTab === "team" ? (
           <HubTeamView

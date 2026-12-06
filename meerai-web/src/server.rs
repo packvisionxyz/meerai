@@ -32,13 +32,15 @@ use meerai_web_protocol::{
     ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, BackendKind,
     BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest, ChatGptLoginStartResponse,
     CreateSessionRequest, CreateSessionResponse, ForkSessionRequest, FsEntryDto, FsEntryKindDto,
-    FsListResponse, FsShortcutDto, HostActionRequest, HostActionResponse, McpServerInfoDto,
-    MemoriesResponse, PacksResponse, PromptAttachmentDto, PromptAttachmentKindDto,
-    QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RoutesResponse,
-    RunShellRequest, RunShellResponse, SessionEventsResponse, SessionHistoryResponse,
-    SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
-    SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
-    SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
+    FsListResponse, FsShortcutDto, HostActionRequest, HostActionResponse, McpAuthActionResponse,
+    McpAuthClearRequest, McpAuthStatusResponse, McpAuthStoreRequest, McpOAuthCompleteRequest,
+    McpOAuthStartRequest, McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, PacksResponse,
+    PromptAttachmentDto, PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse,
+    RewindRequest, RewindResponse, RoutesResponse, RunShellRequest, RunShellResponse,
+    SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest, SetModeRequest,
+    SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest, SetSamplingRequest,
+    SetSamplingResponse, StoredSessionDto, SubmitPromptRequest, SubmitPromptResponse,
+    UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -204,6 +206,7 @@ pub async fn start_server(
     });
 
     spawn_file_changes_watcher(&state, stop_rx.clone());
+    spawn_mcp_auth_watcher(&state, stop_rx.clone());
 
     let handle = tokio::spawn(async move {
         let mut conns = JoinSet::new();
@@ -301,6 +304,35 @@ async fn refresh_file_changes_once(root: &Path, registry: &SessionRegistry) {
     if let Ok(changes) = tokio::task::spawn_blocking(move || list_git_changes(&root)).await {
         registry.emit_file_changes(changes);
     }
+}
+
+fn spawn_mcp_auth_watcher(state: &Arc<AppState>, mut stop_rx: watch::Receiver<bool>) {
+    let Some(mut rx) = state.opener.subscribe_mcp_auth() else {
+        return;
+    };
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                ev = rx.recv() => {
+                    match ev {
+                        Ok(auth_event) => {
+                            let root = mcp_project_root(&state).await;
+                            let servers = state.opener.mcp_servers(&root).await.unwrap_or_default();
+                            state.registry.emit_mcp_auth(auth_event, servers);
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
 }
 
 async fn handle_request(
@@ -439,6 +471,7 @@ async fn dispatch_privileged_route(
                 "/api/routes" => return handle_routes(state).await,
                 "/api/packs" => return handle_packs(state).await,
                 "/api/definitions/diagnostics" => return handle_definitions(state).await,
+                "/api/mcp/auth/status" => return handle_mcp_auth_status(&state, &req).await,
                 _ => {}
             }
             if let Some(raw_id) = extract_session_action(path, "context") {
@@ -470,6 +503,12 @@ async fn dispatch_privileged_route(
                 "/api/actions" => return handle_host_action(state, req).await,
                 "/api/settings" => return handle_update_settings(state, req).await,
                 "/api/reload" => return handle_reload(state).await,
+                "/api/mcp/auth/start" => return handle_mcp_auth_start(&state, req).await,
+                "/api/mcp/auth/complete" => return handle_mcp_auth_complete(&state, req).await,
+                "/api/mcp/auth/credentials" => {
+                    return handle_mcp_auth_credentials(&state, req).await;
+                }
+                "/api/mcp/auth/clear" => return handle_mcp_auth_clear(&state, req).await,
                 _ => {}
             }
             if let Some(raw_id) = extract_session_subaction(path, "approvals") {

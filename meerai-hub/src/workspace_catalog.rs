@@ -15,12 +15,13 @@ use meerai_common::workspace_tools::{
     CustomToolEffect, CustomWorkspaceTool, delete_workspace_custom_tool,
     load_workspace_custom_tools, save_workspace_custom_tool, set_workspace_custom_tool_enabled,
 };
+use meerai_host::{HostMcpAuthKind, HostMcpAuthStatus, HostMcpStatus};
 use meerai_mcp::{
     McpAuthConfig, McpError, McpServerConfig, McpTransport, ResolvedMcpAuth,
     check_http_auth_requirement, connect_with_auth, default_resolver, delete_workspace_server,
-    exchange_oauth_code, load_workspace_only_config, mcp_vault_key, parse_oauth_callback_input,
-    refresh_oauth_token, set_workspace_server_enabled, start_oauth_flow, upsert_workspace_server,
-    wait_for_oauth_callback,
+    exchange_oauth_code_with_resource, load_workspace_only_config, mcp_vault_key,
+    parse_oauth_callback_input, refresh_oauth_token_with_resource, set_workspace_server_enabled,
+    start_oauth_flow_with_probe_scopes, upsert_workspace_server, wait_for_oauth_callback,
 };
 use meerai_store::{
     HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission, HubWorkspaceDir,
@@ -54,6 +55,7 @@ pub(crate) struct PendingOAuthState {
     pub(crate) client_id: String,
     pub(crate) token_endpoint: String,
     pub(crate) scopes: Vec<String>,
+    pub(crate) resource: String,
 }
 
 const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
@@ -459,6 +461,21 @@ impl HubRunner {
             .flatten()
             .and_then(|c| c.mcp().cloned());
 
+        if matches!(server.auth, McpAuthConfig::None)
+            && let Some(cred) = &stored_cred
+        {
+            item.auth_kind = match cred {
+                McpCredential::OAuth { .. } => WorkspaceMcpAuthKind::Oauth,
+                McpCredential::Bearer { .. } => WorkspaceMcpAuthKind::Bearer,
+                McpCredential::Env { .. } => WorkspaceMcpAuthKind::Env,
+            };
+        }
+
+        let resource = match &server.transport {
+            McpTransport::Http { url, .. } => Some(url.as_str()),
+            _ => None,
+        };
+
         if let Some(McpCredential::OAuth {
             expires_at_ms: Some(exp),
             refresh_token: Some(refresh),
@@ -470,7 +487,9 @@ impl HubRunner {
         {
             let now = meerai_core::env::now_millis();
             if exp <= now.saturating_add(60_000)
-                && let Ok(refreshed) = refresh_oauth_token(&token_ep, &cid, &refresh, &scopes).await
+                && let Ok(refreshed) =
+                    refresh_oauth_token_with_resource(&token_ep, &cid, &refresh, &scopes, resource)
+                        .await
             {
                 let next_cred = McpCredential::OAuth {
                     access_token: refreshed.access_token,
@@ -487,7 +506,7 @@ impl HubRunner {
             }
         }
 
-        let resolved_auth = stored_cred
+        let mut resolved_auth = stored_cred
             .as_ref()
             .map(|cred| build_resolved_auth(server, cred));
 
@@ -496,15 +515,68 @@ impl HubRunner {
             .timeout_ms
             .min(CATALOG_PROBE_TIMEOUT.as_millis() as u64);
 
-        match connect_with_auth(
+        let mut connect_attempt = connect_with_auth(
             &probe_server,
             default_resolver(),
             resolved_auth.as_ref(),
             Some(Path::new(canonical_ws)),
         )
-        .await
+        .await;
+
+        if matches!(connect_attempt, Err(McpError::AuthRequired(_)))
+            && let Some(McpCredential::OAuth {
+                refresh_token: Some(refresh),
+                client_id: Some(cid),
+                token_endpoint: Some(token_ep),
+                scopes,
+                ..
+            }) = stored_cred.clone()
+            && let Ok(refreshed) =
+                refresh_oauth_token_with_resource(&token_ep, &cid, &refresh, &scopes, resource)
+                    .await
         {
+            let next_cred = McpCredential::OAuth {
+                access_token: refreshed.access_token,
+                refresh_token: refreshed.refresh_token.or(Some(refresh)),
+                expires_at_ms: refreshed.expires_at_ms,
+                client_id: Some(cid),
+                token_endpoint: Some(token_ep),
+                scopes: refreshed.scopes,
+            };
+            let _ = self
+                .secrets
+                .write_credential(&vault_key, &Credential::Mcp(next_cred.clone()));
+            stored_cred = Some(next_cred);
+            resolved_auth = stored_cred
+                .as_ref()
+                .map(|cred| build_resolved_auth(server, cred));
+            connect_attempt = connect_with_auth(
+                &probe_server,
+                default_resolver(),
+                resolved_auth.as_ref(),
+                Some(Path::new(canonical_ws)),
+            )
+            .await;
+        }
+
+        match connect_attempt {
             Ok(conn) => {
+                let discovered: Vec<meerai_store::CachedMcpTool> = conn
+                    .tools()
+                    .iter()
+                    .map(|t| meerai_store::CachedMcpTool {
+                        server: t.server.clone(),
+                        name: t.name.clone(),
+                        description: t.description.clone(),
+                        schema: t.schema.clone(),
+                        read_only: t.read_only,
+                    })
+                    .collect();
+                let _ = self.store.mcp_cache().upsert_server_tools(
+                    canonical_ws,
+                    &server.name,
+                    &discovered,
+                );
                 item.tools = conn.tools().iter().map(|t| t.runtime_name()).collect();
                 item.auth_status = if stored_cred.is_some() {
                     WorkspaceMcpAuthStatus::Authenticated
@@ -524,11 +596,22 @@ impl HubRunner {
                 {
                     item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
                     item.auth_detail = Some(detail);
-                    return item;
+                } else {
+                    item.auth_status = WorkspaceMcpAuthStatus::Failed;
+                    item.auth_detail = Some(error.to_string());
                 }
-                item.auth_status = WorkspaceMcpAuthStatus::Failed;
-                item.auth_detail = Some(error.to_string());
             }
+        }
+        if item.tools.is_empty()
+            && let Ok(Some(cached)) = self
+                .store
+                .mcp_cache()
+                .get_server_tools(canonical_ws, &server.name)
+        {
+            item.tools = cached
+                .into_iter()
+                .map(|t| meerai_mcp::tool_name(&t.server, &t.name))
+                .collect();
         }
         item
     }
@@ -680,6 +763,7 @@ impl HubRunner {
         let _ = self
             .secrets
             .delete_credential(&mcp_vault_key(&canonical, name));
+        let _ = self.store.mcp_cache().delete_server_tools(&canonical, name);
         let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
         self.revoke_workspace_mcp_from_orchestrator(&canonical, name)?;
         self.opener.invalidate_mcp(ws_path).await;
@@ -706,16 +790,23 @@ impl HubRunner {
                 "OAuth sign-in is only supported for HTTP MCP servers".to_string(),
             ));
         };
-        let resource_metadata_url = match check_http_auth_requirement(url, headers, None).await {
-            meerai_mcp::HttpAuthProbe::NeedsAuth {
-                resource_metadata_url,
-                ..
-            } => resource_metadata_url,
-            _ => None,
-        };
-        let pending = start_oauth_flow(url, &server.auth, resource_metadata_url.as_deref())
-            .await
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let (resource_metadata_url, probe_scopes) =
+            match check_http_auth_requirement(url, headers, None).await {
+                meerai_mcp::HttpAuthProbe::NeedsAuth {
+                    resource_metadata_url,
+                    scope,
+                    ..
+                } => (resource_metadata_url, scope),
+                _ => (None, None),
+            };
+        let pending = start_oauth_flow_with_probe_scopes(
+            url,
+            &server.auth,
+            resource_metadata_url.as_deref(),
+            probe_scopes.as_deref(),
+        )
+        .await
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
 
         let response = StartWorkspaceMcpAuthResponse {
             workspace: canonical.clone(),
@@ -732,11 +823,19 @@ impl HubRunner {
             client_id: pending.client_id.clone(),
             token_endpoint: pending.token_endpoint.clone(),
             scopes: pending.scopes.clone(),
+            resource: pending.resource.clone(),
         };
         self.pending_mcp_oauth
             .lock()
             .await
             .insert((canonical.clone(), name.clone()), pending_state.clone());
+        self.emit_sse(HubSseEvent::McpOauthPending {
+            workspace: canonical.clone(),
+            server: name.clone(),
+            authorize_url: pending.authorize_url.clone(),
+            callback_url: pending.redirect_uri.clone(),
+            state: pending.state.clone(),
+        });
 
         let secrets = Arc::clone(&self.secrets);
         let opener = Arc::clone(&self.opener);
@@ -748,35 +847,61 @@ impl HubRunner {
                 wait_for_oauth_callback(&pending.listener, &pending_state.state),
             )
             .await;
-            if let Ok(Ok(query)) = result
-                && let Ok(tokens) = exchange_oauth_code(
+            if let Ok(Ok(query)) = result {
+                match exchange_oauth_code_with_resource(
                     &pending_state.token_endpoint,
                     &pending_state.client_id,
                     &query.code,
                     &pending_state.code_verifier,
                     &pending_state.redirect_uri,
                     &pending_state.scopes,
+                    Some(&pending_state.resource),
                 )
                 .await
-            {
-                let cred = McpCredential::OAuth {
-                    access_token: tokens.access_token,
-                    refresh_token: tokens.refresh_token,
-                    expires_at_ms: tokens.expires_at_ms,
-                    client_id: Some(pending_state.client_id),
-                    token_endpoint: Some(pending_state.token_endpoint),
-                    scopes: tokens.scopes,
-                };
-                let vault_key = mcp_vault_key(&canonical, &name);
-                if secrets
-                    .write_credential(&vault_key, &Credential::Mcp(cred))
-                    .is_ok()
                 {
-                    pending_map.lock().await.remove(&(canonical.clone(), name));
-                    opener.invalidate_mcp(Path::new(&canonical)).await;
-                    let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
-                        workspace: canonical,
-                    });
+                    Ok(tokens) => {
+                        let cred = McpCredential::OAuth {
+                            access_token: tokens.access_token,
+                            refresh_token: tokens.refresh_token,
+                            expires_at_ms: tokens.expires_at_ms,
+                            client_id: Some(pending_state.client_id),
+                            token_endpoint: Some(pending_state.token_endpoint),
+                            scopes: tokens.scopes,
+                        };
+                        let vault_key = mcp_vault_key(&canonical, &name);
+                        if secrets
+                            .write_credential(&vault_key, &Credential::Mcp(cred))
+                            .is_ok()
+                        {
+                            pending_map
+                                .lock()
+                                .await
+                                .remove(&(canonical.clone(), name.clone()));
+                            let _ = opener.mcp_reload(Path::new(&canonical)).await;
+                            let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
+                                workspace: canonical.clone(),
+                                server: name,
+                                status: "completed".to_string(),
+                            });
+                            let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
+                                workspace: canonical,
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        pending_map
+                            .lock()
+                            .await
+                            .remove(&(canonical.clone(), name.clone()));
+                        let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
+                            workspace: canonical.clone(),
+                            server: name,
+                            status: "failed".to_string(),
+                        });
+                        let _ = sse_tx.send(HubSseEvent::WorkspaceUpdated {
+                            workspace: canonical,
+                        });
+                    }
                 }
             }
         });
@@ -811,13 +936,14 @@ impl HubRunner {
                 "OAuth callback state does not match".to_string(),
             ));
         }
-        let tokens = exchange_oauth_code(
+        let tokens = exchange_oauth_code_with_resource(
             &pending.token_endpoint,
             &pending.client_id,
             &parsed.code,
             &pending.code_verifier,
             &pending.redirect_uri,
             &pending.scopes,
+            Some(&pending.resource),
         )
         .await
         .map_err(|err| HubError::BadRequest(err.to_string()))?;
@@ -834,7 +960,12 @@ impl HubRunner {
         self.secrets
             .write_credential(&vault_key, &Credential::Mcp(cred))
             .map_err(HubError::Internal)?;
-        self.opener.invalidate_mcp(Path::new(&canonical)).await;
+        let _ = self.opener.mcp_reload(Path::new(&canonical)).await;
+        self.emit_sse(HubSseEvent::McpOauthResolved {
+            workspace: canonical.clone(),
+            server: name,
+            status: "completed".to_string(),
+        });
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
@@ -892,7 +1023,12 @@ impl HubRunner {
         self.secrets
             .write_credential(&vault_key, &Credential::Mcp(cred))
             .map_err(HubError::Internal)?;
-        self.opener.invalidate_mcp(ws_path).await;
+        let _ = self.opener.mcp_reload(ws_path).await;
+        self.emit_sse(HubSseEvent::McpOauthResolved {
+            workspace: canonical.clone(),
+            server: name.to_string(),
+            status: "completed".to_string(),
+        });
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
@@ -905,15 +1041,209 @@ impl HubRunner {
     ) -> Result<WorkspaceCatalogDto, HubError> {
         let canonical = canonicalize_workspace(Path::new(&req.workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let vault_key = mcp_vault_key(&canonical, req.name.trim());
+        let name = req.name.trim().to_string();
+        self.pending_mcp_oauth
+            .lock()
+            .await
+            .remove(&(canonical.clone(), name.clone()));
+        let vault_key = mcp_vault_key(&canonical, &name);
         self.secrets
             .delete_credential(&vault_key)
             .map_err(HubError::Internal)?;
         self.opener.invalidate_mcp(Path::new(&canonical)).await;
+        self.emit_sse(HubSseEvent::McpOauthResolved {
+            workspace: canonical.clone(),
+            server: name,
+            status: "cleared".to_string(),
+        });
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
         self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn workspace_mcp_auth_status(
+        &self,
+        workspace: &str,
+        server_filter: Option<&str>,
+        refresh: bool,
+    ) -> Result<Vec<HostMcpAuthStatus>, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let (config, _, _, sources) = load_workspace_only_config(ws_path);
+        let filter = server_filter.map(str::trim).filter(|s| !s.is_empty());
+        let servers: Vec<McpServerConfig> = config
+            .servers
+            .iter()
+            .filter(|s| filter.is_none_or(|target| s.name == target))
+            .cloned()
+            .collect();
+        if let Some(target) = filter
+            && servers.is_empty()
+        {
+            return Err(HubError::NotFound(format!(
+                "MCP server '{target}' not found"
+            )));
+        }
+
+        let mut results = Vec::with_capacity(servers.len());
+        let mut reloaded_needed = false;
+        let now = meerai_core::env::now_millis();
+
+        for server in &servers {
+            let vault_key = mcp_vault_key(&canonical, &server.name);
+            let before_cred = self
+                .secrets
+                .read_credential(&vault_key)
+                .ok()
+                .flatten()
+                .and_then(|c| c.mcp().cloned());
+
+            let probed = if refresh {
+                let source = sources
+                    .get(&server.name)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| ".mcp.json".to_string());
+                Some(self.probe_workspace_mcp(&canonical, server, source).await)
+            } else {
+                None
+            };
+
+            let after_cred = self
+                .secrets
+                .read_credential(&vault_key)
+                .ok()
+                .flatten()
+                .and_then(|c| c.mcp().cloned());
+            let refreshed = before_cred != after_cred && after_cred.is_some();
+            if refreshed
+                || probed
+                    .as_ref()
+                    .is_some_and(|p| p.auth_status == WorkspaceMcpAuthStatus::Authenticated)
+            {
+                reloaded_needed = true;
+            }
+
+            let configured_auth = match &server.auth {
+                McpAuthConfig::None => HostMcpAuthKind::None,
+                McpAuthConfig::Bearer { .. } => HostMcpAuthKind::Bearer,
+                McpAuthConfig::Env { .. } => HostMcpAuthKind::Env,
+                McpAuthConfig::OAuth { .. } => HostMcpAuthKind::Oauth,
+            };
+            let (
+                stored_auth,
+                has_token,
+                has_refresh_token,
+                expired,
+                expires_at_ms,
+                scopes,
+                env_keys,
+            ) = match &after_cred {
+                None => (
+                    HostMcpAuthKind::None,
+                    false,
+                    false,
+                    false,
+                    None,
+                    match &server.auth {
+                        McpAuthConfig::OAuth { scopes, .. } => scopes.clone(),
+                        _ => Vec::new(),
+                    },
+                    match &server.auth {
+                        McpAuthConfig::Env { keys } => keys.clone(),
+                        _ => Vec::new(),
+                    },
+                ),
+                Some(McpCredential::Bearer { token }) => (
+                    HostMcpAuthKind::Bearer,
+                    !token.trim().is_empty(),
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Some(McpCredential::Env { values }) => (
+                    HostMcpAuthKind::Env,
+                    values.values().any(|v| !v.is_empty()),
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    values.keys().cloned().collect(),
+                ),
+                Some(McpCredential::OAuth {
+                    access_token,
+                    refresh_token,
+                    expires_at_ms,
+                    scopes,
+                    ..
+                }) => (
+                    HostMcpAuthKind::Oauth,
+                    !access_token.trim().is_empty(),
+                    refresh_token
+                        .as_ref()
+                        .is_some_and(|rt| !rt.trim().is_empty()),
+                    expires_at_ms.is_some_and(|exp| exp <= now),
+                    *expires_at_ms,
+                    scopes.clone(),
+                    Vec::new(),
+                ),
+            };
+
+            let status = if !server.enabled {
+                HostMcpStatus::Disabled
+            } else if let Some(probed_item) = &probed {
+                match probed_item.auth_status {
+                    WorkspaceMcpAuthStatus::Authenticated => HostMcpStatus::Connected,
+                    WorkspaceMcpAuthStatus::Ready => {
+                        if probed_item.tools.is_empty() {
+                            HostMcpStatus::Configured
+                        } else {
+                            HostMcpStatus::Connected
+                        }
+                    }
+                    WorkspaceMcpAuthStatus::NeedsAuth => HostMcpStatus::NeedsAuth,
+                    WorkspaceMcpAuthStatus::Disabled => HostMcpStatus::Disabled,
+                    WorkspaceMcpAuthStatus::Failed => HostMcpStatus::Failed,
+                }
+            } else if matches!(
+                &server.auth,
+                McpAuthConfig::Bearer { .. }
+                    | McpAuthConfig::OAuth { .. }
+                    | McpAuthConfig::Env { .. }
+            ) && !has_token
+            {
+                HostMcpStatus::NeedsAuth
+            } else {
+                HostMcpStatus::Configured
+            };
+
+            results.push(HostMcpAuthStatus {
+                server: server.name.clone(),
+                kind: server.kind().to_string(),
+                enabled: server.enabled,
+                status,
+                configured_auth,
+                stored_auth,
+                has_token,
+                has_refresh_token,
+                expired,
+                refreshed,
+                expires_at_ms,
+                scopes,
+                env_keys,
+                tools: probed.as_ref().map(|p| p.tools.clone()).unwrap_or_default(),
+                detail: probed.and_then(|p| p.auth_detail),
+            });
+        }
+
+        if reloaded_needed {
+            let _ = self.opener.mcp_reload(ws_path).await;
+        }
+
+        Ok(results)
     }
 
     pub async fn upsert_workspace_subagent(

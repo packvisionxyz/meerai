@@ -116,6 +116,10 @@ pub fn build_orchestrator_runtime_context(
         out,
         "- For per-worker env vars/secrets: use `hub-env_list` to inspect keys, `hub-env_set` to prompt the user for values in the Hub vault, and `hub-decide_env_request` to approve/deny worker `hub-env_get` access requests (secrets are injected as `$VAR` into the granted worker's shell/tools without leaking into logs)."
     );
+    let _ = writeln!(
+        out,
+        "- For MCP tools & auth: use `mcp-search` to lazily search cached or live MCP tools before calling them (cached tools stay searchable even before sign-in), and `hub-mcp_auth_status` to inspect readiness. If a needed MCP server is unauthorized (`needs_auth`), do NOT start OAuth or print URLs/steps in chat; only inform the user briefly that MCP server `<name>` requires authorization via the Authorize button in the sidebar."
+    );
 
     let _ = writeln!(out, "[Tasks]");
     if tasks.is_empty() {

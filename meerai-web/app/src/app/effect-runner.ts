@@ -88,6 +88,31 @@ export function createEffectRunner(
           state: effect.state,
         })
         break
+      case "mcpAuthState":
+        if (effect.state === "started" && effect.authorizeUrl) {
+          useWorkbenchStore.getState().dispatch({
+            type: "setPendingMcpAuth",
+            entry: {
+              server: effect.server,
+              authorizeUrl: effect.authorizeUrl,
+              callbackUrl: effect.callbackUrl ?? "",
+            },
+          })
+        } else {
+          useWorkbenchStore.getState().dispatch({
+            type: "clearPendingMcpAuth",
+            server: effect.server,
+          })
+          if (effect.state === "completed") {
+            toast.success(`Authenticated MCP server "${effect.server}"`)
+          } else if (effect.state === "failed") {
+            toast.error(
+              effect.message ||
+                `MCP authentication failed for "${effect.server}"`,
+            )
+          }
+        }
+        break
       case "drainSessionQueue":
         onDrainSessionQueue?.(effect.sessionId)
         break
