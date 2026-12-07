@@ -56,7 +56,12 @@ export const CodeBlock = memo(function CodeBlock({
   const [copied, setCopied] = useState(false)
   const [wrap, setWrap] = useState(false)
   const label = lang.trim() || "text"
-  const resolvedTokens = tokens ?? getWebCore().highlight(lang, code)
+  const resolvedTokens =
+    tokens && tokens.length > 0 ? tokens : getWebCore().highlight(lang, code)
+
+  if (code.trim().length === 0) {
+    return null
+  }
 
   const handleCopy = () => {
     onCopy?.(code)
@@ -69,7 +74,7 @@ export const CodeBlock = memo(function CodeBlock({
       size="sm"
       className="bg-surface border-border my-2.5 rounded-xl border ring-0"
     >
-      <CodeBlockHeader className="border-border/60 bg-surface-subtle/60 border-b py-2">
+      <CodeBlockHeader className="border-divider bg-surface-subtle/60 border-b py-2">
         <CodeBlockTitle className="text-muted-foreground text-2xs flex items-center gap-1.5 font-mono font-normal">
           <HugeiconsIcon
             icon={FileScriptIcon}

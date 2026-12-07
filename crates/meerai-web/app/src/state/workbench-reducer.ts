@@ -27,6 +27,40 @@ export const DEFAULT_PENDING_SETTINGS: PendingSessionSettings = {
   approvalMode: "ask",
 }
 
+function nonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : null
+}
+
+export function pendingSettingsWithModelDefault(
+  settings: PendingSessionSettings,
+  providersData: ProvidersResponse | null,
+): PendingSessionSettings {
+  if (!providersData) return settings
+  if (settings.provider && settings.model) return settings
+
+  const provider =
+    settings.provider ??
+    (providersData.models ?? []).find((item) => item.id === settings.model)
+      ?.provider ??
+    providersData.defaultProvider ??
+    null
+  if (!provider) return settings
+
+  const model =
+    settings.model ??
+    nonEmpty(providersData.recentModels?.[provider]?.[0]) ??
+    nonEmpty(
+      (providersData.providers ?? []).find((item) => item.id === provider)
+        ?.defaultModel,
+    ) ??
+    (providersData.models ?? []).find((item) => item.provider === provider)
+      ?.id ??
+    null
+  if (!model) return settings
+  return { ...settings, provider, model }
+}
+
 export type ControlPanelTab =
   | "context"
   | "loop"
@@ -347,7 +381,14 @@ export function reduceWorkbenchState(
     case "setSessionsHistory":
       return { ...state, sessionsHistory: action.sessions }
     case "setProvidersData":
-      return { ...state, providersData: action.data }
+      return {
+        ...state,
+        providersData: action.data,
+        pendingSettings: pendingSettingsWithModelDefault(
+          state.pendingSettings,
+          action.data,
+        ),
+      }
     case "setWorkspaceFiles":
       return {
         ...state,
@@ -389,7 +430,13 @@ export function reduceWorkbenchState(
         pendingSettings: { ...state.pendingSettings, ...action.settings },
       }
     case "resetPendingSettings":
-      return { ...state, pendingSettings: { ...DEFAULT_PENDING_SETTINGS } }
+      return {
+        ...state,
+        pendingSettings: pendingSettingsWithModelDefault(
+          { ...DEFAULT_PENDING_SETTINGS },
+          state.providersData,
+        ),
+      }
     case "setOauthAttempt":
       return { ...state, oauthAttempt: action.attempt }
     case "setOauthStatus":

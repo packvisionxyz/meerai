@@ -1,0 +1,35 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Meerai"
+    Manufacturer="Pack Vision"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="C8D5F4E1-4F3B-4B48-A687-7F9A3D941E01"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Meerai is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Meerai" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Meerai" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Meerai Desktop" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(var.StageDir)\**" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="8E51B798-29F9-4138-91E1-4B6A44FA2B90">
+      <Shortcut
+        Id="MeeraiShortcut"
+        Name="Meerai"
+        Target="[INSTALLFOLDER]meerai_desktop.exe"
+        WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\PackVision\Meerai" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>

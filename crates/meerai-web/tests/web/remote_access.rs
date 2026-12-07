@@ -404,6 +404,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        runtime_info: None,
     };
     assert!(
         start_server(none_cfg, Arc::clone(&opener) as _, registry.clone())
@@ -424,6 +425,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        runtime_info: None,
     };
     let err = start_server(
         default_secret_cfg,
@@ -448,6 +450,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        runtime_info: None,
     };
     assert!(
         start_server(http_origin_cfg, Arc::clone(&opener) as _, registry.clone())
@@ -468,6 +471,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        runtime_info: None,
     };
     assert!(
         start_server(non_loopback_tunnel, opener, registry)
@@ -492,6 +496,7 @@ async fn ac3_local_tunnel_public_origin_host_csrf_and_session_cookie_flow() {
             cloudflare_certs_url_override: None,
             lock_dir: None,
             hub: None,
+            runtime_info: None,
         },
         Arc::new(TestOpener::new()),
         SessionRegistry::new(),
@@ -720,6 +725,7 @@ async fn ac4_ac5_cloudflare_access_jwt_isolation_and_webhook_ingest() {
                     meerai_web::server::hub_instructions::StaticInstructionWriter,
                 ),
             }),
+            runtime_info: None,
         },
         Arc::new(TestOpener::new()),
         SessionRegistry::new(),
@@ -890,6 +896,7 @@ async fn r6_basic_auth_failures_do_not_penalize_cloudflare_jwt_requests() {
             cloudflare_certs_url_override: Some(certs_url),
             lock_dir: None,
             hub: None,
+            runtime_info: None,
         },
         Arc::new(TestOpener::new()),
         SessionRegistry::new(),
@@ -938,6 +945,108 @@ async fn r6_basic_auth_failures_do_not_penalize_cloudflare_jwt_requests() {
         start.elapsed() < std::time::Duration::from_millis(250),
         "valid Cloudflare JWT should not wait on Basic auth backoff"
     );
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn post_auth_bootstrap_issues_loopback_token_and_rejects_public_origin() {
+    let server = start_server(
+        ServeConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            exposure: ExposureMode::LocalTunnel,
+            public_origins: vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
+            auth: ServeAuth::from_parts(
+                Some("meerai".to_string()),
+                Some(ServeSecret::validate(STRONG_SECRET).unwrap()),
+            ),
+            auth_mode: ServerAuthMode::Basic,
+            cloudflare_access: None,
+            cloudflare_certs_url_override: None,
+            lock_dir: None,
+            hub: None,
+            runtime_info: Some(meerai_web::DaemonRuntimeInfo {
+                config_dir: Some("/tmp/cfg".to_string()),
+                agent_data_dir: Some("/tmp/data".to_string()),
+                hub_data_dir: Some("/tmp/data/hub".to_string()),
+                agent_vault_mode: Some("keychain".to_string()),
+                hub_vault_mode: Some("uninitialized".to_string()),
+            }),
+        },
+        Arc::new(TestOpener::new()),
+        SessionRegistry::new(),
+    )
+    .await
+    .unwrap();
+
+    let local_host = format!("127.0.0.1:{}", server.addr.port());
+    let local_origin = format!("http://{local_host}");
+    let auth_header = basic_auth("meerai", STRONG_SECRET);
+
+    let rejected = send_raw(
+        server.addr,
+        "POST",
+        "/api/auth/bootstrap",
+        &[
+            ("Host", "hub.example.com"),
+            ("Origin", "https://hub.example.com"),
+            ("Content-Type", "application/json"),
+            ("Authorization", &auth_header),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(rejected.status, 403);
+
+    let issued = send_raw(
+        server.addr,
+        "POST",
+        "/api/auth/bootstrap",
+        &[
+            ("Host", &local_host),
+            ("Origin", &local_origin),
+            ("Content-Type", "application/json"),
+            ("Authorization", &auth_header),
+        ],
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        issued.status,
+        200,
+        "bootstrap issue failed: {}",
+        issued.body_str()
+    );
+    let payload: Value = serde_json::from_slice(&issued.body).unwrap();
+    let token = payload["token"].as_str().unwrap();
+    assert!(!token.is_empty());
+
+    let exchange = send_raw(
+        server.addr,
+        "GET",
+        &format!("/api/auth/bootstrap?token={token}&next=%2F%23%2Fhub%2Fops"),
+        &[("Host", &local_host)],
+        b"",
+    )
+    .await;
+    assert_eq!(exchange.status, 303);
+    assert_eq!(exchange.first_header("location"), Some("/#/hub/ops"));
+    let cookie_header = exchange.first_header("set-cookie").unwrap();
+    let cookie_kv = cookie_header.split(';').next().unwrap();
+    assert!(cookie_kv.starts_with(SESSION_COOKIE_NAME));
+
+    let authed_status = send_raw(
+        server.addr,
+        "GET",
+        "/api/daemon/status",
+        &[("Host", &local_host), ("Cookie", cookie_kv)],
+        b"",
+    )
+    .await;
+    assert_eq!(authed_status.status, 200);
+    let status_dto: DaemonStatusResponse = serde_json::from_slice(&authed_status.body).unwrap();
+    assert_eq!(status_dto.config_dir.as_deref(), Some("/tmp/cfg"));
+    assert_eq!(status_dto.agent_vault_mode.as_deref(), Some("keychain"));
 
     server.shutdown().await.unwrap();
 }

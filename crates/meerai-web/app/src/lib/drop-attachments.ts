@@ -380,7 +380,7 @@ export async function resolveCapturedDropAttachments(
       )
       const image = entry.imagePromise ? await entry.imagePromise : null
       const base = resolvedFile ?? {
-        path: absolute(entry.name),
+        path: normalizeSlash(entry.name),
         kind: "file" as const,
       }
       push(

@@ -86,4 +86,84 @@ describe("workbenchReducer", () => {
     expect(state.shellRuns["s1"]?.[0]?.running).toBe(false)
     expect(state.shellRuns["s1"]?.[0]?.output).toBe("README.md")
   })
+
+  it("preselects the last used model for a draft session", () => {
+    let state = createInitialWorkbenchState()
+    state = reduceWorkbenchState(state, {
+      type: "setProvidersData",
+      data: {
+        defaultProvider: "anthropic",
+        providers: [
+          {
+            id: "anthropic",
+            displayName: "Anthropic",
+            adapter: "anthropic",
+            authKind: "apiKey",
+            configured: true,
+            statusBadge: "stored",
+            envVars: [],
+            defaultModel: "claude-sonnet-4",
+            isCustom: false,
+          },
+        ],
+        models: [
+          {
+            id: "claude-sonnet-4",
+            provider: "anthropic",
+            displayName: "claude-sonnet-4",
+            supportsReasoning: true,
+            supportsVision: true,
+            supportsTools: true,
+            isCustom: false,
+          },
+        ],
+        recentModels: { anthropic: ["claude-opus-4"] },
+      },
+    })
+    expect(state.pendingSettings.provider).toBe("anthropic")
+    expect(state.pendingSettings.model).toBe("claude-opus-4")
+
+    state = reduceWorkbenchState(state, {
+      type: "setPendingSettings",
+      settings: { model: "claude-sonnet-4" },
+    })
+    state = reduceWorkbenchState(state, {
+      type: "setProvidersData",
+      data: {
+        defaultProvider: "openai",
+        providers: [],
+        models: [],
+        recentModels: {},
+      },
+    })
+    expect(state.pendingSettings.provider).toBe("anthropic")
+    expect(state.pendingSettings.model).toBe("claude-sonnet-4")
+  })
+
+  it("falls back to the provider default model when nothing was used yet", () => {
+    let state = createInitialWorkbenchState()
+    state = reduceWorkbenchState(state, {
+      type: "setProvidersData",
+      data: {
+        defaultProvider: "anthropic",
+        providers: [
+          {
+            id: "anthropic",
+            displayName: "Anthropic",
+            adapter: "anthropic",
+            authKind: "apiKey",
+            configured: true,
+            statusBadge: "stored",
+            envVars: [],
+            defaultModel: "claude-sonnet-4",
+            isCustom: false,
+          },
+        ],
+        models: [],
+        recentModels: {},
+      },
+    })
+    expect(state.pendingSettings.provider).toBe("anthropic")
+    expect(state.pendingSettings.model).toBe("claude-sonnet-4")
+  })
 })

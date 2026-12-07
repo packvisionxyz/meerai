@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use anyhow::{Result, bail};
 use meerai_common::server_config::{ExposureMode, PublicOrigin};
@@ -125,6 +126,10 @@ const COMMANDS: &[HelpRow] = &[
     HelpRow {
         usage: "daemon status [--json] | daemon stop | daemon config [--json]",
         description: "Inspect status, stop the running daemon, or print host server.yml",
+    },
+    HelpRow {
+        usage: "daemon secret [status [--json] | generate [--print] | set --stdin | get | clear] [--slot SLOT]",
+        description: "Manage daemon and plugin secrets in the OS keychain",
     },
 ];
 
@@ -388,12 +393,51 @@ pub(crate) struct WebStartCommand {
     pub(crate) is_daemon: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DaemonSecretSlot {
+    #[default]
+    ServeSecret,
+    CloudflaredToken,
+}
+
+impl FromStr for DaemonSecretSlot {
+    type Err = anyhow::Error;
+
+    fn from_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "serve" | "daemon-serve-secret" | "daemon_serve_secret" => Ok(Self::ServeSecret),
+            "cloudflared_token" | "cloudflared-token" | "plugin-cloudflared-token" => {
+                Ok(Self::CloudflaredToken)
+            }
+            other => {
+                bail!("invalid secret slot `{other}`; expected `serve` or `cloudflared_token`")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DaemonSecretAction {
+    Status { json: bool },
+    Generate { print: bool },
+    SetStdin,
+    Get,
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonSecretCommand {
+    pub(crate) slot: DaemonSecretSlot,
+    pub(crate) action: DaemonSecretAction,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DaemonCommand {
     Start(WebStartCommand),
     Status { json: bool },
     Stop,
     Config { json: bool },
+    Secret(DaemonSecretCommand),
 }
 
 #[derive(Debug, PartialEq)]
@@ -466,6 +510,164 @@ fn parse_bind_addr(raw: &str) -> Result<IpAddr> {
 
 fn split_flag_value<'a>(arg: &'a str, prefix: &str) -> Option<&'a str> {
     arg.strip_prefix(prefix)
+}
+
+fn parse_daemon_secret_command<I>(
+    iter: &mut std::iter::Peekable<I>,
+    show_help: &mut bool,
+) -> Result<DaemonSecretCommand>
+where
+    I: Iterator<Item = String>,
+{
+    let mut slot = DaemonSecretSlot::ServeSecret;
+    while let Some(peek) = iter.peek().map(String::as_str) {
+        if peek == "--slot" {
+            iter.next();
+            let value = iter
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing value for --slot"))?;
+            slot = value.parse()?;
+        } else if let Some(raw) = split_flag_value(peek, "--slot=") {
+            let parsed: DaemonSecretSlot = raw.parse()?;
+            iter.next();
+            slot = parsed;
+        } else {
+            break;
+        }
+    }
+
+    let consume_slot = |arg: &str,
+                        iter: &mut std::iter::Peekable<I>,
+                        slot: &mut DaemonSecretSlot|
+     -> Result<bool> {
+        if arg == "--slot" {
+            let value = iter
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing value for --slot"))?;
+            *slot = value.parse()?;
+            return Ok(true);
+        }
+        if let Some(raw) = split_flag_value(arg, "--slot=") {
+            *slot = raw.parse()?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+
+    let verb = iter.next();
+    let action = match verb.as_deref() {
+        None | Some("status") => {
+            let mut sub_json = false;
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "--json" => sub_json = true,
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret status: {other}")
+                    }
+                }
+            }
+            DaemonSecretAction::Status { json: sub_json }
+        }
+        Some("generate") => {
+            let mut print = false;
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "--print" => print = true,
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret generate: {other}")
+                    }
+                }
+            }
+            DaemonSecretAction::Generate { print }
+        }
+        Some("set") => {
+            let mut use_stdin = false;
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "--stdin" => use_stdin = true,
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret set: {other}")
+                    }
+                }
+            }
+            if !*show_help && !use_stdin {
+                bail!("daemon secret set requires --stdin");
+            }
+            DaemonSecretAction::SetStdin
+        }
+        Some("get") => {
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret get: {other}")
+                    }
+                }
+            }
+            DaemonSecretAction::Get
+        }
+        Some("clear") => {
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret clear: {other}")
+                    }
+                }
+            }
+            DaemonSecretAction::Clear
+        }
+        Some("-h" | "--help") => {
+            *show_help = true;
+            DaemonSecretAction::Status { json: false }
+        }
+        Some("--json") => {
+            while let Some(arg) = iter.next() {
+                if consume_slot(&arg, iter, &mut slot)? {
+                    continue;
+                }
+                match arg.as_str() {
+                    "-h" | "--help" => *show_help = true,
+                    other => {
+                        bail!("unexpected argument for daemon secret status: {other}")
+                    }
+                }
+            }
+            DaemonSecretAction::Status { json: true }
+        }
+        Some(other) => {
+            bail!(
+                "unknown daemon secret subcommand: {other}. Expected: status, generate, set, get, clear"
+            );
+        }
+    };
+
+    if !*show_help
+        && slot == DaemonSecretSlot::CloudflaredToken
+        && matches!(action, DaemonSecretAction::Generate { .. })
+    {
+        bail!("daemon secret generate is only supported for the serve slot");
+    }
+
+    Ok(DaemonSecretCommand { slot, action })
 }
 
 pub(crate) fn parse_args<I>(args: I) -> Result<CliArgs>
@@ -552,6 +754,11 @@ where
                         json: sub_json,
                     }));
                 }
+                Some("secret") => {
+                    iter.next();
+                    let secret_cmd = parse_daemon_secret_command(&mut iter, &mut show_help)?;
+                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Secret(secret_cmd)));
+                }
                 None => {
                     subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(
                         WebStartCommand {
@@ -570,7 +777,7 @@ where
                 }
                 Some(other) => {
                     bail!(
-                        "unknown daemon subcommand: {other}. Expected: start, status, stop, config"
+                        "unknown daemon subcommand: {other}. Expected: start, status, stop, config, secret"
                     );
                 }
             },
@@ -1514,7 +1721,12 @@ where
     if json {
         match subcommand.as_mut() {
             Some(CliSubcommand::Daemon(
-                DaemonCommand::Status { json: flag } | DaemonCommand::Config { json: flag },
+                DaemonCommand::Status { json: flag }
+                | DaemonCommand::Config { json: flag }
+                | DaemonCommand::Secret(DaemonSecretCommand {
+                    action: DaemonSecretAction::Status { json: flag },
+                    ..
+                }),
             )) => *flag = true,
             _ if prompt.is_none() => bail!("--json requires --prompt or --print"),
             _ => {}

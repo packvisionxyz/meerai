@@ -2912,6 +2912,144 @@ fn parses_tui_and_web_subcommands_and_flags() {
             .subcommand,
         Some(CliSubcommand::Daemon(DaemonCommand::Config { json: true }))
     );
+    assert_eq!(
+        parse_args(["daemon", "secret", "status", "--json"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::ServeSecret,
+                action: DaemonSecretAction::Status { json: true },
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(["daemon", "secret", "generate", "--print"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::ServeSecret,
+                action: DaemonSecretAction::Generate { print: true },
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(["daemon", "secret", "set", "--stdin"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::ServeSecret,
+                action: DaemonSecretAction::SetStdin,
+            }
+        )))
+    );
+    assert!(parse_args(["daemon", "secret", "set"].map(str::to_string)).is_err());
+    assert_eq!(
+        parse_args(["daemon", "secret", "get"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::ServeSecret,
+                action: DaemonSecretAction::Get,
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(["daemon", "secret", "clear"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::ServeSecret,
+                action: DaemonSecretAction::Clear,
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(
+            [
+                "daemon",
+                "secret",
+                "--slot",
+                "cloudflared_token",
+                "status",
+                "--json"
+            ]
+            .map(str::to_string)
+        )
+        .unwrap()
+        .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::CloudflaredToken,
+                action: DaemonSecretAction::Status { json: true },
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(
+            [
+                "daemon",
+                "secret",
+                "set",
+                "--stdin",
+                "--slot=cloudflared_token"
+            ]
+            .map(str::to_string)
+        )
+        .unwrap()
+        .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::CloudflaredToken,
+                action: DaemonSecretAction::SetStdin,
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(["daemon", "secret", "get", "--slot", "cloudflared_token"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::CloudflaredToken,
+                action: DaemonSecretAction::Get,
+            }
+        )))
+    );
+    assert_eq!(
+        parse_args(
+            ["daemon", "secret", "clear", "--slot", "cloudflared_token"].map(str::to_string)
+        )
+        .unwrap()
+        .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(
+            DaemonSecretCommand {
+                slot: DaemonSecretSlot::CloudflaredToken,
+                action: DaemonSecretAction::Clear,
+            }
+        )))
+    );
+    assert!(
+        parse_args(
+            [
+                "daemon",
+                "secret",
+                "generate",
+                "--slot",
+                "cloudflared_token"
+            ]
+            .map(str::to_string)
+        )
+        .is_err()
+    );
+    assert!(
+        parse_args(["daemon", "secret", "--slot", "unknown_slot", "status"].map(str::to_string))
+            .is_err()
+    );
 
     assert!(parse_args(["web", "--bogus"].map(str::to_string)).is_err());
     let prompt_conflict = parse_args(["web", "--prompt", "hi"].map(str::to_string)).unwrap_err();

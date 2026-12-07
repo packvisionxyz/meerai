@@ -15,6 +15,7 @@ import type {
 } from "@/state/hub-reducer.ts"
 
 import { AgentWorkbench } from "@/features/agent/agent-workbench.tsx"
+import { openAndSelectSession } from "@/features/agent/use-agent-actions.ts"
 import { HubShell } from "@/features/hub/hub-shell.tsx"
 import { useAgentStore } from "@/state/agent-store.ts"
 import { useHubStore } from "@/state/hub-store.ts"
@@ -133,22 +134,29 @@ function AgentSessionRoute() {
   const navigate = useNavigate()
   const sessions = useAgentStore((s) => s.agent.sessions)
   const activeSessionId = useAgentStore((s) => s.agent.activeSessionId)
+  const connection = useAgentStore((s) => s.agent.connection)
   const dispatch = useAgentStore((s) => s.dispatch)
   const appliedUrlSessionRef = useRef<string | null>(null)
+  const pendingOpenRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (sessionId) {
-      if (sessions.length === 0) return
+      if (connection === "connecting") return
       if (appliedUrlSessionRef.current !== sessionId) {
         appliedUrlSessionRef.current = sessionId
-        if (
-          sessions.some((s) => s.id === sessionId) &&
-          activeSessionId !== sessionId
-        ) {
-          dispatch({ type: "selectSession", sessionId })
+        if (sessions.some((s) => s.id === sessionId)) {
+          if (activeSessionId !== sessionId) {
+            dispatch({ type: "selectSession", sessionId })
+          }
           return
         }
+        pendingOpenRef.current = sessionId
+        void openAndSelectSession(sessionId).finally(() => {
+          if (pendingOpenRef.current === sessionId) pendingOpenRef.current = null
+        })
+        return
       }
+      if (pendingOpenRef.current === sessionId) return
     } else {
       appliedUrlSessionRef.current = null
     }
@@ -163,7 +171,15 @@ function AgentSessionRoute() {
         replace: true,
       })
     }
-  }, [pathname, sessionId, sessions, activeSessionId, dispatch, navigate])
+  }, [
+    pathname,
+    sessionId,
+    sessions,
+    activeSessionId,
+    connection,
+    dispatch,
+    navigate,
+  ])
 
   return <AgentWorkbench />
 }

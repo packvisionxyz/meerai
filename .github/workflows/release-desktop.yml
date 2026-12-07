@@ -1,0 +1,429 @@
+name: Release Desktop
+
+run-name: >-
+  Release Desktop (${{ inputs.platforms }})${{ inputs.tag && format(' — {0}', inputs.tag) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (e.g. v0.4.1); omit to use Cargo.toml workspace version
+        required: false
+        type: string
+      platforms:
+        description: Which desktop platform(s) to build and release
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+          - custom
+      macos:
+        description: Build macOS (.dmg) when platforms is set to custom
+        required: false
+        type: boolean
+        default: false
+      windows:
+        description: Build Windows (.msi) when platforms is set to custom
+        required: false
+        type: boolean
+        default: false
+      linux:
+        description: Build Linux (.AppImage) when platforms is set to custom
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: Upload installers to the GitHub Release (uncheck for artifact-only build)
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN_NAME: meerai
+
+jobs:
+  prepare:
+    name: Resolve tag and target platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+      platforms_summary: ${{ steps.meta.outputs.platforms_summary }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Compute release metadata and platform matrix
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+          CUSTOM_MACOS: ${{ inputs.macos }}
+          CUSTOM_WINDOWS: ${{ inputs.windows }}
+          CUSTOM_LINUX: ${{ inputs.linux }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          cargo_text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          try:
+              import tomllib
+              workspace_ver = tomllib.loads(cargo_text)["workspace"]["package"]["version"]
+          except ModuleNotFoundError:
+              in_pkg = False
+              workspace_ver = ""
+              for line in cargo_text.splitlines():
+                  s = line.strip()
+                  if s.startswith("[") and s.endswith("]"):
+                      in_pkg = s[1:-1].strip() == "workspace.package"
+                  elif in_pkg:
+                      m = re.fullmatch(r"version\s*=\s*['\"]([^'\"]+)['\"]", s)
+                      if m:
+                          workspace_ver = m.group(1)
+                          break
+
+          raw_tag = os.environ.get("INPUT_TAG", "").strip()
+          if raw_tag:
+              tag = raw_tag if raw_tag.startswith("v") else f"v{raw_tag}"
+              version = tag.removeprefix("v")
+          else:
+              version = workspace_ver
+              tag = f"v{version}"
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+              print(f"::error::Invalid version '{version}' from tag '{tag}'", file=sys.stderr)
+              sys.exit(1)
+
+          prerelease = "true" if "-" in version else "false"
+
+          catalog = {
+              "macos": {
+                  "platform": "macos",
+                  "target": "aarch64-apple-darwin",
+                  "os": "macos-15",
+                  "sidecar_archive": "meerai-aarch64-apple-darwin.tar.gz",
+              },
+              "windows": {
+                  "platform": "windows",
+                  "target": "x86_64-pc-windows-msvc",
+                  "os": "windows-latest",
+                  "sidecar_archive": "meerai-x86_64-pc-windows-msvc.zip",
+              },
+              "linux": {
+                  "platform": "linux",
+                  "target": "x86_64-unknown-linux-gnu",
+                  "os": "ubuntu-24.04",
+                  "sidecar_archive": "meerai-x86_64-unknown-linux-gnu.tar.gz",
+              },
+          }
+
+          mode = os.environ["PLATFORMS"].strip().lower()
+          if mode == "all":
+              selected = ["macos", "windows", "linux"]
+          elif mode in catalog:
+              selected = [mode]
+          elif mode == "custom":
+              selected = [
+                  name
+                  for name, env_key in [
+                      ("macos", "CUSTOM_MACOS"),
+                      ("windows", "CUSTOM_WINDOWS"),
+                      ("linux", "CUSTOM_LINUX"),
+                  ]
+                  if os.environ.get(env_key, "false").lower() == "true"
+              ]
+              if not selected:
+                  print(
+                      "::error::platforms='custom' selected with no platform checkboxes enabled.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+          else:
+              print(f"::error::Unknown platforms selector: {mode}", file=sys.stderr)
+              sys.exit(1)
+
+          matrix = {"include": [catalog[p] for p in selected]}
+          out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          with out_path.open("a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+              fh.write(f"prerelease={prerelease}\n")
+              fh.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
+              fh.write(f"platforms_summary={', '.join(selected)}\n")
+          print(f"Release Desktop: tag={tag}, version={version}, platforms={selected}")
+          PY
+
+  build-desktop:
+    name: Build Desktop ${{ matrix.platform }} (${{ needs.prepare.outputs.tag }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Try downloading prebuilt sidecar archive from release
+        id: sidecar_dl
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p sidecar-dist sidecar
+          gh release download "${TAG}" -p "${{ matrix.sidecar_archive }}" -D sidecar-dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            powershell -NoProfile -Command "Expand-Archive -Force -Path 'sidecar-dist/${{ matrix.sidecar_archive }}' -DestinationPath 'sidecar'"
+          else
+            tar -xzf "sidecar-dist/${{ matrix.sidecar_archive }}" -C sidecar
+            chmod +x "sidecar/${BIN_NAME}"
+          fi
+
+      - name: Install Rust toolchain (when building sidecar from source)
+        if: steps.sidecar_dl.outcome != 'success'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts (when building sidecar from source)
+        if: steps.sidecar_dl.outcome != 'success'
+        uses: swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+
+      - name: Add Wasm target (when building sidecar from source)
+        if: steps.sidecar_dl.outcome != 'success'
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Set up pnpm (when building sidecar from source)
+        if: steps.sidecar_dl.outcome != 'success'
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - name: Set up Node.js (when building sidecar from source)
+        if: steps.sidecar_dl.outcome != 'success'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
+
+      - name: Build sidecar binary from source
+        if: steps.sidecar_dl.outcome != 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_command="$(command -v python3 || command -v python)"
+          "$python_command" scripts/build-web.py
+          cargo build --release --locked -p meerai-cli --features web --target "${{ matrix.target }}"
+          mkdir -p sidecar
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" "sidecar/${BIN_NAME}.exe"
+          else
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}" "sidecar/${BIN_NAME}"
+            chmod +x "sidecar/${BIN_NAME}"
+          fi
+
+      - name: Install Linux desktop packaging dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libfuse2 curl
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${RUNNER_TEMP}/bin/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x "${RUNNER_TEMP}/bin/appimagetool"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install and verify Flutter desktop shell
+        working-directory: meerai-desktop
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build macOS desktop bundle (SwiftPM)
+        if: runner.os == 'macOS'
+        working-directory: meerai-desktop
+        run: flutter build macos --release --build-name="${{ needs.prepare.outputs.version }}"
+
+      - name: Package signed macOS DMG
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/meerai-desktop-signing.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/apple-desktop-cert.p12"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          printf '%s' "${APPLE_CERTIFICATE}" | base64 --decode > "${CERT_PATH}"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${APPLE_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+
+          IDENTITY="${APPLE_SIGNING_IDENTITY}"
+          if [ -z "${IDENTITY}" ]; then
+            IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+          fi
+          APPLE_SIGNING_IDENTITY="${IDENTITY}" \
+            meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+          rm -f "${CERT_PATH}"
+
+      - name: Package unsigned macOS DMG
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE == ''
+        shell: bash
+        run: meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+
+      - name: Clean up macOS desktop signing keychain
+        if: always() && runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/apple-desktop-cert.p12"
+          if [ -f "${RUNNER_TEMP}/meerai-desktop-signing.keychain-db" ]; then
+            security delete-keychain "${RUNNER_TEMP}/meerai-desktop-signing.keychain-db" || true
+          fi
+
+      - name: Build and package Windows MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 5.0.2
+            $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          }
+          Push-Location meerai-desktop
+          flutter build windows --release --build-name="${{ needs.prepare.outputs.version }}"
+          Pop-Location
+          pwsh -File meerai-desktop/packaging/windows/package_msi.ps1 `
+            -DistDir "${PWD}\dist" `
+            -SidecarExe "${PWD}\sidecar\${env:BIN_NAME}.exe" `
+            -Version "${{ needs.prepare.outputs.version }}"
+
+      - name: Build and package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd meerai-desktop
+            flutter build linux --release --build-name="${{ needs.prepare.outputs.version }}"
+          )
+          meerai-desktop/packaging/linux/package_appimage.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-desktop-${{ matrix.target }}
+          path: dist/*
+          retention-days: 1
+
+  publish-desktop:
+    name: Publish Desktop Installers (${{ needs.prepare.outputs.tag }})
+    needs: [prepare, build-desktop]
+    if: inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built desktop artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-desktop-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cat *.sha256 | sort -k2 > SHA256SUMS-desktop.txt
+          ls -la
+          shopt -s nullglob
+          files=(meerai-desktop-* SHA256SUMS-desktop.txt)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No desktop artifacts found to upload"
+            exit 1
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${files[@]}" --clobber
+          else
+            flags=()
+            if [ "${PRERELEASE}" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "${TAG}" \
+              --target "${{ github.sha }}" \
+              --title "meerai ${TAG}" \
+              --generate-notes \
+              "${flags[@]}" \
+              "${files[@]}"
+          fi
+          echo "::notice::Uploaded desktop installers for ${TAG}"
+
+      - name: Summarize desktop release
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORMS: ${{ needs.prepare.outputs.platforms_summary }}
+        run: |
+          {
+            echo "## Desktop Release $TAG"
+            echo ""
+            echo "- Version: \`$VERSION\`"
+            echo "- Selected platforms: \`$PLATFORMS\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -34,6 +34,28 @@ Releases, verify the checksum, and install into a user bin directory
 directory to your `PATH` unless `MEERAI_NO_MODIFY_PATH` is set. `-v <TAG>` picks
 a version.
 
+### Desktop tray app
+
+Release downloads also include standalone desktop installers bundling the Flutter system tray launcher (`meerai-desktop`) with the headless `meerai` daemon:
+
+- macOS arm64: `meerai-desktop-aarch64-apple-darwin.dmg`
+- Windows x64: `meerai-desktop-x86_64-pc-windows-msvc.msi`
+- Linux x86_64: `meerai-desktop-x86_64-unknown-linux-gnu.AppImage`
+
+The tray app configures `<config_dir>/meerai/server.yml`, supervises `meerai daemon`, and opens Agent and Hub in your browser without requiring terminal commands. Release builds run through the separate selectable-platform workflow (`.github/workflows/release-desktop.yml`), and macOS builds use Swift Package Manager (no CocoaPods needed).
+
+Run locally from source via `Makefile`:
+
+```sh
+make run-desktop            # auto-detect macOS / Linux / Windows
+make run-desktop-macos      # macOS (SwiftPM, no CocoaPods)
+make run-desktop-linux      # Linux
+make run-desktop-windows    # Windows
+make desktop-test           # flutter pub get && flutter analyze && flutter test
+```
+
+See [docs/desktop-and-remote-access.md](docs/desktop-and-remote-access.md).
+
 ### From source
 
 ```sh

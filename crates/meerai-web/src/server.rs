@@ -34,18 +34,18 @@ use meerai_host::{
 use meerai_session::{RequestId, SessionEvent, SessionId};
 use meerai_web_protocol::{
     ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, AuthLoginRequest,
-    AuthStatusResponse, BackendKind, BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest,
-    ChatGptLoginStartResponse, CreateSessionRequest, CreateSessionResponse, DaemonStatusResponse,
-    ForkSessionRequest, FsEntryDto, FsEntryKindDto, FsListResponse, FsShortcutDto, HealthResponse,
-    HostActionRequest, HostActionResponse, McpAuthActionResponse, McpAuthClearRequest,
-    McpAuthStatusResponse, McpAuthStoreRequest, McpOAuthCompleteRequest, McpOAuthStartRequest,
-    McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, PromptAttachmentDto,
-    PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse,
-    RoutesResponse, RunShellRequest, RunShellResponse, SessionEventsResponse,
-    SessionHistoryResponse, SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse,
-    SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse, StoredSessionDto,
-    SubmitPromptRequest, SubmitPromptResponse, UpdateSettingsRequest, ViewEvent,
-    WorkspaceFilesResponse,
+    AuthStatusResponse, BackendKind, BlobResponse, BootstrapTokenResponse, BtwSessionRequest,
+    ChatGptLoginPasteRequest, ChatGptLoginStartResponse, CreateSessionRequest,
+    CreateSessionResponse, DaemonStatusResponse, ForkSessionRequest, FsEntryDto, FsEntryKindDto,
+    FsListResponse, FsShortcutDto, HealthResponse, HostActionRequest, HostActionResponse,
+    McpAuthActionResponse, McpAuthClearRequest, McpAuthStatusResponse, McpAuthStoreRequest,
+    McpOAuthCompleteRequest, McpOAuthStartRequest, McpOAuthStartResponse, McpServerInfoDto,
+    MemoriesResponse, PacksResponse, PromptAttachmentDto, PromptAttachmentKindDto,
+    QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RoutesResponse,
+    RunShellRequest, RunShellResponse, SessionEventsResponse, SessionHistoryResponse,
+    SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
+    SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
+    SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -98,6 +98,15 @@ const SSE_CHANNEL_CAPACITY: usize = 256;
 
 type RespBody = BoxBody<Bytes, Infallible>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DaemonRuntimeInfo {
+    pub config_dir: Option<String>,
+    pub agent_data_dir: Option<String>,
+    pub hub_data_dir: Option<String>,
+    pub agent_vault_mode: Option<String>,
+    pub hub_vault_mode: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
     pub bind_addr: SocketAddr,
@@ -109,6 +118,7 @@ pub struct ServeConfig {
     pub cloudflare_certs_url_override: Option<String>,
     pub lock_dir: Option<PathBuf>,
     pub hub: Option<HubMountConfig>,
+    pub runtime_info: Option<DaemonRuntimeInfo>,
 }
 
 impl ServeConfig {
@@ -123,6 +133,7 @@ impl ServeConfig {
             cloudflare_certs_url_override: None,
             lock_dir: None,
             hub: None,
+            runtime_info: None,
         }
     }
 }
@@ -182,6 +193,7 @@ struct AppState {
     bootstrap_tokens: Arc<BootstrapTokenStore>,
     cloudflare: Option<CloudflareAccessVerifier>,
     started_at_ms: u64,
+    runtime_info: Option<DaemonRuntimeInfo>,
     opener: Arc<dyn SessionOpener>,
     registry: Arc<SessionRegistry>,
     shutdown_rx: watch::Receiver<bool>,
@@ -332,6 +344,7 @@ pub async fn start_server(
         bootstrap_tokens: Arc::clone(&bootstrap_tokens),
         cloudflare,
         started_at_ms: now_millis(),
+        runtime_info: config.runtime_info,
         opener,
         registry,
         shutdown_rx: stop_rx.clone(),
@@ -560,6 +573,10 @@ async fn dispatch_request(
         return handle_auth_logout(&state, &req, &validated);
     }
 
+    if *method == Method::POST && path == "/api/auth/bootstrap" {
+        return handle_issue_bootstrap(&state, &validated);
+    }
+
     if is_hub_path(path) {
         let Some(mount) = state.hub.as_ref() else {
             return hub_not_mounted();
@@ -776,7 +793,9 @@ fn handle_auth_bootstrap(
     let next = params
         .get("next")
         .map(String::as_str)
-        .filter(|path| path.starts_with('/') && !path.starts_with("//"))
+        .filter(|path| {
+            path.starts_with('/') && !path.starts_with("//") && !path.chars().any(char::is_control)
+        })
         .unwrap_or("/");
     let Ok(session_token) = state.session_cookies.issue() else {
         return internal_error("failed to issue session cookie");
@@ -811,11 +830,31 @@ fn handle_auth_logout(
     resp
 }
 
+fn handle_issue_bootstrap(state: &AppState, validated: &ValidatedOrigin) -> Response<RespBody> {
+    if !validated.is_loopback {
+        log_rejection(
+            &Method::POST,
+            "/api/auth/bootstrap",
+            "bootstrap tokens can only be issued on loopback",
+        );
+        return json_error(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            "bootstrap tokens can only be issued on loopback",
+        );
+    }
+    let Ok(token) = state.bootstrap_tokens.issue() else {
+        return internal_error("failed to issue bootstrap token");
+    };
+    json_response(StatusCode::OK, &BootstrapTokenResponse { token })
+}
+
 async fn handle_daemon_status(state: &AppState) -> Response<RespBody> {
     let workspace_root = state
         .opener
         .workspace_root()
         .map(|p| p.display().to_string());
+    let runtime = state.runtime_info.as_ref();
     json_response(
         StatusCode::OK,
         &DaemonStatusResponse {
@@ -835,6 +874,11 @@ async fn handle_daemon_status(state: &AppState) -> Response<RespBody> {
             hub_enabled: state.hub.is_some(),
             workspace_root,
             started_at_ms: state.started_at_ms,
+            config_dir: runtime.and_then(|r| r.config_dir.clone()),
+            agent_data_dir: runtime.and_then(|r| r.agent_data_dir.clone()),
+            hub_data_dir: runtime.and_then(|r| r.hub_data_dir.clone()),
+            agent_vault_mode: runtime.and_then(|r| r.agent_vault_mode.clone()),
+            hub_vault_mode: runtime.and_then(|r| r.hub_vault_mode.clone()),
         },
     )
 }

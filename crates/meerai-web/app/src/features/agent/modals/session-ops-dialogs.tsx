@@ -560,6 +560,7 @@ export function SessionPickerDialog({
   const openIds = new Set(openSessionIds)
   const filtered = history.filter(
     (s) =>
+      !s.isChild &&
       !openIds.has(s.id) &&
       (!q.trim() ||
         (s.title ?? "").toLowerCase().includes(q.toLowerCase()) ||

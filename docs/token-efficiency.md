@@ -142,8 +142,9 @@ Completion can be gated on an external verifier, and loops are bounded.
 - A provider stream that fails after content discards the started
   `AgentMessage`/`Reasoning` items (`AgentEvent::ItemDiscarded`) and retries
   under the transient classification. No partial text reaches the session
-  log, and the worker recovery turn follows when the attempts are spent
-  (`multi_turn_agent/turn.rs`).
+  log. Provider attempt errors are logged but not sent back to the model on
+  a retry. The automatic recovery turn, when eligible, includes the final
+  error in its prompt (`multi_turn_agent/{turn,worker}.rs`).
 - Bounded recovery attempts (`MAX_RECOVERY_ATTEMPTS = 1`) and cumulative turn
   deadlines apply across an entire explicit user prompt including any
   `loop_auto_continue` follow-up turns (`multi_turn_agent/worker.rs`). A

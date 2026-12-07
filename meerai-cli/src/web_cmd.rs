@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Write as _};
+use std::io::{self, IsTerminal, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,12 +14,19 @@ use meerai_common::settings::{default_config_dir, default_data_dir};
 use meerai_engine::{HubBootConfig, SessionHost, boot_hub_runtime};
 use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::HubRuntimeConfig;
+use meerai_providers::secrets::{
+    KeychainBackend, NativeKeychainBackend, VaultMode, VaultSecretStore,
+};
 use meerai_web::{
-    BASIC_USERNAME, DEFAULT_SERVE_SECRET, HubMountConfig, ServeAuth, ServeConfig, ServeSecret,
-    read_lock_status, start_server,
+    BASIC_USERNAME, DEFAULT_SERVE_SECRET, DaemonRuntimeInfo, HubMountConfig, ServeAuth,
+    ServeConfig, ServeSecret, read_lock_status, start_server,
 };
 
-use crate::cli::WebStartCommand;
+use crate::cli::{DaemonSecretAction, DaemonSecretCommand, DaemonSecretSlot, WebStartCommand};
+
+const DAEMON_KEYCHAIN_SERVICE: &str = "meerai";
+const DAEMON_KEYCHAIN_ACCOUNT: &str = "daemon-serve-secret";
+const CLOUDFLARED_TOKEN_KEYCHAIN_ACCOUNT: &str = "plugin-cloudflared-token";
 
 #[derive(Debug, Default)]
 pub(crate) struct ServerEnvOverrides {
@@ -96,12 +103,19 @@ pub(crate) async fn run_web(
     let env = ServerEnvOverrides::from_process_env()?;
     let effective = resolve_effective_server_config(&web_cmd, base_config, &env)?;
 
+    let keychain_secret = if web_cmd.password.is_none() && env.secret.is_none() && !web_cmd.auth {
+        read_keychain_daemon_secret()
+    } else {
+        None
+    };
+
     let resolved = resolve_serve_auth_for_exposure(
         &effective,
         web_cmd.username,
         web_cmd.password,
         env.username,
         env.secret,
+        keychain_secret,
         web_cmd.auth && io::stdin().is_terminal(),
         prompt_serve_secret,
     )?;
@@ -118,6 +132,25 @@ pub(crate) async fn run_web(
         },
     })
     .await?;
+
+    let agent_vault_mode = Some(inspect_vault_mode(agent_paths));
+    let hub_vault_mode = Some(inspect_vault_mode(&hub.profile.paths));
+    let runtime_info = Some(DaemonRuntimeInfo {
+        config_dir: config_dir.as_ref().map(|p| p.display().to_string()),
+        agent_data_dir: agent_paths
+            .data_dir
+            .clone()
+            .or_else(default_data_dir)
+            .map(|p| p.display().to_string()),
+        hub_data_dir: hub
+            .profile
+            .paths
+            .data_dir
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        agent_vault_mode,
+        hub_vault_mode,
+    });
 
     let agent_registry = SessionRegistry::new();
     if let Some(opened_agent) = opened_agent {
@@ -148,6 +181,7 @@ pub(crate) async fn run_web(
                     hub.profile.active_model.clone(),
                 )),
             }),
+            runtime_info,
         },
         agent_host,
         agent_registry.clone(),
@@ -291,10 +325,189 @@ pub(crate) async fn run_daemon_stop() -> Result<()> {
 
     #[cfg(not(unix))]
     {
-        bail!(
-            "stopping a running daemon (pid {}) from CLI is not supported on this platform",
-            status.info.pid
-        );
+        #[cfg(windows)]
+        {
+            let pid_str = status.info.pid.to_string();
+            let out = std::process::Command::new("taskkill")
+                .args(["/PID", &pid_str])
+                .output()
+                .context("failed to invoke taskkill")?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                bail!(
+                    "failed to terminate meerai daemon (pid {pid_str}): {}",
+                    stderr.trim()
+                );
+            }
+
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let still_alive = read_lock_status(&lock_dir).is_some_and(|s| s.alive);
+                if !still_alive {
+                    println!("stopped meerai daemon (pid {pid_str})");
+                    return Ok(());
+                }
+            }
+            bail!("timed out waiting for meerai daemon (pid {pid_str}) to exit");
+        }
+        #[cfg(not(windows))]
+        {
+            bail!(
+                "stopping a running daemon (pid {}) from CLI is not supported on this platform",
+                status.info.pid
+            );
+        }
+    }
+}
+
+fn inspect_vault_mode(paths: &RuntimePaths) -> String {
+    let Ok(store) = paths.open_store() else {
+        return "unavailable".to_string();
+    };
+    match VaultSecretStore::stored_mode(&store) {
+        Ok(VaultMode::Uninitialized) => "uninitialized".to_string(),
+        Ok(VaultMode::Keychain) => "keychain".to_string(),
+        Ok(VaultMode::Passphrase) => "passphrase".to_string(),
+        Err(_) => "unavailable".to_string(),
+    }
+}
+
+fn read_keychain_daemon_secret() -> Option<String> {
+    let backend = NativeKeychainBackend::new();
+    if !backend.is_available() {
+        return None;
+    }
+    backend
+        .get_secret(DAEMON_KEYCHAIN_SERVICE, DAEMON_KEYCHAIN_ACCOUNT)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+fn keychain_account_for_slot(slot: DaemonSecretSlot) -> &'static str {
+    match slot {
+        DaemonSecretSlot::ServeSecret => DAEMON_KEYCHAIN_ACCOUNT,
+        DaemonSecretSlot::CloudflaredToken => CLOUDFLARED_TOKEN_KEYCHAIN_ACCOUNT,
+    }
+}
+
+fn validate_cloudflared_token(raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        bail!("cloudflared tunnel token must not be empty");
+    }
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("cloudflared tunnel token must not contain whitespace or control characters");
+    }
+    Ok(raw.to_string())
+}
+
+pub(crate) fn run_daemon_secret(command: DaemonSecretCommand) -> Result<()> {
+    let backend = NativeKeychainBackend::new();
+    let account = keychain_account_for_slot(command.slot);
+    match command.action {
+        DaemonSecretAction::Status { json } => {
+            let available = backend.is_available();
+            let configured = if available {
+                backend
+                    .get_secret(DAEMON_KEYCHAIN_SERVICE, account)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| !s.is_empty())
+            } else {
+                false
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "keychainAvailable": available,
+                        "configured": configured,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Keychain:   {}",
+                    if available {
+                        "available"
+                    } else {
+                        "unavailable"
+                    }
+                );
+                println!(
+                    "Secret:     {}",
+                    if configured {
+                        "configured"
+                    } else {
+                        "not configured"
+                    }
+                );
+            }
+            Ok(())
+        }
+        DaemonSecretAction::Generate { print } => {
+            if command.slot != DaemonSecretSlot::ServeSecret {
+                bail!("daemon secret generate is only supported for the serve slot");
+            }
+            if !backend.is_available() {
+                bail!("native OS keychain is not available");
+            }
+            let secret = ServeSecret::generate()?;
+            backend.set_secret(DAEMON_KEYCHAIN_SERVICE, account, secret.expose())?;
+            if print {
+                println!("{}", secret.expose());
+            } else {
+                println!("stored generated daemon secret in OS keychain");
+            }
+            Ok(())
+        }
+        DaemonSecretAction::SetStdin => {
+            if !backend.is_available() {
+                bail!("native OS keychain is not available");
+            }
+            let mut raw = String::new();
+            io::stdin()
+                .read_to_string(&mut raw)
+                .context("failed to read secret from stdin")?;
+            let line = raw
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(&['\r', '\n'][..]);
+            match command.slot {
+                DaemonSecretSlot::ServeSecret => {
+                    let secret = ServeSecret::validate(line)?;
+                    backend.set_secret(DAEMON_KEYCHAIN_SERVICE, account, secret.expose())?;
+                    println!("stored daemon secret in OS keychain");
+                }
+                DaemonSecretSlot::CloudflaredToken => {
+                    let token = validate_cloudflared_token(line)?;
+                    backend.set_secret(DAEMON_KEYCHAIN_SERVICE, account, &token)?;
+                    println!("stored cloudflared tunnel token in OS keychain");
+                }
+            }
+            Ok(())
+        }
+        DaemonSecretAction::Get => {
+            if !backend.is_available() {
+                bail!("native OS keychain is not available");
+            }
+            let Some(secret) = backend
+                .get_secret(DAEMON_KEYCHAIN_SERVICE, account)?
+                .filter(|s| !s.is_empty())
+            else {
+                bail!("no secret stored in OS keychain for slot `{account}`");
+            };
+            println!("{secret}");
+            Ok(())
+        }
+        DaemonSecretAction::Clear => {
+            if !backend.is_available() {
+                bail!("native OS keychain is not available");
+            }
+            backend.delete_secret(DAEMON_KEYCHAIN_SERVICE, account)?;
+            println!("cleared secret from OS keychain");
+            Ok(())
+        }
     }
 }
 
@@ -403,6 +616,7 @@ pub(crate) fn resolve_effective_server_config(
         default_workspace: web_cmd.workspace.clone().or(base.default_workspace),
         autostart_server: base.autostart_server,
         launch_at_login: base.launch_at_login,
+        quit_behavior: base.quit_behavior,
     };
     merged.validate()?;
     Ok(merged)
@@ -425,12 +639,14 @@ pub(crate) struct ResolvedServeAuth {
     pub(crate) default_secret: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_serve_auth_for_exposure<F>(
     config: &ServerConfig,
     cli_username: Option<String>,
     cli_secret: Option<String>,
     env_username: Option<String>,
     env_secret: Option<String>,
+    keychain_secret: Option<String>,
     should_prompt: bool,
     prompt_fn: F,
 ) -> Result<ResolvedServeAuth>
@@ -446,7 +662,7 @@ where
             explicit_username,
             cli_secret,
             None,
-            env_secret,
+            env_secret.or(keychain_secret),
             should_prompt,
             prompt_fn,
         );
@@ -461,6 +677,8 @@ where
         Some((raw, "--password"))
     } else if let Some(raw) = env_secret.filter(|s| !s.is_empty()) {
         Some((raw, "MEERAI_SERVE_SECRET"))
+    } else if let Some(raw) = keychain_secret.filter(|s| !s.is_empty()) {
+        Some((raw, "OS keychain"))
     } else if should_prompt {
         let raw = prompt_fn()?;
         (!raw.is_empty()).then_some((raw, "prompt"))
@@ -686,6 +904,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 false,
                 || unreachable!(),
             )
@@ -699,16 +918,46 @@ mod tests {
                 Some(DEFAULT_SERVE_SECRET.to_string()),
                 None,
                 None,
+                None,
                 false,
                 || unreachable!(),
             )
             .is_err()
         );
 
+        assert!(
+            resolve_serve_auth_for_exposure(
+                &tunnel_cfg,
+                None,
+                None,
+                None,
+                None,
+                Some(DEFAULT_SERVE_SECRET.to_string()),
+                false,
+                || unreachable!(),
+            )
+            .is_err()
+        );
+
+        let with_keychain = resolve_serve_auth_for_exposure(
+            &tunnel_cfg,
+            None,
+            None,
+            None,
+            None,
+            Some("keychain-strong-secret".to_string()),
+            false,
+            || unreachable!(),
+        )
+        .unwrap();
+        assert!(with_keychain.auth.is_enabled());
+        assert_eq!(with_keychain.default_secret, None);
+
         let with_strong = resolve_serve_auth_for_exposure(
             &tunnel_cfg,
             None,
             Some("strong-secret-value".to_string()),
+            None,
             None,
             None,
             false,
@@ -732,6 +981,7 @@ mod tests {
         };
         let cf_only = resolve_serve_auth_for_exposure(
             &cf_cfg,
+            None,
             None,
             None,
             None,

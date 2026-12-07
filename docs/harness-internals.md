@@ -517,11 +517,13 @@ implementation invariants.
   step logs `STEP_LIMIT_NOTICE` and strips tools. Subagents set
   `step_limit_continuations = 0`, so their preset caps stay exact.
 - No-progress breaker: `no_progress_fail_steps` (default 12) fails the turn
-  when that many write steps make no file change and delegate no
-  subagent. A read-only step never increments the counter. At two thirds of
-  the threshold the loop logs a `CircuitBreaker` diagnostic and injects
-  `NO_PROGRESS_NOTICE`. The value is clamped to at least 3 so the notice
-  always stays reachable. Read-only turns never trip it.
+  after that many counted steps without progress. A local edit with no file
+  diff, an execute step, or an unsuccessful external call can increment the
+  counter. A local edit with a diff or a successful mutating delegation,
+  non-file write, or external action (such as a browser MCP click) resets it.
+  Read-only steps do not increment it. At two thirds of the threshold the
+  loop logs a `CircuitBreaker` diagnostic and injects `NO_PROGRESS_NOTICE`.
+  The value is clamped to at least 3 so the notice always stays reachable.
 - Read-only breakers: `RepeatedRead` and `ReadOnlyDrift` close the gap that
   `NoProgress` leaves open, because a loop of *different* successful reads
   trips neither the identical-batch check nor `NoProgress`. Thresholds are

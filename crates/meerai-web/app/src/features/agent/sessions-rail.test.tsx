@@ -226,4 +226,16 @@ describe("sessions rail", () => {
     expect(screen.queryByText("Running")).toBeNull()
     expect(screen.queryByText("Needs approval")).toBeNull()
   })
+
+  it("hides child sessions so the rail matches the TUI", () => {
+    renderRail({
+      history: [
+        stored("ses-parent", "Parent", 2000),
+        { ...stored("ses-child", "Child", 3000), isChild: true },
+      ],
+    })
+
+    expect(screen.getByText("Parent")).toBeTruthy()
+    expect(screen.queryByText("Child")).toBeNull()
+  })
 })

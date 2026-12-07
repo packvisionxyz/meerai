@@ -56,7 +56,14 @@ async fn transient_provider_error_is_retried_and_logged() {
         .await
         .unwrap();
     assert_eq!(out, "recovered");
-    assert_eq!(streamer.requests.lock().unwrap().len(), 2);
+    let requests = streamer.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let retry_text: Vec<_> = requests[1]
+        .messages
+        .iter()
+        .filter_map(|message| message.content.first_text())
+        .collect();
+    assert_eq!(retry_text, ["go"]);
 
     let attempts = session_events(&session)
         .into_iter()
@@ -207,6 +214,59 @@ async fn provider_auth_error_is_not_retried() {
             ..
         }
     )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn credential_configuration_errors_are_not_retried_or_replayed() {
+    for cause in [
+        "ChatGPT plan credential for 'openai' is expired. Run `meerai auth login openai --chatgpt`.",
+        "ChatGPT plan credential for 'openai' needs sign-in. Run `meerai auth login openai --chatgpt`.",
+        "No credential configured for provider 'openai_resp'. Use /connect to sign in or save a key.",
+    ] {
+        let streamer = Arc::new(FakeStreamer::with_script(vec![
+            ScriptedStream::Error(format!(
+                "LLM stream request failed: Resolver error\nCause: {cause}"
+            )),
+            ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("connected"))]),
+        ]));
+        let session = memory_session();
+        let mut agent = harness_agent(
+            streamer.clone(),
+            vec![],
+            "",
+            &session,
+            auto_mode(),
+            HarnessConfig::default(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let error = agent
+            .prompt_streaming("start", &tx, CancellationToken::new())
+            .await
+            .expect_err("credentials must be fixed before another request");
+        assert!(format!("{error:#}").contains(cause));
+        assert_eq!(streamer.requests.lock().unwrap().len(), 1);
+        assert!(session_events(&session).iter().any(|event| matches!(
+            event,
+            SessionEvent::Error {
+                code: ErrorCode::Provider,
+                retryable: false,
+                ..
+            }
+        )));
+
+        let out = agent
+            .prompt_streaming("continue", &tx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(out, "connected");
+        let requests = streamer.requests.lock().unwrap();
+        let texts: Vec<_> = requests[1]
+            .messages
+            .iter()
+            .filter_map(|message| message.content.first_text())
+            .collect();
+        assert_eq!(texts, ["start", "continue"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -1149,6 +1149,108 @@ async fn non_filesystem_write_tool_does_not_trip_no_progress() {
 }
 
 #[tokio::test]
+async fn successful_browser_mcp_steps_do_not_trip_no_progress() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..13)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("browser-{index}"),
+                fn_name: "mcp__browse__click".to_string(),
+                fn_arguments: serde_json::json!({ "selector": format!("#tab-{index}") }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(text_end("browser task done"))]);
+
+    let session = memory_session();
+    let mut agent = harness_agent(
+        Arc::new(FakeStreamer::new(batches)),
+        vec![
+            Box::new(StaticToolset::new(
+                "browse",
+                "mcp__browse__click",
+                "clicked",
+                EffectClass::External,
+            )),
+            Box::new(StaticToolset::new(
+                "code",
+                "code-write_file",
+                "written",
+                EffectClass::Write,
+            )),
+        ],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("click each tab", &tx, CancellationToken::new())
+        .await
+        .expect("successful browser steps must not require a file change");
+    assert_eq!(out, "browser task done");
+    assert!(!session_events(&session).iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::NoProgress,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn successful_shell_steps_do_not_trip_no_progress() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..13)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("shell-{index}"),
+                fn_name: "code-shell".to_string(),
+                fn_arguments: serde_json::json!({ "command": format!("echo {index}") }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(text_end("shell task done"))]);
+
+    let session = memory_session();
+    let mut agent = harness_agent(
+        Arc::new(FakeStreamer::new(batches)),
+        vec![
+            Box::new(StaticToolset::new(
+                "code",
+                "code-shell",
+                "ok",
+                EffectClass::Execute,
+            )),
+            Box::new(StaticToolset::new(
+                "code",
+                "code-write_file",
+                "written",
+                EffectClass::Write,
+            )),
+        ],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("run the checks", &tx, CancellationToken::new())
+        .await
+        .expect("successful shell steps must not require a file change");
+    assert_eq!(out, "shell task done");
+    assert!(!session_events(&session).iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::NoProgress,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
 async fn wall_clock_budget_does_not_trigger_loop_continuation() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![ScriptedStream::Stall]));
     let session = memory_session();

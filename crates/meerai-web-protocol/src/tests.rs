@@ -530,12 +530,28 @@ fn daemon_and_auth_dtos_round_trip() {
         hub_enabled: true,
         workspace_root: Some("/tmp/ws".to_string()),
         started_at_ms: 1_700_000_000_000,
+        config_dir: Some("/tmp/cfg".to_string()),
+        agent_data_dir: Some("/tmp/data".to_string()),
+        hub_data_dir: Some("/tmp/data/hub".to_string()),
+        agent_vault_mode: Some("keychain".to_string()),
+        hub_vault_mode: Some("passphrase".to_string()),
     };
     let daemon_json = serde_json::to_value(&daemon).unwrap();
     assert_eq!(daemon_json["cloudflareAccessEnabled"], true);
+    assert_eq!(daemon_json["agentVaultMode"], "keychain");
     assert_eq!(
         serde_json::from_value::<DaemonStatusResponse>(daemon_json).unwrap(),
         daemon
+    );
+
+    let bootstrap = BootstrapTokenResponse {
+        token: "tok-123".to_string(),
+    };
+    let bootstrap_json = serde_json::to_value(&bootstrap).unwrap();
+    assert_eq!(bootstrap_json["token"], "tok-123");
+    assert_eq!(
+        serde_json::from_value::<BootstrapTokenResponse>(bootstrap_json).unwrap(),
+        bootstrap
     );
 
     let login = AuthLoginRequest {

@@ -23,6 +23,21 @@ vi.mock("./app-shell.tsx", async () => {
   return { AppShell: () => <Outlet /> }
 })
 
+const apiMocks = vi.hoisted(() => ({
+  openSession: vi.fn(async () => ({})),
+  activateSession: vi.fn(async () => ({})),
+}))
+vi.mock("@/transport/agent-api.ts", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/transport/agent-api.ts")
+  >("@/transport/agent-api.ts")
+  return {
+    ...actual,
+    openSession: apiMocks.openSession,
+    activateSession: apiMocks.activateSession,
+  }
+})
+
 beforeEach(() => {
   useAgentStore.getState().reset()
   useHubStore.getState().reset()
@@ -126,6 +141,28 @@ describe("route to store sync", () => {
       expect(useAgentStore.getState().agent.activeSessionId).toBe("sess-b")
     })
     expect(probe.state.location.pathname).toBe("/sessions/sess-b")
+  })
+
+  it("opens a URL session that the host has not opened yet", async () => {
+    const probe = await mountAt("/sessions/ses-bdd34698")
+
+    act(() => {
+      useAgentStore.getState().dispatch({
+        type: "applySnapshot",
+        snapshot: {
+          sessions: [session("sess-a")],
+          activeSessionId: "sess-a",
+          hostInfo: null,
+          fileChanges: [],
+          eventId: 1,
+        } as never,
+      })
+    })
+
+    await waitFor(() => {
+      expect(apiMocks.openSession).toHaveBeenCalledWith("ses-bdd34698")
+    })
+    expect(probe.state.location.pathname).toBe("/sessions/ses-bdd34698")
   })
 
   it("sets the hub tab named in the URL", async () => {

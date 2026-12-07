@@ -124,3 +124,31 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           arguments: --all-features
+
+  desktop:
+    name: Flutter Desktop Analyze and Test
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(release): bump version to ')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install desktop packages
+        working-directory: meerai-desktop
+        run: flutter pub get
+
+      - name: Analyze Flutter desktop shell
+        working-directory: meerai-desktop
+        run: flutter analyze
+
+      - name: Run Flutter desktop tests
+        working-directory: meerai-desktop
+        run: flutter test

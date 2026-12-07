@@ -116,7 +116,11 @@ export function SessionsRail({
   const [footerError, setFooterError] = useState<string | null>(null)
 
   const rows = useMemo(() => {
-    const saved = new Map(history.map((session) => [session.id, session]))
+    const saved = new Map(
+      history
+        .filter((session) => !session.isChild)
+        .map((session) => [session.id, session]),
+    )
     const live = new Map(
       liveSessions
         ?.filter((session) => !session.transient)

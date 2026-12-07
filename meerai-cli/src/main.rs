@@ -374,8 +374,14 @@ async fn main() -> Result<()> {
         Some(CliSubcommand::Daemon(DaemonCommand::Stop)) => {
             return web_cmd::run_daemon_stop().await;
         }
+        #[cfg(feature = "web")]
+        Some(CliSubcommand::Daemon(DaemonCommand::Secret(secret_cmd))) => {
+            return web_cmd::run_daemon_secret(secret_cmd.clone());
+        }
         #[cfg(not(feature = "web"))]
-        Some(CliSubcommand::Daemon(DaemonCommand::Status { .. } | DaemonCommand::Stop)) => {
+        Some(CliSubcommand::Daemon(
+            DaemonCommand::Status { .. } | DaemonCommand::Stop | DaemonCommand::Secret(_),
+        )) => {
             bail!("meerai daemon requires a build with the `web` feature enabled");
         }
         _ => {}

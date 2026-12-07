@@ -56,9 +56,18 @@ pub(super) fn is_transient_provider_error_with_status(status: Option<u16>, messa
     }
     match status {
         Some(status) => status_is_transient(status),
-        None => !NON_TRANSIENT_ERROR_MARKERS
-            .iter()
-            .any(|marker| message.to_lowercase().contains(marker)),
+        None => {
+            let message = message.to_lowercase();
+            let credential_error = message.contains("no credential configured for provider")
+                || (message.contains("chatgpt plan credential for")
+                    && ["expired", "needs sign-in", "has no issued client id"]
+                        .iter()
+                        .any(|marker| message.contains(marker)));
+            !credential_error
+                && !NON_TRANSIENT_ERROR_MARKERS
+                    .iter()
+                    .any(|marker| message.contains(marker))
+        }
     }
 }
 
@@ -1047,7 +1056,7 @@ impl MultiTurnAgent {
                     stop_reason: None,
                     had_mutating_call: false,
                     succeeded_mutating_delegation: false,
-                    succeeded_non_file_write: false,
+                    succeeded_non_file_action: false,
                     attempted_file_edit: false,
                     attempted_execute_or_external: false,
                 }
@@ -1165,7 +1174,7 @@ impl MultiTurnAgent {
 
             if !tool_calls.is_empty() && progress_tracking {
                 if exec_summary.succeeded_mutating_delegation
-                    || exec_summary.succeeded_non_file_write
+                    || exec_summary.succeeded_non_file_action
                     || (exec_summary.attempted_file_edit && self.file_changes_this_step > 0)
                 {
                     no_progress_steps = 0;

@@ -19,7 +19,7 @@ The client is a React 19 + TypeScript + Tailwind CSS + shadcn/ui DOM application
 
 ## 2. Implemented
 
-The browser companion is behind the opt-in `web` Cargo feature on `meerai-cli` (included in all releases) and launches via `meerai web`. Hub mode is unconditionally included in `meerai web`; `meerai-tui` runs multi-instance with zero `meerai-hub` or `meerai-web` dependency.
+The browser companion is behind the opt-in `web` Cargo feature on `meerai-cli` (included in all releases) and launches either via `meerai web` or `meerai daemon`, or without a terminal via the Flutter Desktop system tray app in [`meerai-desktop`](../meerai-desktop/pubspec.yaml) (specified in [desktop-and-remote-access.md](desktop-and-remote-access.md)). Hub mode is unconditionally included in `meerai web`; `meerai-tui` runs multi-instance with zero `meerai-hub` or `meerai-web` dependency.
 
 ### 2.1 Host seams and live registry
 
@@ -94,7 +94,7 @@ The thread uses one type scale, and every step has one job. Body text is `0.875r
 
 The composer textarea is `text-base` below the `sm` breakpoint and `text-sm` above it. iOS Safari zooms the page when a focused field is under 16px, so the mobile size is a behavior fix, not a style choice.
 
-In Agent mode, the thread header shows the active session and the workspace folder name. The Git branch appears once, in the status bar, so the header does not repeat it. The composer toolbar shows the native model, reasoning effort when set, provider, and approval mode. Model and provider controls open the existing picker and provider dialog. ACP sessions show the adapter preset instead of presenting it as a model. Starter prompts fill the draft and do not start a turn. The rails start closed when they would be drawers on smaller screens.
+In Agent mode, the thread header shows the active session and the workspace folder name. The Git branch appears once, in the status bar, so the header does not repeat it. The composer toolbar shows the native model, reasoning effort when set, provider, and approval mode. Before a session exists, the toolbar preselects the active provider and its last used model, then the provider default model, then the first catalog model for that provider; the choice is stored as a pending setting and applied when the first prompt creates the session. Model and provider controls open the existing picker and provider dialog. ACP sessions show the adapter preset instead of presenting it as a model. Starter prompts fill the draft and do not start a turn. The rails start closed when they would be drawers on smaller screens.
 
 Both rails use the same header rhythm: a `text-2xs` uppercase section label with `tracking-wider`, a `py-3` band, and `rounded-lg` rows with `px-2.5 py-2`. The inspector follows the same pattern. The composer card keeps a `shadow-sm` that deepens on focus, and its toolbar uses `px-2 pb-2.5` so the send button aligns with the textarea gutter.
 

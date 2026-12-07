@@ -592,6 +592,7 @@ function TranscriptScrollContainer({
   lastBlockKey,
   entriesVersion,
   streamingLen,
+  streamingTextLen,
   pendingSubmit,
   scrollToBottomSignal,
   children,
@@ -603,6 +604,7 @@ function TranscriptScrollContainer({
   lastBlockKey: string | null
   entriesVersion: number
   streamingLen: number
+  streamingTextLen: number
   pendingSubmit: string | null
   scrollToBottomSignal?: number
   children: (props: {
@@ -740,6 +742,7 @@ function TranscriptScrollContainer({
     lastBlockKey,
     entriesVersion,
     streamingLen,
+    streamingTextLen,
     pendingSubmit,
     pinViewportToBottom,
   ])
@@ -904,6 +907,7 @@ export function TranscriptScroll({
 
   const streamingLen =
     (tab?.streamingText.length ?? 0) + (tab?.streamingReasoning.length ?? 0)
+  const streamingTextLen = tab?.streamingText.length ?? 0
   const hasLiveStream = streamingLen > 0
   const hasContent = Boolean(
     tab?.hydrated &&
@@ -923,6 +927,7 @@ export function TranscriptScroll({
       lastBlockKey={lastBlockKey}
       entriesVersion={tab?.entriesVersion ?? 0}
       streamingLen={streamingLen}
+      streamingTextLen={streamingTextLen}
       pendingSubmit={pendingSubmit ?? null}
       scrollToBottomSignal={scrollToBottomSignal}
     >

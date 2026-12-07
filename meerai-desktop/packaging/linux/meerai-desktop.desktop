@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Meerai
+Comment=Meerai AI Agent and Hub System Tray Launcher
+Exec=AppRun
+Icon=meerai-desktop
+Categories=Development;Utility;
+Terminal=false
+StartupNotify=false

@@ -11,4 +11,6 @@ pub use auth::{
 pub use cloudflare_access::{CF_ACCESS_JWT_HEADER, CloudflareAccessVerifier, CloudflareIdentity};
 pub use lock::{WebLock, WebLockError, WebLockInfo, WebLockStatus, read_lock_status};
 pub use server::HUB_SESSION_HEADER;
-pub use server::{HubMountConfig, RunningServer, ServeConfig, is_hub_path, start_server};
+pub use server::{
+    DaemonRuntimeInfo, HubMountConfig, RunningServer, ServeConfig, is_hub_path, start_server,
+};

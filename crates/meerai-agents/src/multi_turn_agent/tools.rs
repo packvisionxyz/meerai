@@ -661,7 +661,7 @@ pub(super) struct StepExecutionSummary {
     pub(super) stop_reason: Option<String>,
     pub(super) had_mutating_call: bool,
     pub(super) succeeded_mutating_delegation: bool,
-    pub(super) succeeded_non_file_write: bool,
+    pub(super) succeeded_non_file_action: bool,
     pub(super) attempted_file_edit: bool,
     pub(super) attempted_execute_or_external: bool,
 }
@@ -690,7 +690,7 @@ impl MultiTurnAgent {
                     stop_reason: None,
                     had_mutating_call: false,
                     succeeded_mutating_delegation: false,
-                    succeeded_non_file_write: false,
+                    succeeded_non_file_action: false,
                     attempted_file_edit: false,
                     attempted_execute_or_external: false,
                 });
@@ -1002,7 +1002,7 @@ impl MultiTurnAgent {
         let mut stop_reason: Option<String> = None;
         let mut had_mutating_call = false;
         let mut succeeded_mutating_delegation = false;
-        let mut succeeded_non_file_write = false;
+        let mut succeeded_non_file_action = false;
         let mut attempted_file_edit = false;
         let mut attempted_execute_or_external = false;
         let mut batch_notes: Vec<String> = Vec::new();
@@ -1281,10 +1281,14 @@ impl MultiTurnAgent {
                 if plan.authorized() {
                     attempted_file_edit = true;
                 }
-            } else if effect == EffectClass::Write && plan.authorized() && call_succeeded {
-                succeeded_non_file_write = true;
+            } else if matches!(effect, EffectClass::Write | EffectClass::External)
+                && plan.authorized()
+                && call_succeeded
+            {
+                succeeded_non_file_action = true;
             } else if matches!(effect, EffectClass::Execute | EffectClass::External)
                 && plan.authorized()
+                && !call_succeeded
             {
                 attempted_execute_or_external = true;
             }
@@ -1441,7 +1445,7 @@ impl MultiTurnAgent {
             stop_reason,
             had_mutating_call,
             succeeded_mutating_delegation,
-            succeeded_non_file_write,
+            succeeded_non_file_action,
             attempted_file_edit,
             attempted_execute_or_external,
         })

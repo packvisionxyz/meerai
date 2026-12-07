@@ -21,7 +21,7 @@ import { useAgentStore } from "@/state/agent-store.ts"
 import { countPendingRequests } from "@/state/hub-reducer.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 import { useWorkbenchStore } from "@/state/workbench-store.ts"
-import { cancelSession } from "@/transport/agent-api.ts"
+import { cancelSession, fetchProviders } from "@/transport/agent-api.ts"
 import { AgentStreamManager } from "@/transport/sse.ts"
 import { initWebCore } from "@/wasm/index.ts"
 
@@ -94,6 +94,9 @@ export function AppShell() {
     streamRef.current = stream
     void stream.start()
     void refreshHistoryAndFiles()
+    void fetchProviders()
+      .then((data) => dispatchWb({ type: "setProvidersData", data }))
+      .catch(() => {})
 
     return () => {
       setEffectHandler(null)

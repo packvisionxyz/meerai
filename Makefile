@@ -17,9 +17,11 @@ else
 	.SHELLFLAGS := -euo pipefail -c
 endif
 
-BIN_NAME := meerai
-BIN_PKG  := meerai-cli
-DIST_DIR := dist
+BIN_NAME    := meerai
+BIN_PKG     := meerai-cli
+DIST_DIR    := dist
+DESKTOP_DIR := meerai-desktop
+FLUTTER     ?= flutter
 
 AUTONOMY_HOME     ?= $(HOME)/.local/state/meerai-autonomy
 AUTONOMY_WORKTREE ?= $(CURDIR)
@@ -54,9 +56,11 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .DEFAULT_GOAL := help
 .SILENT:
 
-.PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug build-web build-web-core \
-	check ci clean clean-dist dev fmt fmt-check format help install lint package run run-web \
-	test verify watch sync-models models-check crate-boundaries
+.PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug \
+	build-desktop-linux build-desktop-macos build-desktop-windows build-web build-web-core \
+	check ci clean clean-dist desktop-sidecar desktop-test dev fmt fmt-check format help \
+	install lint package run run-desktop run-desktop-linux run-desktop-macos \
+	run-desktop-windows run-web test verify watch sync-models models-check crate-boundaries
 
 # =============================================================================
 # Help & Information
@@ -141,6 +145,43 @@ crate-boundaries: ## Check direct production dependencies against crate boundari
 ci: crate-boundaries fmt-check lint test ## Run local CI verification
 
 verify: ci ## Alias for ci, matching the CI "verify" job
+
+##@ Desktop (Flutter Tray App)
+
+desktop-sidecar: build-web ## Build the debug meerai sidecar binary with web+hub support
+	cargo build -p $(BIN_PKG) --features web
+
+run-desktop: desktop-sidecar ## Run the Flutter tray app on the current host OS (pass flags via DESKTOP_ARGS="...")
+	@device=""; \
+	if [ "$(OS)" = "Windows_NT" ]; then \
+		device="windows"; \
+	elif [ "$(UNAME_S)" = "Darwin" ]; then \
+		device="macos"; \
+	else \
+		device="linux"; \
+	fi; \
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)$(BIN_EXT)" $(FLUTTER) run -d "$$device" $(DESKTOP_ARGS)
+
+run-desktop-macos: desktop-sidecar ## Run the Flutter tray app on macOS (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" $(FLUTTER) run -d macos $(DESKTOP_ARGS)
+
+run-desktop-linux: desktop-sidecar ## Run the Flutter tray app on Linux (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" $(FLUTTER) run -d linux $(DESKTOP_ARGS)
+
+run-desktop-windows: desktop-sidecar ## Run the Flutter tray app on Windows (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME).exe" $(FLUTTER) run -d windows $(DESKTOP_ARGS)
+
+desktop-test: ## Run Flutter analyze and unit/widget tests in meerai-desktop
+	cd $(DESKTOP_DIR) && $(FLUTTER) pub get && $(FLUTTER) analyze && $(FLUTTER) test
+
+build-desktop-macos: ## Build the macOS release desktop bundle (SwiftPM, no CocoaPods)
+	cd $(DESKTOP_DIR) && $(FLUTTER) build macos --release
+
+build-desktop-linux: ## Build the Linux release desktop bundle
+	cd $(DESKTOP_DIR) && $(FLUTTER) build linux --release
+
+build-desktop-windows: ## Build the Windows release desktop bundle
+	cd $(DESKTOP_DIR) && $(FLUTTER) build windows --release
 
 # =============================================================================
 # Build & Packaging

@@ -27,7 +27,7 @@ Defer a new provider trait until a backend needs an abstraction beyond genai. Th
 
 ### 3.1 Non-goals
 
-- No multi-user or multi-tenant browser hosting, and no actor framework. Single-operator remote URL access (`ExposureMode::LocalTunnel` / `RemoteServer`) and the planned external Flutter desktop shell (`apps/meerai-desktop`) follow [desktop-and-remote-access.md](desktop-and-remote-access.md) without adding GUI dependencies to the Rust Cargo workspace; see [Hub](hub.md) for its single-operator design.
+- No multi-user or multi-tenant browser hosting, and no actor framework. Single-operator remote URL access (`ExposureMode::LocalTunnel` / `RemoteServer`) and the external Flutter desktop shell (`meerai-desktop`) follow [desktop-and-remote-access.md](desktop-and-remote-access.md) without adding GUI dependencies to the Rust Cargo workspace; see [Hub](hub.md) for its single-operator design.
 - Use lexical and structural retrieval for live code, not embeddings.
 - Preserve history across rewind and compaction; prefer shadowing to destructive rewrites.
 - Use startup composition, hooks, and definitions rather than a dynamically hot-swappable plugin runtime.

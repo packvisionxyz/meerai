@@ -14,6 +14,24 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+const META_MCP_URL: &str = "https://mcp.facebook.com/ads";
+const META_AUTHORIZATION_URL: &str = "https://www.facebook.com/v27.0/dialog/oauth";
+const META_TOKEN_URL: &str = "https://graph.facebook.com/v27.0/oauth/access_token";
+
+fn meta_oauth_config(
+    client_id: &str,
+    redirect_uri: Option<&str>,
+    scopes: &[&str],
+) -> McpAuthConfig {
+    McpAuthConfig::OAuth {
+        client_id: Some(client_id.to_string()),
+        redirect_uri: redirect_uri.map(str::to_string),
+        scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+        authorization_url: Some(META_AUTHORIZATION_URL.to_string()),
+        token_url: Some(META_TOKEN_URL.to_string()),
+    }
+}
+
 #[test]
 fn workspace_mcp_crud_stores_in_meerai_dir_and_ignores_external_and_user_dirs() {
     let root = TempDir::new().unwrap();
@@ -343,14 +361,12 @@ async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
     );
 
     let err = start_oauth_flow(
-        "https://mcp.facebook.com/ads",
-        &McpAuthConfig::OAuth {
-            client_id: Some("app-123".to_string()),
-            redirect_uri: Some("http://localhost/oauth/callback".to_string()),
-            scopes: vec!["ads_read".to_string()],
-            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
-            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
-        },
+        META_MCP_URL,
+        &meta_oauth_config(
+            "app-123",
+            Some("http://localhost/oauth/callback"),
+            &["ads_read"],
+        ),
         None,
     )
     .await
@@ -359,14 +375,12 @@ async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
     assert!(err.to_string().contains("explicit port"), "{err}");
 
     let pending_https = start_oauth_flow(
-        "https://mcp.facebook.com/ads",
-        &McpAuthConfig::OAuth {
-            client_id: Some("app-123".to_string()),
-            redirect_uri: Some("https://hub.example.com/oauth/callback".to_string()),
-            scopes: vec!["ads_read".to_string()],
-            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
-            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
-        },
+        META_MCP_URL,
+        &meta_oauth_config(
+            "app-123",
+            Some("https://hub.example.com/oauth/callback"),
+            &["ads_read"],
+        ),
         None,
     )
     .await
@@ -438,7 +452,7 @@ async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_u
                                 "200 OK",
                                 String::new(),
                                 format!(
-                                    r#"{{"issuer":"{base}/www/ads","authorization_endpoint":"{base}/v27.0/dialog/oauth","token_endpoint":"{base}/v27.0/oauth/access_token","grant_types_supported":["authorization_code"],"scopes_supported":["ads_read","ads_mcp_management"],"registration_endpoint":"{base}/.well-known/register/ads"}}"#
+                                    r#"{{"issuer":"{base}/www/ads","authorization_endpoint":"{META_AUTHORIZATION_URL}","token_endpoint":"{META_TOKEN_URL}","grant_types_supported":["authorization_code"],"scopes_supported":["ads_read","ads_mcp_management"],"registration_endpoint":"{base}/.well-known/register/ads"}}"#
                                 ),
                             )
                         }
@@ -556,14 +570,12 @@ async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_u
 #[tokio::test]
 async fn configured_and_probe_scopes_merge_and_follow_the_provider_scope_dialect() {
     let meta_pending = start_oauth_flow_with_probe_scopes(
-        "https://mcp.facebook.com/ads",
-        &McpAuthConfig::OAuth {
-            client_id: Some("meta-app-1".to_string()),
-            redirect_uri: Some("https://hub.example.com/cb".to_string()),
-            scopes: vec!["ads_management".to_string(), "ads_read".to_string()],
-            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
-            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
-        },
+        META_MCP_URL,
+        &meta_oauth_config(
+            "meta-app-1",
+            Some("https://hub.example.com/cb"),
+            &["ads_management", "ads_read"],
+        ),
         None,
         Some("ads_read ads_mcp_management"),
     )

@@ -166,7 +166,24 @@ fn is_process_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        false
+        #[cfg(windows)]
+        {
+            match std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let needle = format!(",\"{pid}\",");
+                    stdout.contains(&needle)
+                }
+                _ => false,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 }
 

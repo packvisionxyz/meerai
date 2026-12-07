@@ -443,7 +443,7 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `prompt_caching` | true | request-level `CacheControl::Ephemeral`; cache counts reported |
 | `max_steps_per_turn` | 0 (unlimited) | optional cap; a set cap strips tools and asks for a summary on its final step |
 | `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
-| `no_progress_fail_steps` | 12 | fail the turn after this many write steps with no file change; read-only steps do not count; the diagnostic notice fires at two thirds |
+| `no_progress_fail_steps` | 12 | fail the turn after this many counted steps without progress; successful external actions reset the counter, read-only steps do not count, and the diagnostic fires at two thirds |
 | `tool_timeout_ms` | 120 000 | per-tool wall clock |
 | `max_turn_secs` | 1800 | per-turn wall clock; `0` disables |
 | `max_session_tokens` | unset | session token cap with a Spend approval pause |
@@ -700,7 +700,7 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
 - `max_steps_per_turn` (default `0`, unlimited; a positive value caps the
   turn and its final step strips tools and asks for a text summary),
   `no_progress_fail_steps` (default 12; the turn fails
-  after that many write steps with no file change, with a diagnostic at two
+  after that many counted steps without progress, with a diagnostic at two
   thirds; read-only steps do not count), per-tool timeouts, per-turn wall clock
   (`max_turn_secs`, also bounding streams, summarization, and tool
   batches), and a session token cap with a Spend approval pause
@@ -713,8 +713,10 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
   steps log `RepeatedFailingSteps` (diagnose 5, fail 6); the 3rd identical
   batch injects a diagnostic and the 5th fails (edit/write-only batches also
   log `CircuitBreaker { RepeatedIdenticalEdit }`); `NoProgress` diagnoses at 8
-  write steps without a file change and fails at 12, disabled in `plan`
-  and without a write tool, reset by delegation. `RepeatedRead` diagnoses
+  counted steps without progress and fails at 12. It is disabled in `plan`
+  and without a write tool. A file diff from an edit, successful mutating
+  delegation, or successful non-file write or external action resets it.
+  `RepeatedRead` diagnoses
   the 4th successful repeat of the same read call and fails the 6th;
   `ReadOnlyDrift` diagnoses the 16th consecutive all-read step and fails
   the 24th. All breaker counters reset at the start of each turn, so a

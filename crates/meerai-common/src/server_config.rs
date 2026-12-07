@@ -242,6 +242,23 @@ pub struct ServerAuthConfig {
     pub cloudflare_access: Option<CloudflareAccessConfig>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuitBehavior {
+    #[default]
+    StopServer,
+    DetachServer,
+}
+
+impl QuitBehavior {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StopServer => "stop_server",
+            Self::DetachServer => "detach_server",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default = "default_server_port")]
@@ -260,6 +277,8 @@ pub struct ServerConfig {
     pub autostart_server: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default)]
+    pub quit_behavior: QuitBehavior,
 }
 
 impl Default for ServerConfig {
@@ -273,6 +292,7 @@ impl Default for ServerConfig {
             default_workspace: None,
             autostart_server: false,
             launch_at_login: false,
+            quit_behavior: QuitBehavior::StopServer,
         }
     }
 }
@@ -509,11 +529,16 @@ mod tests {
             default_workspace: Some(PathBuf::from("/tmp/workspace")),
             autostart_server: true,
             launch_at_login: false,
+            quit_behavior: QuitBehavior::DetachServer,
         };
 
         save_server_config(&dir, &cfg).unwrap();
         let loaded = load_server_config(&dir).unwrap().unwrap();
         assert_eq!(loaded, cfg);
+
+        let without_quit = "port: 29999\nexposure: local_only\n";
+        let parsed_default: ServerConfig = serde_yaml::from_str(without_quit).unwrap();
+        assert_eq!(parsed_default.quit_behavior, QuitBehavior::StopServer);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -193,6 +193,42 @@ describe("lazy session creation", () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it("preselects the last used model before a session exists", () => {
+    useAgentStore
+      .getState()
+      .dispatch({ type: "applySnapshot", snapshot: emptySnapshot })
+    useWorkbenchStore.getState().dispatch({
+      type: "setProvidersData",
+      data: {
+        defaultProvider: "anthropic",
+        providers: [
+          {
+            id: "anthropic",
+            displayName: "Anthropic",
+            adapter: "anthropic",
+            authKind: "apiKey",
+            configured: true,
+            statusBadge: "stored",
+            envVars: [],
+            defaultModel: "claude-sonnet-4",
+            isCustom: false,
+          },
+        ],
+        models: [],
+        recentModels: { anthropic: ["claude-opus-4"] },
+      },
+    })
+    mountWorkbench()
+
+    expect(
+      screen.getByRole("button", { name: "Model: claude-opus-4" }),
+    ).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "Provider: anthropic" }),
+    ).toBeTruthy()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it("applies pending settings to the session created on first send", async () => {
     useAgentStore
       .getState()

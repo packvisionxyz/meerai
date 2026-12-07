@@ -65,6 +65,7 @@
 | `meerai-syntax/` | Tree-sitter highlighting for Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, Python, JavaScript, TypeScript/TSX, Go, Bash, HTML, CSS, and JSON plus a lexical fallback; `highlight_block` returns per-line `Token`s; depends only on grammar crates |
 | `meerai-cli/` | Binary crate (`meerai`): CLI flags (`--fork`), headless runner, `auth [--hub]`/`config [--hub]`/`sessions`/`tui`/`web` (feature `web`, includes Hub unconditionally) subcommands, and TUI/Web launcher |
 | `meerai-autonomy/` | Dev-only external supervisor (`lib` + `meerai-autonomy` bin, zero `meerai-cli` dep): Hub-only staged upgrade/rollback, protected-path git gate, async `make verify` runner, XDG/env isolation, loopback HTTP MCP control server, and rollback/spend circuit breaker |
+| `meerai-desktop/` | Standalone Flutter Desktop system tray app + 3-tab Settings UI (`General`, `Access & Security`, `Status & Logs`) supervising `meerai daemon` via loopback HTTP/SSE (`Process.start`, zero Rust FFI); completely isolated from the Cargo workspace |
 | `.agents/agents/`, `.agents/skills/` | Default agent (`*.md`) and skill (`*/SKILL.md`) definitions, read at runtime |
 | `.claude/agents/`, `.claude/skills/` | Lower-priority agent and skill definitions, same format |
 | `docs/` | Architecture, harness specification (`docs/harness-spec.md`), and modal TUI spec |
@@ -134,8 +135,11 @@ See [Browser UI](../../docs/browser-ui.md#25-react--meerai-web-core-client).
 | Headless surface | `cargo check -p meerai-cli --no-default-features` |
 | TUI without update | `cargo check -p meerai-tui --no-default-features` |
 | Local gate | `make verify` (alias of `make ci`) |
-| CI | `.github/workflows/ci.yml` on push/PR to `main`: fmt check, clippy, reduced-feature and Wasm checks, tests on `ubuntu-24.04`; docs-only, site-only, and bump-commit pushes are skipped |
-| Release | `.github/workflows/release.yml` on a `main` push whose subject is the bump message, or on dispatch: tag/version detect, build 3 web-enabled targets, GitHub Release |
+| Desktop check | `make desktop-test` (`cd meerai-desktop && flutter pub get && flutter analyze && flutter test`) |
+| Desktop run | `make run-desktop` / `make run-desktop-macos` / `make run-desktop-linux` / `make run-desktop-windows` |
+| CI | `.github/workflows/ci.yml` on push/PR to `main`: fmt check, clippy, reduced-feature and Wasm checks, tests on `ubuntu-24.04`, plus Flutter Desktop analyze/test job; docs-only, site-only, and bump-commit pushes are skipped |
+| Release | `.github/workflows/release.yml` on a `main` push whose subject is the bump message, or on dispatch: tag/version detect, build 3 web-enabled CLI targets, GitHub Release |
+| Release Desktop | `.github/workflows/release-desktop.yml` (`workflow_dispatch`): selectable target platforms (`all` / `macos` / `windows` / `linux` / `custom`), SwiftPM macOS build (no CocoaPods), `.dmg` / `.msi` / `.AppImage` installer upload |
 | Deploy site | `.github/workflows/pages.yml` on `site/**` changes: deploy `site/` to GitHub Pages |
 
 Notes:
@@ -151,7 +155,7 @@ Notes:
 
 ## 4. Invariants
 
-1. **Scope discipline:** Keep the Cargo workspace focused on the local agent harness, browser companion (`web` feature), and headless single-operator daemon/tunnel server (`ExposureMode`). Do not introduce multi-user/multi-tenant browser hosting, actor frameworks, unrelated bot integrations, or GUI/Dart dependencies inside Rust crates (the planned Flutter desktop shell in `apps/meerai-desktop` stays separate).
+1. **Scope discipline:** Keep the Cargo workspace focused on the local agent harness, browser companion (`web` feature), and headless single-operator daemon/tunnel server (`ExposureMode`). Do not introduce multi-user/multi-tenant browser hosting, actor frameworks, unrelated bot integrations, or GUI/Dart dependencies inside Rust crates (the Flutter desktop shell in `meerai-desktop` stays separate).
 2. **Macro dependency contract:** Proc-macros emit paths to `meerai_core`, `schemars`, and
    `serde_json`; every crate using `#[tool]` or `#[derive(Toolset)]` must list all three as direct
    dependencies.
