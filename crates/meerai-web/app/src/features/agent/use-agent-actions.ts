@@ -233,6 +233,25 @@ export async function updateSessionSampling(
   }
 }
 
+export async function openInEditor(
+  command: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const res = await api.runHostAction(command)
+    if (res.text) {
+      useAgentStore
+        .getState()
+        .dispatch({ type: "setStatusNotice", message: res.text })
+    }
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : "Could not open the editor",
+    }
+  }
+}
+
 export async function executeHostCommand(
   command: string,
 ): Promise<string | null> {

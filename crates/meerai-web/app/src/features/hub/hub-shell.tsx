@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef } from "react"
 
 import type { HubSessionEventsResponse } from "@/protocol/generated/HubSessionEventsResponse.ts"
 import type { HubThreadSummaryDto } from "@/protocol/generated/HubThreadSummaryDto.ts"
-import type { HubTab } from "@/state/hub-reducer.ts"
+import { countPendingRequests, type HubTab } from "@/state/hub-reducer.ts"
 
 import { EmptyPanel } from "@/components/empty-panel.tsx"
 import { ErrorBanner } from "@/components/error-banner.tsx"
@@ -20,9 +20,7 @@ import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
-import { cn } from "@/lib/utils.ts"
 import { useHubStore } from "@/state/hub-store.ts"
-import * as hubApi from "@/transport/hub-api.ts"
 import { HubStreamManager } from "@/transport/hub-sse.ts"
 
 import { HubChatView } from "./chat/hub-chat-view.tsx"
@@ -91,21 +89,7 @@ export function HubShell() {
   const wsPath = selectedWs?.workspace ?? null
   const catalog = wsPath ? (hub.catalogByWorkspace[wsPath] ?? null) : null
 
-  const opsCount = wsPath
-    ? hub.inbox.filter((i) => i.workspace === wsPath).length +
-      hub.permissionRequests.filter(
-        (p) =>
-          p.workspace === wsPath &&
-          (p.status === "pending_orchestrator" || p.status === "escalated"),
-      ).length +
-      hub.envRequests.filter(
-        (e) =>
-          e.workspace === wsPath &&
-          (e.status === "pending_orchestrator" ||
-            e.status === "pending_user" ||
-            e.status === "escalated"),
-      ).length
-    : 0
+  const opsCount = countPendingRequests(hub, wsPath)
 
   const unreadNotifCount = wsPath
     ? hub.notifications.filter((n) => n.workspace === wsPath && !n.acknowledged)
@@ -181,7 +165,11 @@ export function HubShell() {
         onCloseRail={() => dispatchHub({ type: "toggleRail", open: false })}
       />
 
-      <div className="bg-background flex min-w-0 flex-1 flex-col">
+      <div
+        id="main-content"
+        tabIndex={-1}
+        className="bg-background flex min-w-0 flex-1 flex-col outline-none"
+      >
         <div className="border-border bg-card/90 flex min-h-11 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs backdrop-blur-sm">
           <SegmentedControl
             ariaLabel="Hub display mode"
@@ -221,31 +209,23 @@ export function HubShell() {
                 orientation="vertical"
                 className="hidden h-4 sm:block"
               />
-              <nav
-                aria-label="Hub views"
-                className="flex items-center gap-1 overflow-x-auto"
-              >
-                {CLASSIC_TABS.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() =>
-                      dispatchHub({ type: "setActiveTab", tab: t.id })
-                    }
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors",
-                      hub.activeTab === t.id
-                        ? "border-border bg-surface-active text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:bg-surface-hover hover:text-foreground border-transparent",
-                    )}
-                  >
-                    <span>{t.label}</span>
-                    {t.id === "ops" && opsCount > 0 && (
-                      <StatusBadge tone="warning">{opsCount}</StatusBadge>
-                    )}
-                  </button>
-                ))}
-              </nav>
+              <div className="flex min-w-0 items-center overflow-x-auto">
+                <SegmentedControl
+                  ariaLabel="Hub views"
+                  value={hub.activeTab}
+                  onChange={(tab) =>
+                    dispatchHub({ type: "setActiveTab", tab })
+                  }
+                  options={CLASSIC_TABS.map((t) => ({
+                    value: t.id,
+                    label: t.label,
+                    badge:
+                      t.id === "ops" && opsCount > 0 ? (
+                        <StatusBadge tone="warning">{opsCount}</StatusBadge>
+                      ) : undefined,
+                  }))}
+                />
+              </div>
             </>
           )}
 

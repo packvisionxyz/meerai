@@ -484,6 +484,9 @@ export function Composer({
   const hasAttachmentsOrChips =
     chips.length > 0 || attachments.length > 0 || fileChips.length > 0
   const showAttachButton = Boolean(onAddAttachment || mentions)
+  const listboxId = `${inputId}-suggestions`
+  const optionId = (index: number) => `${listboxId}-option-${index}`
+  const hasSuggestions = suggestions.length > 0
 
   return (
     <div
@@ -520,6 +523,7 @@ export function Composer({
               </span>
             </div>
             <div
+              id={listboxId}
               role="listbox"
               aria-label="Autocomplete suggestions"
               className="max-h-56 overflow-y-auto p-1.5"
@@ -533,6 +537,7 @@ export function Composer({
                 return (
                   <button
                     key={key}
+                    id={optionId(idx)}
                     type="button"
                     role="option"
                     aria-selected={active}
@@ -764,6 +769,12 @@ export function Composer({
             onKeyDown={handleKeyDown}
             disabled={disabled}
             placeholder={placeholder}
+            ariaExpanded={hasSuggestions}
+            ariaControls={hasSuggestions ? listboxId : undefined}
+            ariaActiveDescendant={
+              hasSuggestions ? optionId(activeIdx) : undefined
+            }
+            ariaAutocomplete={hasSuggestions ? "list" : undefined}
           />
 
           <PromptInputToolbar>

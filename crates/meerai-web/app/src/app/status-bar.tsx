@@ -21,11 +21,6 @@ import type {
 
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip.tsx"
 import { cn } from "@/lib/utils.ts"
 
 export interface StatusBarProps {
@@ -108,44 +103,40 @@ function StatusPath({
   showRootLabel?: boolean
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span />}
-        tabIndex={0}
-        className={cn(
-          "hidden h-6 min-w-0 items-center gap-1 rounded font-mono leading-none focus-visible:outline",
-          className,
-        )}
-      >
-        {showRootLabel ? (
-          <span className="text-3xs tracking-wide uppercase">root</span>
-        ) : (
-          <HugeiconsIcon
-            icon={Folder01Icon}
-            strokeWidth={2}
-            className="size-3 shrink-0"
-            aria-hidden="true"
-          />
-        )}
-        <span className="max-w-55 truncate">{path}</span>
-      </TooltipTrigger>
-      <TooltipContent
-        align="start"
-        className="max-w-[min(90vw,40rem)] font-mono wrap-anywhere"
-      >
+    <span
+      className={cn(
+        "hidden h-6 min-w-0 items-center gap-1 rounded font-mono leading-none",
+        className,
+      )}
+      title={`${label}: ${path}`}
+    >
+      {showRootLabel ? (
+        <span className="text-3xs tracking-wide uppercase">root</span>
+      ) : (
+        <HugeiconsIcon
+          icon={Folder01Icon}
+          strokeWidth={2}
+          className="size-3 shrink-0"
+          aria-hidden="true"
+        />
+      )}
+      <span className="max-w-55 truncate">{path}</span>
+      <span className="sr-only">
         {label}: {path}
-      </TooltipContent>
-    </Tooltip>
+      </span>
+    </span>
   )
 }
 
 function StatusChip({
   onClick,
+  label,
   title,
   className,
   children,
 }: {
   onClick: () => void
+  label: string
   title: string
   className?: string
   children: ReactNode
@@ -154,9 +145,10 @@ function StatusChip({
     <button
       type="button"
       onClick={onClick}
+      aria-label={label}
       title={title}
       className={cn(
-        "hover:bg-surface-hover inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 leading-none transition-colors",
+        "hover:bg-surface-hover focus-visible:ring-ring/40 inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 leading-none transition-colors outline-none focus-visible:ring-2",
         className,
       )}
     >
@@ -219,7 +211,11 @@ export function StatusBar({
   return (
     <footer className="border-border bg-card text-muted-foreground text-2xs flex h-[var(--statusbar-h)] shrink-0 items-center justify-between gap-2 border-t px-3 tabular-nums">
       <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
-        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 leading-none">
+        <span
+          role="status"
+          aria-live="polite"
+          className="inline-flex h-6 shrink-0 items-center gap-1.5 leading-none"
+        >
           <span
             className={cn(
               "size-1.5 rounded-full",
@@ -229,8 +225,10 @@ export function StatusBar({
                   ? "bg-destructive"
                   : "bg-warning animate-pulse",
             )}
+            aria-hidden="true"
           />
           <span className="capitalize">{connection}</span>
+          <span className="sr-only">connection</span>
         </span>
 
         {gitBranch && (
@@ -280,6 +278,7 @@ export function StatusBar({
             <Separator orientation="vertical" className="h-3" />
             <StatusChip
               onClick={onOpenModelPicker}
+              label={`Model: ${activeSession.provider}/${activeSession.model}. Change model`}
               title="Switch model (Alt+M)"
               className="text-foreground font-mono"
             >
@@ -289,8 +288,9 @@ export function StatusBar({
             <button
               type="button"
               onClick={onCycleMode}
+              aria-label={`Approval mode: ${activeSession.approvalMode}. Cycle approval mode`}
               title="Cycle approval mode (Alt+S)"
-              className="inline-flex h-6 shrink-0 items-center leading-none"
+              className="focus-visible:ring-ring/40 inline-flex h-6 shrink-0 items-center rounded-full leading-none outline-none focus-visible:ring-2"
             >
               <StatusBadge
                 tone={modeBadgeVariant(activeSession.approvalMode)}
@@ -307,6 +307,7 @@ export function StatusBar({
             <Separator orientation="vertical" className="h-3" />
             <StatusChip
               onClick={onOpenControlPanel}
+              label={`Context usage${pct !== null ? ` ${pct} percent` : ""}${totalTokens > 0 ? `, ${totalTokens} tokens` : ""}. Open context panel`}
               title="Context & loop panel (Alt+L)"
               className="font-mono"
             >
@@ -375,8 +376,9 @@ export function StatusBar({
           <button
             type="button"
             onClick={onOpenMcpServers}
+            aria-label={`MCP servers: ${mcp.connected} connected, ${mcp.needsTrust} need trust, ${mcp.failed} failed, ${mcp.disabled} disabled. Manage MCP servers`}
             title={mcp.firstError ?? "Manage MCP servers (/mcp)"}
-            className="hover:bg-surface-hover inline-flex h-6 items-center gap-1.5 rounded-full px-2 leading-none transition-colors"
+            className="hover:bg-surface-hover focus-visible:ring-ring/40 inline-flex h-6 items-center gap-1.5 rounded-full px-2 leading-none transition-colors outline-none focus-visible:ring-2"
           >
             {mcp.failed > 0 || mcp.needsTrust > 0 ? (
               <HugeiconsIcon

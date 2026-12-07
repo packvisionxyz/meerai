@@ -6,7 +6,11 @@ import type {
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
 
-import { createInitialHubState, reduceHubState } from "./hub-reducer.ts"
+import {
+  countPendingRequests,
+  createInitialHubState,
+  reduceHubState,
+} from "./hub-reducer.ts"
 
 const WORKSPACE: WorkspaceOverviewDto = {
   workspace: "/repo/hub-demo",
@@ -491,5 +495,30 @@ describe("hubReducer", () => {
       state.sessionViews["hs-page"]?.entries.map((e) => e.data.id),
     ).toEqual(["replay-0"])
     expect(state.sessionViews["hs-page"]?.hasMore).toBe(false)
+  })
+
+  it("counts only actionable requests for the selected workspace", () => {
+    const state = {
+      inbox: [
+        { workspace: "/a" },
+        { workspace: "/a" },
+        { workspace: "/b" },
+      ],
+      permissionRequests: [
+        { workspace: "/a", status: "pending_orchestrator" },
+        { workspace: "/a", status: "escalated" },
+        { workspace: "/a", status: "resolved" },
+        { workspace: "/b", status: "pending_orchestrator" },
+      ],
+      envRequests: [
+        { workspace: "/a", status: "pending_user" },
+        { workspace: "/a", status: "provided" },
+      ],
+    } as unknown as Parameters<typeof countPendingRequests>[0]
+
+    expect(countPendingRequests(state, "/a")).toBe(5)
+    expect(countPendingRequests(state, "/b")).toBe(2)
+    expect(countPendingRequests(state, "/missing")).toBe(0)
+    expect(countPendingRequests(state, null)).toBe(0)
   })
 })

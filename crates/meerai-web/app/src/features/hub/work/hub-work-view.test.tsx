@@ -120,7 +120,7 @@ describe("HubWorkView", () => {
     expect(screen.queryByText("Setup CI pipeline")).toBeNull()
     expect(screen.queryByText("Configure workflow yaml")).toBeNull()
 
-    fireEvent.click(screen.getByRole("button", { name: "History (2)" }))
+    fireEvent.click(screen.getByRole("radio", { name: "History (2)" }))
 
     expect(screen.getByText("Setup CI pipeline")).toBeTruthy()
     expect(screen.getByText("Configure workflow yaml")).toBeTruthy()

@@ -8,6 +8,7 @@ import {
   isValidColor,
   resolveTheme,
 } from "./theme"
+import type { ThemeTokensDto } from "@/protocol/generated"
 
 describe("theme", () => {
   it("resolves contrast foregrounds for light and dark accents", () => {
@@ -50,6 +51,65 @@ describe("theme", () => {
     expect(fallback.vars["--m-bg"]).toBe(DEFAULT_THEME_TOKENS.background)
     expect(fallback.vars["--m-surface"]).toBe(DEFAULT_THEME_TOKENS.surface)
     expect(fallback.vars["--m-accent"]).toBe(DEFAULT_THEME_TOKENS.accent)
+  })
+
+  it("keeps text and border tokens above WCAG AA contrast", () => {
+    const relativeLuminance = (hex: string): number => {
+      const raw = hex.replace("#", "")
+      const channels = [0, 2, 4].map((i) => {
+        const value = Number.parseInt(raw.slice(i, i + 2), 16) / 255
+        return value <= 0.04045
+          ? value / 12.92
+          : ((value + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!
+    }
+    const contrast = (a: string, b: string): number => {
+      const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort(
+        (x, y) => y - x,
+      )
+      return (hi! + 0.05) / (lo! + 0.05)
+    }
+
+    const themes: ReadonlyArray<readonly [string, ThemeTokensDto]> = [
+      ["dark", DEFAULT_THEME_TOKENS],
+      [
+        "light",
+        {
+          ...DEFAULT_THEME_TOKENS,
+          background: "#f5f5f5",
+          surface: "#fbfbfb",
+          surfaceHigh: "#e9e9e9",
+          text: "#1a1a1a",
+          muted: "#5a5a5a",
+          faint: "#636363",
+          accent: "#2e2e2e",
+          interactive: "#4a4a4a",
+          border: "#8a8a8a",
+        },
+      ],
+    ]
+
+    for (const [name, tokens] of themes) {
+      for (const surface of [tokens.background, tokens.surface, tokens.surfaceHigh]) {
+        expect(
+          contrast(tokens.faint, surface),
+          `${name}: faint on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrast(tokens.muted, surface),
+          `${name}: muted on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrast(tokens.text, surface),
+          `${name}: text on ${surface}`,
+        ).toBeGreaterThanOrEqual(7)
+      }
+      expect(
+        contrast(tokens.border, tokens.background),
+        `${name}: border on background`,
+      ).toBeGreaterThanOrEqual(3)
+    }
   })
 
   it("detects 3-digit hex and light color names", () => {

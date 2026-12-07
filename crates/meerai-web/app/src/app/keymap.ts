@@ -83,6 +83,14 @@ export function resolveApprovalShortcut(
   }
 }
 
+export function shouldHandleGlobalShortcut(
+  intent: GlobalShortcutIntent,
+  hasBlockingPrompt: boolean,
+): boolean {
+  if (!hasBlockingPrompt) return true
+  return intent.kind === "closeModal"
+}
+
 export function resolveGlobalShortcut(
   event: KeyboardEventLike,
   hasOpenModal: boolean,

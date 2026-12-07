@@ -18,6 +18,7 @@ import {
 } from "@/features/agent/use-agent-actions.ts"
 import { basename } from "@/lib/path.ts"
 import { useAgentStore } from "@/state/agent-store.ts"
+import { countPendingRequests } from "@/state/hub-reducer.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 import { useWorkbenchStore } from "@/state/workbench-store.ts"
 import { cancelSession } from "@/transport/agent-api.ts"
@@ -27,7 +28,7 @@ import { initWebCore } from "@/wasm/index.ts"
 import type { AppMode } from "./app-mode.ts"
 
 import { createEffectRunner } from "./effect-runner.ts"
-import { resolveGlobalShortcut } from "./keymap.ts"
+import { resolveGlobalShortcut, shouldHandleGlobalShortcut } from "./keymap.ts"
 import { StatusBar } from "./status-bar.tsx"
 import { applyBrowserTheme, readStoredBrowserTheme } from "./theme-apply.ts"
 import { TopBar } from "./top-bar.tsx"
@@ -109,7 +110,6 @@ export function AppShell() {
         (activeTab.pendingApprovals.length > 0 ||
           activeTab.pendingQuestions.length > 0),
       )
-      if (hasApprovalOrQuestion) return
 
       const intent = resolveGlobalShortcut(
         {
@@ -126,6 +126,7 @@ export function AppShell() {
         wb.activeModal !== null,
       )
       if (!intent) return
+      if (!shouldHandleGlobalShortcut(intent, hasApprovalOrQuestion)) return
       e.preventDefault()
 
       switch (intent.kind) {
@@ -248,25 +249,17 @@ export function AppShell() {
       ?.workspace ??
     hub.workspaces[0]?.workspace ??
     null
-  const hubRequestCount = selectedHubWs
-    ? hub.inbox.filter((i) => i.workspace === selectedHubWs).length +
-      hub.permissionRequests.filter(
-        (p) =>
-          p.workspace === selectedHubWs &&
-          (p.status === "pending_orchestrator" || p.status === "escalated"),
-      ).length +
-      hub.envRequests.filter(
-        (e) =>
-          e.workspace === selectedHubWs &&
-          (e.status === "pending_orchestrator" ||
-            e.status === "pending_user" ||
-            e.status === "escalated"),
-      ).length
-    : 0
+  const hubRequestCount = countPendingRequests(hub, selectedHubWs)
 
   return (
     <TooltipProvider delay={300}>
       <div className="bg-background text-foreground flex h-dvh w-screen flex-col overflow-hidden">
+        <a
+          href="#main-content"
+          className="bg-card text-foreground border-border sr-only rounded-xl border px-3 py-2 text-xs focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50"
+        >
+          Skip to main content
+        </a>
         <TopBar
           mode={mode}
           onSwitchMode={setMode}

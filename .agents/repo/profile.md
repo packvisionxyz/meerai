@@ -538,6 +538,8 @@ body.
 - `docs/browser-ui.md` — local browser companion (`meerai web`): `web.lock`,
   `SessionLock`, host design, parity API, the React + `meerai-web-core` browser client, build, and
   security rules.
+- `docs/desktop-and-remote-access.md` — planned desktop tray/app shell, persistent server/daemon
+  lifecycle, and single-operator remote URL / Cloudflare Access exposure.
 - `docs/acp.md` — ACP protocol reference, the implemented `agy` client and `acp-run`, trust
   boundary, planned presets and M14.
 - `docs/threat-model.md` — assets, trust boundaries, implemented controls, planned controls,

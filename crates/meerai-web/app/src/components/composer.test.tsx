@@ -141,6 +141,45 @@ describe("Composer", () => {
     expect(screen.queryByRole("listbox")).toBeNull()
   })
 
+  it("points the textarea at the active option while suggestions are open", () => {
+    mountComposer()
+    const textarea = screen.getByLabelText("Prompt composer")
+    const listbox = screen.getByRole("listbox")
+
+    expect(textarea.getAttribute("aria-expanded")).toBe("true")
+    expect(textarea.getAttribute("aria-controls")).toBe(listbox.id)
+    expect(textarea.getAttribute("aria-autocomplete")).toBe("list")
+
+    const first = document.getElementById(
+      textarea.getAttribute("aria-activedescendant") ?? "",
+    )
+    expect(first?.getAttribute("role")).toBe("option")
+    expect(first?.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("moves the active option with the arrow keys", () => {
+    mountComposer()
+    const textarea = screen.getByLabelText("Prompt composer")
+    const before = textarea.getAttribute("aria-activedescendant")
+
+    fireEvent.keyDown(textarea, { key: "ArrowDown" })
+    const after = textarea.getAttribute("aria-activedescendant")
+
+    expect(after).not.toBe(before)
+    expect(document.getElementById(after ?? "")?.getAttribute("aria-selected")).toBe(
+      "true",
+    )
+  })
+
+  it("clears aria-expanded when the popup closes", () => {
+    mountComposer()
+    const textarea = screen.getByLabelText("Prompt composer")
+    fireEvent.keyDown(textarea, { key: "Escape" })
+
+    expect(textarea.getAttribute("aria-expanded")).toBe("false")
+    expect(textarea.getAttribute("aria-activedescendant")).toBeNull()
+  })
+
   it("submits the draft on Enter when no suggestion is open", () => {
     const { onSubmit } = mountComposer({
       draft: "hello",

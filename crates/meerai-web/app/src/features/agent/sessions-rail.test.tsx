@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { StoredSessionDto } from "@/protocol/generated"
+import type { SessionSummaryDto, StoredSessionDto } from "@/protocol/generated"
 
 import { SessionsRail } from "./sessions-rail.tsx"
 
@@ -28,6 +28,7 @@ function stored(
 function renderRail(props: {
   activeSessionId?: string | null
   history: StoredSessionDto[]
+  liveSessions?: SessionSummaryDto[]
   onOpenStoredSession?: (id: string) => void | Promise<void>
   onRevealWorkspace?: () => void
 }) {
@@ -36,6 +37,7 @@ function renderRail(props: {
       open
       activeSessionId={props.activeSessionId ?? null}
       history={props.history}
+      liveSessions={props.liveSessions}
       workspaceRoot="/repo/demo"
       onNewSession={noop}
       onOpenStoredSession={props.onOpenStoredSession ?? noop}
@@ -146,37 +148,34 @@ describe("sessions rail", () => {
     expect(target?.disabled).toBe(false)
   })
 
-  it("reveals the row actions on hover without reserving layout space", () => {
+  it("keeps row actions reachable without hover", () => {
     renderRail({ history: [stored("ses-a", "Alpha", 1000)] })
 
-    const row = screen.getByText("Alpha").closest("div")
-    expect(row?.className).toContain("relative")
-
-    const actions = screen.getByLabelText("Fork Alpha").parentElement
-    expect(actions?.className).toContain("absolute")
-    expect(actions?.className).toContain("inset-y-0")
-    expect(actions?.className).toContain("bg-inherit")
-    expect(actions?.className).toContain("opacity-0")
-    expect(actions?.className).toContain("group-hover:opacity-100")
+    const trigger = screen.getByLabelText("Actions for Alpha")
+    expect(trigger.className).not.toContain("opacity-0")
+    expect(trigger.className).not.toContain("group-hover:opacity-100")
+    expect(trigger.tabIndex).not.toBe(-1)
+    expect(trigger.getAttribute("aria-disabled")).toBeNull()
   })
 
-  it("lets clicks pass through the hidden action overlay to the row", () => {
-    const onOpenStoredSession = vi.fn()
+  it("exposes fork and delete from the row menu", async () => {
+    renderRail({ history: [stored("ses-a", "Alpha", 1000)] })
+
+    fireEvent.click(screen.getByLabelText("Actions for Alpha"))
+    expect(await screen.findByText("Fork session")).toBeTruthy()
+    expect(screen.getByText("Delete session")).toBeTruthy()
+  })
+
+  it("reports a failed row action instead of failing silently", async () => {
+    const onOpenStoredSession = () =>
+      Promise.reject(new Error("session is locked"))
     renderRail({
       history: [stored("ses-a", "Alpha", 1000)],
       onOpenStoredSession,
     })
 
-    const actions = screen.getByLabelText("Fork Alpha").parentElement
-    expect(actions?.className).toContain("pointer-events-none")
-    expect(actions?.className).not.toContain("pl-8")
-    expect(actions?.className).not.toContain("pointer-events-auto")
-
-    const fork = screen.getByLabelText("Fork Alpha")
-    expect(fork.className).toContain("group-hover:pointer-events-auto")
-
     fireEvent.click(screen.getByText("Alpha"))
-    expect(onOpenStoredSession).toHaveBeenCalledWith("ses-a")
+    expect(await screen.findByText("session is locked")).toBeTruthy()
   })
 
   it("reveals the workspace folder from the footer", () => {
@@ -186,5 +185,45 @@ describe("sessions rail", () => {
     expect(screen.getByText("/repo/demo")).toBeTruthy()
     fireEvent.click(screen.getByTitle(/Reveal \/repo\/demo/))
     expect(onRevealWorkspace).toHaveBeenCalled()
+  })
+
+  it("badges a running session with an info tone", () => {
+    renderRail({
+      history: [stored("ses-a", "Alpha", 1000)],
+      liveSessions: [
+        { id: "ses-a", title: "Alpha", status: "running" } as SessionSummaryDto,
+      ],
+    })
+
+    const badge = screen.getByText("Running")
+    expect(badge.className).toContain("text-info")
+  })
+
+  it("badges a session waiting for approval with a warning tone", () => {
+    renderRail({
+      history: [stored("ses-a", "Alpha", 1000)],
+      liveSessions: [
+        {
+          id: "ses-a",
+          title: "Alpha",
+          status: "waitingApproval",
+        } as SessionSummaryDto,
+      ],
+    })
+
+    const badge = screen.getByText("Needs approval")
+    expect(badge.className).toContain("text-warning")
+  })
+
+  it("shows no activity badge for an idle session", () => {
+    renderRail({
+      history: [stored("ses-a", "Alpha", 1000)],
+      liveSessions: [
+        { id: "ses-a", title: "Alpha", status: "idle" } as SessionSummaryDto,
+      ],
+    })
+
+    expect(screen.queryByText("Running")).toBeNull()
+    expect(screen.queryByText("Needs approval")).toBeNull()
   })
 })

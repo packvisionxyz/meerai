@@ -7,6 +7,7 @@ import {
   FolderGit2Icon,
   InformationCircleIcon,
   MinusSignIcon,
+  MoreHorizontalIcon,
   Plug01Icon,
   RefreshIcon,
   Tick02Icon,
@@ -22,6 +23,7 @@ import type {
 import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -29,6 +31,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible.tsx"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx"
 import { MEERAI_ATTACHMENT_MIME } from "@/lib/drop-attachments.ts"
 import { cn } from "@/lib/utils.ts"
 import { fetchMcpAuthStatus } from "@/transport/agent-api.ts"
@@ -208,6 +216,8 @@ export function WorkspaceInspector({
   const [mcpOpen, setMcpOpen] = useState(true)
   const [busyServer, setBusyServer] = useState<string | null>(null)
   const [mcpError, setMcpError] = useState<string | null>(null)
+  const [stagingPath, setStagingPath] = useState<string | null>(null)
+  const [stageError, setStageError] = useState<string | null>(null)
   const probedKeyRef = useRef<string>("")
 
   const mcpServers = hostInfo?.mcpServers ?? []
@@ -227,11 +237,34 @@ export function WorkspaceInspector({
           onMcpServersUpdated(res.mcpServers)
         }
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setMcpError(
+          err instanceof Error && err.message
+            ? `MCP status unavailable: ${err.message}`
+            : "MCP status unavailable",
+        )
+      })
     return () => {
       cancelled = true
     }
   }, [open, probeKey, onMcpServersUpdated])
+
+  const stageFile = (path: string, stage: boolean) => {
+    setStagingPath(path)
+    setStageError(null)
+    try {
+      onToggleStage(path, stage)
+    } catch (err) {
+      setStageError(
+        err instanceof Error && err.message
+          ? err.message
+          : `Could not ${stage ? "stage" : "unstage"} ${path}`,
+      )
+    } finally {
+      setStagingPath(null)
+    }
+  }
 
   if (!open) return null
 
@@ -249,9 +282,8 @@ export function WorkspaceInspector({
 
   return (
     <>
-      <button
-        type="button"
-        aria-label="Close workspace inspector"
+      <div
+        aria-hidden="true"
         onClick={onCloseInspector}
         className="bg-background/60 fixed inset-0 z-30 backdrop-blur-sm xl:hidden"
       />
@@ -374,95 +406,117 @@ export function WorkspaceInspector({
             open={changesOpen}
             onOpenChange={() => onToggleSection("changes")}
           >
+            {stageError && (
+              <p role="alert" className="text-destructive text-2xs px-1">
+                {stageError}
+              </p>
+            )}
             {fileChanges.length === 0 ? (
               <Empty>Working tree clean.</Empty>
             ) : (
-              fileChanges.map((change) => (
-                <div
-                  key={`${change.status}:${change.path}`}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(
-                      MEERAI_ATTACHMENT_MIME,
-                      JSON.stringify({ path: change.path, kind: "file" }),
-                    )
-                    e.dataTransfer.setData("text/plain", change.path)
-                    e.dataTransfer.effectAllowed = "copy"
-                  }}
-                  className="group hover:bg-surface-row-hover relative flex items-center gap-2 rounded-lg py-1 pr-1.5 pl-1.5 transition-colors"
-                >
-                  <span
-                    className={cn(
-                      "text-3xs w-4 shrink-0 font-mono font-semibold uppercase",
-                      gitStatusColor(change.status),
-                    )}
+              fileChanges.map((change) => {
+                const busy = stagingPath === change.path
+                return (
+                  <div
+                    key={`${change.status}:${change.path}`}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        MEERAI_ATTACHMENT_MIME,
+                        JSON.stringify({ path: change.path, kind: "file" }),
+                      )
+                      e.dataTransfer.setData("text/plain", change.path)
+                      e.dataTransfer.effectAllowed = "copy"
+                    }}
+                    className="hover:bg-surface-row-hover flex items-center gap-2 rounded-lg py-1 pr-1 pl-1.5 transition-colors"
                   >
-                    {change.status}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenDiff(change.path, change.status)}
-                    title={`View diff for ${change.path}`}
-                    className="text-foreground text-2xs min-w-0 flex-1 truncate text-left font-mono"
-                  >
-                    {change.path}
-                  </button>
-                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg bg-inherit pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                    {change.unstaged && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title="Stage file"
-                        aria-label={`Stage ${change.path}`}
-                        className="bg-surface-button hover:bg-surface-button-hover group-focus-within:pointer-events-auto group-hover:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
-                        onClick={() => onToggleStage(change.path, true)}
-                      >
-                        <HugeiconsIcon
-                          icon={Tick02Icon}
-                          strokeWidth={2}
-                          className="text-muted-foreground hover:text-success size-3 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    )}
-                    {change.staged && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title="Unstage file"
-                        aria-label={`Unstage ${change.path}`}
-                        className="bg-surface-button hover:bg-surface-button-hover group-focus-within:pointer-events-auto group-hover:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
-                        onClick={() => onToggleStage(change.path, false)}
-                      >
-                        <HugeiconsIcon
-                          icon={MinusSignIcon}
-                          strokeWidth={2}
-                          className="text-muted-foreground hover:text-warning size-3 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      title="Open diff"
-                      aria-label={`Open diff for ${change.path}`}
-                      className="bg-surface-button hover:bg-surface-button-hover group-focus-within:pointer-events-auto group-hover:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
-                      onClick={() => onOpenDiff(change.path, change.status)}
+                    <span
+                      className={cn(
+                        "text-3xs w-4 shrink-0 font-mono font-semibold uppercase",
+                        gitStatusColor(change.status),
+                      )}
                     >
-                      <HugeiconsIcon
-                        icon={FileDiffIcon}
-                        strokeWidth={2}
-                        className="size-3"
-                        aria-hidden="true"
-                      />
-                    </Button>
+                      {change.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDiff(change.path, change.status)}
+                      title={`View diff for ${change.path}`}
+                      className="text-foreground text-2xs focus-visible:ring-ring/40 min-w-0 flex-1 truncate rounded text-left font-mono outline-none focus-visible:ring-2"
+                    >
+                      {change.path}
+                    </button>
+                    {busy ? (
+                      <Pending status="pending" announce={false} />
+                    ) : (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Actions for ${change.path}`}
+                              className="text-faint hover:text-foreground shrink-0 rounded-full"
+                            >
+                              <HugeiconsIcon
+                                icon={MoreHorizontalIcon}
+                                strokeWidth={2}
+                                className="size-3"
+                                aria-hidden="true"
+                              />
+                            </Button>
+                          }
+                        />
+                        <DropdownMenuContent align="end" className="w-48">
+                          <DropdownMenuItem
+                            className="text-xs"
+                            onClick={() =>
+                              onOpenDiff(change.path, change.status)
+                            }
+                          >
+                            <HugeiconsIcon
+                              icon={FileDiffIcon}
+                              strokeWidth={2}
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Open diff</span>
+                          </DropdownMenuItem>
+                          {change.unstaged && (
+                            <DropdownMenuItem
+                              className="text-xs"
+                              onClick={() => stageFile(change.path, true)}
+                            >
+                              <HugeiconsIcon
+                                icon={Tick02Icon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                              <span>Stage file</span>
+                            </DropdownMenuItem>
+                          )}
+                          {change.staged && (
+                            <DropdownMenuItem
+                              className="text-xs"
+                              onClick={() => stageFile(change.path, false)}
+                            >
+                              <HugeiconsIcon
+                                icon={MinusSignIcon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                              <span>Unstage file</span>
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </div>
-                </div>
-              ))
+                )
+              })
             )}
           </Section>
 

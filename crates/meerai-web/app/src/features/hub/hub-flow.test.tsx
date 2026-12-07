@@ -695,11 +695,11 @@ describe("HubFlow", () => {
     await waitFor(() => {
       expect(screen.getByText("Workspace Settings")).toBeTruthy()
     })
-    fireEvent.click(screen.getByRole("button", { name: "Integrations" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Integrations" }))
     expect(screen.getByText("MCP servers")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Extensions" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Extensions" }))
     expect(screen.getByText("Custom tools")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Access" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Access" }))
     expect(screen.getByText("Environment & secrets")).toBeTruthy()
 
     useHubStore.getState().dispatch({

@@ -128,6 +128,10 @@ export function PromptInputTextarea({
   onKeyDown,
   placeholder = "Ask meerai anything, use / for commands, @ for mentions, ! for shell…",
   disabled = false,
+  ariaExpanded,
+  ariaControls,
+  ariaActiveDescendant,
+  ariaAutocomplete,
   className,
 }: {
   id?: string
@@ -137,6 +141,10 @@ export function PromptInputTextarea({
   onKeyDown?: (e: KeyboardEvent<HTMLTextAreaElement>) => void
   placeholder?: string
   disabled?: boolean
+  ariaExpanded?: boolean
+  ariaControls?: string
+  ariaActiveDescendant?: string
+  ariaAutocomplete?: "list" | "none"
   className?: string
 }) {
   return (
@@ -144,6 +152,10 @@ export function PromptInputTextarea({
       ref={textareaRef}
       id={id}
       aria-label="Prompt composer"
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
+      aria-activedescendant={ariaActiveDescendant}
+      aria-autocomplete={ariaAutocomplete}
       rows={1}
       value={value}
       disabled={disabled}
@@ -254,6 +266,7 @@ export function PromptInputSubmit({
         disabled={!canSubmit || isSubmitting}
         data-state={state}
         aria-label={label}
+        aria-busy={isSubmitting || undefined}
         title={title}
         className="aspect-square size-7 shrink-0 rounded-full p-0 shadow-2xs"
       >

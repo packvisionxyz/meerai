@@ -153,6 +153,8 @@ function AgentSessionRoute() {
       appliedUrlSessionRef.current = null
     }
 
+    if (pathname.startsWith("/hub")) return
+
     if (activeSessionId && activeSessionId !== sessionId) {
       appliedUrlSessionRef.current = activeSessionId
       void navigate({
@@ -161,7 +163,7 @@ function AgentSessionRoute() {
         replace: true,
       })
     }
-  }, [sessionId, sessions, activeSessionId, dispatch, navigate])
+  }, [pathname, sessionId, sessions, activeSessionId, dispatch, navigate])
 
   return <AgentWorkbench />
 }
@@ -178,6 +180,8 @@ function HubRoute() {
   const appliedPathRef = useRef<string | null>(null)
 
   useEffect(() => {
+    if (!pathname.startsWith("/hub")) return
+
     if (appliedPathRef.current !== pathname) {
       appliedPathRef.current = pathname
       const parsed = parseHubPath(pathname)

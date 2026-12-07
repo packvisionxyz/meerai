@@ -154,7 +154,7 @@ The replay projection reconstructs transcript entries from logged events ([`meer
 | Questions | Implemented: single and multiple choice, a multiline `Other` textarea, Back/Next, keyboard selection, submit, cancel. |
 | Message actions, rewind, fork | Implemented: copy, rewind (`Both`, `Code`, or `Conversation`), fork before a message, and the draft restore on rewind. |
 | Replay | Implemented through the shared replay projection. Historical items are not marked live. |
-| Tabs and sessions | Implemented: open, resume, HTML5 drag or shortcut reorder, `+` create, detach, fork, confirmed delete. The left History rail lists stored sessions; row actions appear on hover or keyboard focus. A session whose lock file is held by another process is listed as disabled with `held by another process` and a `Session held by pid=…` tooltip, so the click never produces an error; it stays clickable when it is the already-active tab. `GET /api/sessions/history` reports `heldBy` from `meerai_session::session_lock_holder`, which probes the lock non-destructively. Tab state stays local. Provider, model, and approval mode are per session: a model or mode change applies to the active session and is stored in its row, and reopening the session restores those values. |
+| Tabs and sessions | Implemented: open, resume, HTML5 drag or shortcut reorder, `+` create, detach, fork, confirmed delete. The left History rail lists stored sessions; each row carries a persistent overflow menu, so fork and delete are reachable by keyboard and touch without hovering. A session whose lock file is held by another process is listed as disabled with `held by another process` and a `Session held by pid=…` tooltip, so the click never produces an error; it stays clickable when it is the already-active tab. A failed row action reports its message inline instead of clearing silently, and relative ages re-render on a 30-second tick. `GET /api/sessions/history` reports `heldBy` from `meerai_session::session_lock_holder`, which probes the lock non-destructively. Tab state stays local. Provider, model, and approval mode are per session: a model or mode change applies to the active session and is stored in its row, and reopening the session restores those values. |
 | Workspace review and search | Implemented: changed files with per-file Stage and Unstage actions, unified diff with a split toggle, debounced file/content search, highlighted preview. |
 | User shell | Implemented through `SessionOpener::run_user_shell`; concurrent runs are tracked by id, the dialog and transcript receive the output, and the composer chips open the run list. |
 | Status and usage | Implemented: workspace, branch, connection, mode, model, effective temperature with its tier (`temp 0.20 · medium`), live turn timer, active tool, cost, throughput, update status badge, and clickable `N agents` / `N shells` counters for running work. The composer hint keeps cost and throughput only; token counters live in the inspector. The inspector's Diagnose block shows last-request tokens, last-request cache hit ratio, last-request cache write tokens, context use, memory tokens, and tool schema tokens, and is shown by default. The Changed files block is also shown by default and has a Show/Hide control. It does not show a cumulative cache ratio: the percentage is always the last request, and a fork or a resumed stored session shows `n/a` until a new request reports usage. Browser notifications are not shown yet. |
@@ -163,7 +163,26 @@ The replay projection reconstructs transcript entries from logged events ([`meer
 | Providers and sign-in | Implemented: provider status, model choice, API key, ChatGPT sign-in, paste, cancel, removal. |
 | ACP | Implemented: `/acp` creates an ACP session; tabs and header show `ACP` badges with the external-engine warning banner. |
 | Reconnect | Implemented: snapshot, cursor, resync, manual Reconnect action, and no automatic replay of unknown outcomes. |
-| Scrollbars | Implemented globally in `src/index.css`: `scrollbar-width: thin` plus `::-webkit-scrollbar` at `8px`, transparent track, rounded thumb with a transparent border, and a muted thumb color from `--scrollbar`. Both the standard and WebKit paths are set so Firefox and Chromium match. The thumb lands near `2.5:1` against the background and brightens to `--scrollbar-hover` on hover; raw `--m-border` at `1.33:1` reads as invisible and is not used. `no-scrollbar` stays limited to the command palette. |
+| Scrollbars | Implemented globally in `src/index.css`: `scrollbar-width: thin` plus `::-webkit-scrollbar` at `8px`, transparent track, rounded thumb with a transparent border, and a muted thumb color from `--scrollbar`. Both the standard and WebKit paths are set so Firefox and Chromium match. The thumb brightens to `--scrollbar-hover` on hover. `--m-border` is now a 3:1 control edge, so it is too strong for a scrollbar; `--scrollbar` mixes it down toward `--m-faint` instead. `no-scrollbar` stays limited to the command palette. |
+
+### 2.10 Accessibility contract
+
+The browser client targets WCAG 2.2 AA. These rules are enforced by tests, not by convention.
+
+| Area | Contract |
+| --- | --- |
+| Contrast | Text tokens clear 4.5:1 and `--m-border` clears 3:1 in both themes. `src/lib/theme.test.ts` computes the ratios and fails on regression. |
+| Focus | Every interactive element has a visible `focus-visible` ring from `--m-focus`. Nothing that is visually hidden stays in the tab order. |
+| Landmarks | A skip link targets `#main-content`. The Agent workbench and the Hub shell both expose it as a focusable `<main>`-equivalent region. |
+| Tabs | The session tab strip is a `role="tablist"` with `aria-selected`, roving tabindex, and `Arrow`/`Home`/`End`/`Delete`. |
+| Segmented controls | `SegmentedControl` is a `role="radiogroup"` with `aria-checked`, roving tabindex, and `Arrow`/`Home`/`End`. It backs the Agent/Hub switch, the Hub display mode, the Hub views, and the worker inspector sections. |
+| Composer | The textarea carries `aria-expanded`, `aria-controls`, `aria-activedescendant`, and `aria-autocomplete` while suggestions are open, so the active option is announced. |
+| Status | The connection indicator is a polite live region. Status-bar chips carry the action in their accessible name, and the full workspace path is exposed as text rather than a focus stop. |
+| Dialogs | `ConfirmDialog` focuses Cancel on open and supports a typed `confirmPhrase` for destructive actions. |
+| Drawers | Rail and inspector backdrops are `aria-hidden` and out of the tab order; the panel itself is the labelled landmark. |
+| Motion | `prefers-reduced-motion` neutralises animation, transition, and shimmer globally. |
+
+Shared primitives live in `src/components/`: `icon-button.tsx`, `pending.tsx`, `empty-state.tsx`, and `field.tsx`. Prefer them over ad-hoc markup so a new screen inherits the contract.
 
 ## 3. Planned
 
@@ -301,7 +320,13 @@ The launch surfaces always configure Basic auth. The four open rows are a librar
 
 The host sends effective theme strings. The client accepts `#rgb`, `#rrggbb`, or a CSS color name and otherwise keeps the default. Theme values are written as custom properties, never as arbitrary CSS. When `Host theme` is selected, `UiTheme::resolve` also computes `--m-on-accent` and `--m-on-warning` contrast foregrounds from `accent` and `warning`. Selecting `Host theme`, `System`, `Light`, or `Dark` updates `meerai.browser-theme` in `localStorage` and persists `theme.color_scheme` in user `settings.yml` when writable so restarts keep the chosen mode.
 
-The default palette is monochrome, not tinted: `#121212` background, `#171717` surface, `#212121` raised surface, `#e8e8e8` text, and a neutral `#d4d4d4` accent. Status and diff colors stay desaturated so they read as signals on a grayscale base: `#93ad97` added and success, `#c98a8a` removed and error, `#c9ac7a` warning, `#8fa3ad` info, `#7e7e7e` diff context, `#c0aec8` function names. The light theme is the same structure on `#f5f5f5` with a `#2e2e2e` accent and deeper status colors. Every text token holds at least 4.5:1 against its background; `faint` is the lightest and sits near 4.0:1. `HostPalette` in `meerai-host` and `ThemeTokensDto` in `meerai-web-protocol` carry the same values, so an unset `theme` section and `Host theme` mode agree with the stylesheet.
+The default palette is monochrome, not tinted: `#121212` background, `#171717` surface, `#212121` raised surface, `#e8e8e8` text, and a neutral `#d4d4d4` accent. Status and diff colors stay desaturated so they read as signals on a grayscale base: `#93ad97` added and success, `#c98a8a` removed and error, `#c9ac7a` warning, `#8fa3ad` info, `#7e7e7e` diff context, `#c0aec8` function names. The light theme is the same structure on `#f5f5f5` with a `#2e2e2e` accent and deeper status colors.
+
+Contrast is a hard requirement, not a preference. Every text token holds at least 4.5:1 against `--m-bg`, `--m-surface`, and `--m-surface-high`, and `--m-border` holds at least 3:1 against `--m-bg` for control edges and focus rings. The dark theme uses `--m-faint: #8c8c8c` (4.79:1 on the raised surface) and `--m-border: #656565` (3.21:1); the light theme uses `#636363` (4.95:1) and `#8a8a8a` (3.17:1). `--m-focus` carries the focus ring color and is wired to `--ring`, so a focus indicator is never invisible. `src/lib/theme.test.ts` asserts these ratios, so lowering a token fails the suite.
+
+`HostPalette` in `meerai-host` and `ThemeTokensDto` in `meerai-web-protocol` carry the same values, so an unset `theme` section and `Host theme` mode agree with the stylesheet.
+
+Motion respects `prefers-reduced-motion`: the stylesheet neutralises animation, transition, and shimmer globally, so new animated components inherit the guard without extra work.
 
 Keep the palette grayscale-first. A new token takes a neutral gray unless it is a status or diff signal, and those stay desaturated rather than returning to saturated primaries.
 

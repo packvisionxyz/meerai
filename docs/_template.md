@@ -140,6 +140,7 @@ Each fact has one owning document. Others link to it.
 | [tui-design.md](tui-design.md) | TUI behavior: layout, modes, keybindings, overlays, rendering invariants, planned UX. |
 | [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
 | [browser-ui-react-plan.md](browser-ui-react-plan.md) | Browser rewrite plan: target architecture, parity inventory, Hub Flow board, phases and exit gates. |
+| [desktop-and-remote-access.md](desktop-and-remote-access.md) | Planned desktop tray/app shell, persistent server/daemon lifecycle, and single-operator remote URL / Cloudflare Access exposure. |
 | [agent-vs-hub.md](agent-vs-hub.md) | Agent and Hub profile split: shared components, isolated stores and vaults, `<workspace>/.meerai/` behavior per mode, profile invariants. |
 | [hub.md](hub.md) | Hub engine: data model, daemon lifecycle, inbox, budgets, orchestrator/worker org, `hub-*` toolset, requirements, phases. |
 | [hub-autonomy-skeleton.md](hub-autonomy-skeleton.md) | Hub autonomous kernel and per-workspace Telegram bridge: phase A scope and follow-up backlog. |

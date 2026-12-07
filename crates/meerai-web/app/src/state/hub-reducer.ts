@@ -229,6 +229,28 @@ export type HubAction =
   | { type: "clearMcpOAuthPending"; workspace: string; server: string }
   | { type: "applyHubEvent"; event: HubSseEvent }
 
+export function countPendingRequests(
+  state: Pick<HubState, "inbox" | "permissionRequests" | "envRequests">,
+  workspace: string | null,
+): number {
+  if (!workspace) return 0
+  return (
+    state.inbox.filter((i) => i.workspace === workspace).length +
+    state.permissionRequests.filter(
+      (p) =>
+        p.workspace === workspace &&
+        (p.status === "pending_orchestrator" || p.status === "escalated"),
+    ).length +
+    state.envRequests.filter(
+      (e) =>
+        e.workspace === workspace &&
+        (e.status === "pending_orchestrator" ||
+          e.status === "pending_user" ||
+          e.status === "escalated"),
+    ).length
+  )
+}
+
 export function createInitialHubState(): HubState {
   return {
     connection: "connecting",

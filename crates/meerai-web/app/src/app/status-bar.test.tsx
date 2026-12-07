@@ -46,17 +46,16 @@ describe("StatusBar", () => {
     expect(screen.getByText("MCP")).toBeTruthy()
   })
 
-  it("shows the full truncated workspace path when its tooltip receives focus", async () => {
+  it("exposes the full workspace path without adding a focus stop", () => {
     const path = `/workspaces/${"long-directory/".repeat(12)}app`
     renderStatusBar({ workspacePath: path })
 
-    const trigger = screen
-      .getByText(path)
-      .closest<HTMLElement>("[data-slot=tooltip-trigger]")
-    expect(trigger?.tabIndex).toBe(0)
-    act(() => trigger?.focus())
+    const visible = screen.getByText(path)
+    const host = visible.closest<HTMLElement>("span[title]")
 
-    expect(await screen.findByText(`Workspace: ${path}`)).toBeTruthy()
+    expect(host?.tabIndex).toBe(-1)
+    expect(host?.getAttribute("title")).toBe(`Workspace: ${path}`)
+    expect(screen.getByText(`Workspace: ${path}`)).toBeTruthy()
   })
 
   it("shows both workspace path and working root path and hides MCP in hub mode", () => {

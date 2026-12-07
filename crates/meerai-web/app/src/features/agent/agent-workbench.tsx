@@ -44,6 +44,7 @@ import {
   deletePersistedSession,
   forkActiveSession,
   openAndSelectSession,
+  openInEditor,
   refreshHistoryAndFiles,
   revealWorkspace,
   steerQueuedOrDraft,
@@ -126,7 +127,11 @@ export function AgentWorkbench() {
         }
       />
 
-      <main className="bg-background flex min-w-0 flex-1 flex-col">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="bg-background flex min-w-0 flex-1 flex-col outline-none"
+      >
         <header className="border-border bg-background/95 flex h-11 shrink-0 items-center border-b backdrop-blur-sm">
           <div className="mx-auto flex w-full max-w-[var(--thread-max)] items-center justify-between gap-3 px-3 sm:px-5">
             <div className="flex min-w-0 items-center gap-2">
@@ -183,12 +188,26 @@ export function AgentWorkbench() {
               if (cmd.startsWith("/diff ")) {
                 const path = cmd.slice("/diff ".length).trim()
                 dispatchWb({ type: "openModal", modal: { kind: "diff", path } })
-              } else {
-                dispatchWb({
-                  type: "openModal",
-                  modal: { kind: "search", initialQuery: cmd },
-                })
+                return
               }
+              if (cmd.startsWith("/open ")) {
+                void openInEditor(cmd).then((result) => {
+                  if (result.ok) return
+                  dispatchAgent({
+                    type: "setStatusNotice",
+                    message: `${result.message} — opened search instead`,
+                  })
+                  dispatchWb({
+                    type: "openModal",
+                    modal: { kind: "search", initialQuery: cmd },
+                  })
+                })
+                return
+              }
+              dispatchWb({
+                type: "openModal",
+                modal: { kind: "search", initialQuery: cmd },
+              })
             }}
             onRewind={(turnId) =>
               dispatchWb({

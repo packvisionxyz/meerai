@@ -5,16 +5,26 @@ import {
   FolderEditIcon,
   FolderOpenIcon,
   GitBranchIcon,
-  Loading03Icon,
+  MoreHorizontalIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type { SessionSummaryDto, StoredSessionDto } from "@/protocol/generated"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
+import { IconButton } from "@/components/icon-button.tsx"
+import { Pending } from "@/components/pending.tsx"
+import { StatusBadge, type StatusTone } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { cn } from "@/lib/utils.ts"
 
@@ -34,9 +44,21 @@ export interface SessionsRailProps {
   onCloseRail: () => void
 }
 
-function formatAge(ms: number): string {
+const AGE_TICK_MS = 30_000
+
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => setNow(Date.now()), AGE_TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function formatAge(ms: number, now: number): string {
   if (!ms) return ""
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000))
+  const diffSec = Math.max(0, Math.floor((now - ms) / 1000))
   if (diffSec < 60) return `${diffSec}s`
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`
@@ -46,48 +68,23 @@ function formatAge(ms: number): string {
 function activityOf(
   session: SessionSummaryDto | undefined,
   submitting: boolean,
-) {
+): { label: string; tone: StatusTone; live: boolean } | null {
   if (session?.status === "waitingApproval")
-    return { label: "Needs approval", loading: false }
+    return { label: "Needs approval", tone: "warning", live: true }
   if (session?.status === "waitingQuestion")
-    return { label: "Needs an answer", loading: false }
-  if (session?.status === "running") return { label: "Running", loading: true }
+    return { label: "Needs an answer", tone: "warning", live: true }
+  if (session?.status === "running")
+    return { label: "Running", tone: "info", live: true }
   if (session?.userShellRunning)
-    return { label: "Shell running", loading: true }
-  if (submitting) return { label: "Sending prompt…", loading: true }
+    return { label: "Shell running", tone: "info", live: true }
+  if (submitting)
+    return { label: "Sending prompt…", tone: "secondary", live: true }
   return null
 }
 
-function RailStatus({
-  label,
-  loading = true,
-}: {
-  label?: string
-  loading?: boolean
-}) {
-  return (
-    <span
-      role="status"
-      className={cn(
-        label ? "inline-flex min-w-0 items-center gap-1" : "sr-only",
-        loading ? "text-info" : "text-warning",
-      )}
-    >
-      {label && (
-        <>
-          {loading && (
-            <HugeiconsIcon
-              icon={Loading03Icon}
-              strokeWidth={2}
-              className="size-3 shrink-0 motion-safe:animate-spin"
-              aria-hidden="true"
-            />
-          )}
-          <span className="truncate">{label}</span>
-        </>
-      )}
-    </span>
-  )
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message
+  return fallback
 }
 
 export function SessionsRail({
@@ -113,21 +110,10 @@ export function SessionsRail({
     label: string
   } | null>(null)
   const [actions, setActions] = useState<Record<string, string>>({})
-
-  async function runAction(
-    key: string,
-    label: string,
-    action: () => void | Promise<void>,
-  ) {
-    const result = action()
-    if (!result) return
-    setActions((current) => ({ ...current, [key]: label }))
-    try {
-      await result
-    } finally {
-      setActions(({ [key]: _, ...current }) => current)
-    }
-  }
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [creating, setCreating] = useState(false)
+  const [footerBusy, setFooterBusy] = useState<string | null>(null)
+  const [footerError, setFooterError] = useState<string | null>(null)
 
   const rows = useMemo(() => {
     const saved = new Map(history.map((session) => [session.id, session]))
@@ -160,6 +146,8 @@ export function SessionsRail({
       )
   }, [history, liveSessions, pendingSubmit])
 
+  const now = useNow(open && rows.length > 0)
+
   const query = filter.trim().toLowerCase()
   const visibleRows = rows
     .filter((row) =>
@@ -172,13 +160,60 @@ export function SessionsRail({
         index < 60 || row.activity || actions[`session:${row.id}`],
     )
 
+  async function runRowAction(
+    key: string,
+    label: string,
+    action: () => void | Promise<void>,
+  ) {
+    const result = action()
+    if (!result) return
+    setActions((current) => ({ ...current, [key]: label }))
+    setErrors((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+    try {
+      await result
+    } catch (err) {
+      setErrors((current) => ({
+        ...current,
+        [key]: errorMessage(err, "Action failed"),
+      }))
+    } finally {
+      setActions((current) => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
+    }
+  }
+
+  async function runFooterAction(
+    key: string,
+    label: string,
+    action: () => void | Promise<void>,
+  ) {
+    const result = action()
+    if (!result) return
+    setFooterBusy(label)
+    setFooterError(null)
+    try {
+      await result
+    } catch (err) {
+      setFooterError(errorMessage(err, "Action failed"))
+    } finally {
+      setFooterBusy(null)
+    }
+  }
+
   if (!open) return null
 
   return (
     <>
-      <button
-        type="button"
-        aria-label="Close sessions sidebar"
+      <div
+        aria-hidden="true"
         onClick={onCloseRail}
         className="bg-background/60 fixed inset-0 z-30 backdrop-blur-sm lg:hidden"
       />
@@ -190,25 +225,25 @@ export function SessionsRail({
           <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
             History
           </span>
-          <RailStatus label={actions.create} />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            title="New session (/new)"
-            aria-label="New session"
-            disabled={Boolean(actions.create)}
-            onClick={() =>
-              void runAction("create", "Creating session…", onNewSession)
+          <Pending status={creating ? "pending" : "idle"} label={creating ? "Creating session…" : undefined} />
+          <IconButton
+            label="New session"
+            shortcut="/new"
+            disabled={creating}
+            onClick={() => {
+              setCreating(true)
+              void runFooterAction("create", "Creating session…", onNewSession)
+                .finally(() => setCreating(false))
+            }}
+            icon={
+              <HugeiconsIcon
+                icon={Add01Icon}
+                strokeWidth={2}
+                className="size-3.5"
+                aria-hidden="true"
+              />
             }
-          >
-            <HugeiconsIcon
-              icon={Add01Icon}
-              strokeWidth={2}
-              className="size-3.5"
-              aria-hidden="true"
-            />
-          </Button>
+          />
         </div>
 
         <div className="px-3 pb-2.5">
@@ -231,11 +266,14 @@ export function SessionsRail({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {visibleRows.length === 0 ? (
-            <p className="text-faint text-2xs px-2.5 py-4 text-center">
-              {rows.length === 0
-                ? "No saved sessions yet."
-                : "No sessions match this filter."}
-            </p>
+            <EmptyState
+              variant="inline"
+              title={
+                rows.length === 0
+                  ? "No saved sessions yet."
+                  : "No sessions match this filter."
+              }
+            />
           ) : (
             <div className="space-y-0.5">
               {visibleRows.map((item) => {
@@ -245,6 +283,7 @@ export function SessionsRail({
                 const heldElsewhere = held !== null && !active
                 const actionKey = `session:${item.id}`
                 const rowAction = actions[actionKey]
+                const rowError = errors[actionKey]
                 const disabled = heldElsewhere || Boolean(rowAction)
                 const heldLabel = held
                   ? `Session ${held}. Close it there first.`
@@ -257,7 +296,7 @@ export function SessionsRail({
                       "group relative flex items-center rounded-xl text-xs transition-colors",
                       active
                         ? "bg-surface-active text-foreground"
-                        : "text-muted-foreground group-focus-within:bg-surface-row-hover",
+                        : "text-muted-foreground",
                       !active &&
                         (disabled
                           ? "cursor-not-allowed"
@@ -269,12 +308,12 @@ export function SessionsRail({
                       disabled={disabled}
                       aria-disabled={disabled || undefined}
                       onClick={() =>
-                        void runAction(actionKey, "Opening…", () =>
+                        void runRowAction(actionKey, "Opening…", () =>
                           onOpenStoredSession(item.id),
                         )
                       }
                       className={cn(
-                        "flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-2 text-left",
+                        "flex min-w-0 flex-1 flex-col gap-0.5 rounded-xl px-2.5 py-2 text-left outline-none focus-visible:ring-ring/40 focus-visible:ring-2",
                         disabled && "opacity-45",
                       )}
                     >
@@ -293,15 +332,33 @@ export function SessionsRail({
                         <span className="truncate font-medium">{label}</span>
                       </span>
                       <span className="text-faint text-2xs flex items-center gap-1.5 pl-3.5 tabular-nums">
-                        <RailStatus
-                          label={rowAction ?? item.activity?.label}
-                          loading={rowAction ? true : item.activity?.loading}
-                        />
-                        {!rowAction && !item.activity && (
+                        {rowAction ? (
+                          <Pending status="pending" label={rowAction} />
+                        ) : item.activity ? (
+                          <StatusBadge
+                            tone={item.activity.tone}
+                            className="text-3xs gap-1 px-1.5 py-0"
+                          >
+                            {item.activity.live && (
+                              <span
+                                className={cn(
+                                  "size-1 shrink-0 rounded-full",
+                                  item.activity.tone === "warning"
+                                    ? "bg-warning"
+                                    : item.activity.tone === "info"
+                                      ? "bg-info animate-pulse"
+                                      : "bg-faint",
+                                )}
+                                aria-hidden="true"
+                              />
+                            )}
+                            {item.activity.label}
+                          </StatusBadge>
+                        ) : (
                           <span>
                             {heldElsewhere
                               ? "held by another process"
-                              : formatAge(item.updatedAtMs)}
+                              : formatAge(item.updatedAtMs, now)}
                           </span>
                         )}
                         {!heldElsewhere && item.model && (
@@ -310,47 +367,69 @@ export function SessionsRail({
                           </span>
                         )}
                       </span>
+                      {rowError && (
+                        <span
+                          role="alert"
+                          className="text-destructive text-2xs pl-3.5"
+                        >
+                          {rowError}
+                        </span>
+                      )}
                     </button>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-xl bg-inherit pr-1.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title="Fork session"
-                        aria-label={`Fork ${label}`}
-                        className="bg-surface-button hover:bg-surface-button-hover group-focus-within:pointer-events-auto group-hover:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
-                        disabled={Boolean(rowAction)}
-                        onClick={() =>
-                          void runAction(actionKey, "Forking…", () =>
-                            onForkSession(item.id),
-                          )
+
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={`Actions for ${label}`}
+                            disabled={Boolean(rowAction)}
+                            className="text-faint hover:text-foreground mr-1 shrink-0 rounded-full"
+                          >
+                            <HugeiconsIcon
+                              icon={MoreHorizontalIcon}
+                              strokeWidth={2}
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
                         }
-                      >
-                        <HugeiconsIcon
-                          icon={GitBranchIcon}
-                          strokeWidth={2}
-                          className="text-muted-foreground hover:text-foreground size-3 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        title="Delete session"
-                        aria-label={`Delete session ${label}`}
-                        className="bg-surface-button hover:bg-destructive/15 group-focus-within:pointer-events-auto group-hover:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
-                        disabled={Boolean(rowAction)}
-                        onClick={() => setDeleteTarget({ id: item.id, label })}
-                      >
-                        <HugeiconsIcon
-                          icon={Delete02Icon}
-                          strokeWidth={2}
-                          className="text-muted-foreground hover:text-destructive size-3 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    </div>
+                      />
+                      <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuItem
+                          className="text-xs"
+                          onClick={() =>
+                            void runRowAction(actionKey, "Forking…", () =>
+                              onForkSession(item.id),
+                            )
+                          }
+                        >
+                          <HugeiconsIcon
+                            icon={GitBranchIcon}
+                            strokeWidth={2}
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                          <span>Fork session</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          className="text-xs"
+                          onClick={() => setDeleteTarget({ id: item.id, label })}
+                        >
+                          <HugeiconsIcon
+                            icon={Delete02Icon}
+                            strokeWidth={2}
+                            className="text-destructive size-3.5"
+                            aria-hidden="true"
+                          />
+                          <span className="text-destructive">
+                            Delete session
+                          </span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 )
               })}
@@ -359,13 +438,18 @@ export function SessionsRail({
         </div>
 
         <div className="border-border border-t p-2.5">
+          {footerError && (
+            <p role="alert" className="text-destructive text-2xs mb-1.5 px-1">
+              {footerError}
+            </p>
+          )}
           {showCwdInput && activeSessionId ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 if (cwdDraft.trim()) {
-                  void runAction(
-                    `session:${activeSessionId}`,
+                  void runFooterAction(
+                    "switch",
                     "Switching workspace…",
                     () => onSwitchWorkspace(activeSessionId, cwdDraft.trim()),
                   )
@@ -400,15 +484,15 @@ export function SessionsRail({
               <button
                 type="button"
                 onClick={() =>
-                  void runAction(
-                    "workspace",
+                  void runFooterAction(
+                    "reveal",
                     "Opening folder…",
                     onRevealWorkspace,
                   )
                 }
-                disabled={Boolean(actions.workspace)}
+                disabled={Boolean(footerBusy)}
                 title={`Reveal ${workspaceRoot} in the file manager`}
-                className="hover:bg-surface-hover group flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition-colors"
+                className="hover:bg-surface-hover focus-visible:ring-ring/40 group flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2"
               >
                 <HugeiconsIcon
                   icon={FolderOpenIcon}
@@ -417,7 +501,7 @@ export function SessionsRail({
                   aria-hidden="true"
                 />
                 <span className="text-muted-foreground text-2xs truncate font-mono">
-                  {actions.workspace ?? (workspaceRoot || "No workspace")}
+                  {footerBusy ?? (workspaceRoot || "No workspace")}
                 </span>
                 <HugeiconsIcon
                   icon={ArrowUpRightIcon}
@@ -426,25 +510,22 @@ export function SessionsRail({
                   aria-hidden="true"
                 />
               </button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                title="Switch workspace folder"
-                aria-label="Switch workspace folder"
+              <IconButton
+                label="Switch workspace folder"
                 disabled={!activeSessionId}
                 onClick={() => {
                   setCwdDraft(workspaceRoot)
                   setShowCwdInput(true)
                 }}
-              >
-                <HugeiconsIcon
-                  icon={FolderEditIcon}
-                  strokeWidth={2}
-                  className="size-3.5"
-                  aria-hidden="true"
-                />
-              </Button>
+                icon={
+                  <HugeiconsIcon
+                    icon={FolderEditIcon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                }
+              />
             </div>
           )}
         </div>
@@ -454,7 +535,7 @@ export function SessionsRail({
           title="Delete session?"
           description={
             deleteTarget
-              ? `Permanently delete "${deleteTarget.label}" from session storage.`
+              ? `Permanently delete "${deleteTarget.label}" from session storage. This cannot be undone.`
               : ""
           }
           confirmLabel="Delete"
@@ -462,11 +543,12 @@ export function SessionsRail({
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => {
             if (deleteTarget) {
-              const { id } = deleteTarget
-              void runAction(`session:${id}`, "Deleting…", () =>
+              const { id, label } = deleteTarget
+              void runRowAction(`session:${id}`, "Deleting…", () =>
                 onDeleteSession(id),
               )
               setDeleteTarget(null)
+              void label
             }
           }}
         />

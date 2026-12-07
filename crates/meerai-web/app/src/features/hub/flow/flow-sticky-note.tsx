@@ -127,6 +127,7 @@ export const FlowStickyNote = memo(function FlowStickyNote({
       <Textarea
         value={note.text}
         onChange={(e) => onChangeText(note.id, e.target.value)}
+        aria-label="Workflow note"
         placeholder="Write workflow note..."
         className="nodrag min-h-17 flex-1 resize-none border-none bg-transparent px-1 py-0.5 text-xs focus-visible:ring-0"
       />

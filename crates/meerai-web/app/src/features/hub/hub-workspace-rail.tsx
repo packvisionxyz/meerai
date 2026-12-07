@@ -129,9 +129,8 @@ export function HubWorkspaceRail({
 
   return (
     <>
-      <button
-        type="button"
-        aria-label="Close workspaces sidebar"
+      <div
+        aria-hidden="true"
         onClick={onCloseRail}
         className="bg-background/60 fixed inset-0 z-30 backdrop-blur-sm lg:hidden"
       />

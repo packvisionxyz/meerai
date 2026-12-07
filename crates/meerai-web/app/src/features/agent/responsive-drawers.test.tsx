@@ -55,10 +55,18 @@ describe("responsive drawers", () => {
         onCloseRail={onCloseRail}
       />,
     )
-    const backdrop = screen.getByLabelText("Close sessions sidebar")
+    const aside = screen.getByLabelText("Sessions sidebar")
+    const backdrop = aside.previousElementSibling as HTMLElement
+    expect(backdrop.getAttribute("aria-hidden")).toBe("true")
     expect(backdrop.className).toContain("lg:hidden")
+    expect(backdrop.tabIndex).toBe(-1)
     backdrop.click()
     expect(onCloseRail).toHaveBeenCalled()
+  })
+
+  it("keeps the rail backdrop out of the tab order", () => {
+    rail()
+    expect(screen.queryByLabelText("Close sessions sidebar")).toBeNull()
   })
 
   it("renders the inspector as an overlay below xl and a static column at xl", () => {

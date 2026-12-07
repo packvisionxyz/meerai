@@ -416,13 +416,13 @@ describe("HubFlowBoard", () => {
       expect(screen.getByText("Worker · builder")).toBeTruthy()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Plan" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Plan" }))
     await waitFor(() => {
       expect(screen.getByText("Deliver Lucid board")).toBeTruthy()
       expect(screen.getByText("Design cards")).toBeTruthy()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Setup" }))
+    fireEvent.click(screen.getByRole("radio", { name: "Setup" }))
     const subSelect = screen.getByLabelText("Subagent research permission")
     fireEvent.click(subSelect)
     const allowOpt = await screen.findByRole("option", { name: "allow" })

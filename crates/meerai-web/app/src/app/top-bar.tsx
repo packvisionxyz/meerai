@@ -13,6 +13,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import type { SessionSummaryDto } from "@/protocol/generated"
 import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
+import { IconButton } from "@/components/icon-button.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -91,39 +92,24 @@ export function TopBar({
   return (
     <header className="border-border bg-card/95 flex h-[var(--topbar-h)] shrink-0 items-center gap-2 border-b px-3 text-xs backdrop-blur-sm">
       <div className="flex shrink-0 items-center gap-2">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={
-                  mode === "hub"
-                    ? "Toggle workspaces sidebar"
-                    : "Toggle sessions sidebar"
-                }
-                aria-pressed={leftOpen}
-                onClick={
-                  mode === "hub" ? onToggleHubRail : onToggleSessionsRail
-                }
-                className={cn(leftOpen && "bg-surface-active text-foreground")}
-              >
-                <HugeiconsIcon
-                  icon={PanelLeftIcon}
-                  strokeWidth={2}
-                  className="size-3.5"
-                  aria-hidden="true"
-                />
-              </Button>
-            }
-          />
-          <TooltipContent>
-            {mode === "hub"
-              ? "Workspaces rail (Ctrl+B)"
-              : "Sessions rail (Ctrl+B)"}
-          </TooltipContent>
-        </Tooltip>
+        <IconButton
+          label={
+            mode === "hub"
+              ? "Toggle workspaces sidebar"
+              : "Toggle sessions sidebar"
+          }
+          shortcut="Ctrl+B"
+          pressed={leftOpen}
+          onClick={mode === "hub" ? onToggleHubRail : onToggleSessionsRail}
+          icon={
+            <HugeiconsIcon
+              icon={PanelLeftIcon}
+              strokeWidth={2}
+              className="size-3.5"
+              aria-hidden="true"
+            />
+          }
+        />
 
         <SegmentedControl
           ariaLabel="Application mode"
@@ -283,86 +269,61 @@ export function TopBar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Settings"
-                onClick={onOpenSettings}
-              >
+        <IconButton
+          label="Settings"
+          shortcut="Alt+X"
+          onClick={onOpenSettings}
+          icon={
+            <HugeiconsIcon
+              icon={Settings01Icon}
+              strokeWidth={2}
+              className="size-3.5"
+              aria-hidden="true"
+            />
+          }
+        />
+
+        {mode === "agent" ? (
+          <IconButton
+            label="Toggle inspector"
+            shortcut="Alt+G"
+            pressed={inspectorOpen}
+            onClick={onToggleInspector}
+            icon={
+              <HugeiconsIcon
+                icon={PanelRightIcon}
+                strokeWidth={2}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+            }
+          />
+        ) : (
+          <IconButton
+            label="Toggle requests sidebar"
+            shortcut="Alt+G"
+            pressed={hubRequestsPanelOpen}
+            onClick={onToggleHubRequestsPanel}
+            className={cn(hubRequestCount > 0 && "w-auto gap-1.5 px-1.5")}
+            icon={
+              <>
                 <HugeiconsIcon
-                  icon={Settings01Icon}
+                  icon={PanelRightIcon}
                   strokeWidth={2}
                   className="size-3.5"
                   aria-hidden="true"
                 />
-              </Button>
+                {hubRequestCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="bg-status-warning-bg text-warning text-3xs rounded-full px-1.5 py-0.25 font-mono font-semibold tabular-nums"
+                  >
+                    {hubRequestCount}
+                  </span>
+                )}
+              </>
             }
           />
-          <TooltipContent>Settings (Alt+X)</TooltipContent>
-        </Tooltip>
-
-        {mode === "agent" ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Toggle inspector"
-                  aria-pressed={inspectorOpen}
-                  onClick={onToggleInspector}
-                  className={cn(
-                    inspectorOpen && "bg-surface-active text-foreground",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={PanelRightIcon}
-                    strokeWidth={2}
-                    className="size-3.5"
-                    aria-hidden="true"
-                  />
-                </Button>
-              }
-            />
-            <TooltipContent>Workspace inspector (Alt+G)</TooltipContent>
-          </Tooltip>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size={hubRequestCount > 0 ? "xs" : "icon-xs"}
-                  aria-label="Toggle requests sidebar"
-                  aria-pressed={hubRequestsPanelOpen}
-                  onClick={onToggleHubRequestsPanel}
-                  className={cn(
-                    "gap-1.5",
-                    hubRequestsPanelOpen && "bg-surface-active text-foreground",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={PanelRightIcon}
-                    strokeWidth={2}
-                    className="size-3.5"
-                    aria-hidden="true"
-                  />
-                  {hubRequestCount > 0 && (
-                    <span className="bg-status-warning-bg text-warning text-3xs rounded-full px-1.5 py-0.25 font-mono font-semibold tabular-nums">
-                      {hubRequestCount}
-                    </span>
-                  )}
-                </Button>
-              }
-            />
-            <TooltipContent>Requests sidebar (Alt+G)</TooltipContent>
-          </Tooltip>
         )}
       </div>
     </header>

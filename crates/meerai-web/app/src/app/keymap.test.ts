@@ -4,6 +4,7 @@ import {
   type KeyboardEventLike,
   resolveApprovalShortcut,
   resolveGlobalShortcut,
+  shouldHandleGlobalShortcut,
 } from "./keymap.ts"
 
 function key(overrides: Partial<KeyboardEventLike>): KeyboardEventLike {
@@ -126,5 +127,15 @@ describe("keymap", () => {
       decision: { type: "cancel" },
       scope: null,
     })
+  })
+
+  it("still closes modals while an approval or question blocks the session", () => {
+    expect(shouldHandleGlobalShortcut({ kind: "closeModal" }, true)).toBe(true)
+    expect(shouldHandleGlobalShortcut({ kind: "openHelp" }, true)).toBe(false)
+    expect(shouldHandleGlobalShortcut({ kind: "cancelRun" }, true)).toBe(false)
+    expect(shouldHandleGlobalShortcut({ kind: "nextSession" }, true)).toBe(false)
+
+    expect(shouldHandleGlobalShortcut({ kind: "openHelp" }, false)).toBe(true)
+    expect(shouldHandleGlobalShortcut({ kind: "cancelRun" }, false)).toBe(true)
   })
 })
