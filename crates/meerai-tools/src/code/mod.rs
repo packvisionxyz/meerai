@@ -9,7 +9,7 @@ pub(crate) mod shell;
 mod write_file;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) use meerai_core::text::truncate_middle;
 use meerai_core::{
@@ -295,6 +295,30 @@ pub(crate) fn refused_run(reason: String) -> ToolRun {
     run_from_observation(ToolObservation::refused(reason))
 }
 
+fn cached_definitions() -> &'static [(&'static str, ToolDefinition); 7] {
+    static DEFINITIONS: OnceLock<[(&'static str, ToolDefinition); 7]> = OnceLock::new();
+    DEFINITIONS.get_or_init(|| {
+        [
+            (
+                "read_file",
+                read_file::definition(&runtime_name("read_file")),
+            ),
+            (
+                "write_file",
+                write_file::definition(&runtime_name("write_file")),
+            ),
+            (
+                "edit_file",
+                edit_file::definition(&runtime_name("edit_file")),
+            ),
+            ("list_dir", list_dir::definition(&runtime_name("list_dir"))),
+            ("grep", grep::definition(&runtime_name("grep"))),
+            ("glob", glob::definition(&runtime_name("glob"))),
+            ("shell", shell::definition(&runtime_name("shell"))),
+        ]
+    })
+}
+
 #[async_trait]
 impl Toolset for CodeTools {
     fn name(&self) -> String {
@@ -302,29 +326,11 @@ impl Toolset for CodeTools {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
-        let mut defs = Vec::new();
-        if self.is_allowed("read_file") {
-            defs.push(read_file::definition(&runtime_name("read_file")));
-        }
-        if self.is_allowed("write_file") {
-            defs.push(write_file::definition(&runtime_name("write_file")));
-        }
-        if self.is_allowed("edit_file") {
-            defs.push(edit_file::definition(&runtime_name("edit_file")));
-        }
-        if self.is_allowed("list_dir") {
-            defs.push(list_dir::definition(&runtime_name("list_dir")));
-        }
-        if self.is_allowed("grep") {
-            defs.push(grep::definition(&runtime_name("grep")));
-        }
-        if self.is_allowed("glob") {
-            defs.push(glob::definition(&runtime_name("glob")));
-        }
-        if self.is_allowed("shell") {
-            defs.push(shell::definition(&runtime_name("shell")));
-        }
-        defs
+        cached_definitions()
+            .iter()
+            .filter(|(name, _)| self.is_allowed(name))
+            .map(|(_, def)| def.clone())
+            .collect()
     }
 
     fn contain(&self, fn_name: &str) -> bool {
@@ -527,5 +533,12 @@ mod permission_resource_tests {
             list_text.contains("showing first 500 of 550 entries"),
             "{list_text}"
         );
+    }
+
+    #[test]
+    fn definition_returns_identical_cached_schemas() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = CodeTools::new(dir.path());
+        assert_eq!(tools.definition(), tools.definition());
     }
 }

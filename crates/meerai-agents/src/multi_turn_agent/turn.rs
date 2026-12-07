@@ -466,16 +466,8 @@ impl MultiTurnAgent {
             .as_ref()
             .is_some_and(|harness| harness.policy.mode() == ApprovalMode::Plan);
         let mut prev_plan_mode = plan_mode;
-        let definitions: Vec<ToolDefinition> = self.tool_definitions(plan_mode);
-        let mut genai_tools: Vec<Tool> = definitions.iter().map(ToolDefinition::to_genai).collect();
-        self.tool_schema_tokens = definitions
-            .iter()
-            .map(|definition| {
-                estimate_tokens(&definition.name)
-                    + estimate_tokens(&definition.description)
-                    + estimate_tokens(&definition.parameters.to_string())
-            })
-            .sum();
+        let (mut genai_tools, schema_tokens) = self.resolved_tool_schemas(plan_mode);
+        self.tool_schema_tokens = schema_tokens;
 
         let plan_usage = self
             .harness
@@ -756,31 +748,43 @@ impl MultiTurnAgent {
                     .as_ref()
                     .is_some_and(|harness| harness.policy.mode() == ApprovalMode::Plan);
                 let refreshed = self.tool_definitions(plan_mode);
-                let refreshed_tools: Vec<Tool> =
-                    refreshed.iter().map(ToolDefinition::to_genai).collect();
-                if plan_mode != prev_plan_mode {
-                    prev_plan_mode = plan_mode;
-                    self.tool_schema_tokens = sum_tool_schema_tokens(&refreshed);
-                    genai_tools = refreshed_tools;
-                } else if !super::tools::same_tool_names(&genai_tools, &refreshed_tools) {
-                    let all_kept = genai_tools.iter().all(|existing| {
-                        refreshed_tools
-                            .iter()
-                            .any(|candidate| candidate.name == existing.name)
-                    });
-                    if all_kept {
-                        for tool in refreshed_tools {
-                            if !genai_tools
-                                .iter()
-                                .any(|existing| existing.name == tool.name)
-                            {
-                                genai_tools.push(tool);
-                            }
-                        }
-                    } else {
+                let unchanged = self.tool_schema_cache.as_ref().is_some_and(|cached| {
+                    cached.plan_mode == plan_mode && cached.definitions == refreshed
+                });
+                if !unchanged {
+                    let refreshed_tools: Vec<Tool> =
+                        refreshed.iter().map(ToolDefinition::to_genai).collect();
+                    let schema_tokens = sum_tool_schema_tokens(&refreshed);
+                    if plan_mode != prev_plan_mode {
+                        prev_plan_mode = plan_mode;
+                        self.tool_schema_tokens = schema_tokens;
                         genai_tools = refreshed_tools;
+                    } else if !super::tools::same_tool_names(&genai_tools, &refreshed_tools) {
+                        let all_kept = genai_tools.iter().all(|existing| {
+                            refreshed_tools
+                                .iter()
+                                .any(|candidate| candidate.name == existing.name)
+                        });
+                        if all_kept {
+                            for tool in refreshed_tools {
+                                if !genai_tools
+                                    .iter()
+                                    .any(|existing| existing.name == tool.name)
+                                {
+                                    genai_tools.push(tool);
+                                }
+                            }
+                        } else {
+                            genai_tools = refreshed_tools;
+                        }
+                        self.tool_schema_tokens = schema_tokens;
                     }
-                    self.tool_schema_tokens = sum_tool_schema_tokens(&refreshed);
+                    self.tool_schema_cache = Some(super::CachedToolSchemas {
+                        plan_mode,
+                        definitions: refreshed,
+                        genai_tools: genai_tools.clone(),
+                        schema_tokens: self.tool_schema_tokens,
+                    });
                 }
             }
 
@@ -1633,6 +1637,28 @@ fn sum_tool_schema_tokens(definitions: &[ToolDefinition]) -> u64 {
                 + estimate_tokens(&definition.parameters.to_string())
         })
         .sum()
+}
+
+impl MultiTurnAgent {
+    fn resolved_tool_schemas(&mut self, plan_mode: bool) -> (Vec<Tool>, u64) {
+        let definitions = self.tool_definitions(plan_mode);
+        if let Some(cached) = self
+            .tool_schema_cache
+            .as_ref()
+            .filter(|cached| cached.plan_mode == plan_mode && cached.definitions == definitions)
+        {
+            return (cached.genai_tools.clone(), cached.schema_tokens);
+        }
+        let genai_tools: Vec<Tool> = definitions.iter().map(ToolDefinition::to_genai).collect();
+        let schema_tokens = sum_tool_schema_tokens(&definitions);
+        self.tool_schema_cache = Some(super::CachedToolSchemas {
+            plan_mode,
+            definitions,
+            genai_tools: genai_tools.clone(),
+            schema_tokens,
+        });
+        (genai_tools, schema_tokens)
+    }
 }
 
 pub(super) fn apply_rolling_cache_breakpoints(messages: &mut [ChatMessage]) {

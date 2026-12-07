@@ -12,10 +12,11 @@ impl Session {
         if key.contains('/') || key.contains('\\') || key.contains("..") {
             anyhow::bail!("invalid blob key");
         }
-        match self.blob_store() {
-            Some(blobs) => blobs.get(key),
-            None => Ok(None),
-        }
+        let Some(blobs) = self.blob_store() else {
+            return Ok(None);
+        };
+        let key = key.to_string();
+        storage::blocking(move || blobs.get(&key)).await
     }
     pub fn list_blobs(&self) -> Result<Vec<(String, u64)>> {
         match self.blob_store() {
@@ -48,7 +49,7 @@ impl Session {
         read_lock(&self.inner.meta).clone()
     }
     pub fn derive_messages(&self, policy: &ProjectionPolicy) -> Vec<ChatMessage> {
-        let events = self.events();
+        let events = read_lock(&self.inner.events);
         derive_messages(&events, policy)
     }
     pub fn search_events(&self, query: &str, limit: usize) -> Result<Vec<LoggedEvent>> {
@@ -85,7 +86,8 @@ impl Session {
         })
     }
     pub fn latest_closed_turn(&self) -> Option<TurnId> {
-        latest_closed_turn_in_events(&self.events())
+        let events = read_lock(&self.inner.events);
+        latest_closed_turn_in_events(&events)
     }
 }
 

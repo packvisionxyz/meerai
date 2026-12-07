@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::blob::estimate_tokens;
 use crate::event::{ContentBlock, InputSource, LoggedEvent, SessionEvent};
 use crate::ids::TurnId;
-use crate::projection::{ProjectionPolicy, shadowed_ranges, should_clear_tool_result};
+use crate::projection::{ProjectionPolicy, is_shadowed, shadowed_ranges, should_clear_tool_result};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,7 +86,7 @@ pub fn context_breakdown(
 ) -> ContextBreakdown {
     let shadowed = shadowed_ranges(events);
     let pinned = pinned_turns(events);
-    let pinned_set: Vec<&TurnId> = pinned.iter().chain(policy.pinned_turns.iter()).collect();
+    let pinned_set: HashSet<&TurnId> = pinned.iter().chain(policy.pinned_turns.iter()).collect();
     let current_turn_start = events
         .iter()
         .rev()
@@ -94,7 +94,7 @@ pub fn context_breakdown(
         .map(|logged| logged.seq);
     let visible: Vec<&LoggedEvent> = events
         .iter()
-        .filter(|logged| !shadowed.iter().any(|range| range.contains(logged.seq)))
+        .filter(|logged| !is_shadowed(&shadowed, logged.seq))
         .collect();
     let turn_count = visible
         .iter()
@@ -115,7 +115,7 @@ pub fn context_breakdown(
     let mut turn_id: Option<TurnId> = None;
 
     for logged in events {
-        if shadowed.iter().any(|range| range.contains(logged.seq)) {
+        if is_shadowed(&shadowed, logged.seq) {
             continue;
         }
         match &logged.event {
@@ -209,8 +209,8 @@ pub fn context_breakdown(
     breakdown
 }
 
-pub(crate) fn turn_is_pinned(turn_id: &Option<TurnId>, pinned: &[&TurnId]) -> bool {
-    turn_id.as_ref().is_some_and(|turn| pinned.contains(&turn))
+pub(crate) fn turn_is_pinned(turn_id: &Option<TurnId>, pinned: &HashSet<&TurnId>) -> bool {
+    turn_id.as_ref().is_some_and(|turn| pinned.contains(turn))
 }
 
 fn cleared_stub_tokens(output: &meerai_core::ToolObservation) -> u64 {

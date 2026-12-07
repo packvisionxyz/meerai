@@ -1386,6 +1386,7 @@ impl McpAuthService {
             .collect();
 
         let mut live_by_server: BTreeMap<String, Vec<McpTool>> = BTreeMap::new();
+        let mut to_connect = Vec::new();
         for cfg in report
             .configs
             .iter()
@@ -1409,60 +1410,81 @@ impl McpAuthService {
             {
                 continue;
             }
-            if let McpTransport::Http { url, headers } = &cfg.transport
-                && self.read_stored_cred(&canonical, &cfg.name).is_none()
-            {
-                match check_http_auth_requirement(url, headers, None).await {
-                    meerai_mcp::HttpAuthProbe::NeedsAuth { detail, .. } => {
+            let has_cred = self.read_stored_cred(&canonical, &cfg.name).is_some();
+            to_connect.push((cfg.clone(), has_cred));
+        }
+
+        if !to_connect.is_empty() {
+            use futures::stream::{self, StreamExt};
+
+            enum ConnectOutcome {
+                Connected(Arc<meerai_mcp::McpConnection>),
+                NeedsAuth(String),
+                Failed(String),
+            }
+
+            let results: Vec<(McpServerConfig, ConnectOutcome)> = stream::iter(to_connect)
+                .map(|(cfg, has_cred)| {
+                    let registry = registry.clone();
+                    async move {
+                        if let McpTransport::Http { url, headers } = &cfg.transport
+                            && !has_cred
+                        {
+                            match check_http_auth_requirement(url, headers, None).await {
+                                meerai_mcp::HttpAuthProbe::NeedsAuth { detail, .. } => {
+                                    return (cfg, ConnectOutcome::NeedsAuth(detail));
+                                }
+                                meerai_mcp::HttpAuthProbe::Unreachable(detail) => {
+                                    return (cfg, ConnectOutcome::Failed(detail));
+                                }
+                                meerai_mcp::HttpAuthProbe::Ready => {}
+                            }
+                        }
+                        let outcome = match registry.ensure(&cfg.name).await {
+                            Ok(conn) => ConnectOutcome::Connected(conn),
+                            Err(McpError::AuthRequired(detail)) => {
+                                ConnectOutcome::NeedsAuth(detail)
+                            }
+                            Err(error) => ConnectOutcome::Failed(error.to_string()),
+                        };
+                        (cfg, outcome)
+                    }
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+
+            for (cfg, outcome) in results {
+                match outcome {
+                    ConnectOutcome::Connected(conn) => {
+                        let tools = conn.tools().to_vec();
+                        self.record_discovered_tools(&canonical, &cfg.name, &tools);
+                        self.runtime.set_probe_status(
+                            &canonical,
+                            &cfg.name,
+                            ServerStatus::Connected,
+                            None,
+                        );
+                        let toolset = Arc::new(McpRegistry::build_toolset(conn, cfg.timeout_ms));
+                        self.runtime.merge_live_toolset(&canonical, toolset);
+                        live_by_server.insert(cfg.name, tools);
+                    }
+                    ConnectOutcome::NeedsAuth(detail) => {
                         self.runtime.set_probe_status(
                             &canonical,
                             &cfg.name,
                             ServerStatus::NeedsAuth,
                             Some(detail),
                         );
-                        continue;
                     }
-                    meerai_mcp::HttpAuthProbe::Unreachable(detail) => {
+                    ConnectOutcome::Failed(detail) => {
                         self.runtime.set_probe_status(
                             &canonical,
                             &cfg.name,
                             ServerStatus::Failed,
                             Some(detail),
                         );
-                        continue;
                     }
-                    meerai_mcp::HttpAuthProbe::Ready => {}
-                }
-            }
-            match registry.ensure(&cfg.name).await {
-                Ok(conn) => {
-                    let tools = conn.tools().to_vec();
-                    self.record_discovered_tools(&canonical, &cfg.name, &tools);
-                    self.runtime.set_probe_status(
-                        &canonical,
-                        &cfg.name,
-                        ServerStatus::Connected,
-                        None,
-                    );
-                    let toolset = Arc::new(McpRegistry::build_toolset(conn, cfg.timeout_ms));
-                    self.runtime.merge_live_toolset(&canonical, toolset);
-                    live_by_server.insert(cfg.name.clone(), tools);
-                }
-                Err(McpError::AuthRequired(detail)) => {
-                    self.runtime.set_probe_status(
-                        &canonical,
-                        &cfg.name,
-                        ServerStatus::NeedsAuth,
-                        Some(detail),
-                    );
-                }
-                Err(error) => {
-                    self.runtime.set_probe_status(
-                        &canonical,
-                        &cfg.name,
-                        ServerStatus::Failed,
-                        Some(error.to_string()),
-                    );
                 }
             }
         }

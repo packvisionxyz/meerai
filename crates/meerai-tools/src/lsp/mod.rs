@@ -3,7 +3,7 @@ mod uri;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DocumentDiagnosticParams, DocumentDiagnosticReport,
@@ -498,20 +498,25 @@ impl Toolset for LspToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
-        vec![
-            definition_for::<GoToDefinitionArgs>(
-                TOOL_GO_TO_DEFINITION,
-                "Resolve the definition location(s) of a symbol at a 1-based line and character.",
-            ),
-            definition_for::<FindReferencesArgs>(
-                TOOL_FIND_REFERENCES,
-                "Find all reference locations of a symbol at a 1-based line and character.",
-            ),
-            definition_for::<GetDiagnosticsArgs>(
-                TOOL_GET_DIAGNOSTICS,
-                "Get language server diagnostics (errors/warnings) for a file.",
-            ),
-        ]
+        static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
+        DEFINITIONS
+            .get_or_init(|| {
+                vec![
+                    definition_for::<GoToDefinitionArgs>(
+                        TOOL_GO_TO_DEFINITION,
+                        "Resolve the definition location(s) of a symbol at a 1-based line and character.",
+                    ),
+                    definition_for::<FindReferencesArgs>(
+                        TOOL_FIND_REFERENCES,
+                        "Find all reference locations of a symbol at a 1-based line and character.",
+                    ),
+                    definition_for::<GetDiagnosticsArgs>(
+                        TOOL_GET_DIAGNOSTICS,
+                        "Get language server diagnostics (errors/warnings) for a file.",
+                    ),
+                ]
+            })
+            .clone()
     }
 
     fn contain(&self, fn_name: &str) -> bool {

@@ -4,6 +4,7 @@ pub(crate) mod text;
 
 pub(crate) use fetch::is_blocked_ip;
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use meerai_core::env::MEERAI_USER_AGENT;
@@ -125,10 +126,15 @@ impl Toolset for WebTools {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
-        vec![
-            fetch::definition(&runtime_name("fetch")),
-            search::definition(&runtime_name("search")),
-        ]
+        static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
+        DEFINITIONS
+            .get_or_init(|| {
+                vec![
+                    fetch::definition(&runtime_name("fetch")),
+                    search::definition(&runtime_name("search")),
+                ]
+            })
+            .clone()
     }
 
     fn contain(&self, fn_name: &str) -> bool {

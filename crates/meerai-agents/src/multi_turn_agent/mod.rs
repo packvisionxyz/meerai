@@ -21,8 +21,8 @@ use meerai_common::settings::{ContextSettings, EffortLevel};
 use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id, resolve_lexical_subpath};
 use meerai_core::text::floor_char_boundary;
 use meerai_core::{
-    EffectClass, ObservationStatus, ToolObservation, ToolOutput, ToolPermissionSpec, ToolRun,
-    Toolset,
+    EffectClass, ObservationStatus, ToolDefinition, ToolObservation, ToolOutput,
+    ToolPermissionSpec, ToolRun, Toolset,
 };
 use meerai_policy::{
     ApprovalMode, Decision, PermissionAction, PermissionCheck, PermissionRule, PolicyEngine,
@@ -476,6 +476,13 @@ struct ProjectionCache {
     messages: Vec<ChatMessage>,
 }
 
+pub(super) struct CachedToolSchemas {
+    pub(super) plan_mode: bool,
+    pub(super) definitions: Vec<ToolDefinition>,
+    pub(super) genai_tools: Vec<Tool>,
+    pub(super) schema_tokens: u64,
+}
+
 pub struct MultiTurnAgent {
     pub(super) streamer: Arc<dyn ChatStreamer>,
     pub(super) model: String,
@@ -494,6 +501,7 @@ pub struct MultiTurnAgent {
     pub(super) last_prompt_tokens: Option<u64>,
     pub(super) file_changes_this_step: usize,
     projection_cache: Option<ProjectionCache>,
+    pub(super) tool_schema_cache: Option<CachedToolSchemas>,
     pub(super) pressure_wasted: bool,
     pub(super) pending_steers: VecDeque<String>,
     pub(super) pending_compact: Option<PendingCompaction>,
@@ -563,6 +571,7 @@ impl MultiTurnAgent {
             last_prompt_tokens: None,
             file_changes_this_step: 0,
             projection_cache: None,
+            tool_schema_cache: None,
             pressure_wasted: false,
             pending_steers: VecDeque::new(),
             pending_compact: None,
@@ -598,10 +607,12 @@ impl MultiTurnAgent {
 
     pub fn add_tool(&mut self, tool: impl Toolset + 'static) {
         self.tools.push(Box::new(tool));
+        self.tool_schema_cache = None;
     }
 
     pub fn add_tools(&mut self, tools: Vec<Box<dyn Toolset>>) {
         self.tools.extend(tools);
+        self.tool_schema_cache = None;
     }
 
     pub fn registered_tool_names(&self) -> Vec<String> {

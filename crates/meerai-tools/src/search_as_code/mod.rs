@@ -64,22 +64,32 @@ impl ScriptRuntime {
     }
 
     pub fn detect() -> Option<Self> {
-        let probe = |program: &str| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        if probe("python3") {
-            Some(ScriptRuntime::Python)
-        } else if probe("node") {
-            Some(ScriptRuntime::Javascript)
-        } else {
-            None
-        }
+        static DETECTED: OnceLock<Option<ScriptRuntime>> = OnceLock::new();
+        *DETECTED.get_or_init(|| {
+            let probe = |program: &str| {
+                std::process::Command::new(program)
+                    .arg("--version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            if probe("python3") {
+                Some(ScriptRuntime::Python)
+            } else if probe("node") {
+                Some(ScriptRuntime::Javascript)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub async fn detect_async() -> Option<Self> {
+        tokio::task::spawn_blocking(Self::detect)
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -430,21 +440,30 @@ impl Toolset for SearchAsCodeToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
-        let description = match self.runtime {
-            Some(ScriptRuntime::Python) => {
-                "Run a short Python analysis script (python3 -I) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation."
-            }
-            Some(ScriptRuntime::Javascript) => {
-                "Run a short JavaScript analysis script (node) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation."
-            }
-            None => {
-                "Run a short Python or JavaScript analysis script inline or from a file in the workspace root with sensitive environment variables scrubbed."
-            }
+        static PY_DEF: OnceLock<ToolDefinition> = OnceLock::new();
+        static JS_DEF: OnceLock<ToolDefinition> = OnceLock::new();
+        static ANY_DEF: OnceLock<ToolDefinition> = OnceLock::new();
+        let def = match self.runtime {
+            Some(ScriptRuntime::Python) => PY_DEF.get_or_init(|| {
+                definition_for::<RunScriptArgs>(
+                    RUN_SCRIPT_TOOL,
+                    "Run a short Python analysis script (python3 -I) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation.",
+                )
+            }),
+            Some(ScriptRuntime::Javascript) => JS_DEF.get_or_init(|| {
+                definition_for::<RunScriptArgs>(
+                    RUN_SCRIPT_TOOL,
+                    "Run a short JavaScript analysis script (node) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation.",
+                )
+            }),
+            None => ANY_DEF.get_or_init(|| {
+                definition_for::<RunScriptArgs>(
+                    RUN_SCRIPT_TOOL,
+                    "Run a short Python or JavaScript analysis script inline or from a file in the workspace root with sensitive environment variables scrubbed.",
+                )
+            }),
         };
-        vec![definition_for::<RunScriptArgs>(
-            RUN_SCRIPT_TOOL,
-            description,
-        )]
+        vec![def.clone()]
     }
 
     fn contain(&self, fn_name: &str) -> bool {

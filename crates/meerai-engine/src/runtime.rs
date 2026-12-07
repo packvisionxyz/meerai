@@ -166,7 +166,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
     if let Some(warning) = execution_world.warning() {
         warnings.push(warning.to_string());
     }
-    let script_runtime = ScriptRuntime::detect();
+    let script_runtime = ScriptRuntime::detect_async().await;
 
     let memory_bytes = settings
         .context

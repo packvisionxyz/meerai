@@ -215,7 +215,7 @@ impl ToolRun {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ToolDefinition {
     pub r#type: String,
     pub name: String,

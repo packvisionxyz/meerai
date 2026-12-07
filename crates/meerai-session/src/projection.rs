@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use genai::chat::{
     ChatMessage, ContentPart, MessageContent, ToolCall as GenaiToolCall, ToolResponse,
 };
@@ -6,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compaction::{COMPACTED_MARKER, summary_message};
 use crate::context::{pinned_turns, turn_is_pinned};
-use crate::event::{ContentBlock, InputSource, LoggedEvent, SeqRange, SessionEvent};
+use crate::event::{ContentBlock, InputSource, LoggedEvent, Seq, SeqRange, SessionEvent};
 use crate::ids::{CallId, TurnId};
 
 fn default_clear_epoch_turns() -> usize {
@@ -67,7 +69,7 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
     let shadowed = shadowed_ranges(events);
     let summaries = pending_summaries(events, &shadowed);
     let pinned = pinned_turns(events);
-    let pinned_turns: Vec<&TurnId> = pinned.iter().chain(policy.pinned_turns.iter()).collect();
+    let pinned_turns: HashSet<&TurnId> = pinned.iter().chain(policy.pinned_turns.iter()).collect();
     let current_turn_start = events
         .iter()
         .rev()
@@ -75,7 +77,7 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
         .map(|logged| logged.seq);
     let turn_count = events
         .iter()
-        .filter(|logged| !shadowed.iter().any(|range| range.contains(logged.seq)))
+        .filter(|logged| !is_shadowed(&shadowed, logged.seq))
         .filter(|logged| matches!(logged.event, SessionEvent::TurnStarted { .. }))
         .count();
     let spills = spill_paths(events, &shadowed);
@@ -94,7 +96,7 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
             next_summary += 1;
         }
 
-        if shadowed.iter().any(|range| range.contains(logged.seq)) {
+        if is_shadowed(&shadowed, logged.seq) {
             continue;
         }
 
@@ -186,7 +188,7 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
 }
 
 pub(crate) fn shadowed_ranges(events: &[LoggedEvent]) -> Vec<SeqRange> {
-    events
+    let mut ranges: Vec<SeqRange> = events
         .iter()
         .filter_map(|logged| match &logged.event {
             SessionEvent::CompactionSummary { replaced, .. } => Some(*replaced),
@@ -194,13 +196,41 @@ pub(crate) fn shadowed_ranges(events: &[LoggedEvent]) -> Vec<SeqRange> {
             SessionEvent::ConversationReset { replaced, .. } => Some(*replaced),
             _ => None,
         })
-        .collect()
+        .collect();
+    ranges.sort_by_key(|range| (range.start.0, range.end_inclusive.0));
+    let mut merged: Vec<SeqRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start.0 <= last.end_inclusive.0
+        {
+            if range.end_inclusive.0 > last.end_inclusive.0 {
+                last.end_inclusive = range.end_inclusive;
+            }
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+pub(crate) fn is_shadowed(ranges: &[SeqRange], seq: Seq) -> bool {
+    ranges
+        .binary_search_by(|range| {
+            if seq.0 < range.start.0 {
+                std::cmp::Ordering::Greater
+            } else if seq.0 > range.end_inclusive.0 {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 fn pending_summaries(events: &[LoggedEvent], shadowed: &[SeqRange]) -> Vec<(SeqRange, String)> {
     let mut summaries: Vec<(SeqRange, String)> = events
         .iter()
-        .filter(|logged| !shadowed.iter().any(|range| range.contains(logged.seq)))
+        .filter(|logged| !is_shadowed(shadowed, logged.seq))
         .filter_map(|logged| match &logged.event {
             SessionEvent::CompactionSummary {
                 replaced, summary, ..
@@ -235,7 +265,7 @@ fn to_genai_tool_call(
 fn spill_paths(events: &[LoggedEvent], shadowed: &[SeqRange]) -> Vec<(CallId, String, u64)> {
     events
         .iter()
-        .filter(|logged| !shadowed.iter().any(|range| range.contains(logged.seq)))
+        .filter(|logged| !is_shadowed(shadowed, logged.seq))
         .filter_map(|logged| match &logged.event {
             SessionEvent::SpillApplied {
                 call_id,
@@ -1113,5 +1143,67 @@ mod tests {
         let second = render(&derive_messages(&events, &ProjectionPolicy::default()));
         assert_eq!(first, second);
         insta::assert_snapshot!("replay_determinism", first);
+    }
+
+    #[test]
+    fn shadowed_ranges_merges_overlaps_and_binary_searches() {
+        let turn_a = TurnId::from("turn-a");
+        let events = vec![
+            logged(
+                5,
+                SessionEvent::RewindApplied {
+                    turn_id: turn_a.clone(),
+                    scope: RewindScope::Conversation,
+                    restored: Vec::new(),
+                    replaced: Some(SeqRange {
+                        start: Seq(3),
+                        end_inclusive: Seq(8),
+                    }),
+                },
+            ),
+            logged(
+                10,
+                SessionEvent::CompactionSummary {
+                    compaction_id: crate::ids::CompactionId::from("cmp-1"),
+                    replaced: SeqRange {
+                        start: Seq(1),
+                        end_inclusive: Seq(4),
+                    },
+                    summary: "compact".to_string(),
+                },
+            ),
+            logged(
+                20,
+                SessionEvent::ConversationReset {
+                    replaced: SeqRange {
+                        start: Seq(12),
+                        end_inclusive: Seq(15),
+                    },
+                },
+            ),
+        ];
+        let ranges = shadowed_ranges(&events);
+        assert_eq!(
+            ranges,
+            vec![
+                SeqRange {
+                    start: Seq(1),
+                    end_inclusive: Seq(8),
+                },
+                SeqRange {
+                    start: Seq(12),
+                    end_inclusive: Seq(15),
+                },
+            ]
+        );
+        for seq in 1..=8 {
+            assert!(is_shadowed(&ranges, Seq(seq)));
+        }
+        assert!(!is_shadowed(&ranges, Seq(9)));
+        assert!(!is_shadowed(&ranges, Seq(11)));
+        for seq in 12..=15 {
+            assert!(is_shadowed(&ranges, Seq(seq)));
+        }
+        assert!(!is_shadowed(&ranges, Seq(16)));
     }
 }
