@@ -2,18 +2,21 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub const SENSITIVE_ENV_NAMES: [&str; 25] = [
+pub const SENSITIVE_ENV_NAMES: [&str; 43] = [
     "MEERAI_API_KEY",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
     "OPEN_ROUTER_API_KEY",
     "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
     "ANTHROPIC_API_KEY",
     "DEEPSEEK_API_KEY",
     "XAI_API_KEY",
     "MISTRAL_API_KEY",
     "GROQ_API_KEY",
     "AZURE_OPENAI_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
     "GITHUB_TOKEN",
     "GH_TOKEN",
     "GITLAB_TOKEN",
@@ -28,11 +31,27 @@ pub const SENSITIVE_ENV_NAMES: [&str; 25] = [
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "STRIPE_API_KEY",
+    "STRIPE_SECRET_KEY",
+    "DATADOG_API_KEY",
+    "SENTRY_AUTH_TOKEN",
+    "VERCEL_TOKEN",
+    "NETLIFY_AUTH_TOKEN",
+    "DIGITALOCEAN_ACCESS_TOKEN",
+    "PGPASSWORD",
+    "MYSQL_PWD",
+    "DATABASE_URL",
+    "POSTGRES_URL",
+    "REDIS_URL",
+    "MONGODB_URI",
+    "MONGO_URI",
+    "KUBECONFIG",
 ];
 
-pub const SENSITIVE_ENV_SUFFIXES: [&str; 17] = [
+pub const SENSITIVE_ENV_SUFFIXES: [&str; 21] = [
     "_API_KEY",
     "_ACCESS_KEY",
+    "_SECRET_ACCESS_KEY",
     "_API_TOKEN",
     "_ACCESS_TOKEN",
     "_AUTH_TOKEN",
@@ -44,16 +63,19 @@ pub const SENSITIVE_ENV_SUFFIXES: [&str; 17] = [
     "_SECRET_KEY",
     "_CLIENT_SECRET",
     "_PRIVATE_KEY",
+    "_PRIVATE_KEY_PEM",
+    "_SIGNING_KEY",
     "_PASSWORD",
     "_PASSWD",
     "_CREDENTIAL",
     "_CREDENTIALS",
+    "_CONNECTION_STRING",
 ];
 
 pub fn is_sensitive_env_with(name: &str, extra: &[String]) -> bool {
     let upper = name.to_ascii_uppercase();
     SENSITIVE_ENV_NAMES.contains(&upper.as_str())
-        || extra.iter().any(|item| item == &upper)
+        || extra.iter().any(|item| item.eq_ignore_ascii_case(&upper))
         || SENSITIVE_ENV_SUFFIXES
             .iter()
             .any(|suffix| upper.ends_with(suffix))
@@ -126,6 +148,13 @@ mod tests {
         assert!(is_sensitive_env_with("STRIPE_SECRET_KEY", &[]));
         assert!(is_sensitive_env_with("SOMETHING_PASSWORD", &[]));
         assert!(is_sensitive_env_with("CUSTOM", &["CUSTOM".to_string()]));
+        assert!(is_sensitive_env_with(
+            "custom_var",
+            &["Custom_Var".to_string()]
+        ));
+        assert!(is_sensitive_env_with("DATABASE_URL", &[]));
+        assert!(is_sensitive_env_with("GOOGLE_APPLICATION_CREDENTIALS", &[]));
+        assert!(is_sensitive_env_with("WEBHOOK_SIGNING_KEY", &[]));
         assert!(!is_sensitive_env_with("PATH", &[]));
         assert!(!is_sensitive_env_with("HOME", &[]));
     }

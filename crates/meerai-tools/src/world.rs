@@ -279,15 +279,45 @@ fn push_unique_path(list: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn collect_host_sensitive_paths(workspace_root: &Path, out: &mut SensitivePaths) {
+    let canon_ws = canonical_or_self(workspace_root);
     if let Some(home) = meerai_core::env::home_dir() {
-        for rel in [".ssh", ".aws", ".gnupg", ".kube", ".docker"] {
+        for rel in [
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".config/gh",
+            ".config/gcloud",
+            ".azure",
+            ".config/op",
+            ".config/helm",
+            "Library/Keychains",
+        ] {
             let dir = home.join(rel);
-            if !workspace_root.starts_with(&dir) {
+            let canon_dir = canonical_or_self(&dir);
+            if !canon_ws.starts_with(&canon_dir) {
                 push_unique_path(&mut out.dirs, dir);
             }
         }
-        for rel in [".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials"] {
+        for rel in [
+            ".netrc",
+            "_netrc",
+            ".npmrc",
+            ".pypirc",
+            ".git-credentials",
+            ".cargo/credentials",
+            ".cargo/credentials.toml",
+            ".gem/credentials",
+            ".m2/settings.xml",
+            ".pgpass",
+            ".my.cnf",
+        ] {
             push_unique_path(&mut out.files, home.join(rel));
         }
     }
@@ -296,8 +326,70 @@ fn collect_host_sensitive_paths(workspace_root: &Path, out: &mut SensitivePaths)
         .into_iter()
         .flatten()
     {
-        if !workspace_root.starts_with(&dir) {
+        let canon_dir = canonical_or_self(&dir);
+        if !canon_ws.starts_with(&canon_dir) {
             push_unique_path(&mut out.dirs, dir);
+        }
+    }
+}
+
+fn collect_worktree_sensitive_paths(
+    workspace_root: &Path,
+    writable_roots: &[PathBuf],
+    out: &mut SensitivePaths,
+) {
+    let dot_git = workspace_root.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(&dot_git) else {
+        return;
+    };
+    let Some(gitdir_raw) = raw
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+    else {
+        return;
+    };
+    let gitdir_path = {
+        let p = PathBuf::from(gitdir_raw.trim());
+        if p.is_absolute() {
+            p
+        } else {
+            workspace_root.join(p)
+        }
+    };
+    let canon_gitdir = canonical_or_self(&gitdir_path);
+    let Some(worktrees_dir) = canon_gitdir.parent() else {
+        return;
+    };
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return;
+    }
+    let Some(repo_git_dir) = worktrees_dir.parent() else {
+        return;
+    };
+    push_unique_path(&mut out.dirs, repo_git_dir.join("hooks"));
+    if let Ok(entries) = std::fs::read_dir(worktrees_dir) {
+        let current_name = canon_gitdir.file_name().map(ToOwned::to_owned);
+        for entry in entries.flatten() {
+            if Some(entry.file_name()) != current_name {
+                push_unique_path(&mut out.dirs, entry.path());
+            }
+        }
+    }
+    if let Some(repo_root) = repo_git_dir.parent() {
+        let canon_ws = canonical_or_self(workspace_root);
+        let canon_root = canonical_or_self(repo_root);
+        if canon_root != canon_ws
+            && !writable_roots
+                .iter()
+                .any(|r| canonical_or_self(r) == canon_root)
+        {
+            collect_workspace_sensitive_files(repo_root, out);
         }
     }
 }
@@ -335,13 +427,18 @@ fn collect_workspace_sensitive_files(workspace_root: &Path, out: &mut SensitiveP
 
 fn collect_sensitive_paths(policy: &SandboxPolicy, existing_only: bool) -> SensitivePaths {
     let mut out = SensitivePaths::default();
-    let workspace_root = match policy {
+    let (workspace_root, writable_roots): (&Path, &[PathBuf]) = match policy {
         SandboxPolicy::Unrestricted => return out,
-        SandboxPolicy::ReadOnly { workspace_root, .. }
-        | SandboxPolicy::WorkspaceWrite { workspace_root, .. } => workspace_root.as_path(),
+        SandboxPolicy::ReadOnly { workspace_root, .. } => (workspace_root.as_path(), &[]),
+        SandboxPolicy::WorkspaceWrite {
+            workspace_root,
+            writable_roots,
+            ..
+        } => (workspace_root.as_path(), writable_roots.as_slice()),
     };
 
     collect_host_sensitive_paths(workspace_root, &mut out);
+    collect_worktree_sensitive_paths(workspace_root, writable_roots, &mut out);
     collect_workspace_sensitive_files(workspace_root, &mut out);
 
     if existing_only {
@@ -433,6 +530,7 @@ async fn run_command(
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.as_std_mut().pre_exec(|| {
+            libc::setpgid(0, 0);
             let file_limit = libc::rlimit {
                 rlim_cur: 1024 * 1024 * 1024,
                 rlim_max: 1024 * 1024 * 1024,
@@ -459,7 +557,14 @@ async fn run_command(
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
             let _ = child.start_kill();
+            let _ = child.wait().await;
             if let Some(handle) = stdout_handle {
                 handle.abort();
             }
@@ -647,8 +752,14 @@ pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
             }
             let write_block = write_rules.join("\n");
             let mut deny_writes = Vec::new();
+            for dir in &sensitive.dirs {
+                push_sbpl_subpath(&mut deny_writes, dir);
+            }
             for file in &sensitive.files {
                 push_sbpl_literal(&mut deny_writes, file);
+            }
+            for root in std::iter::once(workspace_root).chain(writable_roots.iter()) {
+                push_sbpl_subpath(&mut deny_writes, &root.join(".git").join("hooks"));
             }
             let deny_write_block = if deny_writes.is_empty() {
                 String::new()
@@ -694,6 +805,16 @@ pub(crate) fn bwrap_args_with_sensitive(
             args.extend(["--dev", "/dev"].into_iter().map(str::to_string));
             args.extend(["--proc", "/proc"].into_iter().map(str::to_string));
             args.extend(["--tmpfs", "/tmp"].into_iter().map(str::to_string));
+            args.extend(
+                [
+                    "--unshare-pid",
+                    "--unshare-ipc",
+                    "--unshare-uts",
+                    "--new-session",
+                ]
+                .into_iter()
+                .map(str::to_string),
+            );
             push_bwrap_sensitive_masks(&mut args, sensitive);
             if network.is_denied() {
                 args.push("--unshare-net".to_string());
@@ -709,6 +830,16 @@ pub(crate) fn bwrap_args_with_sensitive(
             args.extend(["--dev", "/dev"].into_iter().map(str::to_string));
             args.extend(["--proc", "/proc"].into_iter().map(str::to_string));
             args.extend(["--tmpfs", "/tmp"].into_iter().map(str::to_string));
+            args.extend(
+                [
+                    "--unshare-pid",
+                    "--unshare-ipc",
+                    "--unshare-uts",
+                    "--new-session",
+                ]
+                .into_iter()
+                .map(str::to_string),
+            );
 
             let mut seen = Vec::new();
             for root in std::iter::once(workspace_root).chain(writable_roots.iter()) {
@@ -718,6 +849,13 @@ pub(crate) fn bwrap_args_with_sensitive(
                     args.push(root_str.clone());
                     args.push(root_str.clone());
                     seen.push(root_str);
+                }
+                let hooks_dir = root.join(".git").join("hooks");
+                if std::fs::symlink_metadata(&hooks_dir).is_ok_and(|m| m.is_dir()) {
+                    let hooks_str = hooks_dir.to_string_lossy().into_owned();
+                    args.push("--ro-bind".to_string());
+                    args.push(hooks_str.clone());
+                    args.push(hooks_str);
                 }
             }
 
@@ -868,6 +1006,9 @@ mod tests {
         assert!(profile.contains("(literal \"/dev/null\")"));
         assert!(profile.contains("(subpath \"/tmp/my\\\"ws\\\\dir\")"));
         assert!(profile.contains("(subpath \"/tmp/extra\")"));
+        assert!(profile.contains("(deny file-write*"));
+        assert!(profile.contains("(subpath \"/tmp/my\\\"ws\\\\dir/.git/hooks\")"));
+        assert!(profile.contains("(subpath \"/tmp/extra/.git/hooks\")"));
     }
 
     #[test]
@@ -937,6 +1078,10 @@ mod tests {
                 "/proc",
                 "--tmpfs",
                 "/tmp",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--new-session",
                 "--bind",
                 "/workspace",
                 "/workspace",
@@ -1176,6 +1321,43 @@ mod tests {
             assert_eq!(world.kind(), "host");
             assert!(world.warning().is_some());
         }
+    }
+
+    #[test]
+    fn worktree_masks_parent_git_hooks_sibling_worktrees_and_parent_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let hooks = repo.join(".git").join("hooks");
+        let self_wt_git = repo.join(".git").join("worktrees").join("w1");
+        let sibling_wt_git = repo.join(".git").join("worktrees").join("w2");
+        let wt = dir.path().join("wt-w1");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::create_dir_all(&self_wt_git).unwrap();
+        std::fs::create_dir_all(&sibling_wt_git).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(repo.join(".env"), "PARENT_SECRET=1").unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", self_wt_git.display()),
+        )
+        .unwrap();
+
+        let profile = seatbelt_profile(&SandboxPolicy::WorkspaceWrite {
+            workspace_root: wt,
+            writable_roots: Vec::new(),
+            network: NetworkPolicy::Deny,
+        });
+        assert!(profile.contains(&hooks.canonicalize().unwrap().to_string_lossy().to_string()));
+        assert!(
+            profile.contains(
+                &sibling_wt_git
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            )
+        );
+        assert!(profile.contains(".env"));
     }
 }
 

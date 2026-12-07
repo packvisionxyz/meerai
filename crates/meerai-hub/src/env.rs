@@ -171,6 +171,11 @@ impl HubRunner {
         let Ok(Some(agent)) = hub.get_agent(agent_id) else {
             return BTreeMap::new();
         };
+        if agent.tool_profile == meerai_store::HubToolProfile::Readonly
+            || agent.approval_mode.eq_ignore_ascii_case("plan")
+        {
+            return BTreeMap::new();
+        }
         let Some(caps) = &agent.capabilities else {
             return BTreeMap::new();
         };

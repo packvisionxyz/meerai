@@ -318,11 +318,34 @@ async fn fire(entry: &HookEntry, ctx: &HookContext<'_>) -> HookFiring {
     }
 }
 
+struct ProcessGroupGuard {
+    #[cfg(unix)]
+    pid: Option<u32>,
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 async fn execute(entry: &HookEntry, ctx: &HookContext<'_>) -> Result<HookOutput, String> {
     let payload = payload_bytes(entry.event, ctx)?;
     let mut child = shell_command(&entry.command, ctx.cwd)
         .spawn()
         .map_err(|error| format!("hook spawn failed: {error}"))?;
+    let mut pgid_guard = ProcessGroupGuard {
+        #[cfg(unix)]
+        pid: child.id(),
+    };
     let writer = tokio::spawn(write_payload(child.stdin.take(), payload));
     let (stdout, stderr, status) = tokio::join!(
         read_capped(child.stdout.take()),
@@ -330,6 +353,12 @@ async fn execute(entry: &HookEntry, ctx: &HookContext<'_>) -> Result<HookOutput,
         child.wait(),
     );
     let status = status.map_err(|error| format!("hook wait failed: {error}"))?;
+    #[cfg(unix)]
+    {
+        pgid_guard.pid = None;
+    }
+    #[cfg(not(unix))]
+    let _ = &mut pgid_guard;
     match writer.await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => return Err(format!("hook stdin failed: {error}")),
@@ -407,6 +436,7 @@ fn shell_command(command: &str, cwd: &Path) -> Command {
     let mut child = {
         let mut child = Command::new("sh");
         child.arg("-c").arg(command);
+        child.process_group(0);
         child
     };
     child
@@ -415,6 +445,9 @@ fn shell_command(command: &str, cwd: &Path) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for name in meerai_core::redact::sensitive_env_names(&[]) {
+        child.env_remove(name);
+    }
     child
 }
 
@@ -1079,5 +1112,32 @@ mod tests {
             "",
         );
         assert_eq!(extract_failures(&out), vec!["tests::a".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hook_execution_scrubs_sensitive_env_vars() {
+        let dir = temp_dir("env_scrub");
+        fs::create_dir_all(&dir).unwrap();
+        let key = "OPENAI_API_KEY";
+        let prev = std::env::var(key).ok();
+        unsafe {
+            std::env::set_var(key, "hook-secret-should-not-leak");
+        }
+        let engine = HookEngine::new(vec![entry(
+            HookEvent::PreToolUse,
+            "printf '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"reason\":\"'%s'\"}}' \"${OPENAI_API_KEY:-SCRUBBED}\"",
+        )]);
+        let report = engine
+            .run(HookEvent::PreToolUse, &context(&dir, Some("code-shell")))
+            .await;
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert_eq!(report.reason(), Some("SCRUBBED"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
