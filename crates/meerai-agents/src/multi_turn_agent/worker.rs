@@ -4,6 +4,7 @@ struct QueuedPrompt {
     text: String,
     images: Vec<PromptImage>,
     model: Option<String>,
+    is_auto_continuation: bool,
 }
 
 impl MultiTurnAgent {
@@ -87,24 +88,39 @@ pub fn spawn_worker(
                                 text: prompt,
                                 images: Vec::new(),
                                 model: None,
+                                is_auto_continuation: false,
                             }
                         }
                         AgentCommand::SubmitPromptWithImages { prompt, images } => QueuedPrompt {
                             text: prompt,
                             images,
                             model: None,
+                            is_auto_continuation: false,
                         },
                         _ => unreachable!(),
                     };
                     queued.push_back(initial);
                     let mut recovery_attempts = 0usize;
+                    let mut prompt_started = Instant::now();
 
                     while let Some(QueuedPrompt {
                         text: prompt,
                         images,
                         model: turn_model,
+                        is_auto_continuation,
                     }) = queued.pop_front()
                     {
+                        let max_turn_secs = agent.max_turn_secs();
+                        if !is_auto_continuation {
+                            recovery_attempts = 0;
+                            prompt_started = Instant::now();
+                        } else if turn_deadline_exceeded(
+                            prompt_started,
+                            max_turn_secs,
+                            Instant::now(),
+                        ) {
+                            continue;
+                        }
                         let harnessed = agent.harness.is_some();
                         let auto_recovery = agent.auto_recovery();
                         let cancel = CancellationToken::new();
@@ -142,21 +158,32 @@ pub fn spawn_worker(
                                                     res = &mut turn_fut => {
                                                         let (turn_id, outcome) = res;
                                                         match outcome {
-                                                            Ok(_) => {
-                                                                turn_ok = true;
-                                                                recovery_attempts = 0;
+                                                            Ok((_, reason)) => {
+                                                                turn_ok = matches!(
+                                                                    reason,
+                                                                    TurnEndReason::Completed
+                                                                        | TurnEndReason::MaxTokens
+                                                                );
                                                             }
                                                             Err(err) => {
-                                                                budget_ended = err.code == ErrorCode::Budget;
+                                                                budget_ended = err.stop_kind
+                                                                    == TurnStopKind::StepLimit;
                                                                 let message = err.message();
                                                                 let recoverable = match err.code {
                                                                     ErrorCode::Provider => err.retryable,
                                                                     ErrorCode::LoopDetected => true,
                                                                     _ => false,
                                                                 };
+                                                                let deadline_exceeded =
+                                                                    turn_deadline_exceeded(
+                                                                        prompt_started,
+                                                                        max_turn_secs,
+                                                                        Instant::now(),
+                                                                    );
                                                                 let will_recover = recoverable
                                                                     && auto_recovery
                                                                     && recovery_attempts < MAX_RECOVERY_ATTEMPTS
+                                                                    && !deadline_exceeded
                                                                     && !pending_quit
                                                                     && !pending_reset;
                                                                 if will_recover {
@@ -180,6 +207,7 @@ pub fn spawn_worker(
                                                                         text: recovery_prompt(&message),
                                                                         images: Vec::new(),
                                                                         model: recovery_model.clone(),
+                                                                        is_auto_continuation: true,
                                                                     });
                                                                 }
                                                             }
@@ -216,6 +244,7 @@ pub fn spawn_worker(
                                                                     text: prompt,
                                                                     images: Vec::new(),
                                                                     model: None,
+                                                                    is_auto_continuation: false,
                                                                 });
                                                             }
                                                             Some(AgentCommand::SubmitPromptWithImages { prompt, images }) => {
@@ -223,6 +252,7 @@ pub fn spawn_worker(
                                                                     text: prompt,
                                                                     images,
                                                                     model: None,
+                                                                    is_auto_continuation: false,
                                                                 });
                                                             }
                                                             Some(AgentCommand::Steer(text)) if !harnessed => {
@@ -230,6 +260,7 @@ pub fn spawn_worker(
                                                                     text,
                                                                     images: Vec::new(),
                                                                     model: None,
+                                                                    is_auto_continuation: false,
                                                                 });
                                                             }
                                                             Some(command @ AgentCommand::Rewind { .. }) => {
@@ -343,6 +374,11 @@ pub fn spawn_worker(
                             && !cancel.is_cancelled()
                             && !had_recovery
                             && agent.loop_auto_continue()
+                            && !turn_deadline_exceeded(
+                                prompt_started,
+                                max_turn_secs,
+                                Instant::now(),
+                            )
                             && let Some(state) = agent.loop_handle()
                         {
                             let planned = {
@@ -369,6 +405,7 @@ pub fn spawn_worker(
                                     text: prompt,
                                     images: Vec::new(),
                                     model: None,
+                                    is_auto_continuation: true,
                                 });
                             }
                         }

@@ -106,12 +106,18 @@ const OVERFLOW_MARKERS: [&str; 5] = [
     "reduce the length",
 ];
 
-const NON_TRANSIENT_ERROR_MARKERS: [&str; 7] = [
+const NON_TRANSIENT_ERROR_MARKERS: [&str; 13] = [
     "api key",
     "unauthorized",
+    "400",
     "401",
     "403",
     "invalid model",
+    "invalid_request_error",
+    "bad request",
+    "insufficient_quota",
+    "billing",
+    "safety",
     "not found",
     "permission denied",
 ];
@@ -160,8 +166,8 @@ impl TurnClock {
         remaining_turn_budget(self.started, self.max_secs)
     }
 
-    pub(super) fn error(&self) -> TurnError {
-        TurnError::budget(anyhow!("turn exceeded {}s", self.max_secs))
+    pub(super) fn wall_clock_error(&self) -> TurnError {
+        TurnError::wall_clock(anyhow!("turn exceeded {}s", self.max_secs))
     }
 }
 
@@ -319,9 +325,20 @@ pub(super) fn provider_of(model: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnStopKind {
+    Provider,
+    StepLimit,
+    WallClock,
+    ContextOverflow,
+    LoopDetected,
+    Config,
+}
+
 #[derive(Debug)]
 pub(super) struct TurnError {
     pub(super) code: ErrorCode,
+    pub(super) stop_kind: TurnStopKind,
     pub(super) source: anyhow::Error,
     pub(super) retryable: bool,
 }
@@ -330,6 +347,7 @@ impl TurnError {
     pub(super) fn provider(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::Provider,
+            stop_kind: TurnStopKind::Provider,
             source,
             retryable: false,
         }
@@ -338,14 +356,25 @@ impl TurnError {
     pub(super) fn transient_provider(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::Provider,
+            stop_kind: TurnStopKind::Provider,
             source,
             retryable: true,
         }
     }
 
-    pub(super) fn budget(source: anyhow::Error) -> Self {
+    pub(super) fn step_limit(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::Budget,
+            stop_kind: TurnStopKind::StepLimit,
+            source,
+            retryable: false,
+        }
+    }
+
+    pub(super) fn wall_clock(source: anyhow::Error) -> Self {
+        Self {
+            code: ErrorCode::Budget,
+            stop_kind: TurnStopKind::WallClock,
             source,
             retryable: false,
         }
@@ -354,6 +383,7 @@ impl TurnError {
     pub(super) fn context_overflow(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::ContextOverflow,
+            stop_kind: TurnStopKind::ContextOverflow,
             source,
             retryable: false,
         }
@@ -362,6 +392,7 @@ impl TurnError {
     pub(super) fn loop_detected(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::LoopDetected,
+            stop_kind: TurnStopKind::LoopDetected,
             source,
             retryable: false,
         }
@@ -370,6 +401,7 @@ impl TurnError {
     pub(super) fn config(source: anyhow::Error) -> Self {
         Self {
             code: ErrorCode::Config,
+            stop_kind: TurnStopKind::Config,
             source,
             retryable: false,
         }
@@ -617,6 +649,12 @@ impl MultiTurnAgent {
 
     pub fn auto_recovery(&self) -> bool {
         self.auto_recovery
+    }
+
+    pub fn max_turn_secs(&self) -> u64 {
+        self.harness
+            .as_ref()
+            .map_or(0, |harness| harness.config.max_turn_secs)
     }
 
     pub fn set_subagent_pricing_resolver(
@@ -1526,7 +1564,7 @@ impl MultiTurnAgent {
         let (_, outcome) = self
             .run_turn(prompt, Vec::new(), event_tx, cancel, None)
             .await;
-        outcome.map_err(|err| err.source)
+        outcome.map(|(text, _)| text).map_err(|err| err.source)
     }
 
     pub async fn prompt_streaming_with_commands(
@@ -1539,7 +1577,7 @@ impl MultiTurnAgent {
         let (_, outcome) = self
             .run_turn(prompt, Vec::new(), event_tx, cancel, Some(commands))
             .await;
-        outcome.map_err(|err| err.source)
+        outcome.map(|(text, _)| text).map_err(|err| err.source)
     }
 
     pub(super) fn projection_policy(&self) -> ProjectionPolicy {

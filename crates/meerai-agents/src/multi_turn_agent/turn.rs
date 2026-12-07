@@ -278,7 +278,7 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
-    ) -> (TurnId, Result<String, TurnError>) {
+    ) -> (TurnId, Result<(String, TurnEndReason), TurnError>) {
         let turn_id = TurnId::new();
         self.injected_instruction_dirs.clear();
         let title = self.new_session_title(prompt);
@@ -360,11 +360,11 @@ impl MultiTurnAgent {
                     event_tx,
                     SessionEvent::TurnEnded {
                         turn_id: turn_id.clone(),
-                        reason,
+                        reason: reason.clone(),
                     },
                 )
                 .await;
-                Ok(text)
+                Ok((text, reason))
             }
             Err(err) => {
                 let message = err.message();
@@ -1008,7 +1008,8 @@ impl MultiTurnAgent {
                     )
                     .await;
                 }
-                if repeated_tool_batches >= 4 {
+                let batch_fail_threshold = if tool_calls.len() > 1 { 3 } else { 4 };
+                if repeated_tool_batches >= batch_fail_threshold {
                     if edit_batch {
                         self.log_event(
                             event_tx,
@@ -1037,8 +1038,15 @@ impl MultiTurnAgent {
                 }
             }
 
-            let stop_reason = if tool_calls.is_empty() {
-                None
+            let exec_summary = if tool_calls.is_empty() {
+                super::tools::StepExecutionSummary {
+                    stop_reason: None,
+                    had_mutating_call: false,
+                    succeeded_mutating_delegation: false,
+                    succeeded_non_file_write: false,
+                    attempted_file_edit: false,
+                    attempted_execute_or_external: false,
+                }
             } else {
                 match self
                     .execute_tool_calls(
@@ -1054,7 +1062,7 @@ impl MultiTurnAgent {
                     )
                     .await
                 {
-                    Ok(stop_reason) => stop_reason,
+                    Ok(summary) => summary,
                     Err(error) => {
                         self.log_step_ended(
                             event_tx,
@@ -1068,6 +1076,7 @@ impl MultiTurnAgent {
                     }
                 }
             };
+            let stop_reason = exec_summary.stop_reason;
 
             self.log_event(
                 event_tx,
@@ -1104,15 +1113,11 @@ impl MultiTurnAgent {
                 return Ok(completed(event_tx, turn_id, reason));
             }
 
-            let step_write = tool_calls.iter().any(|call| {
-                let args = call.fn_arguments.to_string();
-                self.tools.iter().any(|tool| {
-                    tool.contain(&call.fn_name)
-                        && tool.effect_of_call(&call.fn_name, &args) == EffectClass::Write
-                })
-            });
+            if exec_summary.had_mutating_call {
+                self.read_tracker.invalidate_seen();
+            }
 
-            if !tool_calls.is_empty() {
+            if !tool_calls.is_empty() && !plan_mode {
                 let read_only_step = tool_calls.iter().all(|call| {
                     let args = call.fn_arguments.to_string();
                     self.tools.iter().any(|tool| {
@@ -1155,64 +1160,54 @@ impl MultiTurnAgent {
             }
 
             if !tool_calls.is_empty() && progress_tracking {
-                let delegated = tool_calls
-                    .iter()
-                    .any(|call| matches!(call.fn_name.as_str(), "subagent-run" | "acp-run"));
-                if delegated {
+                if exec_summary.succeeded_mutating_delegation
+                    || exec_summary.succeeded_non_file_write
+                    || (exec_summary.attempted_file_edit && self.file_changes_this_step > 0)
+                {
                     no_progress_steps = 0;
                     no_progress_diagnosed = false;
-                } else if step_write {
-                    if self.file_changes_this_step > 0 {
-                        no_progress_steps = 0;
-                        no_progress_diagnosed = false;
-                    } else {
-                        no_progress_steps += 1;
-                        if no_progress_steps == no_progress_diagnostic_steps
-                            && !no_progress_diagnosed
-                        {
-                            no_progress_diagnosed = true;
-                            self.log_event(
-                                event_tx,
-                                SessionEvent::CircuitBreaker {
-                                    kind: BreakerKind::NoProgress,
-                                    action: BreakerAction::DiagnosticInjected,
-                                },
+                } else if exec_summary.attempted_file_edit
+                    || exec_summary.attempted_execute_or_external
+                {
+                    no_progress_steps += 1;
+                    if no_progress_steps == no_progress_diagnostic_steps && !no_progress_diagnosed {
+                        no_progress_diagnosed = true;
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::CircuitBreaker {
+                                kind: BreakerKind::NoProgress,
+                                action: BreakerAction::DiagnosticInjected,
+                            },
+                        )
+                        .await;
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::UserMessage {
+                                source: InputSource::RuntimeContext,
+                                content: vec![ContentBlock::Text(NO_PROGRESS_NOTICE.to_string())],
+                            },
+                        )
+                        .await;
+                    }
+                    if no_progress_steps >= no_progress_fail_steps {
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::CircuitBreaker {
+                                kind: BreakerKind::NoProgress,
+                                action: BreakerAction::TurnFailed,
+                            },
+                        )
+                        .await;
+                        let offender = write_call_summary(&tool_calls, &self.tools);
+                        let message = if offender.is_empty() {
+                            format!("no progress: {} steps without progress", no_progress_steps)
+                        } else {
+                            format!(
+                                "no progress: {} write steps without a file change (last write: {offender})",
+                                no_progress_steps
                             )
-                            .await;
-                            self.log_event(
-                                event_tx,
-                                SessionEvent::UserMessage {
-                                    source: InputSource::RuntimeContext,
-                                    content: vec![ContentBlock::Text(
-                                        NO_PROGRESS_NOTICE.to_string(),
-                                    )],
-                                },
-                            )
-                            .await;
-                        }
-                        if no_progress_steps >= no_progress_fail_steps {
-                            self.log_event(
-                                event_tx,
-                                SessionEvent::CircuitBreaker {
-                                    kind: BreakerKind::NoProgress,
-                                    action: BreakerAction::TurnFailed,
-                                },
-                            )
-                            .await;
-                            let offender = write_call_summary(&tool_calls, &self.tools);
-                            let message = if offender.is_empty() {
-                                format!(
-                                    "no progress: {} write steps without a file change",
-                                    no_progress_steps
-                                )
-                            } else {
-                                format!(
-                                    "no progress: {} write steps without a file change (last write: {offender})",
-                                    no_progress_steps
-                                )
-                            };
-                            return Err(TurnError::loop_detected(anyhow!(message)));
-                        }
+                        };
+                        return Err(TurnError::loop_detected(anyhow!(message)));
                     }
                 }
             }
@@ -1274,7 +1269,7 @@ impl MultiTurnAgent {
 
         let message = match self.harness {
             Some(_) => match step_cap {
-                Some(cap) => format!("Exceeded maximum number of steps per turn ({cap})"),
+                Some(_) => format!("Exceeded maximum number of steps per turn ({total_steps})"),
                 None => "Exceeded maximum number of steps per turn".to_string(),
             },
             None => format!(
@@ -1282,7 +1277,7 @@ impl MultiTurnAgent {
                 self.config.max_cycles
             ),
         };
-        Err(TurnError::budget(anyhow!(message)))
+        Err(TurnError::step_limit(anyhow!(message)))
     }
 
     async fn collect_stream(
@@ -1407,7 +1402,12 @@ impl MultiTurnAgent {
             || end
                 .captured_tool_calls()
                 .is_some_and(|calls| !calls.is_empty());
-        if !has_content && end.captured_usage.is_none() {
+        let produced_completion_tokens = end
+            .captured_usage
+            .as_ref()
+            .and_then(|usage| usage.completion_tokens)
+            .is_some_and(|tokens| tokens > 0);
+        if !has_content && !produced_completion_tokens {
             let (detail, retryable) = empty_stream_report(
                 &self.model,
                 end.captured_stop_reason.as_ref(),
@@ -1461,9 +1461,11 @@ impl MultiTurnAgent {
                 .await
                 {
                     Ok(result) => result,
-                    Err(_) => return Err(StepFailure::Error(clock.error())),
+                    Err(_) => return Err(StepFailure::Error(clock.wall_clock_error())),
                 },
-                None if clock.max_secs != 0 => return Err(StepFailure::Error(clock.error())),
+                None if clock.max_secs != 0 => {
+                    return Err(StepFailure::Error(clock.wall_clock_error()));
+                }
                 None => {
                     self.collect_stream(request, options, event_tx, cancel)
                         .await
@@ -1488,10 +1490,7 @@ impl MultiTurnAgent {
                     if retryable && transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                         transient_failures += 1;
                         let delay = provider_backoff_with_jitter(transient_failures);
-                        tokio::select! {
-                            _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
-                            _ = tokio::time::sleep(delay) => {}
-                        }
+                        sleep_for_retry(delay, cancel, clock).await?;
                         continue;
                     }
 
@@ -1545,10 +1544,7 @@ impl MultiTurnAgent {
                             &message,
                             transient_failures,
                         );
-                        tokio::select! {
-                            _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
-                            _ = tokio::time::sleep(delay) => {}
-                        }
+                        sleep_for_retry(delay, cancel, clock).await?;
                         continue;
                     }
 
@@ -1584,10 +1580,7 @@ impl MultiTurnAgent {
                                 &message,
                                 transient_failures,
                             );
-                            tokio::select! {
-                                _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
-                                _ = tokio::time::sleep(delay) => {}
-                            }
+                            sleep_for_retry(delay, cancel, clock).await?;
                             continue;
                         }
                     }
@@ -1600,6 +1593,34 @@ impl MultiTurnAgent {
                 }
             }
         }
+    }
+}
+
+async fn sleep_for_retry(
+    delay: Duration,
+    cancel: &CancellationToken,
+    clock: TurnClock,
+) -> Result<(), StepFailure> {
+    if let Some(remaining) = clock.remaining() {
+        if remaining.is_zero() {
+            return Err(StepFailure::Error(clock.wall_clock_error()));
+        }
+        let capped = delay.min(remaining);
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(StepFailure::Cancelled),
+            _ = tokio::time::sleep(capped) => {}
+        }
+        if delay >= remaining {
+            return Err(StepFailure::Error(clock.wall_clock_error()));
+        }
+        return Ok(());
+    }
+    if clock.max_secs != 0 {
+        return Err(StepFailure::Error(clock.wall_clock_error()));
+    }
+    tokio::select! {
+        _ = cancel.cancelled() => Err(StepFailure::Cancelled),
+        _ = tokio::time::sleep(delay) => Ok(()),
     }
 }
 

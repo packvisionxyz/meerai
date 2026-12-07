@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use meerai_session::loop_state::{LoopItemStatus, LoopPhase, LoopState, MAX_LOOP_ROUNDS};
 
 pub const MAX_LOOP_TURNS: usize = 4;
+pub const MAX_TOTAL_LOOP_ROUNDS: usize = MAX_LOOP_ROUNDS * MAX_LOOP_TURNS;
 const MAX_TEXT_CHARS: usize = 500;
 const MAX_OBSERVATION_CHARS: usize = 400;
 const MAX_RENDER_CHARS: usize = 6_000;
@@ -46,11 +47,16 @@ pub fn turn_stopping(state: &mut LoopState) -> LoopTurn {
     if !state.active() || state.all_done() {
         return LoopTurn::Finish;
     }
-    if state.rounds >= MAX_LOOP_ROUNDS {
+    let turn_cap = MAX_LOOP_ROUNDS.saturating_mul(state.turns.saturating_add(1));
+    if state.total_rounds >= MAX_TOTAL_LOOP_ROUNDS {
+        return LoopTurn::Finish;
+    }
+    if state.rounds >= MAX_LOOP_ROUNDS || state.total_rounds >= turn_cap {
         state.pending_turn = true;
         return LoopTurn::Finish;
     }
     state.rounds += 1;
+    state.total_rounds += 1;
     LoopTurn::Continue {
         reason: continuation(state),
     }
@@ -61,7 +67,11 @@ pub fn follow_up_turn(
     budget_ended: bool,
     turn_ok: bool,
 ) -> Option<(usize, String)> {
-    if !state.active() || state.all_done() || state.turns >= MAX_LOOP_TURNS {
+    if !state.active()
+        || state.all_done()
+        || state.turns >= MAX_LOOP_TURNS
+        || state.total_rounds >= MAX_TOTAL_LOOP_ROUNDS
+    {
         return None;
     }
     if !(budget_ended || (turn_ok && state.pending_turn)) {
@@ -310,6 +320,31 @@ mod tests {
 
         state.turns = MAX_LOOP_TURNS;
         assert!(follow_up_turn(&mut state, true, false).is_none());
+    }
+
+    #[test]
+    fn loop_plan_round_reset_does_not_bypass_total_rounds_cap() {
+        let mut state = open_loop();
+        for _turn in 0..MAX_LOOP_TURNS {
+            for _ in 0..=MAX_LOOP_ROUNDS {
+                state.reset_rounds();
+                let outcome = turn_stopping(&mut state);
+                if outcome == LoopTurn::Finish {
+                    break;
+                }
+            }
+            assert_eq!(
+                state.pending_turn,
+                state.total_rounds < MAX_TOTAL_LOOP_ROUNDS
+            );
+            if follow_up_turn(&mut state, false, true).is_none() {
+                break;
+            }
+        }
+        assert_eq!(state.total_rounds, MAX_TOTAL_LOOP_ROUNDS);
+        state.reset_rounds();
+        assert_eq!(turn_stopping(&mut state), LoopTurn::Finish);
+        assert!(follow_up_turn(&mut state, true, true).is_none());
     }
 
     #[test]

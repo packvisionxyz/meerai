@@ -263,7 +263,7 @@ impl MultiTurnAgent {
                 match tokio::time::timeout(remaining, self.summarize(request, cancel)).await {
                     Ok(result) => result,
                     Err(_) => {
-                        let error = clock.error();
+                        let error = clock.wall_clock_error();
                         budget_error = Some(error);
                         Err(anyhow!("turn exceeded {}s", clock.max_secs))
                     }
@@ -271,7 +271,7 @@ impl MultiTurnAgent {
             }
             None => match clock {
                 Some(clock) if clock.max_secs != 0 => {
-                    let error = clock.error();
+                    let error = clock.wall_clock_error();
                     budget_error = Some(error);
                     Err(anyhow!("turn exceeded {}s", clock.max_secs))
                 }

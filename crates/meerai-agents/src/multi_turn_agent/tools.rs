@@ -5,18 +5,35 @@ use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE, SubagentBridge, Subage
 use crate::workspace::WORKSPACE_CD_TOOL;
 use std::sync::atomic::AtomicU64;
 
+const FAILURE_WINDOW_LEN: usize = 16;
+const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
+    "loop-status",
+    "hub-observe",
+    "hub-follow",
+    "lsp-get_diagnostics",
+];
+
 #[derive(Default)]
-pub(super) struct FailureTracker {
-    last: Option<(String, String, String)>,
+struct ToolFailureStreak {
+    last: Option<(String, String)>,
     consecutive: usize,
     injected: bool,
-    last_tool_error: Option<(String, String)>,
-    same_tool_error_count: usize,
-    same_tool_error_injected: bool,
+    last_error: Option<String>,
+    same_error_count: usize,
+    same_error_injected: bool,
+}
+
+#[derive(Default)]
+pub(super) struct FailureTracker {
+    per_tool: HashMap<String, ToolFailureStreak>,
+    recent: VecDeque<(String, String, String)>,
+    recent_identical_injected: HashSet<(String, String, String)>,
+    recent_err_injected: HashSet<(String, String)>,
     failing_steps: usize,
     failing_steps_injected: bool,
 }
 
+#[derive(Debug, PartialEq)]
 enum DiagnosticReason {
     Identical,
     SameToolError(usize),
@@ -33,6 +50,7 @@ impl DiagnosticReason {
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum BreakerSignal {
     None,
     InjectDiagnostic(DiagnosticReason),
@@ -46,45 +64,77 @@ enum ReadSignal {
 }
 
 fn normalized_failure(failure: &str) -> String {
-    failure.split_whitespace().collect::<Vec<_>>().join(" ")
+    static HEX_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static NUM_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let hex_re = HEX_RE.get_or_init(|| {
+        regex::Regex::new(r"\b(?:0x[0-9a-fA-F]+|[0-9a-fA-F]{8,})\b").expect("valid hex regex")
+    });
+    let num_re =
+        NUM_RE.get_or_init(|| regex::Regex::new(r"\b\d+(?:\.\d+)?\b").expect("valid num regex"));
+    let collapsed = failure.split_whitespace().collect::<Vec<_>>().join(" ");
+    let no_hex = hex_re.replace_all(&collapsed, "<hex>");
+    num_re.replace_all(&no_hex, "<n>").into_owned()
 }
 
 impl FailureTracker {
     fn record_failure(&mut self, name: &str, args: &str, failure: &str) -> BreakerSignal {
         let norm_err = normalized_failure(failure);
-        let key = (name.to_string(), args.to_string(), norm_err.clone());
-        if self.last.as_ref() == Some(&key) {
-            self.consecutive += 1;
+        let entry = self.per_tool.entry(name.to_string()).or_default();
+
+        let id_key = (args.to_string(), norm_err.clone());
+        if entry.last.as_ref() == Some(&id_key) {
+            entry.consecutive += 1;
         } else {
-            self.last = Some(key);
-            self.consecutive = 1;
-            self.injected = false;
+            entry.last = Some(id_key);
+            entry.consecutive = 1;
+            entry.injected = false;
         }
 
+        if entry.last_error.as_ref() == Some(&norm_err) {
+            entry.same_error_count += 1;
+        } else {
+            entry.last_error = Some(norm_err.clone());
+            entry.same_error_count = 1;
+            entry.same_error_injected = false;
+        }
+
+        let window_key = (name.to_string(), args.to_string(), norm_err.clone());
+        if self.recent.len() == FAILURE_WINDOW_LEN {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(window_key.clone());
+
+        let window_identical = self.recent.iter().filter(|k| *k == &window_key).count();
+        let window_same_err = self
+            .recent
+            .iter()
+            .filter(|(n, _, e)| n == name && e == &norm_err)
+            .count();
+
+        let streak_identical = entry.consecutive.max(window_identical);
+        let streak_same_err = entry.same_error_count.max(window_same_err);
+        let identical_injected =
+            entry.injected || self.recent_identical_injected.contains(&window_key);
         let err_key = (name.to_string(), norm_err);
-        if self.last_tool_error.as_ref() == Some(&err_key) {
-            self.same_tool_error_count += 1;
-        } else {
-            self.last_tool_error = Some(err_key);
-            self.same_tool_error_count = 1;
-            self.same_tool_error_injected = false;
-        }
+        let err_injected = entry.same_error_injected || self.recent_err_injected.contains(&err_key);
 
-        if self.injected && self.consecutive > 3 {
+        if identical_injected && streak_identical > 3 {
             return BreakerSignal::FailTurn(BreakerKind::RepeatedToolFailure);
         }
-        if self.same_tool_error_injected && self.same_tool_error_count > 4 {
+        if err_injected && streak_same_err > 4 {
             return BreakerSignal::FailTurn(BreakerKind::RepeatedSameToolError);
         }
 
-        if !self.injected && self.consecutive == 3 {
-            self.injected = true;
+        if !identical_injected && streak_identical == 3 {
+            entry.injected = true;
+            self.recent_identical_injected.insert(window_key);
             return BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical);
         }
-        if !self.same_tool_error_injected && self.same_tool_error_count == 4 {
-            self.same_tool_error_injected = true;
+        if !err_injected && streak_same_err == 4 {
+            entry.same_error_injected = true;
+            self.recent_err_injected.insert(err_key);
             return BreakerSignal::InjectDiagnostic(DiagnosticReason::SameToolError(
-                self.same_tool_error_count,
+                streak_same_err,
             ));
         }
         BreakerSignal::None
@@ -109,8 +159,13 @@ impl FailureTracker {
         BreakerSignal::None
     }
 
-    fn record_success(&mut self) {
-        *self = Self::default();
+    fn record_success(&mut self, name: &str) {
+        self.per_tool.remove(name);
+        self.recent.retain(|(tool_name, _, _)| tool_name != name);
+        self.recent_identical_injected
+            .retain(|(tool_name, _, _)| tool_name != name);
+        self.recent_err_injected
+            .retain(|(tool_name, _)| tool_name != name);
     }
 }
 
@@ -126,6 +181,10 @@ impl ReadTracker {
         let count = self.seen.entry(format!("{name}:{args}")).or_insert(0);
         *count += 1;
         *count
+    }
+
+    pub(super) fn invalidate_seen(&mut self) {
+        self.seen.clear();
     }
 
     pub(super) fn record_step(&mut self, read_only: bool) -> usize {
@@ -154,6 +213,9 @@ impl MultiTurnAgent {
         args: &str,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> ReadSignal {
+        if DYNAMIC_POLLING_TOOLS.contains(&name) {
+            return ReadSignal::None;
+        }
         let count = self.read_tracker.record_read(name, args);
         if count >= REPEATED_READ_FAIL_COUNT {
             return ReadSignal::Fail;
@@ -383,7 +445,16 @@ async fn request_sandbox_escape(
                 cancel,
                 inbox,
                 clock,
-                run_tool_from(tools, timeout_ms, max_retries, fn_name, args, true, cancel),
+                run_tool_from(
+                    tools,
+                    timeout_ms,
+                    max_retries,
+                    fn_name,
+                    args,
+                    EffectClass::Execute,
+                    true,
+                    cancel,
+                ),
             )
             .await
             .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.max_secs)));
@@ -586,6 +657,15 @@ impl CallPlan {
     }
 }
 
+pub(super) struct StepExecutionSummary {
+    pub(super) stop_reason: Option<String>,
+    pub(super) had_mutating_call: bool,
+    pub(super) succeeded_mutating_delegation: bool,
+    pub(super) succeeded_non_file_write: bool,
+    pub(super) attempted_file_edit: bool,
+    pub(super) attempted_execute_or_external: bool,
+}
+
 impl MultiTurnAgent {
     pub(super) async fn execute_tool_calls(
         &mut self,
@@ -594,7 +674,7 @@ impl MultiTurnAgent {
         step_index: usize,
         channel: StepChannel<'_>,
         clock: TurnClock,
-    ) -> Result<Option<String>, TurnError> {
+    ) -> Result<StepExecutionSummary, TurnError> {
         let StepChannel {
             event_tx,
             cancel,
@@ -606,7 +686,14 @@ impl MultiTurnAgent {
 
         for tc in tool_calls {
             if cancel.is_cancelled() {
-                return Ok(None);
+                return Ok(StepExecutionSummary {
+                    stop_reason: None,
+                    had_mutating_call: false,
+                    succeeded_mutating_delegation: false,
+                    succeeded_non_file_write: false,
+                    attempted_file_edit: false,
+                    attempted_execute_or_external: false,
+                });
             }
 
             let normalized_args = normalized_tool_args(&tc.fn_arguments);
@@ -777,6 +864,7 @@ impl MultiTurnAgent {
                 if plans[cursor].authorized() {
                     let fn_name = plans[cursor].tool_call.fn_name.clone();
                     let args = plans[cursor].args.clone();
+                    let effect = plans[cursor].effect;
                     let cmd_key = (fn_name == SHELL_TOOL)
                         .then(|| shell_command_raw(&args))
                         .flatten();
@@ -797,6 +885,7 @@ impl MultiTurnAgent {
                                 max_retries,
                                 &fn_name,
                                 &args,
+                                effect,
                                 unsandboxed,
                                 cancel,
                             ),
@@ -863,6 +952,7 @@ impl MultiTurnAgent {
                             max_retries,
                             fn_name,
                             args,
+                            EffectClass::Read,
                             false,
                             cancel,
                         )
@@ -910,6 +1000,11 @@ impl MultiTurnAgent {
         }
 
         let mut stop_reason: Option<String> = None;
+        let mut had_mutating_call = false;
+        let mut succeeded_mutating_delegation = false;
+        let mut succeeded_non_file_write = false;
+        let mut attempted_file_edit = false;
+        let mut attempted_execute_or_external = false;
         let mut batch_notes: Vec<String> = Vec::new();
         let mut step_any_failure = false;
         let mut step_any_success = false;
@@ -942,10 +1037,10 @@ impl MultiTurnAgent {
                         (
                             ItemStatus::Denied,
                             text.clone(),
-                            text,
+                            text.clone(),
                             observation,
                             None,
-                            None,
+                            Some(text),
                         )
                     }
                     Authorization::Allowed if stop_reason.is_some() && plan.outcome.is_none() => {
@@ -1142,9 +1237,13 @@ impl MultiTurnAgent {
             if let Some(run) = run
                 && !run.file_changes.is_empty()
             {
-                self.file_changes_this_step = self
-                    .file_changes_this_step
-                    .saturating_add(run.file_changes.len());
+                let real_changes = run
+                    .file_changes
+                    .iter()
+                    .filter(|diff| !diff.unified_diff.is_empty())
+                    .count();
+                self.file_changes_this_step =
+                    self.file_changes_this_step.saturating_add(real_changes);
                 let status = if matches!(run.output, ToolOutput::Text(_)) {
                     ItemStatus::Succeeded
                 } else {
@@ -1165,6 +1264,29 @@ impl MultiTurnAgent {
                         status,
                     },
                 });
+            }
+
+            let call_succeeded = matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped);
+            if plan.authorized() && effect != EffectClass::Read {
+                had_mutating_call = true;
+            }
+            if matches!(tool_call.fn_name.as_str(), "subagent-run" | "acp-run") {
+                if plan.authorized() && call_succeeded && effect != EffectClass::Read {
+                    succeeded_mutating_delegation = true;
+                }
+            } else if matches!(
+                tool_call.fn_name.as_str(),
+                "code-edit_file" | "code-write_file"
+            ) {
+                if plan.authorized() {
+                    attempted_file_edit = true;
+                }
+            } else if effect == EffectClass::Write && plan.authorized() && call_succeeded {
+                succeeded_non_file_write = true;
+            } else if matches!(effect, EffectClass::Execute | EffectClass::External)
+                && plan.authorized()
+            {
+                attempted_execute_or_external = true;
             }
 
             if plan.authorized()
@@ -1224,17 +1346,27 @@ impl MultiTurnAgent {
                                     },
                                 )
                                 .await;
-                                return Err(TurnError::loop_detected(anyhow!(
-                                    "{LOOP_DETECTED} ({})",
-                                    tool_call.fn_name
-                                )));
+                                let msg = match kind {
+                                    BreakerKind::RepeatedToolFailure => {
+                                        format!("{LOOP_DETECTED} ({})", tool_call.fn_name)
+                                    }
+                                    BreakerKind::RepeatedSameToolError => format!(
+                                        "loop detected: repeated failing tool error ({})",
+                                        tool_call.fn_name
+                                    ),
+                                    _ => format!(
+                                        "loop detected: repeated tool failures ({})",
+                                        tool_call.fn_name
+                                    ),
+                                };
+                                return Err(TurnError::loop_detected(anyhow!(msg)));
                             }
                         }
                     }
                     None => {
                         if matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped) {
                             step_any_success = true;
-                            self.failure_tracker.record_success();
+                            self.failure_tracker.record_success(&tool_call.fn_name);
                         }
                     }
                 }
@@ -1282,7 +1414,7 @@ impl MultiTurnAgent {
                         .map(|(name, _)| name.as_str())
                         .unwrap_or("tool");
                     return Err(TurnError::loop_detected(anyhow!(
-                        "{LOOP_DETECTED} ({name})"
+                        "loop detected: consecutive failing tool steps ({name})"
                     )));
                 }
             }
@@ -1299,11 +1431,20 @@ impl MultiTurnAgent {
             .await;
         }
 
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
+        let stop_reason = if cancel.is_cancelled() {
+            None
+        } else {
+            stop_reason
+        };
 
-        Ok(stop_reason)
+        Ok(StepExecutionSummary {
+            stop_reason,
+            had_mutating_call,
+            succeeded_mutating_delegation,
+            succeeded_non_file_write,
+            attempted_file_edit,
+            attempted_execute_or_external,
+        })
     }
 
     fn diagnostics_allowed(&self, path: &str) -> bool {
@@ -2602,6 +2743,7 @@ async fn run_tool_from(
     max_retries: usize,
     name: &str,
     args: &str,
+    effect: EffectClass,
     unsandboxed: bool,
     cancel: &CancellationToken,
 ) -> Result<ToolRun> {
@@ -2610,14 +2752,18 @@ async fn run_tool_from(
         .find(|tool| tool.contain(name))
         .ok_or_else(|| unknown_tool_error(tools, name))?;
 
-    let max_attempts = max_retries.max(1);
+    let max_attempts = if effect == EffectClass::Read {
+        max_retries.max(1)
+    } else {
+        1
+    };
     let effective_timeout = if name.starts_with("subagent-")
         || name == "acp-run"
         || matches!(name, "hub-env_get" | "hub-env_set")
     {
         None
     } else {
-        timeout_ms
+        timeout_ms.filter(|&ms| ms > 0)
     };
 
     for attempt in 1..=max_attempts {
@@ -3032,7 +3178,7 @@ fn argument_repair_hint(
 mod cancel_tests {
     use std::time::Duration;
 
-    use meerai_core::{ToolDefinition, ToolError, ToolOutput, Toolset, async_trait};
+    use meerai_core::{EffectClass, ToolDefinition, ToolError, ToolOutput, Toolset, async_trait};
     use tokio_util::sync::CancellationToken;
 
     use super::run_tool_from;
@@ -3065,7 +3211,17 @@ mod cancel_tests {
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let task = tokio::spawn(async move {
-            run_tool_from(&tools, Some(60_000), 1, "slow-run", "{}", false, &cancel).await
+            run_tool_from(
+                &tools,
+                Some(60_000),
+                1,
+                "slow-run",
+                "{}",
+                EffectClass::Read,
+                false,
+                &cancel,
+            )
+            .await
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
         token.cancel();
@@ -3080,9 +3236,17 @@ mod cancel_tests {
 
 #[cfg(test)]
 mod breaker_tests {
-    use meerai_core::{ToolDefinition, ToolError, ToolOutput, Toolset, async_trait};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{normalized_failure, unknown_tool_error};
+    use meerai_core::{EffectClass, ToolDefinition, ToolError, ToolOutput, Toolset, async_trait};
+    use meerai_session::BreakerKind;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        BreakerSignal, DiagnosticReason, FailureTracker, normalized_failure, run_tool_from,
+        unknown_tool_error,
+    };
 
     struct NamedTool;
 
@@ -3135,5 +3299,147 @@ mod breaker_tests {
             message.contains("Available tools: demo-read_file"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn failure_tracker_catches_interleaved_tools_and_normalizes_numbers_and_hex() {
+        assert_eq!(
+            normalized_failure("pid 4219 failed at 0xdeadbeef1234 with code 500"),
+            "pid <n> failed at <hex> with code <n>"
+        );
+
+        let mut tracker = FailureTracker::default();
+        assert_eq!(
+            tracker.record_failure("tool-a", "{\"p\":1}", "timeout at 0x11111111"),
+            BreakerSignal::None
+        );
+        tracker.record_success("other-read");
+        assert_eq!(
+            tracker.record_failure("tool-b", "{\"p\":2}", "other failure"),
+            BreakerSignal::None
+        );
+        assert_eq!(
+            tracker.record_failure("tool-a", "{\"p\":1}", "timeout at 0x22222222"),
+            BreakerSignal::None
+        );
+        assert_eq!(
+            tracker.record_failure("tool-a", "{\"p\":1}", "timeout at 0x33333333"),
+            BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical)
+        );
+        assert_eq!(
+            tracker.record_failure("tool-a", "{\"p\":1}", "timeout at 0x44444444"),
+            BreakerSignal::FailTurn(BreakerKind::RepeatedToolFailure)
+        );
+    }
+
+    struct FlakyToolset {
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Toolset for FlakyToolset {
+        fn name(&self) -> String {
+            "flaky".to_string()
+        }
+
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "flaky-op".to_string(),
+                description: "flaky".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "flaky-op"
+        }
+
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Err(ToolError::Unknown(anyhow::anyhow!("timeout")))
+        }
+    }
+
+    struct OkToolset;
+
+    #[async_trait]
+    impl Toolset for OkToolset {
+        fn name(&self) -> String {
+            "ok".to_string()
+        }
+
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "ok-read".to_string(),
+                description: "ok".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "ok-read"
+        }
+
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn run_tool_from_only_retries_reads_and_ignores_zero_timeout() {
+        let cancel = CancellationToken::new();
+        let ok_tools: Vec<Box<dyn Toolset>> = vec![Box::new(OkToolset)];
+        let run = run_tool_from(
+            &ok_tools,
+            Some(0),
+            1,
+            "ok-read",
+            "{}",
+            EffectClass::Read,
+            false,
+            &cancel,
+        )
+        .await
+        .expect("zero timeout must not immediately time out");
+        assert_eq!(run.output, ToolOutput::Text("ok".to_string()));
+
+        let write_attempts = Arc::new(AtomicUsize::new(0));
+        let write_tools: Vec<Box<dyn Toolset>> = vec![Box::new(FlakyToolset {
+            attempts: Arc::clone(&write_attempts),
+        })];
+        let err = run_tool_from(
+            &write_tools,
+            None,
+            3,
+            "flaky-op",
+            "{}",
+            EffectClass::Write,
+            false,
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("timeout"));
+        assert_eq!(write_attempts.load(Ordering::SeqCst), 1);
+
+        let read_attempts = Arc::new(AtomicUsize::new(0));
+        let read_tools: Vec<Box<dyn Toolset>> = vec![Box::new(FlakyToolset {
+            attempts: Arc::clone(&read_attempts),
+        })];
+        let _ = run_tool_from(
+            &read_tools,
+            None,
+            3,
+            "flaky-op",
+            "{}",
+            EffectClass::Read,
+            false,
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(read_attempts.load(Ordering::SeqCst), 3);
     }
 }

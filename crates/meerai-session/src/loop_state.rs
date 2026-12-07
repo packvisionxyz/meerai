@@ -82,6 +82,8 @@ pub struct LoopState {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rounds: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
+    pub total_rounds: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub turns: usize,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pending_turn: bool,

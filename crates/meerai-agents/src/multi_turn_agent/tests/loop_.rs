@@ -1067,3 +1067,215 @@ async fn consecutive_failures_across_different_errors_trigger_breaker() {
         .expect_err("consecutive tool failures must trip breaker");
     assert!(format!("{error:#}").contains("(fail-tool)"));
 }
+
+#[tokio::test]
+async fn plan_mode_does_not_trip_read_only_drift() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..22)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("read-{index}"),
+                fn_name: "code-read_file".to_string(),
+                fn_arguments: serde_json::json!({ "path": format!("src/{index}.rs") }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(text_end("plan ready"))]);
+
+    let streamer = Arc::new(FakeStreamer::new(batches));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "code",
+            "code-read_file",
+            "content",
+            EffectClass::Read,
+        ))],
+        "system",
+        &session,
+        PolicyEngine::new(ApprovalMode::Plan),
+        HarnessConfig {
+            max_steps_per_turn: 40,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("explore everything", &tx, CancellationToken::new())
+        .await
+        .expect("plan mode must allow read-only exploration without ReadOnlyDrift");
+    assert_eq!(out, "plan ready");
+}
+
+#[tokio::test]
+async fn non_filesystem_write_tool_does_not_trip_no_progress() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..12)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("mem-{index}"),
+                fn_name: "memory-save".to_string(),
+                fn_arguments: serde_json::json!({ "key": format!("k{index}"), "value": "v" }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(text_end("saved"))]);
+
+    let streamer = Arc::new(FakeStreamer::new(batches));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "memory",
+            "memory-save",
+            "saved",
+            EffectClass::Write,
+        ))],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 30,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("save all", &tx, CancellationToken::new())
+        .await
+        .expect("non-filesystem write tool must count as progress");
+    assert_eq!(out, "saved");
+}
+
+#[tokio::test]
+async fn wall_clock_budget_does_not_trigger_loop_continuation() {
+    let streamer = Arc::new(FakeStreamer::with_script(vec![ScriptedStream::Stall]));
+    let session = memory_session();
+    let state = meerai_skills::new_loop_handle();
+    {
+        let mut state = state.lock();
+        state.objective = Some("Finish it".to_string());
+        state.items = vec![meerai_session::LoopItem {
+            id: 1,
+            text: "Item".to_string(),
+            status: meerai_session::LoopItemStatus::Open,
+            ..meerai_session::LoopItem::default()
+        }];
+        state.current = Some(1);
+        state.phase = meerai_session::LoopPhase::Act;
+    }
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(meerai_skills::LoopToolset::new(state.clone()))],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_turn_secs: 1,
+            ..HarnessConfig::default()
+        },
+    );
+    agent.set_loop_handle(state);
+
+    let (cmd_tx, mut event_rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("go".to_string()))
+        .unwrap();
+
+    let mut continued = false;
+    let mut completed = 0usize;
+    let deadline = tokio::time::Duration::from_secs(5);
+    tokio::time::timeout(deadline, async {
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                AgentEvent::LoopContinued { .. } => continued = true,
+                AgentEvent::TurnCompleted { .. } => {
+                    completed += 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("worker did not finish on wall clock stall");
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+    assert_eq!(completed, 1);
+    assert!(
+        !continued,
+        "wall-clock failure must not launch a loop continuation"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_attempts_stay_bounded_across_loop_auto_continue() {
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Error("temporary provider failure".to_string()),
+        ScriptedStream::Error("temporary provider failure".to_string()),
+        ScriptedStream::Error("temporary provider failure".to_string()),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("recovered once"))]),
+        ScriptedStream::Error("temporary provider failure".to_string()),
+        ScriptedStream::Error("temporary provider failure".to_string()),
+        ScriptedStream::Error("temporary provider failure".to_string()),
+    ]));
+    let session = memory_session();
+    let state = meerai_skills::new_loop_handle();
+    {
+        let mut state = state.lock();
+        state.objective = Some("Keep going".to_string());
+        state.items = vec![meerai_session::LoopItem {
+            id: 1,
+            text: "Item".to_string(),
+            status: meerai_session::LoopItemStatus::Open,
+            ..meerai_session::LoopItem::default()
+        }];
+        state.current = Some(1);
+        state.phase = meerai_session::LoopPhase::Act;
+        state.rounds = meerai_session::MAX_LOOP_ROUNDS;
+    }
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(meerai_skills::LoopToolset::new(state.clone()))],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    agent.set_loop_handle(state.clone());
+    agent.add_shared_interceptor(Arc::new(crate::LoopInterceptor::new(state)));
+    agent.set_auto_recovery(true);
+
+    let (cmd_tx, mut event_rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("go".to_string()))
+        .unwrap();
+
+    let mut recoveries = 0usize;
+    let mut continued = false;
+    let mut completed = 0usize;
+    let deadline = tokio::time::Duration::from_secs(60);
+    tokio::time::timeout(deadline, async {
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                AgentEvent::RecoveryStarted { .. } => recoveries += 1,
+                AgentEvent::LoopContinued { .. } => continued = true,
+                AgentEvent::TurnCompleted { .. } => {
+                    completed += 1;
+                    if completed == 3 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("worker did not finish bounded recovery turns");
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+    assert!(continued);
+    assert_eq!(completed, 3);
+    assert_eq!(recoveries, 1);
+}
