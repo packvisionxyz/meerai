@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,10 +30,16 @@ pub struct RestoreReport {
 }
 
 #[derive(Clone, Debug)]
+enum PreviousTarget {
+    Missing,
+    File(Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
 enum AppliedOp {
     Restored {
         target: PathBuf,
-        content: Vec<u8>,
+        previous: PreviousTarget,
     },
     Deleted {
         target: PathBuf,
@@ -44,6 +52,12 @@ struct SnapshotRow {
     rel_path: String,
     existed: bool,
     content_zstd: Option<Vec<u8>>,
+}
+
+enum CaptureSource {
+    Missing,
+    Skipped,
+    File(Vec<u8>),
 }
 
 impl SnapshotStore {
@@ -75,38 +89,42 @@ impl SnapshotStore {
             .context("restore task failed")?
     }
 
+    pub async fn restore_turns(
+        &self,
+        turn_ids: &[TurnId],
+        workspace: &Path,
+    ) -> Result<RestoreReport> {
+        if turn_ids.is_empty() {
+            return Ok(RestoreReport::default());
+        }
+        let store = self.clone();
+        let turn_ids = turn_ids.to_vec();
+        let workspace = workspace.to_path_buf();
+        tokio::task::spawn_blocking(move || store.restore_turns_blocking(&turn_ids, &workspace))
+            .await
+            .context("restore task failed")?
+    }
+
     fn capture_blocking(
         &self,
         turn_id: &TurnId,
         workspace: &Path,
         path: &Path,
     ) -> Result<Option<PathBuf>> {
-        let full = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            workspace.join(path)
-        };
-        let relative = relative_path(workspace, &full)?;
+        let (full, relative) = resolve_capture_target(workspace, path)?;
         if self.entry_exists(turn_id, &relative)? {
             return Ok(None);
         }
 
-        let metadata = match fs::symlink_metadata(&full) {
-            Ok(metadata) => metadata,
-            Err(_) => {
+        let bytes = match read_capture_source(&full)? {
+            CaptureSource::Missing => {
                 self.insert_entry(turn_id, &relative, false, None)?;
                 return Ok(None);
             }
+            CaptureSource::Skipped => return Ok(None),
+            CaptureSource::File(bytes) => bytes,
         };
-        if metadata.file_type().is_symlink() {
-            return Ok(None);
-        }
-        if !metadata.is_file() || metadata.len() > MAX_SNAPSHOT_BYTES {
-            return Ok(None);
-        }
 
-        let bytes = fs::read(&full)
-            .with_context(|| format!("failed to read snapshot source {}", full.display()))?;
         let compressed =
             zstd::stream::encode_all(bytes.as_slice(), 3).context("compress snapshot content")?;
         self.insert_entry(turn_id, &relative, true, Some(compressed))?;
@@ -116,14 +134,25 @@ impl SnapshotStore {
 
     fn restore_blocking(&self, turn_id: &TurnId, workspace: &Path) -> Result<RestoreReport> {
         let rows = self.rows(turn_id)?;
-        let mut report = RestoreReport::default();
-        let mut applied = Vec::new();
-        for row in rows {
-            if let Err(error) = apply_entry(workspace, &row, &mut applied, &mut report) {
-                return Err(roll_back(error, &applied));
+        apply_rows(workspace, &rows)
+    }
+
+    fn restore_turns_blocking(
+        &self,
+        turn_ids: &[TurnId],
+        workspace: &Path,
+    ) -> Result<RestoreReport> {
+        let mut seen = HashSet::new();
+        let mut merged = Vec::new();
+        for turn_id in turn_ids {
+            for row in self.rows(turn_id)? {
+                if seen.insert(row.rel_path.clone()) {
+                    merged.push(row);
+                }
             }
         }
-        Ok(report)
+        merged.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        apply_rows(workspace, &merged)
     }
 
     fn entry_exists(&self, turn_id: &TurnId, relative: &str) -> Result<bool> {
@@ -212,6 +241,103 @@ impl SnapshotStore {
     }
 }
 
+fn apply_rows(workspace: &Path, rows: &[SnapshotRow]) -> Result<RestoreReport> {
+    let mut report = RestoreReport::default();
+    let mut applied = Vec::new();
+    for row in rows {
+        if let Err(error) = apply_entry(workspace, row, &mut applied, &mut report) {
+            return Err(roll_back(error, &applied));
+        }
+    }
+    Ok(report)
+}
+
+fn open_nofollow_readonly(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(target_os = "macos")]
+        opts.custom_flags(0x0100);
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+        opts.custom_flags(0o400000);
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+        opts.custom_flags(0o100000);
+    }
+    opts.open(path)
+}
+
+fn read_capture_source(path: &Path) -> Result<CaptureSource> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CaptureSource::Missing),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to stat snapshot source {}", path.display()));
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        bail!("refusing to snapshot symlink {}", path.display());
+    }
+    if !metadata.is_file() || metadata.len() > MAX_SNAPSHOT_BYTES {
+        return Ok(CaptureSource::Skipped);
+    }
+    let file = match open_nofollow_readonly(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CaptureSource::Missing),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to read snapshot source {}", path.display()));
+        }
+    };
+    let open_meta = file
+        .metadata()
+        .with_context(|| format!("failed to stat snapshot source {}", path.display()))?;
+    if open_meta.file_type().is_symlink() {
+        bail!("refusing to snapshot symlink {}", path.display());
+    }
+    if !open_meta.is_file() || open_meta.len() > MAX_SNAPSHOT_BYTES {
+        return Ok(CaptureSource::Skipped);
+    }
+    let mut bytes = Vec::with_capacity((open_meta.len() as usize).min(MAX_SNAPSHOT_BYTES as usize));
+    file.take(MAX_SNAPSHOT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read snapshot source {}", path.display()))?;
+    if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
+        return Ok(CaptureSource::Skipped);
+    }
+    Ok(CaptureSource::File(bytes))
+}
+
+fn read_regular_file_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("refusing to follow symlink {}", path.display()),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::IsADirectory,
+            format!("target is not a regular file {}", path.display()),
+        ));
+    }
+    let file = open_nofollow_readonly(path)?;
+    let open_meta = file.metadata()?;
+    if open_meta.file_type().is_symlink() || !open_meta.is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("target is not a regular file {}", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut reader = file.take(MAX_SNAPSHOT_BYTES + 1);
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn apply_entry(
     workspace: &Path,
     row: &SnapshotRow,
@@ -220,34 +346,25 @@ fn apply_entry(
 ) -> Result<()> {
     let target = safe_join(workspace, &row.rel_path)?;
     if !row.existed {
-        // Keep the bytes that this restore removes so a later failure can put the file back.
-        let removed = match fs::read(&target) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match fs::remove_file(&target) {
-                    Ok(()) => {
-                        report.deleted.push(target.clone());
-                        applied.push(AppliedOp::Deleted {
-                            target,
-                            content: None,
-                        });
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(error)
-                            .with_context(|| format!("failed to remove {}", target.display()));
-                    }
-                }
-                return Ok(());
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("refusing to remove symlink {}", target.display());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => {
-                return Err(error)
-                    .with_context(|| format!("failed to remove {}", target.display()));
+            Ok(meta) if !meta.is_file() => {
+                return Err(std::io::Error::new(
+                    ErrorKind::IsADirectory,
+                    format!("not a regular file: {}", target.display()),
+                ))
+                .with_context(|| format!("failed to remove {}", target.display()));
             }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) => {
-                return Err(error).with_context(|| format!("failed to read {}", target.display()));
+                return Err(error).with_context(|| format!("failed to stat {}", target.display()));
             }
-        };
+            Ok(_) => {}
+        }
+        let removed = read_regular_file_nofollow(&target)
+            .with_context(|| format!("failed to read {}", target.display()))?;
         if let Err(error) = fs::remove_file(&target) {
             return Err(error).with_context(|| format!("failed to remove {}", target.display()));
         }
@@ -270,10 +387,30 @@ fn apply_entry(
             return Ok(());
         }
     };
+    let previous = match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("refusing to overwrite symlink {}", target.display());
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(std::io::Error::new(
+                ErrorKind::IsADirectory,
+                format!("not a regular file: {}", target.display()),
+            ))
+            .with_context(|| format!("failed to restore {}", target.display()));
+        }
+        Ok(_) => PreviousTarget::File(
+            read_regular_file_nofollow(&target)
+                .with_context(|| format!("failed to read {}", target.display()))?,
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => PreviousTarget::Missing,
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to stat {}", target.display()));
+        }
+    };
     stage_into_place(&target, &bytes)?;
     applied.push(AppliedOp::Restored {
         target: target.clone(),
-        content: bytes,
+        previous,
     });
     report.restored.push(target);
     Ok(())
@@ -311,7 +448,13 @@ fn staging_path(target: &Path) -> PathBuf {
 }
 
 fn keep_permissions(from: &Path, to: &Path) -> Result<()> {
-    match fs::metadata(from) {
+    match fs::symlink_metadata(from) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            bail!(
+                "refusing to read permissions from symlink {}",
+                from.display()
+            );
+        }
         Ok(metadata) => fs::set_permissions(to, metadata.permissions())
             .with_context(|| format!("failed to set permissions on {}", to.display())),
         Err(_) => Ok(()),
@@ -330,11 +473,20 @@ fn rollback(applied: &[AppliedOp]) -> Vec<String> {
     let mut failures = Vec::new();
     for op in applied.iter().rev() {
         match op {
-            AppliedOp::Restored { target, content } => {
-                if let Err(error) = fs::write(target, content) {
-                    failures.push(format!("{}: {error}", target.display()));
+            AppliedOp::Restored { target, previous } => match previous {
+                PreviousTarget::File(content) => {
+                    if let Err(error) = stage_into_place(target, content) {
+                        failures.push(format!("{}: {error}", target.display()));
+                    }
                 }
-            }
+                PreviousTarget::Missing => {
+                    if let Err(error) = fs::remove_file(target)
+                        && error.kind() != ErrorKind::NotFound
+                    {
+                        failures.push(format!("{}: {error}", target.display()));
+                    }
+                }
+            },
             AppliedOp::Deleted {
                 target,
                 content: Some(content),
@@ -349,32 +501,77 @@ fn rollback(applied: &[AppliedOp]) -> Vec<String> {
     failures
 }
 
-fn relative_path(workspace: &Path, path: &Path) -> Result<String> {
-    let relative = path
-        .strip_prefix(workspace)
-        .with_context(|| format!("snapshot path {} is outside the workspace", path.display()))?;
+fn canonical_workspace(workspace: &Path) -> Result<PathBuf> {
+    fs::canonicalize(workspace).with_context(|| {
+        format!(
+            "failed to canonicalize snapshot workspace {}",
+            workspace.display()
+        )
+    })
+}
+
+fn resolve_capture_target(workspace: &Path, path: &Path) -> Result<(PathBuf, String)> {
+    let workspace_canon = canonical_workspace(workspace)?;
+    let relative = if path.is_absolute() {
+        path.strip_prefix(workspace)
+            .or_else(|_| path.strip_prefix(&workspace_canon))
+            .with_context(|| format!("snapshot path {} is outside the workspace", path.display()))?
+    } else {
+        path
+    };
     let mut parts = Vec::new();
     for component in relative.components() {
         match component {
             Component::Normal(name) => parts.push(name.to_string_lossy().to_string()),
+            Component::CurDir => {}
             _ => bail!("invalid snapshot path {}", relative.display()),
         }
     }
     if parts.is_empty() {
         bail!("snapshot path is empty");
     }
-    Ok(parts.join("/"))
+    let rel_str = parts.join("/");
+    let resolved = walk_no_symlinks(&workspace_canon, &parts)?;
+    Ok((resolved, rel_str))
 }
 
 fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
-    let mut path = root.to_path_buf();
+    let workspace_canon = canonical_workspace(root)?;
+    let mut parts = Vec::new();
     for part in relative.split('/') {
-        if part.is_empty() || part == "." || part == ".." {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains('\0')
+        {
             bail!("invalid snapshot entry {relative}");
         }
-        path.push(part);
+        parts.push(part.to_string());
     }
-    Ok(path)
+    if parts.is_empty() {
+        bail!("invalid snapshot entry {relative}");
+    }
+    walk_no_symlinks(&workspace_canon, &parts)
+}
+
+fn walk_no_symlinks(workspace_canon: &Path, parts: &[String]) -> Result<PathBuf> {
+    let mut cur = workspace_canon.to_path_buf();
+    for part in parts {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("snapshot path {} traverses a symlink", cur.display());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to stat snapshot path {}", cur.display()));
+            }
+        }
+    }
+    Ok(cur)
 }
 
 #[cfg(test)]
@@ -392,7 +589,7 @@ mod tests {
             std::process::id()
         ));
         fs::create_dir_all(&dir).unwrap();
-        dir
+        fs::canonicalize(&dir).unwrap()
     }
 
     fn snapshot_store() -> SnapshotStore {
@@ -463,7 +660,7 @@ mod tests {
         assert!(message.contains("b.txt"), "{message}");
         assert_eq!(
             fs::read_to_string(workspace.join("a.txt")).unwrap(),
-            "original-a"
+            "changed-a"
         );
         assert!(workspace.join("b.txt").is_dir());
         let leftovers: Vec<String> = fs::read_dir(&workspace)
@@ -563,6 +760,126 @@ mod tests {
             message.contains("outside the workspace") || message.contains("invalid snapshot path"),
             "{message}"
         );
+        fs::remove_dir_all(&workspace).ok();
+    }
+
+    #[tokio::test]
+    async fn rollback_removes_newly_restored_missing_file() {
+        let workspace = temp_dir("rollback-missing");
+        let store = snapshot_store();
+        let turn = TurnId::new();
+        fs::write(workspace.join("a.txt"), "original-a").unwrap();
+        fs::write(workspace.join("b.txt"), "original-b").unwrap();
+        store
+            .capture(&turn, &workspace, Path::new("a.txt"))
+            .await
+            .unwrap();
+        store
+            .capture(&turn, &workspace, Path::new("b.txt"))
+            .await
+            .unwrap();
+
+        fs::remove_file(workspace.join("a.txt")).unwrap();
+        fs::remove_file(workspace.join("b.txt")).unwrap();
+        fs::create_dir(workspace.join("b.txt")).unwrap();
+
+        let error = store.restore(&turn, &workspace).await.unwrap_err();
+        assert!(format!("{error:#}").contains("b.txt"));
+        assert!(!workspace.join("a.txt").exists());
+        assert!(workspace.join("b.txt").is_dir());
+
+        fs::remove_dir_all(&workspace).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_symlinks_on_capture_and_restore() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = temp_dir("symlink");
+        let outside = temp_dir("symlink-outside");
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "secret").unwrap();
+        symlink(&outside, workspace.join("linkdir")).unwrap();
+        symlink(&secret, workspace.join("link.txt")).unwrap();
+
+        let store = snapshot_store();
+        let turn = TurnId::new();
+        let err_dir = store
+            .capture(&turn, &workspace, Path::new("linkdir/secret.txt"))
+            .await
+            .unwrap_err();
+        assert!(format!("{err_dir:#}").contains("symlink"), "{err_dir:#}");
+        let err_file = store
+            .capture(&turn, &workspace, Path::new("link.txt"))
+            .await
+            .unwrap_err();
+        assert!(format!("{err_file:#}").contains("symlink"), "{err_file:#}");
+
+        fs::write(workspace.join("normal.txt"), "v1").unwrap();
+        store
+            .capture(&turn, &workspace, Path::new("normal.txt"))
+            .await
+            .unwrap();
+        fs::remove_file(workspace.join("normal.txt")).unwrap();
+        symlink(&secret, workspace.join("normal.txt")).unwrap();
+
+        let err_restore = store.restore(&turn, &workspace).await.unwrap_err();
+        assert!(
+            format!("{err_restore:#}").contains("symlink"),
+            "{err_restore:#}"
+        );
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
+
+        fs::remove_dir_all(&workspace).ok();
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    #[tokio::test]
+    async fn restore_turns_reverts_across_multiple_turns_keeping_earliest_state() {
+        let workspace = temp_dir("multi-turn");
+        let store = snapshot_store();
+        let turn1 = TurnId::new();
+        let turn2 = TurnId::new();
+        fs::write(workspace.join("a.txt"), "v1").unwrap();
+
+        store
+            .capture(&turn1, &workspace, Path::new("a.txt"))
+            .await
+            .unwrap();
+        fs::write(workspace.join("a.txt"), "v2").unwrap();
+        store
+            .capture(&turn1, &workspace, Path::new("b.txt"))
+            .await
+            .unwrap();
+        fs::write(workspace.join("b.txt"), "created-t1").unwrap();
+
+        store
+            .capture(&turn2, &workspace, Path::new("a.txt"))
+            .await
+            .unwrap();
+        fs::write(workspace.join("a.txt"), "v3").unwrap();
+        store
+            .capture(&turn2, &workspace, Path::new("b.txt"))
+            .await
+            .unwrap();
+        fs::write(workspace.join("b.txt"), "edited-t2").unwrap();
+        store
+            .capture(&turn2, &workspace, Path::new("c.txt"))
+            .await
+            .unwrap();
+        fs::write(workspace.join("c.txt"), "created-t2").unwrap();
+
+        let report = store
+            .restore_turns(&[turn1, turn2], &workspace)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(workspace.join("a.txt")).unwrap(), "v1");
+        assert!(!workspace.join("b.txt").exists());
+        assert!(!workspace.join("c.txt").exists());
+        assert_eq!(report.restored.len(), 1);
+        assert_eq!(report.deleted.len(), 2);
+
         fs::remove_dir_all(&workspace).ok();
     }
 }

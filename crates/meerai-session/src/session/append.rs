@@ -95,12 +95,15 @@ impl Session {
         let store = self.inner.store.clone();
         storage::blocking(move || store.usage().record(&entry)).await
     }
-    pub(super) async fn append_batch(
+    pub(super) async fn lock_writes(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.inner.write_guard.clone().lock_owned().await
+    }
+    pub(super) async fn append_batch_locked(
         &self,
+        guard: tokio::sync::OwnedMutexGuard<()>,
         first: &[SessionEvent],
         last: Option<SessionEvent>,
     ) -> Result<()> {
-        let guard = self.inner.write_guard.clone().lock_owned().await;
         let store = self.inner.store.clone();
         let inner = self.inner.clone();
         let first = first.to_vec();

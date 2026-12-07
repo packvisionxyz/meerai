@@ -1337,6 +1337,7 @@ impl MultiTurnAgent {
         let Some(harness) = self.harness.as_ref() else {
             anyhow::bail!("no session to rewind");
         };
+        let turns = harness.session.turns_from(turn_id)?;
         let workspace = harness.policy.workspace_root().to_path_buf();
         let store = harness.session.snapshot_store();
         let mut restored = Vec::new();
@@ -1345,13 +1346,14 @@ impl MultiTurnAgent {
         if matches!(scope, RewindScope::Both | RewindScope::Code)
             && let Some(store) = store
         {
-            let report = store.restore(turn_id, &workspace).await?;
-            restored = report
-                .restored
+            let report = store.restore_turns(&turns, &workspace).await?;
+            let mut changed = report.restored;
+            changed.extend(report.deleted);
+            restored = changed
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect();
-            restored_paths = report.restored;
+            restored_paths = changed;
         }
 
         if let Some(harness) = self.harness.as_ref() {
@@ -1372,7 +1374,6 @@ impl MultiTurnAgent {
             harness.session.reset_conversation().await?;
         }
         self.clear_rewind_state();
-        self.projection_cache = None;
         Ok(())
     }
 
@@ -1380,6 +1381,7 @@ impl MultiTurnAgent {
         self.chat_history.clear();
         self.pending_steers.clear();
         self.pending_compact = None;
+        self.projection_cache = None;
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();

@@ -594,6 +594,94 @@ async fn rewind_restores_files_captured_before_a_write() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[tokio::test]
+async fn multi_turn_rewind_restores_files_across_later_turns() {
+    let root = std::env::temp_dir().join(format!(
+        "meerai-multi-rewind-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("a.txt"), "v1").unwrap();
+
+    let session = persistent_session(&root).await;
+    let policy = auto_mode().with_workspace_root(workspace.clone());
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "w1".to_string(),
+            fn_name: "writer-write".to_string(),
+            fn_arguments: serde_json::json!({"path": "a.txt", "content": "v2"}),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("turn 1 done"))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "w2".to_string(),
+            fn_name: "writer-write".to_string(),
+            fn_arguments: serde_json::json!({"path": "a.txt", "content": "v3"}),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "w3".to_string(),
+            fn_name: "writer-write".to_string(),
+            fn_arguments: serde_json::json!({"path": "b.txt", "content": "created-t2"}),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("turn 2 done"))],
+    ]));
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(WritingToolset {
+            root: workspace.clone(),
+        })],
+        "",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("turn 1", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    agent
+        .prompt_streaming("turn 2", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("a.txt")).unwrap(),
+        "v3"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("b.txt")).unwrap(),
+        "created-t2"
+    );
+
+    let turn1_id = session
+        .events()
+        .iter()
+        .find_map(|entry| match &entry.event {
+            SessionEvent::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
+            _ => None,
+        })
+        .expect("turn 1 started");
+
+    agent
+        .rewind(&turn1_id, crate::events::RewindScope::Both)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("a.txt")).unwrap(),
+        "v1"
+    );
+    assert!(!workspace.join("b.txt").exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn turn_failed_hook_receives_the_error() {
