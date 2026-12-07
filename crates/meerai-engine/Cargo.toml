@@ -1,0 +1,43 @@
+[package]
+name = "meerai-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+host = ["dep:meerai-host"]
+hub = ["host", "dep:meerai-hub"]
+
+[dependencies]
+meerai-acp = { workspace = true }
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-core = { workspace = true }
+meerai-host = { workspace = true , optional = true }
+meerai-hub = { workspace = true , optional = true }
+meerai-mcp = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-providers = { workspace = true }
+meerai-session = { workspace = true }
+meerai-skills = { workspace = true }
+meerai-store = { workspace = true }
+meerai-tools = { workspace = true }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

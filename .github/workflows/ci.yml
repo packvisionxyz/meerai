@@ -77,13 +77,13 @@ jobs:
         with:
           node-version: "24"
           cache: pnpm
-          cache-dependency-path: meerai-web/app/pnpm-lock.yaml
+          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
 
       - name: Build browser bundle
         run: python3 scripts/build-web.py
 
       - name: Run browser app tests
-        working-directory: meerai-web/app
+        working-directory: crates/meerai-web/app
         run: pnpm test
 
       - name: Run tests

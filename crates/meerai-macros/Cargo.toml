@@ -1,0 +1,31 @@
+[package]
+name = "meerai-macros"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "meerai_macros"
+proc-macro = true
+
+[dependencies]
+convert_case = "0.12"
+darling = "0.24"
+proc-macro2 = "1.0"
+quote = "1.0"
+syn = "3.0"
+
+[dev-dependencies]
+meerai-core = { workspace = true }
+futures-test = "0.3"
+insta = "1.42"
+prettyplease = "0.3"
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

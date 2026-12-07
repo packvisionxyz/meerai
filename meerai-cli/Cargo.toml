@@ -20,22 +20,22 @@ tui = ["dep:meerai-tui", "dep:meerai-host", "meerai-engine/host"]
 web = ["dep:meerai-web", "dep:meerai-hub", "dep:meerai-host", "meerai-engine/hub"]
 
 [dependencies]
-meerai-acp = { path = "../meerai-acp/" }
-meerai-agents = { path = "../meerai-agents/" }
-meerai-common = { path = "../meerai-common/" }
-meerai-core = { path = "../meerai-core/" }
-meerai-engine = { path = "../meerai-engine/" }
-meerai-host = { path = "../meerai-host/", optional = true }
-meerai-hub = { path = "../meerai-hub/", optional = true }
-meerai-mcp = { path = "../meerai-mcp/" }
-meerai-policy = { path = "../meerai-policy/" }
-meerai-providers = { path = "../meerai-providers/" }
-meerai-session = { path = "../meerai-session/" }
-meerai-skills = { path = "../meerai-skills/" }
-meerai-store = { path = "../meerai-store/" }
-meerai-tools = { path = "../meerai-tools/" }
-meerai-tui = { path = "../meerai-tui/", optional = true }
-meerai-web = { path = "../meerai-web/", optional = true }
+meerai-acp = { workspace = true }
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-core = { workspace = true }
+meerai-engine = { workspace = true }
+meerai-host = { workspace = true , optional = true }
+meerai-hub = { workspace = true , optional = true }
+meerai-mcp = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-providers = { workspace = true }
+meerai-session = { workspace = true }
+meerai-skills = { workspace = true }
+meerai-store = { workspace = true }
+meerai-tools = { workspace = true }
+meerai-tui = { workspace = true , optional = true }
+meerai-web = { workspace = true , optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

@@ -2378,10 +2378,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "meerai-input"
-version = "0.4.1"
-
-[[package]]
 name = "meerai-macros"
 version = "0.4.1"
 dependencies = [
@@ -2585,7 +2581,6 @@ dependencies = [
  "meerai-common",
  "meerai-core",
  "meerai-host",
- "meerai-input",
  "meerai-policy",
  "meerai-session",
  "meerai-skills",

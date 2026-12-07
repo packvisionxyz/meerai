@@ -218,7 +218,7 @@ def parse_args(default_out: Path) -> argparse.Namespace:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    args = parse_args(repo_root / "meerai-web" / "assets")
+    args = parse_args(repo_root / "crates" / "meerai-web" / "assets")
     written = generate_assets(args.out.resolve())
     for path in written:
         print(f"wrote {os.path.relpath(path, repo_root)} ({path.stat().st_size} bytes)")

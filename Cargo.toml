@@ -1,5 +1,5 @@
 [workspace]
-members = ["meerai-*"]
+members = ["meerai-cli", "crates/*", "tools/*"]
 resolver = "2"
 
 [profile.dev]
@@ -20,6 +20,28 @@ homepage = "https://meerai.packvision.xyz"
 publish = false
 
 [workspace.dependencies]
+# Internal Crates
+meerai-acp = { path = "crates/meerai-acp" }
+meerai-agents = { path = "crates/meerai-agents" }
+meerai-commands = { path = "crates/meerai-commands" }
+meerai-common = { path = "crates/meerai-common" }
+meerai-core = { path = "crates/meerai-core" }
+meerai-engine = { path = "crates/meerai-engine" }
+meerai-host = { path = "crates/meerai-host" }
+meerai-hub = { path = "crates/meerai-hub" }
+meerai-macros = { path = "crates/meerai-macros" }
+meerai-mcp = { path = "crates/meerai-mcp" }
+meerai-policy = { path = "crates/meerai-policy" }
+meerai-providers = { path = "crates/meerai-providers" }
+meerai-session = { path = "crates/meerai-session" }
+meerai-skills = { path = "crates/meerai-skills" }
+meerai-store = { path = "crates/meerai-store" }
+meerai-syntax = { path = "crates/meerai-syntax" }
+meerai-tools = { path = "crates/meerai-tools" }
+meerai-tui = { path = "crates/meerai-tui" }
+meerai-web = { path = "crates/meerai-web" }
+meerai-web-protocol = { path = "crates/meerai-web-protocol" }
+
 # AI / LLM
 genai = "0.7"
 

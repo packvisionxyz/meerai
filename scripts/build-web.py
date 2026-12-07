@@ -102,7 +102,7 @@ def resolve_cargo(env: dict[str, str]) -> str:
 
 
 def ensure_favicons(repo_root: Path) -> None:
-    assets_dir = repo_root / "meerai-web" / "assets"
+    assets_dir = repo_root / "crates" / "meerai-web" / "assets"
     if not all((assets_dir / name).is_file() for name in REQUIRED_ASSETS):
         subprocess.run(
             [
@@ -116,7 +116,7 @@ def ensure_favicons(repo_root: Path) -> None:
 
 
 def build_wasm_core(repo_root: Path, app_dir: Path, args: argparse.Namespace) -> None:
-    core_dir = repo_root / "meerai-web-core"
+    core_dir = repo_root / "crates" / "meerai-web-core"
     manifest = core_dir / "Cargo.toml"
     env = os.environ.copy()
     cargo = resolve_cargo(env)
@@ -325,7 +325,7 @@ def build_react(app_dir: Path, out: Path, max_bundle_gzip_kb: int) -> None:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    app_dir = repo_root / "meerai-web" / "app"
+    app_dir = repo_root / "crates" / "meerai-web" / "app"
     args = parse_args(repo_root / "target" / "web")
     out = args.out.resolve()
 

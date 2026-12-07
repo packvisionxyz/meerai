@@ -10,7 +10,7 @@ import sys
 
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
-    out = repo_root / "meerai-web" / "app" / "src" / "protocol" / "generated"
+    out = repo_root / "crates" / "meerai-web" / "app" / "src" / "protocol" / "generated"
 
     if out.exists():
         shutil.rmtree(out)

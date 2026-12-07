@@ -1,0 +1,23 @@
+[package]
+name = "meerai-common"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+meerai-core = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-store = { workspace = true }
+
+anyhow = { workspace = true }
+git2 = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }

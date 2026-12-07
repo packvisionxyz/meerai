@@ -1,0 +1,43 @@
+[package]
+name = "meerai-hub"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-core = { workspace = true }
+meerai-host = { workspace = true }
+meerai-mcp = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
+meerai-store = { workspace = true }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+futures = { workspace = true }
+getrandom = { workspace = true }
+jiff = { workspace = true }
+reqwest = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+meerai-providers = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = "3"
+zeroize = { workspace = true }

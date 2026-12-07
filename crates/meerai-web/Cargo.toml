@@ -1,0 +1,46 @@
+[package]
+name = "meerai-web"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-core = { workspace = true }
+meerai-host = { workspace = true }
+meerai-hub = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
+meerai-store = { workspace = true }
+meerai-web-protocol = { workspace = true }
+
+anyhow = { workspace = true }
+base64 = { workspace = true }
+bytes = "1"
+futures = { workspace = true }
+getrandom = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+mime_guess = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+meerai-agents = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
+tempfile = "3"

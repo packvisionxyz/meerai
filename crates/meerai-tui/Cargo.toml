@@ -1,0 +1,43 @@
+[package]
+name = "meerai-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["update"]
+update = ["meerai-host/update"]
+
+[dependencies]
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-commands = { workspace = true }
+meerai-core = { workspace = true }
+meerai-host = { workspace = true , default-features = false }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
+meerai-skills = { workspace = true }
+meerai-store = { workspace = true }
+meerai-syntax = { workspace = true }
+
+anyhow = { workspace = true }
+crossterm = { workspace = true }
+futures = { workspace = true }
+ratatui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+comrak = { workspace = true }
+regex = { workspace = true }
+tokio = { workspace = true }
+unicode-width = { workspace = true }
+jiff = { workspace = true }
+
+[dev-dependencies]
+git2 = { workspace = true }
+tempfile = "3"

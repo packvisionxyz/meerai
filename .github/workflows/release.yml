@@ -192,7 +192,7 @@ jobs:
         with:
           node-version: "24"
           cache: pnpm
-          cache-dependency-path: meerai-web/app/pnpm-lock.yaml
+          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
 
       - name: Build the browser bundle
         shell: bash

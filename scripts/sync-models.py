@@ -184,7 +184,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "meerai-common" / "models.yml",
+        default=Path(__file__).resolve().parent.parent / "crates" / "meerai-common" / "models.yml",
     )
     args = parser.parse_args()
 

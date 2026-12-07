@@ -9,7 +9,6 @@ import sys
 
 # Dev dependencies do not ship. Build, optional, and target-specific edges still count.
 ONLY = {
-    "meerai-input": frozenset(),
     "meerai-commands": frozenset(),
     "meerai-web-protocol": frozenset({"serde", "ts-rs"}),
     "meerai-web-core": frozenset({"comrak", "meerai-commands", "serde", "serde_json", "wasm-bindgen"}),
