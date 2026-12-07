@@ -335,8 +335,8 @@ async fn harness_dual_writes_session_events() {
         kinds,
         vec![
             "turn_started",
-            "user_message",
             "system_message",
+            "user_message",
             "step_started",
             "assistant_message",
             "tool_call",
@@ -347,7 +347,7 @@ async fn harness_dual_writes_session_events() {
         ]
     );
 
-    match &events[2] {
+    match &events[1] {
         SessionEvent::SystemMessage {
             sections,
             generation,
@@ -1729,15 +1729,7 @@ async fn turn_end_heals_calls_left_unexecuted_by_a_cancel() {
         .position(|event| matches!(event, SessionEvent::TurnEnded { .. }))
         .expect("turn must end");
     let before_end = &events[..turn_ended];
-    assert_eq!(
-        before_end
-            .iter()
-            .filter(|event| matches!(event, SessionEvent::ToolResult { .. }))
-            .count(),
-        0,
-        "cancel during planning must leave results unlogged"
-    );
-    let repaired: Vec<CallId> = events[turn_ended..]
+    let repaired: Vec<CallId> = before_end
         .iter()
         .filter_map(|event| match event {
             SessionEvent::ToolResult { call_id, output } => {
@@ -1754,6 +1746,14 @@ async fn turn_end_heals_calls_left_unexecuted_by_a_cancel() {
     assert_eq!(
         repaired,
         vec![CallId::from_raw("call-1"), CallId::from_raw("call-2")]
+    );
+    assert_eq!(
+        events[turn_ended..]
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::ToolResult { .. }))
+            .count(),
+        0,
+        "healed results must land before TurnEnded"
     );
 
     session.heal_dangling_tool_calls().await.unwrap();
@@ -1863,4 +1863,37 @@ async fn a_schema_admitted_mid_turn_reaches_the_next_step() {
         "a schema admitted mid-turn must be counted on the next step: before {before}, after {after}"
     );
     assert!(after > 900, "the 4 KB schema must be counted, got {after}");
+}
+
+#[tokio::test]
+async fn unharnessed_abort_heals_dangling_tool_calls_in_chat_history() {
+    let cancel = CancellationToken::new();
+    let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        tool_end(vec![tool_call("raw-1", "one"), tool_call("raw-2", "two")]),
+    )]]));
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer,
+        "gemini::gemini-3.8-flash",
+        vec![Box::new(PlanningCancelToolset {
+            cancel: cancel.clone(),
+        })],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent.prompt_streaming("go", &tx, cancel).await.unwrap();
+
+    let responses: Vec<_> = agent
+        .history()
+        .iter()
+        .flat_map(|msg| msg.content.tool_responses())
+        .collect();
+    assert_eq!(responses.len(), 2, "{responses:?}");
+    assert!(
+        responses
+            .iter()
+            .all(|resp| resp.content.contains("interrupted before completion")),
+        "{responses:?}"
+    );
 }

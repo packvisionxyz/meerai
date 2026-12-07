@@ -335,6 +335,7 @@ impl MultiTurnAgent {
             .await;
             return (turn_id, Err(TurnError::config(anyhow!(reason))));
         }
+        self.sync_system_message(event_tx).await;
         self.log_event(
             event_tx,
             SessionEvent::UserMessage {
@@ -348,13 +349,13 @@ impl MultiTurnAgent {
         {
             let _ = harness.session.set_title(title).await;
         }
-        self.sync_system_message(event_tx).await;
 
         let outcome = match self
             .stream_turn(prompt, images, &turn_id, event_tx, cancel, inbox)
             .await
         {
             Ok((text, reason)) => {
+                self.heal_before_turn_end(event_tx).await;
                 self.log_event(
                     event_tx,
                     SessionEvent::TurnEnded {
@@ -386,6 +387,7 @@ impl MultiTurnAgent {
                     event_tx,
                 )
                 .await;
+                self.heal_before_turn_end(event_tx).await;
                 self.log_event(
                     event_tx,
                     SessionEvent::TurnEnded {
@@ -400,6 +402,19 @@ impl MultiTurnAgent {
             }
         };
         if let Some(harness) = &self.harness {
+            harness.policy.clear_scoped_grants(GrantScope::Turn);
+        }
+        self.outside_read_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
+        self.outside_write_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
+        self.sandbox_escape_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
+        (turn_id, outcome)
+    }
+
+    async fn heal_before_turn_end(&mut self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
+        if let Some(harness) = &self.harness {
             if let Err(error) = harness.session.heal_dangling_tool_calls().await {
                 self.log_event(
                     event_tx,
@@ -411,15 +426,10 @@ impl MultiTurnAgent {
                 )
                 .await;
             }
-            harness.policy.clear_scoped_grants(GrantScope::Turn);
+            self.projection_cache = None;
+        } else {
+            self.heal_chat_history_dangling_tool_calls();
         }
-        self.outside_read_grants
-            .retain(|_, scope| *scope != GrantScope::Turn);
-        self.outside_write_grants
-            .retain(|_, scope| *scope != GrantScope::Turn);
-        self.sandbox_escape_grants
-            .retain(|_, scope| *scope != GrantScope::Turn);
-        (turn_id, outcome)
     }
 
     async fn stream_turn(

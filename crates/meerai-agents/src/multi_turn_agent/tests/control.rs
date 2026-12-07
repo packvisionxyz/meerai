@@ -958,3 +958,193 @@ async fn extra_high_effort_maps_to_xhigh_and_clamps_to_the_model_set() {
         "a model without effort support receives no reasoning hint"
     );
 }
+
+#[tokio::test]
+async fn idle_submit_prompt_with_images_runs_turn_with_images() {
+    let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        text_end("saw image"),
+    )]]));
+    let agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gpt-4o-mini",
+        vec![],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPromptWithImages {
+            prompt: "describe".to_string(),
+            images: vec![PromptImage {
+                mime_type: "image/png".to_string(),
+                image_base64: "AQID".to_string(),
+                name: Some("pixel.png".to_string()),
+            }],
+        })
+        .unwrap();
+
+    let mut completed = false;
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed);
+
+    let reqs = streamer.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    let user_msg = &reqs[0].messages[0];
+    assert!(!user_msg.content.binaries().is_empty());
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+}
+
+#[tokio::test]
+async fn mid_turn_reset_resets_harness_session_and_clears_queued_prompts() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let streamer = Arc::new(GatedStreamer {
+        turns: Mutex::new(
+            vec![
+                vec![ChatStreamEvent::End(text_end("first"))],
+                vec![ChatStreamEvent::End(text_end("fresh"))],
+            ]
+            .into(),
+        ),
+        requests: Mutex::new(Vec::new()),
+        gate_index: 0,
+        started: started.clone(),
+        release: release.clone(),
+    });
+
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gpt-4o-mini",
+        vec![],
+        "Be brief.",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("first".to_string()))
+        .unwrap();
+    started.notified().await;
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt(
+            "queued-before-reset".to_string(),
+        ))
+        .unwrap();
+    cmd_tx.send(AgentCommand::Reset).unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    release.notify_one();
+
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    cmd_tx.send(AgentCommand::InspectContext).unwrap();
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::ContextUpdated { .. }) {
+            break;
+        }
+    }
+
+    assert!(
+        session_events(&session)
+            .iter()
+            .any(|ev| matches!(ev, SessionEvent::ConversationReset { .. }))
+    );
+
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("after-reset".to_string()))
+        .unwrap();
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+
+    let reqs = streamer.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let second_msgs = format!("{:?}", reqs[1].messages);
+    assert!(
+        !second_msgs.contains("queued-before-reset"),
+        "{second_msgs}"
+    );
+    assert!(!second_msgs.contains("first"), "{second_msgs}");
+    assert!(second_msgs.contains("after-reset"), "{second_msgs}");
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+}
+
+#[tokio::test]
+async fn mid_turn_rewind_is_deferred_and_runs_after_turn_finishes() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let streamer = Arc::new(GatedStreamer {
+        turns: Mutex::new(
+            vec![
+                vec![ChatStreamEvent::End(text_end("turn one"))],
+                vec![ChatStreamEvent::End(text_end("turn two"))],
+            ]
+            .into(),
+        ),
+        requests: Mutex::new(Vec::new()),
+        gate_index: 1,
+        started: started.clone(),
+        release: release.clone(),
+    });
+
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gpt-4o-mini",
+        vec![],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("turn one".to_string()))
+        .unwrap();
+    let turn1_id = loop {
+        match rx.recv().await {
+            Some(AgentEvent::TurnCompleted { turn_id, .. }) => break turn_id,
+            Some(_) => {}
+            None => panic!("worker ended unexpectedly"),
+        }
+    };
+
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("turn two".to_string()))
+        .unwrap();
+    started.notified().await;
+    cmd_tx
+        .send(AgentCommand::Rewind {
+            turn_id: turn1_id.clone(),
+            scope: crate::events::RewindScope::Conversation,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    release.notify_one();
+
+    let mut rewind_seen = false;
+    while let Some(ev) = rx.recv().await {
+        if let AgentEvent::RewindCompleted { turn_id, error, .. } = ev {
+            assert_eq!(turn_id, turn1_id);
+            assert_eq!(error, None);
+            rewind_seen = true;
+            break;
+        }
+    }
+    assert!(rewind_seen);
+    let _ = cmd_tx.send(AgentCommand::Quit);
+}

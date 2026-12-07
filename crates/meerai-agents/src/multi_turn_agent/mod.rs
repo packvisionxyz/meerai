@@ -1392,6 +1392,25 @@ impl MultiTurnAgent {
         self.auto_approved_notified = false;
     }
 
+    pub(super) fn heal_chat_history_dangling_tool_calls(&mut self) {
+        let mut pending: Vec<String> = Vec::new();
+        for message in &self.chat_history {
+            let calls = message.content.tool_calls();
+            if !calls.is_empty() {
+                pending = calls.into_iter().map(|call| call.call_id.clone()).collect();
+            }
+            for response in message.content.tool_responses() {
+                pending.retain(|id| id != &response.call_id);
+            }
+        }
+        for call_id in pending {
+            self.chat_history.push(ChatMessage::from(ToolResponse::new(
+                call_id,
+                "Error: tool execution interrupted before completion",
+            )));
+        }
+    }
+
     pub fn reset(&mut self) {
         self.chat_history.clear();
         self.session_id = generate_opencode_session_id();

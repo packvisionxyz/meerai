@@ -78,12 +78,25 @@ pub fn spawn_worker(
                 },
             };
             match cmd {
-                AgentCommand::SubmitPrompt(prompt) | AgentCommand::Steer(prompt) => {
-                    queued.push_back(QueuedPrompt {
-                        text: prompt,
-                        images: Vec::new(),
-                        model: None,
-                    });
+                cmd @ (AgentCommand::SubmitPrompt(_)
+                | AgentCommand::SubmitPromptWithImages { .. }
+                | AgentCommand::Steer(_)) => {
+                    let initial = match cmd {
+                        AgentCommand::SubmitPrompt(prompt) | AgentCommand::Steer(prompt) => {
+                            QueuedPrompt {
+                                text: prompt,
+                                images: Vec::new(),
+                                model: None,
+                            }
+                        }
+                        AgentCommand::SubmitPromptWithImages { prompt, images } => QueuedPrompt {
+                            text: prompt,
+                            images,
+                            model: None,
+                        },
+                        _ => unreachable!(),
+                    };
+                    queued.push_back(initial);
                     let mut recovery_attempts = 0usize;
 
                     while let Some(QueuedPrompt {
@@ -217,6 +230,9 @@ pub fn spawn_worker(
                                                                     model: None,
                                                                 });
                                                             }
+                                                            Some(command @ AgentCommand::Rewind { .. }) => {
+                                                                deferred.push_back(command);
+                                                            }
                                                             Some(
                                                                 command @ (AgentCommand::SpawnSubagent { .. }
                                                                 | AgentCommand::CancelSubagent { .. }),
@@ -238,8 +254,7 @@ pub fn spawn_worker(
                                                                 | AgentCommand::ApplySkill { .. }
                                                                 | AgentCommand::SetSampling { .. }
                                                                 | AgentCommand::Reload { .. }
-                                                                | AgentCommand::SetHooks(_)
-                                                                | AgentCommand::Rewind { .. }),
+                                                                | AgentCommand::SetHooks(_)),
                                                             ) => {
                                                                 let _ = inbox_tx.send(command);
                                                             }
@@ -248,6 +263,8 @@ pub fn spawn_worker(
                                                 }
                             }
                         }
+
+                        let _ = agent.drain_inbox(&event_tx, Some(&mut inbox_rx)).await;
 
                         while let Ok(command) = cmd_rx.try_recv() {
                             match command {
@@ -288,8 +305,14 @@ pub fn spawn_worker(
                             agent.set_plan_usage(plan_usage);
                         }
                         if pending_reset {
+                            queued.clear();
                             agent.end_session(&event_tx).await;
-                            agent.reset();
+                            if let Err(err) = agent.reset_conversation().await {
+                                let _ = event_tx.send(AgentEvent::Error {
+                                    code: ErrorCode::Internal,
+                                    message: format!("reset failed: {err:#}"),
+                                });
+                            }
                             agent.start_session(&event_tx).await;
                         }
                         let had_recovery = recovery.is_some();
@@ -513,7 +536,6 @@ pub fn spawn_worker(
                 AgentCommand::Cancel => {}
                 AgentCommand::Approve { .. } => {}
                 AgentCommand::AnswerQuestion { .. } => {}
-                AgentCommand::SubmitPromptWithImages { .. } => {}
                 AgentCommand::Quit => break,
             }
         }
