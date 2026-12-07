@@ -28,9 +28,11 @@ pub(crate) async fn open_or_create_latest_thread(
     store: &Store,
     registry: &Arc<SessionRegistry>,
     opener: &Arc<dyn SessionOpener>,
+    data_dir: Option<&Path>,
     agent: &HubAgent,
     max_turn_secs: u64,
 ) -> Result<SessionId, HubError> {
+    let cwd = thread_cwd(data_dir, agent)?;
     let hub = store.hub();
     match hub.latest_thread_for_agent(&agent.id)? {
         Some(session_id) => {
@@ -45,7 +47,7 @@ pub(crate) async fn open_or_create_latest_thread(
         }
         None => {
             let opened = opener
-                .create_hub_session(Path::new(&agent.workspace), &agent.id, max_turn_secs)
+                .create_hub_session(&cwd, &agent.id, max_turn_secs)
                 .await?;
             let sid = opened.session_id.clone();
             hub.attach_session_to_agent(sid.as_str(), &agent.id, None)?;

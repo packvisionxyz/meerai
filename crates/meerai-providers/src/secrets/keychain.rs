@@ -60,10 +60,11 @@ fn decode_secret(bytes: Vec<u8>) -> Result<String> {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::io::Write;
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
 
-    use anyhow::{Context, Result, anyhow};
+    use anyhow::{Context, Result, anyhow, ensure};
     use zeroize::{Zeroize, Zeroizing};
 
     // The CLI is Apple-signed, so a keychain grant names a stable identity that
@@ -130,13 +131,50 @@ mod platform {
         Err(failure("read", output.status, &output.stderr))
     }
 
-    pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
-        // -X keeps the secret in hex form in argv; the CLI has no stdin input.
+    fn validate_identifier(label: &str, value: &str) -> Result<()> {
+        ensure!(
+            !value.is_empty()
+                && !value.chars().any(|ch| ch.is_control()
+                    || ch.is_whitespace()
+                    || matches!(ch, '"' | '\'' | '\\')),
+            "invalid macOS Keychain {label}"
+        );
+        Ok(())
+    }
+
+    fn interactive_set_command(
+        service: &str,
+        account: &str,
+        secret: &str,
+    ) -> Result<Zeroizing<String>> {
+        validate_identifier("service", service)?;
+        validate_identifier("account", account)?;
         let payload = hex_encode(secret.as_bytes());
-        let output = command("add-generic-password", service, account)
-            .args(["-U", "-X", payload.as_str()])
-            .output()
-            .context("could not invoke security add-generic-password")?;
+        Ok(Zeroizing::new(format!(
+            "add-generic-password -U -s {service} -a {account} -X {}\n",
+            payload.as_str()
+        )))
+    }
+
+    pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
+        let mut script = interactive_set_command(service, account, secret)?;
+        let mut child = Command::new(SECURITY)
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("could not invoke security -i")?;
+        let write_result = child
+            .stdin
+            .take()
+            .context("missing stdin for security -i")?
+            .write_all(script.as_bytes());
+        script.zeroize();
+        write_result.context("could not write command to security -i")?;
+        let output = child
+            .wait_with_output()
+            .context("could not wait for security -i")?;
         if !output.status.success() {
             return Err(failure("write", output.status, &output.stderr));
         }
@@ -178,6 +216,18 @@ mod platform {
             assert!(text.contains("51"));
             assert!(text.contains("denied"));
             assert!(!text.contains('\n'));
+        }
+
+        #[test]
+        fn interactive_set_command_uses_stdin_hex_and_rejects_unsafe_identifiers() {
+            let cmd = interactive_set_command("meerai", "acct-1", "tok").unwrap();
+            assert_eq!(
+                &*cmd,
+                "add-generic-password -U -s meerai -a acct-1 -X 746f6b\n"
+            );
+            assert!(interactive_set_command("meerai\nevil", "acct", "tok").is_err());
+            assert!(interactive_set_command("meerai", "acct \"bad\"", "tok").is_err());
+            assert!(interactive_set_command("", "acct", "tok").is_err());
         }
     }
 }

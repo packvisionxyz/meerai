@@ -143,6 +143,7 @@ impl HttpTelegramApi {
     pub fn new() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(TELEGRAM_CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "failed to construct HTTP client".to_string())?;
         Ok(Self { client })

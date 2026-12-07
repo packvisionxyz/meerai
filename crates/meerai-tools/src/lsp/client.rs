@@ -26,6 +26,9 @@ use super::uri::path_to_uri;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const DIAG_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_LSP_HEADERS: usize = 64;
+const MAX_LSP_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 type PendingMap = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>>;
 type DiagnosticsMap = Arc<Mutex<HashMap<String, Vec<Diagnostic>>>>;
@@ -441,19 +444,33 @@ async fn read_loop(
     diag_notify.notify_waiters();
 }
 
-async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>, ()> {
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> Result<Option<Value>, ()> {
     let mut content_length: Option<usize> = None;
     let mut line = String::new();
+    let mut header_count = 0usize;
 
     loop {
         line.clear();
-        let bytes_read = reader.read_line(&mut line).await.map_err(|_| ())?;
+        let bytes_read = reader
+            .take((MAX_LSP_HEADER_LINE_BYTES + 1) as u64)
+            .read_line(&mut line)
+            .await
+            .map_err(|_| ())?;
         if bytes_read == 0 {
             return Ok(None);
+        }
+        if bytes_read > MAX_LSP_HEADER_LINE_BYTES {
+            return Err(());
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_LSP_HEADERS {
+            return Err(());
         }
         if let Some((name, value)) = trimmed.split_once(':')
             && name.trim().eq_ignore_ascii_case("content-length")
@@ -463,8 +480,31 @@ async fn read_frame(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>
     }
 
     let len = content_length.ok_or(())?;
+    if len > MAX_LSP_MESSAGE_BYTES {
+        return Err(());
+    }
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf).await.map_err(|_| ())?;
     let value = serde_json::from_slice(&buf).map_err(|_| ())?;
     Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_frame_rejects_oversized_content_length_and_too_many_headers() {
+        let oversized = format!("Content-Length: {}\r\n\r\n", MAX_LSP_MESSAGE_BYTES + 1);
+        let mut reader = BufReader::new(oversized.as_bytes());
+        assert!(read_frame(&mut reader).await.is_err());
+
+        let mut many_headers = String::new();
+        for i in 0..=MAX_LSP_HEADERS {
+            many_headers.push_str(&format!("X-Header-{i}: val\r\n"));
+        }
+        many_headers.push_str("\r\n");
+        let mut hdr_reader = BufReader::new(many_headers.as_bytes());
+        assert!(read_frame(&mut hdr_reader).await.is_err());
+    }
 }

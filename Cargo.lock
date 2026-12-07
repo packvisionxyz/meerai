@@ -2531,6 +2531,8 @@ name = "meerai-tools"
 version = "0.4.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
  "globset",
  "grep-matcher",
  "grep-regex",
@@ -2546,6 +2548,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar 3.2.1",
+ "subtle",
  "tempfile",
  "tokio",
  "tree-sitter",

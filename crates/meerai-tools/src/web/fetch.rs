@@ -137,14 +137,11 @@ impl WebTools {
         success_run(output)
     }
 
-    pub(super) async fn allowed_target(&self, url: &Url) -> Result<(), String> {
-        self.resolve_target(url).await.map(|_| ())
-    }
-
-    /// A client that can only reach the addresses just validated for `url`.
-    /// A literal address already is the destination; a domain is pinned to the
-    /// exact set the guard checked, so a second lookup cannot change it.
-    fn client_for(&self, url: &Url, addresses: &[std::net::SocketAddr]) -> Option<reqwest::Client> {
+    pub(super) fn client_for(
+        &self,
+        url: &Url,
+        addresses: &[std::net::SocketAddr],
+    ) -> Option<reqwest::Client> {
         if self.allow_private_networks() {
             return self.client().cloned();
         }
@@ -301,6 +298,11 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v4.is_broadcast()
                 || octets[0] == 0
                 || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 0 && (octets[2] == 0 || octets[2] == 2))
+                || (octets[0] == 198 && (18..=19).contains(&octets[1]))
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113)
+                || octets[0] >= 240
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
@@ -312,6 +314,12 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (segments[0] & 0xfe00) == 0xfc00
                 || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xffc0) == 0xfec0
+                || (segments[0] == 0x0064
+                    && segments[1] == 0xff9b
+                    && ((segments[2..6] == [0, 0, 0, 0]) || segments[2] == 1))
+                || segments[0] == 0x2002
+                || (segments[0] == 0x2001 && (segments[1] == 0 || segments[1] == 0x0db8))
         }
     }
 }
@@ -674,5 +682,32 @@ mod tests {
                 .as_deref(),
             Some("rust")
         );
+    }
+
+    #[test]
+    fn blocks_special_ipv4_and_ipv6_ranges() {
+        for addr in [
+            "127.0.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "240.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2001::1",
+            "2001:db8::1",
+            "fec0::1",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(is_blocked_ip(ip), "{addr} must be blocked");
+        }
+        for public in ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"] {
+            let ip: IpAddr = public.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "{public} should be allowed");
+        }
     }
 }

@@ -639,6 +639,7 @@ impl HubSupervisor {
             &self.store,
             &self.registry,
             &self.opener,
+            self.data_dir.as_deref(),
             &orchestrator,
             DEFAULT_MAX_TURN_SECS,
         )

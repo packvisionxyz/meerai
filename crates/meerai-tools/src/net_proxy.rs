@@ -3,10 +3,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use meerai_core::network::CompiledNetworkAllowlist;
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 use url::{Host, Url};
 
@@ -19,13 +21,33 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct AllowlistProxy {
     port: u16,
+    auth_token: String,
+    shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
 impl Drop for AllowlistProxy {
     fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
         self.task.abort();
     }
+}
+
+fn generate_proxy_token() -> io::Result<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|err| io::Error::other(format!("rng failed: {err}")))?;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn expected_proxy_auth(token: &str) -> String {
+    let creds = format!("meerai:{token}");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(creds.as_bytes());
+    format!("Basic {encoded}")
 }
 
 impl AllowlistProxy {
@@ -44,28 +66,47 @@ impl AllowlistProxy {
     ) -> io::Result<Self> {
         let allowlist = CompiledNetworkAllowlist::compile(allow_groups)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        let auth_token = generate_proxy_token()?;
+        let expected_auth = Arc::new(expected_proxy_auth(&auth_token));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let allowlist = Arc::new(allowlist);
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+        let (shutdown, _) = watch::channel(false);
+        let mut accept_shutdown = shutdown.subscribe();
 
         let task = tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
+                let accepted = tokio::select! {
+                    _ = accept_shutdown.changed() => break,
+                    res = listener.accept() => match res {
+                        Ok(conn) => conn,
+                        Err(_) => break,
+                    }
                 };
+                let (stream, _) = accepted;
                 let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
                     break;
                 };
                 let allowlist = Arc::clone(&allowlist);
+                let expected_auth = Arc::clone(&expected_auth);
+                let mut client_shutdown = accept_shutdown.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let _ = handle_client(stream, allowlist, allow_private_ips).await;
+                    tokio::select! {
+                        _ = client_shutdown.changed() => {}
+                        _ = handle_client(stream, allowlist, &expected_auth, allow_private_ips) => {}
+                    }
                 });
             }
         });
 
-        Ok(Self { port, task })
+        Ok(Self {
+            port,
+            auth_token,
+            shutdown,
+            task,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -73,13 +114,19 @@ impl AllowlistProxy {
     }
 
     pub fn proxy_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("http://meerai:{}@127.0.0.1:{}", self.auth_token, self.port)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auth_header(&self) -> String {
+        expected_proxy_auth(&self.auth_token)
     }
 }
 
 async fn handle_client(
     mut client: TcpStream,
     allowlist: Arc<CompiledNetworkAllowlist>,
+    expected_auth: &str,
     allow_private_ips: bool,
 ) -> io::Result<()> {
     let Some((header_bytes, rest)) = read_http_head(&mut client).await? else {
@@ -99,10 +146,14 @@ async fn handle_client(
         return send_error(&mut client, "400 Bad Request", "Unsupported HTTP version").await;
     }
 
+    let headers: Vec<&str> = lines.collect();
+    if !proxy_authorized(&headers, expected_auth) {
+        return send_proxy_auth_required(&mut client).await;
+    }
+
     if method.eq_ignore_ascii_case("CONNECT") {
         handle_connect(client, target, &rest, &allowlist, allow_private_ips).await
     } else {
-        let headers: Vec<&str> = lines.collect();
         handle_http(
             client,
             method,
@@ -115,6 +166,33 @@ async fn handle_client(
         )
         .await
     }
+}
+
+fn proxy_authorized(headers: &[&str], expected_auth: &str) -> bool {
+    let mut authorized = false;
+    for line in headers {
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("proxy-authorization")
+        {
+            let trimmed = value.trim();
+            if bool::from(trimmed.as_bytes().ct_eq(expected_auth.as_bytes())) {
+                authorized = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    authorized
+}
+
+async fn send_proxy_auth_required(stream: &mut TcpStream) -> io::Result<()> {
+    let body = "Proxy authentication required\n";
+    let resp = format!(
+        "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"meerai-proxy\"\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await
 }
 
 async fn handle_connect(
@@ -199,6 +277,37 @@ async fn handle_http(
         .await;
     }
 
+    let mut has_transfer_encoding = false;
+    let mut content_length: Option<&str> = None;
+    for line in headers {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return send_error(&mut client, "400 Bad Request", "Malformed header line").await;
+        };
+        let lower_name = name.trim().to_ascii_lowercase();
+        if lower_name == "transfer-encoding" {
+            has_transfer_encoding = true;
+        } else if lower_name == "content-length" {
+            let trimmed = value.trim();
+            if trimmed.parse::<u64>().is_err() || content_length.is_some_and(|prev| prev != trimmed)
+            {
+                return send_error(&mut client, "400 Bad Request", "Conflicting Content-Length")
+                    .await;
+            }
+            content_length = Some(trimmed);
+        }
+    }
+    if has_transfer_encoding && content_length.is_some() {
+        return send_error(
+            &mut client,
+            "400 Bad Request",
+            "Conflicting Transfer-Encoding and Content-Length headers",
+        )
+        .await;
+    }
+
     let mut upstream = match connect_checked(&host, port, allow_private_ips).await {
         Ok(stream) => stream,
         Err(ConnectError::Blocked(msg)) => {
@@ -218,7 +327,14 @@ async fn handle_http(
         path_and_query.push_str(query);
     }
 
-    let mut out = format!("{method} {path_and_query} {version}\r\n");
+    let host_header = match (url.host(), url.port()) {
+        (Some(Host::Ipv6(addr)), Some(p)) => format!("[{addr}]:{p}"),
+        (Some(Host::Ipv6(addr)), None) => format!("[{addr}]"),
+        (_, Some(p)) => format!("{host}:{p}"),
+        (_, None) => host.clone(),
+    };
+
+    let mut out = format!("{method} {path_and_query} {version}\r\nHost: {host_header}\r\n");
     for line in headers {
         if line.is_empty() {
             continue;
@@ -228,7 +344,7 @@ async fn handle_http(
             .map(|(name, _)| name.trim().to_ascii_lowercase());
         if matches!(
             lower_name.as_deref(),
-            Some("proxy-connection" | "connection")
+            Some("proxy-connection" | "proxy-authorization" | "connection" | "host")
         ) {
             continue;
         }
@@ -405,13 +521,14 @@ mod tests {
         .await
         .unwrap();
 
+        let auth = proxy.auth_header();
         let mut stream = TcpStream::connect(("127.0.0.1", proxy.port()))
             .await
             .unwrap();
-        stream
-            .write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
-            .await
-            .unwrap();
+        let connect_req = format!(
+            "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\nProxy-Authorization: {auth}\r\n\r\n"
+        );
+        stream.write_all(connect_req.as_bytes()).await.unwrap();
         let mut resp = String::new();
         stream.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "{resp}");
@@ -419,15 +536,14 @@ mod tests {
         let proxy_strict = AllowlistProxy::start(&[vec![r"^graph\.facebook\.com$".to_string()]])
             .await
             .unwrap();
+        let auth2 = proxy_strict.auth_header();
         let mut stream2 = TcpStream::connect(("127.0.0.1", proxy_strict.port()))
             .await
             .unwrap();
-        stream2
-            .write_all(
-                b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n",
-            )
-            .await
-            .unwrap();
+        let evil_req = format!(
+            "CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\nProxy-Authorization: {auth2}\r\n\r\n"
+        );
+        stream2.write_all(evil_req.as_bytes()).await.unwrap();
         let mut resp2 = String::new();
         stream2.read_to_string(&mut resp2).await.unwrap();
         assert!(resp2.starts_with("HTTP/1.1 403 Forbidden"), "{resp2}");
@@ -435,6 +551,91 @@ mod tests {
             resp2.contains("Blocked by sandbox network allowlist"),
             "{resp2}"
         );
+    }
+
+    #[tokio::test]
+    async fn proxy_requires_valid_proxy_authorization() {
+        let proxy = AllowlistProxy::start(&[vec![r"^graph\.facebook\.com$".to_string()]])
+            .await
+            .unwrap();
+        assert!(proxy.proxy_url().contains("@127.0.0.1:"));
+
+        let mut unauth = TcpStream::connect(("127.0.0.1", proxy.port()))
+            .await
+            .unwrap();
+        unauth
+            .write_all(
+                b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        unauth.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
+            "{resp}"
+        );
+        assert!(resp.contains("Proxy-Authenticate: Basic"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn proxy_strips_proxy_auth_normalizes_host_and_rejects_smuggling() {
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let captured = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured);
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = upstream.accept().await {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                *captured_clone.lock().await = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let proxy = AllowlistProxy::start_for_test(&[vec![r"^127\.0\.0\.1$".to_string()]])
+            .await
+            .unwrap();
+        let auth = proxy.auth_header();
+
+        let mut smuggle = TcpStream::connect(("127.0.0.1", proxy.port()))
+            .await
+            .unwrap();
+        let bad = format!(
+            "POST http://127.0.0.1:{upstream_port}/ HTTP/1.1\r\nHost: evil.test\r\nProxy-Authorization: {auth}\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n"
+        );
+        smuggle.write_all(bad.as_bytes()).await.unwrap();
+        let mut smuggle_resp = String::new();
+        smuggle.read_to_string(&mut smuggle_resp).await.unwrap();
+        assert!(
+            smuggle_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "{smuggle_resp}"
+        );
+
+        let mut ok_client = TcpStream::connect(("127.0.0.1", proxy.port()))
+            .await
+            .unwrap();
+        let good = format!(
+            "GET http://127.0.0.1:{upstream_port}/ping HTTP/1.1\r\nHost: spoofed.example\r\nProxy-Authorization: {auth}\r\n\r\n"
+        );
+        ok_client.write_all(good.as_bytes()).await.unwrap();
+        let mut ok_resp = String::new();
+        ok_client.read_to_string(&mut ok_resp).await.unwrap();
+        assert!(ok_resp.contains("200 OK"), "{ok_resp}");
+
+        let raw_req = captured.lock().await.clone();
+        assert!(
+            !raw_req.to_ascii_lowercase().contains("proxy-authorization"),
+            "{raw_req}"
+        );
+        assert!(raw_req.contains(&format!("Host: 127.0.0.1:{upstream_port}")));
+        assert!(!raw_req.contains("spoofed.example"), "{raw_req}");
+
+        server.abort();
     }
 
     #[tokio::test]
@@ -466,12 +667,13 @@ mod tests {
         let proxy = AllowlistProxy::start_for_test(&[vec![r"^127\.0\.0\.1$".to_string()]])
             .await
             .unwrap();
+        let auth = proxy.auth_header();
 
         let mut connect_client = TcpStream::connect(("127.0.0.1", proxy.port()))
             .await
             .unwrap();
         let req = format!(
-            "CONNECT 127.0.0.1:{upstream_port} HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\n\r\n"
+            "CONNECT 127.0.0.1:{upstream_port} HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\nProxy-Authorization: {auth}\r\n\r\n"
         );
         connect_client.write_all(req.as_bytes()).await.unwrap();
         let mut head = [0u8; 64];
@@ -490,7 +692,7 @@ mod tests {
             .await
             .unwrap();
         let http_req = format!(
-            "GET http://127.0.0.1:{upstream_port}/hello HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\n\r\n"
+            "GET http://127.0.0.1:{upstream_port}/hello HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\nProxy-Authorization: {auth}\r\n\r\n"
         );
         http_client.write_all(http_req.as_bytes()).await.unwrap();
         let mut http_resp = String::new();

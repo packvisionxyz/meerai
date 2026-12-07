@@ -82,11 +82,14 @@ impl WebTools {
                     pairs.append_pair("kl", "us-en");
                 }
             }
-            if let Err(reason) = self.allowed_target(&url).await {
-                last_error = reason;
-                continue;
-            }
-            let Some(client) = self.client() else {
+            let addresses = match self.resolve_target(&url).await {
+                Ok(addresses) => addresses,
+                Err(reason) => {
+                    last_error = reason;
+                    continue;
+                }
+            };
+            let Some(client) = self.client_for(&url, &addresses) else {
                 return failure_run(
                     "web search is unavailable: the HTTP client failed to start".to_string(),
                 );

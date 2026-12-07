@@ -6,7 +6,7 @@ use regex::Regex;
 
 struct SecretPattern {
     #[allow(clippy::expect_used)]
-    kind: &'static str,
+    replacement: String,
     regex: Regex,
 }
 
@@ -14,26 +14,41 @@ fn patterns() -> &'static [SecretPattern] {
     static PATTERNS: OnceLock<Vec<SecretPattern>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
-            ("anthropic_key", r"sk-ant-[A-Za-z0-9_-]{20,}"),
-            ("openai_key", r"sk-[A-Za-z0-9_-]{20,}"),
-            ("google_api_key", r"AIza[0-9A-Za-z_-]{35}"),
-            ("github_token", r"ghp_[A-Za-z0-9]{36}"),
-            ("github_token", r"github_pat_[A-Za-z0-9_]{20,}"),
-            ("aws_access_key_id", r"AKIA[0-9A-Z]{16}"),
-            ("slack_token", r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+            ("anthropic_key", r"sk-ant-[A-Za-z0-9_-]{20,}", None),
+            ("stripe_key", r"(?:sk|rk)_live_[A-Za-z0-9]{16,}", None),
+            ("openai_key", r"sk-[A-Za-z0-9_-]{20,}", None),
+            ("google_api_key", r"AIza[0-9A-Za-z_-]{35}", None),
+            ("github_token", r"gh[pousr]_[A-Za-z0-9]{36}", None),
+            ("github_token", r"github_pat_[A-Za-z0-9_]{20,}", None),
+            ("aws_access_key_id", r"AKIA[0-9A-Z]{16}", None),
+            ("slack_token", r"xox[baprs]-[A-Za-z0-9-]{10,}", None),
+            ("telegram_bot_token", r"\b\d{8,12}:[A-Za-z0-9_-]{35}\b", None),
             (
                 "jwt",
                 r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+                None,
             ),
-            ("bearer_token", r"Bearer\s+[A-Za-z0-9._~+/-]{20,}"),
+            (
+                "bearer_token",
+                r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{20,}",
+                None,
+            ),
+            (
+                "url_credentials",
+                r"(https?://)[^/\s:@]+:[^/\s@]+@",
+                Some("${1}[REDACTED:url_credentials]@"),
+            ),
             (
                 "private_key",
-                r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+                r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 -]*PRIVATE KEY-----",
+                None,
             ),
         ]
         .into_iter()
-        .map(|(kind, pattern)| SecretPattern {
-            kind,
+        .map(|(kind, pattern, custom)| SecretPattern {
+            replacement: custom
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("[REDACTED:{kind}]")),
             regex: Regex::new(pattern).expect("static redaction pattern compiles"),
         })
         .collect()
@@ -50,11 +65,10 @@ pub(crate) fn redact_text(input: &str) -> String {
         if !pattern.regex.is_match(&text) {
             continue;
         }
-        let replacement = format!("[REDACTED:{}]", pattern.kind);
         text = Cow::Owned(
             pattern
                 .regex
-                .replace_all(&text, replacement.as_str())
+                .replace_all(&text, pattern.replacement.as_str())
                 .into_owned(),
         );
     }
@@ -155,5 +169,23 @@ mod tests {
         assert!(rendered.contains("[REDACTED:github_token]"));
         assert_eq!(run.observation.exit_code, Some(1));
         assert_eq!(run.file_changes[0].path, "src/a.rs");
+    }
+
+    #[test]
+    fn redacts_extended_token_and_url_credential_shapes() {
+        let gho = format!("gho_{}", "z".repeat(36));
+        let stripe = format!("sk_live_{}", "9".repeat(24));
+        let bot = format!("123456789:{}", "A".repeat(35));
+        let bearer = format!("bearer {}", "t".repeat(24));
+        let pkcs8 = "-----BEGIN EC2 PRIVATE KEY-----\nMIIE\n-----END EC2 PRIVATE KEY-----";
+        assert_eq!(redact_text(&gho), "[REDACTED:github_token]");
+        assert_eq!(redact_text(&stripe), "[REDACTED:stripe_key]");
+        assert_eq!(redact_text(&bot), "[REDACTED:telegram_bot_token]");
+        assert_eq!(redact_text(&bearer), "[REDACTED:bearer_token]");
+        assert_eq!(redact_text(pkcs8), "[REDACTED:private_key]");
+        assert_eq!(
+            redact_text("https://user:supersecret@api.example.com/v1"),
+            "https://[REDACTED:url_credentials]@api.example.com/v1"
+        );
     }
 }
