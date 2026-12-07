@@ -413,9 +413,8 @@ impl MultiTurnAgent {
             }
             harness.policy.clear_scoped_grants(GrantScope::Turn);
         }
-        if self.sandbox_escape == Some(GrantScope::Turn) {
-            self.sandbox_escape = None;
-        }
+        self.sandbox_escape_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
         (turn_id, outcome)
     }
 

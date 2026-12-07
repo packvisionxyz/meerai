@@ -39,15 +39,11 @@ pub(crate) struct ShellArgs {
         )
     )]
     #[serde(alias = "cmd")]
-    command: String,
+    pub(crate) command: String,
 
     #[schemars(description = "Timeout in milliseconds. Defaults to 120000.")]
     #[serde(default, deserialize_with = "meerai_core::lenient::option_u64_value")]
     timeout_ms: Option<u64>,
-
-    #[schemars(skip)]
-    #[serde(default)]
-    unsandboxed: bool,
 }
 
 pub(crate) fn definition(name: &str) -> ToolDefinition {
@@ -77,7 +73,7 @@ pub(crate) fn scrub_command_env(cmd: &mut tokio::process::Command, extra_sensiti
 }
 
 impl CodeTools {
-    pub(crate) async fn shell(&self, args: ShellArgs) -> ToolRun {
+    pub(crate) async fn shell(&self, args: ShellArgs, unsandboxed: bool) -> ToolRun {
         if self.require_sandbox() && !self.execution_world().is_sandboxed() {
             let suffix = self
                 .execution_world()
@@ -119,7 +115,7 @@ impl CodeTools {
         for root in self.extra_roots() {
             writable_roots.push(canonicalize_or_keep(&root).await);
         }
-        let policy = if args.unsandboxed {
+        let policy = if unsandboxed {
             if self.require_sandbox() {
                 return refused_run(
                     "sandbox escape is not allowed while sandbox.require_for_shell is set"
@@ -153,7 +149,7 @@ impl CodeTools {
                 let run = complete(output);
                 let sandboxed = self.execution_world().is_sandboxed();
                 if sandboxed
-                    && !args.unsandboxed
+                    && !unsandboxed
                     && !self.require_sandbox()
                     && looks_like_sandbox_denial(
                         &run.observation.stdout,
@@ -172,6 +168,9 @@ impl CodeTools {
 }
 
 fn looks_like_sandbox_denial(stdout: &str, stderr: &str, succeeded: bool) -> bool {
+    if succeeded {
+        return false;
+    }
     const STRONG: [&str; 4] = [
         "operation not permitted",
         "read-only file system",
@@ -181,7 +180,7 @@ fn looks_like_sandbox_denial(stdout: &str, stderr: &str, succeeded: bool) -> boo
     const WEAK: [&str; 4] = ["permission denied", "eperm", "eacces", "erofs"];
     let lowered = format!("{stdout}\n{stderr}").to_ascii_lowercase();
     STRONG.iter().any(|marker| lowered.contains(marker))
-        || (!succeeded && WEAK.iter().any(|marker| lowered.contains(marker)))
+        || WEAK.iter().any(|marker| lowered.contains(marker))
 }
 
 fn mark_sandbox_denial(mut run: ToolRun) -> ToolRun {
@@ -255,6 +254,7 @@ fn combine(stdout: &str, stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meerai_core::Toolset;
 
     #[test]
     fn sensitive_env_names_match_known_provider_keys() {
@@ -342,6 +342,11 @@ mod tests {
         assert!(looks_like_sandbox_denial(
             "Flutter failed to open a file at \"/Users/u/flutter/bin/cache/lockfile\".\nPlease ensure that the SDK and/or project is installed in a location that has read/write permissions for the current user.",
             "",
+            false
+        ));
+        assert!(!looks_like_sandbox_denial(
+            "Operation not permitted",
+            "",
             true
         ));
         assert!(!looks_like_sandbox_denial(
@@ -424,11 +429,13 @@ mod tests {
             .with_execution_world(world.clone());
 
         let run = tools
-            .shell(ShellArgs {
-                command: "echo test".to_string(),
-                timeout_ms: Some(2500),
-                unsandboxed: false,
-            })
+            .shell(
+                ShellArgs {
+                    command: "echo test".to_string(),
+                    timeout_ms: Some(2500),
+                },
+                false,
+            )
             .await;
         assert_eq!(run.observation.status, ObservationStatus::Success);
         assert_eq!(run.observation.stdout, "from-world");
@@ -460,19 +467,34 @@ mod tests {
         }
 
         let run = tools
-            .shell(ShellArgs {
-                command: "echo escape".to_string(),
-                timeout_ms: None,
-                unsandboxed: true,
-            })
-            .await;
+            .invoke_structured(
+                "code-shell",
+                r#"{"command":"echo sneaky","unsandboxed":true}"#,
+            )
+            .await
+            .unwrap();
         assert_eq!(run.observation.status, ObservationStatus::Success);
         let recorded = {
             let calls = world.recorded.lock().unwrap();
             calls.clone()
         };
         assert_eq!(recorded.len(), 2);
-        assert!(matches!(recorded[1].1, SandboxPolicy::Unrestricted));
+        assert!(matches!(
+            recorded[1].1,
+            SandboxPolicy::WorkspaceWrite { .. }
+        ));
+
+        let run = tools
+            .invoke_structured_unsandboxed("code-shell", r#"{"command":"echo escape"}"#)
+            .await
+            .unwrap();
+        assert_eq!(run.observation.status, ObservationStatus::Success);
+        let recorded = {
+            let calls = world.recorded.lock().unwrap();
+            calls.clone()
+        };
+        assert_eq!(recorded.len(), 3);
+        assert!(matches!(recorded[2].1, SandboxPolicy::Unrestricted));
     }
 
     #[tokio::test]
@@ -482,11 +504,13 @@ mod tests {
         assert!(tools.require_sandbox());
 
         let run = tools
-            .shell(ShellArgs {
-                command: "echo hi".to_string(),
-                timeout_ms: None,
-                unsandboxed: false,
-            })
+            .shell(
+                ShellArgs {
+                    command: "echo hi".to_string(),
+                    timeout_ms: None,
+                },
+                false,
+            )
             .await;
         assert_eq!(run.observation.status, ObservationStatus::Refused);
     }

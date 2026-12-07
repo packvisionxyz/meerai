@@ -10,7 +10,7 @@ use crate::code::{CodeTools, ToolRun, failure_run, success_run};
 pub(crate) struct ListDirArgs {
     #[schemars(description = "Directory path, relative to the workspace root or absolute.")]
     #[serde(alias = "dir", alias = "directory", alias = "file_path")]
-    path: String,
+    pub(crate) path: String,
 }
 
 pub(crate) fn definition(name: &str) -> ToolDefinition {

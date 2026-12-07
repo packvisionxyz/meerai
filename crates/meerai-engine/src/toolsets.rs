@@ -209,6 +209,19 @@ impl Toolset for AllowlistToolset {
         self.inner.invoke_structured(fn_name, args).await
     }
 
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        if !self.allowed(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner
+            .invoke_structured_unsandboxed(fn_name, args)
+            .await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         if !self.allowed(fn_name) {
             return None;
@@ -306,6 +319,19 @@ impl Toolset for CapabilityToolsToolset {
         self.inner.invoke_structured(fn_name, args).await
     }
 
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        if !self.allowed(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner
+            .invoke_structured_unsandboxed(fn_name, args)
+            .await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         if !self.allowed(fn_name) {
             return None;
@@ -380,6 +406,19 @@ impl Toolset for DisabledToolsToolset {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         }
         self.inner.invoke_structured(fn_name, args).await
+    }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        if self.is_disabled(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner
+            .invoke_structured_unsandboxed(fn_name, args)
+            .await
     }
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {

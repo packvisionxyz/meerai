@@ -11,7 +11,7 @@ const MAX_REPORTED_LINES: usize = 20;
 pub(crate) struct EditFileArgs {
     #[schemars(description = "File path, relative to the workspace root or absolute.")]
     #[serde(alias = "file", alias = "file_path", alias = "filename")]
-    path: String,
+    pub(crate) path: String,
 
     #[schemars(
         description = "Text to replace. An exact match wins; otherwise a unique whitespace/line-prefix-normalized match is used."

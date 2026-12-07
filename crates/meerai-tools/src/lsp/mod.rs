@@ -17,7 +17,7 @@ use meerai_core::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::code::{CodeTools, definition_for, failure_run, parse_args, success_run};
+use crate::code::{CodeTools, alias_field, definition_for, failure_run, parse_args, success_run};
 use client::LspClient;
 use uri::{path_to_uri, uri_to_path};
 
@@ -523,6 +523,24 @@ impl Toolset for LspToolset {
         })
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        match fn_name {
+            TOOL_GO_TO_DEFINITION => parse_args::<GoToDefinitionArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path"])),
+            TOOL_FIND_REFERENCES => parse_args::<FindReferencesArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path"])),
+            TOOL_GET_DIAGNOSTICS => parse_args::<GetDiagnosticsArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path"])),
+            _ => None,
+        }
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         true
     }
@@ -1002,5 +1020,28 @@ time.sleep(30)
         let respawned = toolset.client_for(&workspace, "rs", &spec).await.unwrap();
         assert!(respawned.is_alive());
         assert_eq!(toolset.clients.lock().await.len(), 1);
+    }
+
+    #[test]
+    fn permission_resource_resolves_lsp_aliases() {
+        let toolset = LspToolset::new(".");
+        assert_eq!(
+            toolset
+                .permission_resource(
+                    TOOL_GO_TO_DEFINITION,
+                    r#"{"file_path":"src/lib.rs","line":1,"character":1}"#
+                )
+                .as_deref(),
+            Some("src/lib.rs")
+        );
+        assert_eq!(
+            toolset
+                .permission_resource(
+                    TOOL_FIND_REFERENCES,
+                    r#"{"file":"src/main.rs","line":1,"character":1}"#
+                )
+                .as_deref(),
+            Some("src/main.rs")
+        );
     }
 }

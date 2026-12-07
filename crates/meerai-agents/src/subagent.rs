@@ -474,6 +474,19 @@ impl Toolset for ChildToolsetFilter {
         }
         self.inner.invoke_structured(fn_name, args).await
     }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        if !self.allows(fn_name) {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        self.inner
+            .invoke_structured_unsandboxed(fn_name, args)
+            .await
+    }
 }
 
 pub struct SubagentToolset {

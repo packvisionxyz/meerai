@@ -274,6 +274,14 @@ pub trait Toolset: Send + Sync {
         let output = self.invoke(fn_name, args).await?;
         Ok(ToolRun::from_output(output))
     }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        self.invoke_structured(fn_name, args).await
+    }
 }
 
 impl Debug for dyn Toolset {

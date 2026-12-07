@@ -265,27 +265,18 @@ const LSP_DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(5);
 const LSP_DIAGNOSTICS_MAX_BYTES: usize = 4096;
 const SHELL_TOOL: &str = "code-shell";
 
-fn with_unsandboxed_flag(args: &str) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(args) else {
-        return args.to_string();
-    };
-    let Some(object) = value.as_object_mut() else {
-        return args.to_string();
-    };
-    object.insert("unsandboxed".to_string(), serde_json::Value::Bool(true));
-    value.to_string()
+fn shell_command_raw(args: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    value
+        .get("command")
+        .or_else(|| value.get("cmd"))
+        .and_then(serde_json::Value::as_str)
+        .map(|cmd| cmd.trim().to_string())
+        .filter(|cmd| !cmd.is_empty())
 }
 
 fn shell_command_text(args: &str) -> String {
-    let command = serde_json::from_str::<serde_json::Value>(args)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("command")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| args.to_string());
+    let command = shell_command_raw(args).unwrap_or_else(|| args.to_string());
     let mut text: String = command.chars().take(500).collect();
     if command.chars().count() > 500 {
         text.push('…');
@@ -354,7 +345,7 @@ async fn request_sandbox_escape(
         preview: ApprovalPreview {
             title: "Run outside the OS sandbox".to_string(),
             detail: format!(
-                "command: {}\nblocked: {}\nAccept runs this command once. Turn and session grants also let later shell commands run without the sandbox.",
+                "command: {}\nblocked: {}\nAccept runs this command once. Turn and session grants also let this exact command run without the sandbox later.",
                 shell_command_text(args),
                 run.observation
                     .stderr
@@ -385,21 +376,13 @@ async fn request_sandbox_escape(
 
     match outcome.decision {
         ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
-            let escaped_args = with_unsandboxed_flag(args);
             let rerun = run_with_bridge(
                 ctx,
                 event_tx,
                 cancel,
                 inbox,
                 clock,
-                run_tool_from(
-                    tools,
-                    timeout_ms,
-                    max_retries,
-                    fn_name,
-                    &escaped_args,
-                    cancel,
-                ),
+                run_tool_from(tools, timeout_ms, max_retries, fn_name, args, true, cancel),
             )
             .await
             .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.max_secs)));
@@ -776,7 +759,7 @@ impl MultiTurnAgent {
         };
         let mut halted = false;
         let mut cursor = 0;
-        let mut pending_escape_scope: Option<GrantScope> = None;
+        let mut pending_escapes: Vec<(String, GrantScope)> = Vec::new();
 
         while cursor < plans.len() && !halted {
             if cancel.is_cancelled() {
@@ -792,11 +775,13 @@ impl MultiTurnAgent {
                 if plans[cursor].authorized() {
                     let fn_name = plans[cursor].tool_call.fn_name.clone();
                     let args = plans[cursor].args.clone();
-                    let run_args = if fn_name == SHELL_TOOL && self.sandbox_escape.is_some() {
-                        with_unsandboxed_flag(&args)
-                    } else {
-                        args.clone()
-                    };
+                    let cmd_key = (fn_name == SHELL_TOOL)
+                        .then(|| shell_command_raw(&args))
+                        .flatten();
+                    let unsandboxed = cmd_key.as_deref().is_some_and(|cmd| {
+                        self.sandbox_escape_grants.contains_key(cmd)
+                            || pending_escapes.iter().any(|(granted, _)| granted == cmd)
+                    });
                     let result = {
                         run_with_bridge(
                             &mut ctx,
@@ -809,7 +794,8 @@ impl MultiTurnAgent {
                                 timeout_ms,
                                 max_retries,
                                 &fn_name,
-                                &run_args,
+                                &args,
+                                unsandboxed,
                                 cancel,
                             ),
                         )
@@ -837,8 +823,8 @@ impl MultiTurnAgent {
                                 },
                             )
                             .await;
-                            if scope.is_some() {
-                                pending_escape_scope = scope;
+                            if let (Some(cmd), Some(scope)) = (cmd_key, scope) {
+                                pending_escapes.push((cmd, scope));
                             }
                             Ok(run)
                         }
@@ -869,9 +855,16 @@ impl MultiTurnAgent {
                     let fn_name = &plans[index].tool_call.fn_name;
                     let args = &plans[index].args;
                     async move {
-                        let result =
-                            run_tool_from(tools, timeout_ms, max_retries, fn_name, args, cancel)
-                                .await;
+                        let result = run_tool_from(
+                            tools,
+                            timeout_ms,
+                            max_retries,
+                            fn_name,
+                            args,
+                            false,
+                            cancel,
+                        )
+                        .await;
                         (index, result)
                     }
                 });
@@ -907,8 +900,11 @@ impl MultiTurnAgent {
             cursor = end;
         }
 
-        if pending_escape_scope.is_some() {
-            self.sandbox_escape = pending_escape_scope;
+        for (cmd, scope) in pending_escapes {
+            let entry = self.sandbox_escape_grants.entry(cmd).or_insert(scope);
+            if scope == GrantScope::Session {
+                *entry = GrantScope::Session;
+            }
         }
 
         let mut stop_reason: Option<String> = None;
@@ -2498,6 +2494,7 @@ async fn run_tool_from(
     max_retries: usize,
     name: &str,
     args: &str,
+    unsandboxed: bool,
     cancel: &CancellationToken,
 ) -> Result<ToolRun> {
     let tool = tools
@@ -2520,7 +2517,13 @@ async fn run_tool_from(
             return Err(anyhow!("Tool execution cancelled"));
         }
 
-        let invocation = tool.invoke_structured(name, args);
+        let invocation = async {
+            if unsandboxed {
+                tool.invoke_structured_unsandboxed(name, args).await
+            } else {
+                tool.invoke_structured(name, args).await
+            }
+        };
         tokio::pin!(invocation);
         let limit = effective_timeout.map(Duration::from_millis);
         let invoked = async {
@@ -2657,6 +2660,7 @@ fn auto_approve_safe_shell(
     matches!(decision, Decision::Ask)
         && rule_effect.is_none()
         && mode != meerai_policy::ApprovalMode::Plan
+        && check.tool_name == SHELL_TOOL
         && check.action == meerai_core::PermissionAction::Shell
         && crate::shell_safety::command_is_safe(&check.resource)
 }
@@ -2953,7 +2957,7 @@ mod cancel_tests {
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         let task = tokio::spawn(async move {
-            run_tool_from(&tools, Some(60_000), 1, "slow-run", "{}", &cancel).await
+            run_tool_from(&tools, Some(60_000), 1, "slow-run", "{}", false, &cancel).await
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
         token.cancel();

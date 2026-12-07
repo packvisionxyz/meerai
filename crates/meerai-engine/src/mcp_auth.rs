@@ -393,6 +393,17 @@ impl meerai_core::Toolset for LiveMcpToolset {
         toolset.invoke_structured(fn_name, args).await
     }
 
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        let Some(toolset) = self.find_owner(fn_name) else {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        };
+        toolset.invoke_structured_unsandboxed(fn_name, args).await
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         self.find_owner(fn_name)
             .and_then(|toolset| toolset.permission_spec(fn_name))

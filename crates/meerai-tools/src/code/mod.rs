@@ -202,6 +202,17 @@ pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(args: &str) -> Result<T
     serde_json::from_value(value).map_err(ToolError::WrongArguments)
 }
 
+pub(crate) fn alias_field(args: &str, keys: &[&str]) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .or_else(|| meerai_core::lenient::parse_tool_arguments(args))?;
+    let value = meerai_core::lenient::normalize_tool_arguments(&value);
+    let obj = value.as_object()?;
+    keys.iter()
+        .find_map(|key| obj.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+}
+
 pub(crate) fn definition_for<T: schemars::JsonSchema>(
     name: &str,
     description: &str,
@@ -306,6 +317,44 @@ impl Toolset for CodeTools {
         }
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        let tool = bare_name(fn_name)?;
+        if !self.is_allowed(tool) {
+            return None;
+        }
+        match tool {
+            "read_file" => parse_args::<read_file::ReadFileArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+            "write_file" => parse_args::<write_file::WriteFileArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+            "edit_file" => parse_args::<edit_file::EditFileArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+            "list_dir" => parse_args::<list_dir::ListDirArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "dir", "directory", "file_path"])),
+            "grep" => parse_args::<grep::GrepArgs>(args)
+                .ok()
+                .map(|a| a.path.unwrap_or_default())
+                .or_else(|| alias_field(args, &["path", "file", "file_path"])),
+            "glob" => parse_args::<glob::GlobArgs>(args)
+                .ok()
+                .map(|a| a.path.unwrap_or_default())
+                .or_else(|| alias_field(args, &["path", "dir", "file_path"])),
+            "shell" => parse_args::<shell::ShellArgs>(args)
+                .ok()
+                .map(|a| a.command)
+                .or_else(|| alias_field(args, &["command", "cmd"])),
+            _ => None,
+        }
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         bare_name(fn_name) != Some("read_file")
     }
@@ -319,6 +368,25 @@ impl Toolset for CodeTools {
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
+        self.invoke_code_tool(fn_name, args, false).await
+    }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        self.invoke_code_tool(fn_name, args, true).await
+    }
+}
+
+impl CodeTools {
+    async fn invoke_code_tool(
+        &self,
+        fn_name: &str,
+        args: &str,
+        unsandboxed: bool,
+    ) -> Result<ToolRun, ToolError> {
         let Some(tool) = bare_name(fn_name) else {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         };
@@ -333,8 +401,48 @@ impl Toolset for CodeTools {
             "list_dir" => Ok(self.list_dir(parse_args(args)?).await),
             "grep" => Ok(self.grep(parse_args(args)?).await),
             "glob" => Ok(self.glob(parse_args(args)?).await),
-            "shell" => Ok(self.shell(parse_args(args)?).await),
+            "shell" => Ok(self.shell(parse_args(args)?, unsandboxed).await),
             _ => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod permission_resource_tests {
+    use super::*;
+
+    #[test]
+    fn permission_resource_resolves_serde_aliases() {
+        let tools = CodeTools::new(".");
+        assert_eq!(
+            tools
+                .permission_resource("code-shell", r#"{"cmd":"rm -rf ."}"#)
+                .as_deref(),
+            Some("rm -rf .")
+        );
+        assert_eq!(
+            tools
+                .permission_resource("code-edit_file", r#"{"file_path":"src/lib.rs"}"#)
+                .as_deref(),
+            Some("src/lib.rs")
+        );
+        assert_eq!(
+            tools
+                .permission_resource("code-read_file", r#"{"filename":".env"}"#)
+                .as_deref(),
+            Some(".env")
+        );
+        assert_eq!(
+            tools
+                .permission_resource("code-write_file", r#"{"file":"out.txt","content":"x"}"#)
+                .as_deref(),
+            Some("out.txt")
+        );
+        assert_eq!(
+            tools
+                .permission_resource("code-list_dir", r#"{"directory":"crates"}"#)
+                .as_deref(),
+            Some("crates")
+        );
     }
 }

@@ -22,7 +22,7 @@ pub(crate) struct GrepArgs {
 
     #[schemars(description = "File or directory to search. Defaults to the workspace root.")]
     #[serde(alias = "file", alias = "file_path")]
-    path: Option<String>,
+    pub(crate) path: Option<String>,
 
     #[schemars(description = "Glob filter for file paths, for example \"*.rs\".")]
     #[serde(alias = "glob")]

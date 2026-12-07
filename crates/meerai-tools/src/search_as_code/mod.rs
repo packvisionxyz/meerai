@@ -10,7 +10,7 @@ use meerai_core::{
 
 use crate::code::paths::PathIssue;
 use crate::code::{
-    CodeTools, definition_for, failure_run, parse_args, refused_run, truncate_middle,
+    CodeTools, alias_field, definition_for, failure_run, parse_args, refused_run, truncate_middle,
 };
 use crate::world::{ExecutionWorld, HostWorld, SandboxPolicy, WorldCommand, WorldExecOutcome};
 
@@ -462,6 +462,34 @@ impl Toolset for SearchAsCodeToolset {
         })
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if fn_name != RUN_SCRIPT_TOOL {
+            return None;
+        }
+        if let Ok(parsed) = parse_args::<RunScriptArgs>(args) {
+            if let Some(path) = parsed.path.filter(|p| !p.trim().is_empty()) {
+                return Some(path);
+            }
+            let lang = match parsed.language {
+                ScriptLanguage::Python => "python",
+                ScriptLanguage::Javascript => "javascript",
+            };
+            if let Some(script) = parsed.script.filter(|s| !s.trim().is_empty()) {
+                let preview: String = script
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(80)
+                    .collect();
+                return Some(format!("{lang}: {preview}"));
+            }
+            return Some(lang.to_string());
+        }
+        alias_field(args, &["path", "file", "script_path"])
+            .or_else(|| alias_field(args, &["script", "code"]))
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         true
     }
@@ -874,6 +902,23 @@ mod tests {
                 || run.observation.stderr.contains("AccessDenied"),
             "unexpected stderr: {}",
             run.observation.stderr
+        );
+    }
+
+    #[test]
+    fn permission_resource_resolves_script_aliases() {
+        let toolset = SearchAsCodeToolset::new(".");
+        assert_eq!(
+            toolset
+                .permission_resource(RUN_SCRIPT_TOOL, r#"{"language":"python","file":".env"}"#)
+                .as_deref(),
+            Some(".env")
+        );
+        assert_eq!(
+            toolset
+                .permission_resource(RUN_SCRIPT_TOOL, r#"{"lang":"python","code":"print(1)"}"#)
+                .as_deref(),
+            Some("python: print(1)")
         );
     }
 }

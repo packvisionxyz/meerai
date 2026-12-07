@@ -451,7 +451,7 @@ pub struct MultiTurnAgent {
     pub(in crate::multi_turn_agent) read_tracker: ReadTracker,
     pub(super) injected_instruction_dirs: HashSet<PathBuf>,
     pub(super) outside_grants: HashSet<PathBuf>,
-    pub(super) sandbox_escape: Option<GrantScope>,
+    pub(super) sandbox_escape_grants: HashMap<String, GrantScope>,
     pub(super) interceptors: Vec<SharedInterceptor>,
     pub(super) question_cancels: usize,
     pub(super) hooks: Arc<HookEngine>,
@@ -515,7 +515,7 @@ impl MultiTurnAgent {
             read_tracker: ReadTracker::default(),
             injected_instruction_dirs: HashSet::new(),
             outside_grants: HashSet::new(),
-            sandbox_escape: None,
+            sandbox_escape_grants: HashMap::new(),
             interceptors: vec![Arc::new(crate::checkpoint::CheckpointInterceptor)],
             question_cancels: 0,
             hooks: Arc::new(HookEngine::default()),
@@ -1378,7 +1378,7 @@ impl MultiTurnAgent {
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
         self.outside_grants.clear();
-        self.sandbox_escape = None;
+        self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.auto_approved_notified = false;
     }
@@ -1393,7 +1393,7 @@ impl MultiTurnAgent {
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
         self.outside_grants.clear();
-        self.sandbox_escape = None;
+        self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.session_started = false;
         self.projection_cache = None;

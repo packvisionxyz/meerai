@@ -232,7 +232,7 @@ impl Toolset for StaticToolset {
 }
 
 pub(super) struct SandboxEscapeToolset {
-    pub(super) calls: Mutex<Vec<String>>,
+    pub(super) calls: Mutex<Vec<(String, bool)>>,
 }
 
 impl Default for SandboxEscapeToolset {
@@ -274,12 +274,7 @@ impl Toolset for SandboxEscapeToolset {
     }
 
     async fn invoke_structured(&self, _fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        self.calls.lock().unwrap().push(args.to_string());
-        if args.contains("\"unsandboxed\":true") {
-            return Ok(ToolRun::from_output(ToolOutput::Text(
-                "escaped".to_string(),
-            )));
-        }
+        self.calls.lock().unwrap().push((args.to_string(), false));
         let mut run = ToolRun::from_output(ToolOutput::Text(
             "Flutter failed to open a file at \"/Users/u/flutter/bin/cache/lockfile\".\n\
              Please ensure that the SDK is installed in a location that has read/write \
@@ -288,6 +283,17 @@ impl Toolset for SandboxEscapeToolset {
         ));
         run.observation.hint = Some(meerai_core::SANDBOX_DENIED_HINT.to_string());
         Ok(run)
+    }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        _fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        self.calls.lock().unwrap().push((args.to_string(), true));
+        Ok(ToolRun::from_output(ToolOutput::Text(
+            "escaped".to_string(),
+        )))
     }
 }
 
@@ -319,6 +325,16 @@ impl Toolset for SandboxEscapeTool {
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
         self.inner.invoke_structured(fn_name, args).await
+    }
+
+    async fn invoke_structured_unsandboxed(
+        &self,
+        fn_name: &str,
+        args: &str,
+    ) -> Result<ToolRun, ToolError> {
+        self.inner
+            .invoke_structured_unsandboxed(fn_name, args)
+            .await
     }
 }
 

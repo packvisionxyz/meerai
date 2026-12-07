@@ -16,9 +16,17 @@ pub fn command_is_safe(command: &str) -> bool {
         .all(|segment| single_command_is_safe(segment.trim()))
 }
 
+fn is_shell_var_start(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(
+            ch,
+            '_' | '(' | '{' | '@' | '*' | '#' | '?' | '-' | '!' | '$'
+        )
+}
+
 /// Split on unquoted `|`, `;`, and `&&`. Returns `None` for unquoted shell
 /// operators that can write, background, or substitute (`>`, `<`, `&`, `||`,
-/// backticks, `$(`, `${`), or for unbalanced quotes.
+/// `(`, `)`, backticks, `$(`, `${`, `$VAR`), or for unbalanced quotes.
 fn split_segments(command: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = command.chars().collect();
     let mut segments = vec![String::new()];
@@ -41,8 +49,13 @@ fn split_segments(command: &str) -> Option<Vec<String>> {
             continue;
         }
         if let Some(q) = quote {
-            if q == '"' && c == '$' && matches!(next, Some('(') | Some('{')) {
-                return None;
+            if q == '"' {
+                if c == '`' {
+                    return None;
+                }
+                if c == '$' && next.is_some_and(is_shell_var_start) {
+                    return None;
+                }
             }
             segments.last_mut()?.push(c);
             if c == q {
@@ -56,7 +69,7 @@ fn split_segments(command: &str) -> Option<Vec<String>> {
                 quote = Some(c);
                 segments.last_mut()?.push(c);
             }
-            '$' if matches!(next, Some('(') | Some('{')) => return None,
+            '$' if next.is_some_and(is_shell_var_start) => return None,
             '|' => {
                 if next == Some('|') {
                     return None;
@@ -72,41 +85,174 @@ fn split_segments(command: &str) -> Option<Vec<String>> {
                     return None;
                 }
             }
-            '>' | '<' | '`' | '\n' | '\r' => return None,
+            '>' | '<' | '`' | '(' | ')' | '\n' | '\r' => return None,
             _ => segments.last_mut()?.push(c),
         }
         i += 1;
     }
-    if quote.is_some() {
+    if escape || quote.is_some() {
         return None;
     }
     Some(segments)
+}
+
+fn tokenize_shell_segment(segment: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+
+    for ch in segment.chars() {
+        if escape {
+            if quote == Some('"') && !matches!(ch, '\\' | '"' | '$' | '`' | '\n') {
+                current.push('\\');
+            }
+            current.push(ch);
+            escape = false;
+            in_token = true;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escape = true;
+            in_token = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            in_token = true;
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                in_token = true;
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                in_token = true;
+            }
+        }
+    }
+    if escape || quote.is_some() {
+        return None;
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    Some(tokens)
+}
+
+fn is_sensitive_arg(arg: &str) -> bool {
+    let normalized = arg.replace('\\', "/").to_ascii_lowercase();
+    let base = normalized.rsplit('/').next().unwrap_or(&normalized);
+    if matches!(base, ".env.example" | ".env.sample" | ".env.template") {
+        return false;
+    }
+    if base == ".env"
+        || base.starts_with(".env.")
+        || base.ends_with(".env")
+        || base == ".envrc"
+        || matches!(
+            base.rsplit('.').next(),
+            Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "pk8" | "ppk" | "kdbx")
+        )
+        || matches!(
+            base,
+            "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+                | "id_ed25519_sk"
+                | "id_ecdsa_sk"
+                | ".netrc"
+                | "_netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "auth.json"
+                | ".htpasswd"
+                | ".pgpass"
+                | ".my.cnf"
+                | "meerai.db"
+        )
+        || base.starts_with("credentials")
+        || normalized.contains("/.aws/credentials")
+        || normalized.ends_with(".aws/credentials")
+        || normalized.contains("/.aws/config")
+        || normalized.ends_with(".aws/config")
+        || normalized.contains("/.docker/config.json")
+        || normalized.ends_with(".docker/config.json")
+        || normalized.contains("/.kube/config")
+        || normalized.ends_with(".kube/config")
+        || normalized.contains("/.gnupg")
+        || normalized.ends_with(".gnupg")
+        || normalized.ends_with(".git-credentials")
+    {
+        return true;
+    }
+    if (base.contains("secret") || base.contains("credential"))
+        && matches!(
+            base.rsplit('.').next(),
+            Some("json" | "yml" | "yaml" | "toml" | "txt")
+        )
+    {
+        return true;
+    }
+    false
+}
+
+fn has_unsafe_path_arg(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg.starts_with('/')
+            || arg.starts_with('~')
+            || arg == ".."
+            || arg.starts_with("../")
+            || arg.starts_with("..\\")
+            || arg.contains("/../")
+            || arg.contains("\\..\\")
+            || arg.ends_with("/..")
+            || arg.contains(":\\")
+            || is_sensitive_arg(arg)
+    })
+}
+
+fn has_short_flag(arg: &str, flag: char) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains(flag)
 }
 
 fn single_command_is_safe(trimmed: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let mut tokens = trimmed.split_whitespace();
-    let Some(program_token) = tokens.next() else {
+    let Some(tokens) = tokenize_shell_segment(trimmed) else {
+        return false;
+    };
+    let Some((program_token, raw_args)) = tokens.split_first() else {
         return false;
     };
     if program_token.contains('=') {
         return false;
     }
-    let program = program_token.rsplit('/').next().unwrap_or(program_token);
-    let args: Vec<&str> = tokens.collect();
-    if args.iter().any(|arg| {
-        arg.starts_with('/')
-            || arg.starts_with('~')
-            || arg.starts_with("..")
-            || arg.contains("/../")
-            || arg.contains(":\\")
-    }) {
+    let program = program_token
+        .rsplit('/')
+        .next()
+        .unwrap_or(program_token.as_str());
+    if has_unsafe_path_arg(raw_args) {
         return false;
     }
+    let args: Vec<&str> = raw_args.iter().map(String::as_str).collect();
 
-    if matches!(program, "git") {
+    if program == "git" {
         return git_is_safe(&args);
     }
     if !SAFE_PROGRAMS.contains(&program) {
@@ -116,15 +262,37 @@ fn single_command_is_safe(trimmed: &str) -> bool {
         "find" => !args.iter().any(|arg| {
             matches!(
                 *arg,
-                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fprint0"
+                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fls"
             ) || arg.starts_with("-fprint")
         }),
-        "sort" => !args.iter().any(|arg| *arg == "-o" || arg.starts_with("-o")),
-        "date" => !args
+        "sort" => !args.iter().any(|arg| {
+            has_short_flag(arg, 'o')
+                || has_short_flag(arg, 'T')
+                || arg.starts_with("--output")
+                || arg.starts_with("--compress-program")
+                || arg.starts_with("--files0-from")
+                || arg.starts_with("--temporary-directory")
+        }),
+        "tree" => !args
             .iter()
-            .any(|arg| arg.starts_with("-s") || arg.starts_with("--set")),
+            .any(|arg| has_short_flag(arg, 'o') || arg.starts_with("--output")),
+        "bat" => !args
+            .iter()
+            .any(|arg| arg.starts_with("--pager") || arg.starts_with("--lessopen")),
+        "rg" | "grep" => !args.iter().any(|arg| {
+            arg.starts_with("--pre")
+                || arg.starts_with("--hostname-bin")
+                || arg.starts_with("--file")
+                || has_short_flag(arg, 'f')
+        }),
+        "date" => !args.iter().any(|arg| {
+            has_short_flag(arg, 's')
+                || has_short_flag(arg, 'f')
+                || arg.starts_with("--set")
+                || arg.starts_with("--file")
+        }),
         "sed" => sed_is_safe(&args),
-        "awk" => awk_is_safe(trimmed),
+        "awk" => awk_is_safe(&args),
         "rustup" => rustup_is_safe(&args),
         "command" => command_is_probe(&args),
         _ => true,
@@ -149,48 +317,138 @@ fn command_is_probe(args: &[&str]) -> bool {
 }
 
 fn sed_is_safe(args: &[&str]) -> bool {
-    if args.iter().any(|arg| {
-        arg.starts_with("-i")
-            || arg.starts_with("--in-place")
-            || *arg == "-f"
-            || arg.starts_with("--file")
-    }) {
+    let mut scripts: Vec<&str> = Vec::new();
+    let mut positional_count = 0usize;
+    let mut iter = args.iter();
+    while let Some(&arg) = iter.next() {
+        if arg == "--" {
+            if scripts.is_empty()
+                && let Some(&script) = iter.next()
+            {
+                scripts.push(script);
+            }
+            break;
+        }
+        if let Some(expr) = arg.strip_prefix("--expression=") {
+            scripts.push(expr);
+            continue;
+        }
+        if arg == "--expression" {
+            let Some(&expr) = iter.next() else {
+                return false;
+            };
+            scripts.push(expr);
+            continue;
+        }
+        if matches!(arg, "--quiet" | "--silent" | "--regexp-extended") {
+            continue;
+        }
+        if arg == "-e" {
+            let Some(&expr) = iter.next() else {
+                return false;
+            };
+            scripts.push(expr);
+            continue;
+        }
+        if let Some(expr) = arg.strip_prefix("-e") {
+            scripts.push(expr);
+            continue;
+        }
+        if arg.starts_with('-') {
+            if arg.starts_with("--") || arg.len() == 1 {
+                return false;
+            }
+            if !arg[1..].chars().all(|ch| matches!(ch, 'n' | 'E' | 'r')) {
+                return false;
+            }
+            continue;
+        }
+        if positional_count == 0 && scripts.is_empty() {
+            scripts.push(arg);
+        }
+        positional_count += 1;
+    }
+    if scripts.is_empty() {
         return false;
     }
-    let mut script = String::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if *arg == "-e" || arg.starts_with("--expression") {
-            if let Some(value) = iter.next() {
-                script.push_str(value);
-                script.push('\n');
-            }
-        } else if !arg.starts_with('-') {
-            script.push_str(arg);
-            script.push('\n');
-        }
-    }
-    !script.lines().any(|line| {
-        let line = line.trim();
-        line == "e"
-            || line == "w"
-            || line == "W"
-            || line.starts_with("e ")
-            || line.starts_with("w ")
-            || line.starts_with("W ")
-            || line.contains("/e")
-            || line.contains("/w")
-            || line.contains("/W")
-    })
+    scripts.into_iter().all(sed_script_is_safe)
 }
 
-fn awk_is_safe(command: &str) -> bool {
-    if command.contains(" -f") || command.contains("--file") {
-        return false;
+fn sed_script_is_safe(script: &str) -> bool {
+    for part in script.split([';', '\n']) {
+        let cmd = part.trim();
+        if cmd.is_empty() {
+            continue;
+        }
+        if !(is_safe_sed_print(cmd) || is_safe_sed_sub(cmd)) {
+            return false;
+        }
     }
-    let Some(script) = first_quoted(command) else {
+    true
+}
+
+fn is_sed_addr(addr: &str) -> bool {
+    !addr.is_empty() && (addr == "$" || addr.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_safe_sed_print(cmd: &str) -> bool {
+    let Some(body) = cmd.strip_suffix('p') else {
         return false;
     };
+    let body = body.trim();
+    if body.is_empty() {
+        return true;
+    }
+    match body.split_once(',') {
+        Some((start, end)) => is_sed_addr(start.trim()) && is_sed_addr(end.trim()),
+        None => is_sed_addr(body),
+    }
+}
+
+fn is_safe_sed_sub(cmd: &str) -> bool {
+    let mut chars = cmd.chars();
+    if chars.next() != Some('s') {
+        return false;
+    }
+    let Some(delim) = chars.next() else {
+        return false;
+    };
+    if delim.is_whitespace() || delim == '\\' {
+        return false;
+    }
+    let mut fields = 0usize;
+    let mut escaped = false;
+    let mut rest = "";
+    let iter = chars.as_str().char_indices();
+    for (idx, ch) in iter {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == delim {
+            fields += 1;
+            if fields == 2 {
+                rest = &chars.as_str()[idx + ch.len_utf8()..];
+                break;
+            }
+        }
+    }
+    if fields != 2 || escaped {
+        return false;
+    }
+    rest.chars()
+        .all(|ch| matches!(ch, 'g' | 'p' | 'i' | 'I') || ch.is_ascii_digit())
+}
+
+fn awk_is_safe(args: &[&str]) -> bool {
+    if args.is_empty() || args.iter().any(|arg| arg.starts_with('-')) {
+        return false;
+    }
+    let script = args[0];
     script.split("&&").map(str::trim).all(nr_condition)
 }
 
@@ -217,31 +475,60 @@ fn nr_condition(condition: &str) -> bool {
     rest.trim().parse::<u64>().is_ok()
 }
 
-fn first_quoted(command: &str) -> Option<&str> {
-    let bytes = command.as_bytes();
-    let start = bytes
-        .iter()
-        .position(|byte| *byte == b'\'' || *byte == b'"')?;
-    let quote = bytes[start];
-    let rest = &command[start + 1..];
-    let end = rest.as_bytes().iter().position(|byte| *byte == quote)?;
-    Some(&rest[..end])
-}
-
 fn git_is_safe(args: &[&str]) -> bool {
     let Some(subcommand) = args.first().copied() else {
         return false;
     };
     let rest = &args[1..];
+    if rest.iter().any(|arg| {
+        *arg == "-O"
+            || arg.starts_with("-O")
+            || arg.starts_with("--open-files-in-pager")
+            || arg.starts_with("--output")
+            || *arg == "--ext-diff"
+            || *arg == "--textconv"
+            || arg.starts_with("--exec")
+            || *arg == "-c"
+            || arg.starts_with("--config")
+    }) {
+        return false;
+    }
     match subcommand {
         "status" | "diff" | "log" | "show" | "blame" | "describe" | "rev-parse" | "ls-files"
         | "shortlog" | "grep" | "rev-list" | "cat-file" => true,
-        "hash-object" => !rest.contains(&"-w"),
-        "branch" => !rest
+        "hash-object" => !rest
             .iter()
-            .any(|arg| matches!(*arg, "-d" | "-D" | "-m" | "-M" | "--delete" | "--move")),
+            .any(|arg| *arg == "-w" || *arg == "--write" || *arg == "--stdin-paths"),
+        "branch" => {
+            let mut has_list_flag = false;
+            for arg in rest {
+                if matches!(
+                    *arg,
+                    "-l" | "--list"
+                        | "-a"
+                        | "--all"
+                        | "-r"
+                        | "--remotes"
+                        | "-v"
+                        | "-vv"
+                        | "--verbose"
+                        | "--show-current"
+                        | "--no-color"
+                        | "--color"
+                ) {
+                    if matches!(*arg, "-l" | "--list") {
+                        has_list_flag = true;
+                    }
+                    continue;
+                }
+                if arg.starts_with('-') || !has_list_flag {
+                    return false;
+                }
+            }
+            true
+        }
         "remote" => rest.iter().all(|arg| matches!(*arg, "-v" | "--verbose")),
-        "stash" => rest.first() == Some(&"list"),
+        "stash" => rest == ["list"],
         _ => false,
     }
 }
@@ -368,9 +655,38 @@ mod tests {
             "awk 'BEGIN{print > \"out\"}'",
             "awk -f script.awk data.txt",
             "awk '{print $1}' data.txt",
+            "awk -v x='NR==1' 'BEGIN{system(\"id\")}' data.txt",
+            "awk -e 'NR==1' -e 'BEGIN{system(\"id\")}' data.txt",
+            "awk -i inplace 'NR==1' data.txt",
+            "echo \"`rm -rf src`\"",
+            "cat $HOME/.ssh/id_rsa",
+            "cat \"$HOME/.ssh/id_rsa\"",
+            "cat '/etc/passwd'",
+            "cat '../secret.txt'",
+            "cat \"~/.ssh/id_rsa\"",
+            "cat .env",
+            "cat .ENV",
+            "cat id_rsa",
+            "cat credentials.json",
+            "sed -ni '1p' file.txt",
+            "sed -fscript.sed file.txt",
+            "sed -e'1w out' file.txt",
+            "sed '1e id' file.txt",
+            "sed 's|a|b|e' file.txt",
+            "sed 's#a#b#w out' file.txt",
+            "rg --pre=sh pattern src",
+            "git grep -O sh pattern",
+            "git diff --output=out.txt",
+            "git branch -f main HEAD~1",
+            "git hash-object --write file.txt",
+            "find . -fls out.txt",
+            "sort --output=out.txt in.txt",
+            "tree -o out.txt",
             "",
         ] {
             assert!(!command_is_safe(command), "expected unsafe: {command}");
         }
+        assert!(command_is_safe("grep -n \"foo$\" src/main.rs"));
+        assert!(command_is_safe("cat .env.example"));
     }
 }

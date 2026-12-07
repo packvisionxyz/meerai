@@ -9,7 +9,7 @@ use crate::code::{CodeTools, ToolRun, diff, failure_run, success_run};
 pub(crate) struct WriteFileArgs {
     #[schemars(description = "File path, relative to the workspace root or absolute.")]
     #[serde(alias = "file", alias = "file_path", alias = "filename")]
-    path: String,
+    pub(crate) path: String,
 
     #[schemars(description = "Full file content to write. Parent directories are created.")]
     #[serde(alias = "text", alias = "contents")]

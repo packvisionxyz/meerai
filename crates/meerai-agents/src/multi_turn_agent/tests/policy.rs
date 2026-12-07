@@ -715,7 +715,8 @@ async fn sandbox_denial_asks_and_reruns_the_command() {
     assert_eq!(output.as_deref(), Some("escaped"));
     let calls = tool.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    assert!(calls[1].contains("\"unsandboxed\":true"), "{:?}", calls[1]);
+    assert!(!calls[0].1);
+    assert!(calls[1].1);
 
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
@@ -733,10 +734,17 @@ async fn sandbox_escape_session_grant_skips_later_prompts() {
         vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
             call_id: "c2".to_string(),
             fn_name: "code-shell".to_string(),
-            fn_arguments: serde_json::json!({ "command": "dart analyze" }),
+            fn_arguments: serde_json::json!({ "command": "flutter --version" }),
             thought_signatures: None,
         }]))],
         vec![ChatStreamEvent::End(text_end("second"))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c3".to_string(),
+            fn_name: "code-shell".to_string(),
+            fn_arguments: serde_json::json!({ "command": "dart analyze" }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("third"))],
     ]));
     let tool = Arc::new(SandboxEscapeToolset::default());
     let session = memory_session();
@@ -787,10 +795,33 @@ async fn sandbox_escape_session_grant_skips_later_prompts() {
         }
     }
 
-    assert_eq!(approvals, 1);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("third".to_string()))
+        .unwrap();
+    loop {
+        match rx.recv().await {
+            Some(AgentEvent::ApprovalRequested { request }) => {
+                assert_eq!(request.kind, ApprovalKind::SandboxEscape);
+                approvals += 1;
+                cmd_tx
+                    .send(AgentCommand::Approve {
+                        request_id: request.request_id,
+                        decision: ApprovalDecision::Decline,
+                        scope: None,
+                    })
+                    .unwrap();
+            }
+            Some(AgentEvent::TurnCompleted { .. }) => break,
+            Some(_) => {}
+            None => panic!("worker stopped mid-turn"),
+        }
+    }
+
+    assert_eq!(approvals, 2);
     let calls = tool.calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    assert!(calls[2].contains("\"unsandboxed\":true"), "{:?}", calls[2]);
+    assert_eq!(calls.len(), 4);
+    assert!(calls[2].1);
+    assert!(!calls[3].1);
 
     let _ = cmd_tx.send(AgentCommand::Quit);
 }

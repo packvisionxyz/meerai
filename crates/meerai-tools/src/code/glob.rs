@@ -19,7 +19,7 @@ pub(crate) struct GlobArgs {
 
     #[schemars(description = "Directory to search. Defaults to the workspace root.")]
     #[serde(alias = "dir", alias = "file_path")]
-    path: Option<String>,
+    pub(crate) path: Option<String>,
 }
 
 pub(crate) fn definition(name: &str) -> ToolDefinition {
