@@ -1540,7 +1540,7 @@ impl MultiTurnAgent {
         }
         if let Some(path) = outside
             && !matches!(decision, Decision::Deny { .. })
-            && !self.outside_granted(path)
+            && !self.outside_granted(check.action, path)
         {
             decision = Decision::Ask;
         }
@@ -1648,7 +1648,12 @@ impl MultiTurnAgent {
                             });
                         }
                         if let Some(path) = outside {
-                            self.grant_outside_path(&check.tool_name, path);
+                            self.grant_outside_path(
+                                &check.tool_name,
+                                check.action,
+                                path,
+                                outcome.scope,
+                            );
                         }
                         Authorization::Allowed
                     }
@@ -1670,22 +1675,47 @@ impl MultiTurnAgent {
         }
     }
 
-    fn outside_granted(&self, path: &std::path::Path) -> bool {
-        self.outside_grants
-            .iter()
-            .any(|root| path.starts_with(root))
+    fn outside_granted(
+        &self,
+        action: meerai_core::PermissionAction,
+        path: &std::path::Path,
+    ) -> bool {
+        let matches = |map: &HashMap<PathBuf, GrantScope>| {
+            map.keys()
+                .any(|root| path == root || path.starts_with(root))
+        };
+        match action {
+            meerai_core::PermissionAction::Read => {
+                matches(&self.outside_read_grants) || matches(&self.outside_write_grants)
+            }
+            _ => matches(&self.outside_write_grants),
+        }
     }
 
-    fn grant_outside_path(&mut self, tool_name: &str, path: &std::path::Path) {
-        let root = if path.is_dir() {
-            path.to_path_buf()
-        } else {
-            path.parent().unwrap_or(path).to_path_buf()
-        };
-        if let Some(tool) = self.tools.iter().find(|tool| tool.contain(tool_name)) {
-            tool.grant_path_root(&root);
+    fn grant_outside_path(
+        &mut self,
+        tool_name: &str,
+        action: meerai_core::PermissionAction,
+        path: &std::path::Path,
+        scope: Option<GrantScope>,
+    ) {
+        let root = path.to_path_buf();
+        let is_read = action == meerai_core::PermissionAction::Read;
+        for tool in self.tools.iter().filter(|tool| tool.contain(tool_name)) {
+            if is_read {
+                tool.grant_read_path_root(&root);
+            } else {
+                tool.grant_write_path_root(&root);
+            }
         }
-        self.outside_grants.insert(root);
+        if let Some(scope) = scope {
+            let target = if is_read {
+                &mut self.outside_read_grants
+            } else {
+                &mut self.outside_write_grants
+            };
+            target.insert(root, scope);
+        }
     }
 
     pub(super) async fn await_decision(
@@ -1998,7 +2028,14 @@ impl DecisionCtx<'_> {
                         });
                     if writable {
                         for tool in self.tools {
-                            tool.grant_path_root(root);
+                            tool.grant_write_path_root(root);
+                        }
+                    } else if dir_rules.iter().any(|rule| {
+                        rule.level == meerai_policy::DirAccessLevel::Read
+                            && (root == &rule.path || root.starts_with(&rule.path))
+                    }) {
+                        for tool in self.tools {
+                            tool.grant_read_path_root(root);
                         }
                     }
                 }
@@ -2348,6 +2385,22 @@ where
             .harness
             .as_ref()
             .map_or_else(Vec::new, |h| h.policy.rules().to_vec()),
+        parent_agent_rules: ctx
+            .harness
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.policy.agent_rules().to_vec()),
+        parent_tool_rules: ctx
+            .harness
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.policy.tool_rules().to_vec()),
+        parent_capability_allows: ctx
+            .harness
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.policy.capability_allows().to_vec()),
+        parent_default_sensitive_rules: ctx
+            .harness
+            .as_ref()
+            .is_none_or(|h| h.policy.default_sensitive_rules_enabled()),
         parent_policy_grants: ctx
             .harness
             .as_ref()

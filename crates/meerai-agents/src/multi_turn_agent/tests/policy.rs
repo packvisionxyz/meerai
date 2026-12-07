@@ -1238,3 +1238,198 @@ async fn live_set_permission_mode_to_plan_refreshes_step_tools_and_set_budget_lo
 
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
+
+#[tokio::test]
+async fn outside_read_session_grant_does_not_unlock_writes_and_oneshot_does_not_persist() {
+    use meerai_core::{PermissionAction, ToolPermissionSpec};
+
+    struct OutsideFsMock {
+        read_roots: std::sync::Mutex<Vec<PathBuf>>,
+        write_roots: std::sync::Mutex<Vec<PathBuf>>,
+        executions: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Toolset for OutsideFsMock {
+        fn name(&self) -> String {
+            "outside".to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![
+                ToolDefinition {
+                    r#type: "function".to_string(),
+                    name: "out-read".to_string(),
+                    description: "read".to_string(),
+                    parameters: serde_json::json!({ "type": "object" }),
+                },
+                ToolDefinition {
+                    r#type: "function".to_string(),
+                    name: "out-write".to_string(),
+                    description: "write".to_string(),
+                    parameters: serde_json::json!({ "type": "object" }),
+                },
+            ]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            matches!(fn_name, "out-read" | "out-write")
+        }
+        fn effect_of(&self, fn_name: &str) -> EffectClass {
+            match fn_name {
+                "out-read" => EffectClass::Read,
+                _ => EffectClass::Write,
+            }
+        }
+        fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+            let action = match fn_name {
+                "out-read" => PermissionAction::Read,
+                "out-write" => PermissionAction::Edit,
+                _ => return None,
+            };
+            Some(ToolPermissionSpec {
+                action,
+                resource_arg: Some("path"),
+            })
+        }
+        fn grant_read_path_root(&self, root: &std::path::Path) {
+            self.read_roots.lock().unwrap().push(root.to_path_buf());
+        }
+        fn grant_write_path_root(&self, root: &std::path::Path) {
+            self.write_roots.lock().unwrap().push(root.to_path_buf());
+        }
+        async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+            self.executions
+                .lock()
+                .unwrap()
+                .push(format!("{fn_name}:{args}"));
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    let ws = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let one_shot_path = outside.path().join("oneshot.txt");
+    let session_path = outside.path().join("session.txt");
+    std::fs::write(&one_shot_path, "1").unwrap();
+    std::fs::write(&session_path, "2").unwrap();
+
+    let tool = Arc::new(OutsideFsMock {
+        read_roots: std::sync::Mutex::new(Vec::new()),
+        write_roots: std::sync::Mutex::new(Vec::new()),
+        executions: std::sync::Mutex::new(Vec::new()),
+    });
+    struct SharedOutside(Arc<OutsideFsMock>);
+    #[async_trait]
+    impl Toolset for SharedOutside {
+        fn name(&self) -> String {
+            self.0.name()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            self.0.definition()
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            self.0.contain(fn_name)
+        }
+        fn effect_of(&self, fn_name: &str) -> EffectClass {
+            self.0.effect_of(fn_name)
+        }
+        fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+            self.0.permission_spec(fn_name)
+        }
+        fn grant_read_path_root(&self, root: &std::path::Path) {
+            self.0.grant_read_path_root(root);
+        }
+        fn grant_write_path_root(&self, root: &std::path::Path) {
+            self.0.grant_write_path_root(root);
+        }
+        async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+            self.0.invoke(fn_name, args).await
+        }
+    }
+
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "out-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": one_shot_path.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c2".to_string(),
+                fn_name: "out-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": one_shot_path.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c3".to_string(),
+                fn_name: "out-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": session_path.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c4".to_string(),
+                fn_name: "out-write".to_string(),
+                fn_arguments: serde_json::json!({ "path": session_path.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+
+    let session = Session::memory(SessionId::new(), ws.path().to_path_buf());
+    let policy = PolicyEngine::new(ApprovalMode::Auto).with_workspace_root(ws.path());
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(SharedOutside(tool.clone()))],
+        "",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+    let (commands_tx, mut commands_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let driver = tokio::spawn(async move {
+        let mut prompts = 0;
+        while let Some(ev) = event_rx.recv().await {
+            match ev {
+                AgentEvent::ApprovalRequested { request } => {
+                    prompts += 1;
+                    let decision = match prompts {
+                        1 => ApprovalDecision::Accept,
+                        2 => ApprovalDecision::Decline,
+                        3 => ApprovalDecision::AcceptForSession,
+                        _ => ApprovalDecision::Decline,
+                    };
+                    let _ = commands_tx.send(AgentCommand::Approve {
+                        request_id: request.request_id,
+                        decision,
+                        scope: None,
+                    });
+                }
+                AgentEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        prompts
+    });
+
+    let out = agent
+        .prompt_streaming_with_commands("go", &event_tx, CancellationToken::new(), &mut commands_rx)
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+    // Prompted twice for one-shot Accept, once for session.txt read, and again for session.txt write!
+    assert_eq!(driver.await.unwrap(), 4);
+    assert!(tool.write_roots.lock().unwrap().is_empty());
+    assert_eq!(
+        tool.executions.lock().unwrap().len(),
+        2,
+        "only approved reads should execute"
+    );
+}

@@ -1643,3 +1643,186 @@ async fn subagent_can_override_provider_and_model_for_child_llm() {
         ]
     );
 }
+
+#[tokio::test]
+async fn subagent_inherits_parent_dir_and_tool_rules_and_readonly_enforces_call_effects() {
+    use meerai_core::{PermissionAction, ToolPermissionSpec};
+    use meerai_policy::{DirAccessLevel, DirPermissionRule, ToolPermissionRule};
+
+    struct WriteMockTool;
+
+    #[async_trait]
+    impl Toolset for WriteMockTool {
+        fn name(&self) -> String {
+            "write".to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "write-file".to_string(),
+                description: "write file".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "write-file"
+        }
+        fn effect_of(&self, _fn_name: &str) -> EffectClass {
+            EffectClass::Write
+        }
+        fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+            (fn_name == "write-file").then_some(ToolPermissionSpec {
+                action: PermissionAction::Edit,
+                resource_arg: Some("path"),
+            })
+        }
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    struct DynamicEffectTool;
+
+    #[async_trait]
+    impl Toolset for DynamicEffectTool {
+        fn name(&self) -> String {
+            "dynamic".to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "code-grep".to_string(),
+                description: "dynamic effect".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "code-grep"
+        }
+        fn effect_of(&self, _fn_name: &str) -> EffectClass {
+            EffectClass::Read
+        }
+        fn effect_of_call(&self, _fn_name: &str, args: &str) -> EffectClass {
+            if args.contains("\"mutate\":true") {
+                EffectClass::External
+            } else {
+                EffectClass::Read
+            }
+        }
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let ro_dir = ws.path().join("readonly-dir");
+    std::fs::create_dir_all(&ro_dir).unwrap();
+
+    let parent_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "p1".to_string(),
+            fn_name: "subagent-run".to_string(),
+            fn_arguments: serde_json::json!({ "agent": "build", "task": "edit restricted dir" }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "p2".to_string(),
+            fn_name: "subagent-run".to_string(),
+            fn_arguments: serde_json::json!({ "agent": "explore", "task": "call mutating dyn-check" }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("parent complete"))],
+    ]));
+
+    let child_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c1".to_string(),
+            fn_name: "write-file".to_string(),
+            fn_arguments: serde_json::json!({ "path": ro_dir.join("out.txt").to_string_lossy() }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c2".to_string(),
+            fn_name: "echo-say".to_string(),
+            fn_arguments: serde_json::json!({ "text": "hi" }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("build finished"))],
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "c3".to_string(),
+            fn_name: "code-grep".to_string(),
+            fn_arguments: serde_json::json!({ "mutate": true }),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("explore finished"))],
+    ]));
+
+    let session = Session::memory(SessionId::new(), ws.path().to_path_buf());
+    let parent_policy = PolicyEngine::new(ApprovalMode::Auto)
+        .with_workspace_root(ws.path())
+        .with_dir_rules(vec![
+            DirPermissionRule {
+                path: ws.path().to_path_buf(),
+                level: DirAccessLevel::ReadWrite,
+            },
+            DirPermissionRule {
+                path: ro_dir.clone(),
+                level: DirAccessLevel::Read,
+            },
+        ])
+        .with_tool_rules(vec![ToolPermissionRule {
+            pattern: "echo-say".to_string(),
+            effect: Effect::Deny,
+        }]);
+
+    let factory: crate::subagent::SubagentToolFactory = Arc::new(|_read_only| {
+        let write_tool: Box<dyn Toolset> = Box::new(WriteMockTool);
+        let echo_tool: Box<dyn Toolset> = Box::new(EchoToolset);
+        let dyn_tool: Box<dyn Toolset> = Box::new(DynamicEffectTool);
+        vec![write_tool, echo_tool, dyn_tool]
+    });
+
+    let mut agent = harness_agent(
+        parent_streamer,
+        vec![],
+        "",
+        &session,
+        parent_policy,
+        HarnessConfig::default(),
+    );
+    agent.add_tool(SubagentToolset::new(
+        child_streamer.clone(),
+        agent.model_handle(),
+        factory,
+    ));
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("verify inheritance".to_string()))
+        .unwrap();
+
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+
+    let reqs = child_streamer.requests.lock().unwrap();
+    let seen_msgs: String = reqs
+        .iter()
+        .map(|r| format!("{:?}", r.messages))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        seen_msgs.contains("denied by working directory capability"),
+        "child build agent must inherit parent dir_rules: {seen_msgs}"
+    );
+    assert!(
+        seen_msgs.contains("echo-say") && seen_msgs.contains("denied by"),
+        "child build agent must inherit parent tool_rules: {seen_msgs}"
+    );
+    assert!(
+        seen_msgs.contains("plan mode is read-only") || seen_msgs.contains("Invalid function name"),
+        "read-only child must block code-grep when effect_of_call is External: {seen_msgs}"
+    );
+}

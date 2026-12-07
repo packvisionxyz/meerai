@@ -112,7 +112,7 @@ impl CodeTools {
         for root in self.writable_roots() {
             writable_roots.push(canonicalize_or_keep(root).await);
         }
-        for root in self.extra_roots() {
+        for root in self.extra_write_roots() {
             writable_roots.push(canonicalize_or_keep(&root).await);
         }
         let policy = if unsandboxed {

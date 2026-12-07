@@ -132,7 +132,7 @@ impl CodeTools {
 
     pub(crate) async fn resolve_for_read(&self, raw: &str) -> Result<PathBuf, PathIssue> {
         let mut roots = self.readable_roots().to_vec();
-        roots.extend(self.extra_roots());
+        roots.extend(self.extra_read_roots());
         resolve_read_path_with_policy(
             &self.workspace_root,
             &roots,
@@ -144,7 +144,7 @@ impl CodeTools {
 
     pub(crate) async fn resolve_for_write(&self, raw: &str) -> Result<PathBuf, PathIssue> {
         let mut roots = self.writable_roots().to_vec();
-        roots.extend(self.extra_roots());
+        roots.extend(self.extra_write_roots());
         resolve_write_path_with_policy(
             &self.workspace_root,
             &roots,
@@ -287,9 +287,16 @@ pub(crate) async fn resolve_write_path_with_policy(
 }
 
 pub(crate) async fn canonicalize_or_keep(path: &Path) -> PathBuf {
-    tokio::fs::canonicalize(path)
-        .await
-        .unwrap_or_else(|_| path.to_path_buf())
+    match tokio::fs::canonicalize(path).await {
+        Ok(canon) => canon,
+        Err(_) => {
+            if let Ok((resolved, _)) = locate(path).await {
+                resolved
+            } else {
+                path.to_path_buf()
+            }
+        }
+    }
 }
 
 pub(crate) fn display_path(root: &Path, path: &Path) -> String {
@@ -639,6 +646,47 @@ mod outside_root_tests {
             meerai_core::ToolOutput::Stop(reason) => reason,
         };
         assert!(text.contains("outside"));
+    }
+
+    #[tokio::test]
+    async fn read_only_outside_grant_allows_read_but_refuses_write_and_siblings() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let file_a = outside.path().join("a.txt");
+        let file_b = outside.path().join("b.txt");
+        fs::write(&file_a, "alpha").unwrap();
+        fs::write(&file_b, "beta").unwrap();
+
+        let tools = CodeTools::new(workspace.path());
+        tools.grant_read_path_root(&file_a);
+
+        let read_a = tools
+            .invoke_structured(
+                "code-read_file",
+                &serde_json::json!({ "path": file_a.to_string_lossy() }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_a.observation.status, ObservationStatus::Success);
+
+        let read_b = tools
+            .invoke_structured(
+                "code-read_file",
+                &serde_json::json!({ "path": file_b.to_string_lossy() }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_b.observation.status, ObservationStatus::Refused);
+
+        let write_a = tools
+            .invoke_structured(
+                "code-write_file",
+                &serde_json::json!({ "path": file_a.to_string_lossy(), "content": "mutated" })
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(write_a.observation.status, ObservationStatus::Refused);
     }
 }
 

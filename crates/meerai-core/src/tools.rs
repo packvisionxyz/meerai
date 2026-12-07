@@ -268,6 +268,12 @@ pub trait Toolset: Send + Sync {
 
     fn grant_path_root(&self, _root: &std::path::Path) {}
 
+    fn grant_read_path_root(&self, _root: &std::path::Path) {}
+
+    fn grant_write_path_root(&self, root: &std::path::Path) {
+        self.grant_path_root(root);
+    }
+
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError>;
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {

@@ -450,7 +450,8 @@ pub struct MultiTurnAgent {
     pub(in crate::multi_turn_agent) failure_tracker: FailureTracker,
     pub(in crate::multi_turn_agent) read_tracker: ReadTracker,
     pub(super) injected_instruction_dirs: HashSet<PathBuf>,
-    pub(super) outside_grants: HashSet<PathBuf>,
+    pub(super) outside_read_grants: HashMap<PathBuf, GrantScope>,
+    pub(super) outside_write_grants: HashMap<PathBuf, GrantScope>,
     pub(super) sandbox_escape_grants: HashMap<String, GrantScope>,
     pub(super) interceptors: Vec<SharedInterceptor>,
     pub(super) question_cancels: usize,
@@ -514,7 +515,8 @@ impl MultiTurnAgent {
             failure_tracker: FailureTracker::default(),
             read_tracker: ReadTracker::default(),
             injected_instruction_dirs: HashSet::new(),
-            outside_grants: HashSet::new(),
+            outside_read_grants: HashMap::new(),
+            outside_write_grants: HashMap::new(),
             sandbox_escape_grants: HashMap::new(),
             interceptors: vec![Arc::new(crate::checkpoint::CheckpointInterceptor)],
             question_cancels: 0,
@@ -758,6 +760,10 @@ impl MultiTurnAgent {
             parent_session: Some(harness.session.clone()),
             parent_policy_mode: harness.policy.mode(),
             parent_policy_rules: harness.policy.rules().to_vec(),
+            parent_agent_rules: harness.policy.agent_rules().to_vec(),
+            parent_tool_rules: harness.policy.tool_rules().to_vec(),
+            parent_capability_allows: harness.policy.capability_allows().to_vec(),
+            parent_default_sensitive_rules: harness.policy.default_sensitive_rules_enabled(),
             parent_policy_grants: harness.policy.grants(),
             workspace_root: harness.policy.workspace_root().to_path_buf(),
             parent_workspace_roots: harness
@@ -1377,7 +1383,8 @@ impl MultiTurnAgent {
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
-        self.outside_grants.clear();
+        self.outside_read_grants.clear();
+        self.outside_write_grants.clear();
         self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.auto_approved_notified = false;
@@ -1392,7 +1399,8 @@ impl MultiTurnAgent {
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
-        self.outside_grants.clear();
+        self.outside_read_grants.clear();
+        self.outside_write_grants.clear();
         self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.session_started = false;

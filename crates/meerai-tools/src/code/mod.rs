@@ -39,7 +39,8 @@ pub struct CodeTools {
     sensitive_env_vars: Vec<String>,
     allowed_tools: Option<Vec<&'static str>>,
     allow_sensitive_files: bool,
-    extra_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+    extra_read_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+    extra_write_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
     execution_world: Arc<dyn ExecutionWorld>,
     require_sandbox: bool,
     strict_env: bool,
@@ -56,7 +57,8 @@ impl CodeTools {
             sensitive_env_vars: Vec::new(),
             allowed_tools: None,
             allow_sensitive_files: false,
-            extra_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+            extra_read_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+            extra_write_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
             execution_world: Arc::new(HostWorld::new()),
             require_sandbox: false,
             strict_env: false,
@@ -156,19 +158,49 @@ impl CodeTools {
         &self.readable_roots
     }
 
-    pub fn extra_roots(&self) -> Vec<PathBuf> {
-        self.extra_roots
+    pub fn extra_read_roots(&self) -> Vec<PathBuf> {
+        let mut combined = self
+            .extra_read_roots
+            .read()
+            .map(|roots| roots.clone())
+            .unwrap_or_default();
+        for root in self.extra_write_roots() {
+            if !combined.contains(&root) {
+                combined.push(root);
+            }
+        }
+        combined
+    }
+
+    pub fn extra_write_roots(&self) -> Vec<PathBuf> {
+        self.extra_write_roots
             .read()
             .map(|roots| roots.clone())
             .unwrap_or_default()
     }
 
-    pub fn add_extra_root(&self, root: &std::path::Path) {
-        if let Ok(mut roots) = self.extra_roots.write()
+    pub fn extra_roots(&self) -> Vec<PathBuf> {
+        self.extra_write_roots()
+    }
+
+    pub fn add_extra_read_root(&self, root: &std::path::Path) {
+        if let Ok(mut roots) = self.extra_read_roots.write()
             && !roots.iter().any(|existing| existing == root)
         {
             roots.push(root.to_path_buf());
         }
+    }
+
+    pub fn add_extra_write_root(&self, root: &std::path::Path) {
+        if let Ok(mut roots) = self.extra_write_roots.write()
+            && !roots.iter().any(|existing| existing == root)
+        {
+            roots.push(root.to_path_buf());
+        }
+    }
+
+    pub fn add_extra_root(&self, root: &std::path::Path) {
+        self.add_extra_write_root(root);
     }
 
     pub fn allow_sensitive_files(&self) -> bool {
@@ -360,7 +392,15 @@ impl Toolset for CodeTools {
     }
 
     fn grant_path_root(&self, root: &std::path::Path) {
-        self.add_extra_root(root);
+        self.add_extra_write_root(root);
+    }
+
+    fn grant_read_path_root(&self, root: &std::path::Path) {
+        self.add_extra_read_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &std::path::Path) {
+        self.add_extra_write_root(root);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

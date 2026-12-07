@@ -9,7 +9,9 @@ use meerai_core::{
     EffectClass, GrantScope, PermissionAction, ToolDefinition, ToolError, ToolOutput,
     ToolPermissionSpec, ToolRun, Toolset,
 };
-use meerai_policy::{ApprovalMode, Grant, PermissionRule, PolicyEngine};
+use meerai_policy::{
+    ApprovalMode, Effect, Grant, PermissionRule, PolicyEngine, ToolPermissionRule,
+};
 use meerai_session::{Session, SessionId, Usage};
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
@@ -143,6 +145,10 @@ pub(crate) struct SubagentBridge {
     pub(crate) parent_session: Option<Session>,
     pub(crate) parent_policy_mode: ApprovalMode,
     pub(crate) parent_policy_rules: Vec<PermissionRule>,
+    pub(crate) parent_agent_rules: Vec<PermissionRule>,
+    pub(crate) parent_tool_rules: Vec<ToolPermissionRule>,
+    pub(crate) parent_capability_allows: Vec<PermissionRule>,
+    pub(crate) parent_default_sensitive_rules: bool,
     pub(crate) parent_policy_grants: Vec<Grant>,
     pub(crate) workspace_root: PathBuf,
     pub(crate) parent_workspace_roots: Vec<PathBuf>,
@@ -417,6 +423,11 @@ impl ChildToolsetFilter {
                 .as_ref()
                 .is_none_or(|allowed| allowed.iter().any(|name| name == fn_name))
     }
+
+    fn allows_call(&self, fn_name: &str, args: &str) -> bool {
+        self.allows(fn_name)
+            && (!self.read_only || self.inner.effect_of_call(fn_name, args) == EffectClass::Read)
+    }
 }
 
 #[async_trait]
@@ -461,15 +472,23 @@ impl Toolset for ChildToolsetFilter {
         self.inner.grant_path_root(root);
     }
 
+    fn grant_read_path_root(&self, root: &std::path::Path) {
+        self.inner.grant_read_path_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &std::path::Path) {
+        self.inner.grant_write_path_root(root);
+    }
+
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        if !self.allows(fn_name) {
+        if !self.allows_call(fn_name, args) {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         }
         self.inner.invoke(fn_name, args).await
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        if !self.allows(fn_name) {
+        if !self.allows_call(fn_name, args) {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         }
         self.inner.invoke_structured(fn_name, args).await
@@ -480,7 +499,7 @@ impl Toolset for ChildToolsetFilter {
         fn_name: &str,
         args: &str,
     ) -> Result<ToolRun, ToolError> {
-        if !self.allows(fn_name) {
+        if !self.allows_call(fn_name, args) {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         }
         self.inner
@@ -895,10 +914,28 @@ impl Toolset for SubagentToolset {
                 None => Session::memory(SessionId::new(), bridge.workspace_root.clone()),
             };
             child_mode = clamp_mode(parsed.approval_mode, bridge.parent_policy_mode, read_only);
+            let mut child_agent_rules = bridge.parent_agent_rules.clone();
+            child_agent_rules.extend(
+                resolved
+                    .agent_rules()
+                    .into_iter()
+                    .filter(|rule| rule.effect != Effect::Allow),
+            );
+            let extra_roots: Vec<PathBuf> = bridge
+                .parent_workspace_roots
+                .iter()
+                .filter(|root| *root != &bridge.workspace_root)
+                .cloned()
+                .collect();
             let child_policy = PolicyEngine::new(child_mode)
+                .with_default_sensitive_rules(bridge.parent_default_sensitive_rules)
                 .with_workspace_root(bridge.workspace_root.clone())
+                .with_extra_workspace_roots(extra_roots)
                 .with_rules(bridge.parent_policy_rules.clone())
-                .with_agent_rules(resolved.agent_rules());
+                .with_agent_rules(child_agent_rules)
+                .with_tool_rules(bridge.parent_tool_rules.clone())
+                .with_capability_allows(bridge.parent_capability_allows.clone())
+                .with_dir_rules(bridge.parent_dir_rules.clone());
             for grant in &bridge.parent_policy_grants {
                 child_policy.record_grant(grant.clone());
             }
@@ -985,7 +1022,9 @@ impl Toolset for SubagentToolset {
             && let Some(child_harness) = child_agent.harness()
         {
             for grant in child_harness.policy.grants() {
-                if !bridge.parent_policy_grants.contains(&grant) {
+                if grant.scope == GrantScope::Session
+                    && !bridge.parent_policy_grants.contains(&grant)
+                {
                     let _ = bridge.grant_tx.send(grant);
                 }
             }

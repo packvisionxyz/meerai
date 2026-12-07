@@ -424,6 +424,18 @@ impl meerai_core::Toolset for LiveMcpToolset {
             toolset.grant_path_root(root);
         }
     }
+
+    fn grant_read_path_root(&self, root: &Path) {
+        for toolset in self.active_toolsets() {
+            toolset.grant_read_path_root(root);
+        }
+    }
+
+    fn grant_write_path_root(&self, root: &Path) {
+        for toolset in self.active_toolsets() {
+            toolset.grant_write_path_root(root);
+        }
+    }
 }
 
 #[derive(Clone)]

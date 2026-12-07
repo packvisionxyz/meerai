@@ -413,6 +413,10 @@ impl MultiTurnAgent {
             }
             harness.policy.clear_scoped_grants(GrantScope::Turn);
         }
+        self.outside_read_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
+        self.outside_write_grants
+            .retain(|_, scope| *scope != GrantScope::Turn);
         self.sandbox_escape_grants
             .retain(|_, scope| *scope != GrantScope::Turn);
         (turn_id, outcome)

@@ -243,6 +243,14 @@ impl Toolset for AllowlistToolset {
     fn grant_path_root(&self, root: &Path) {
         self.inner.grant_path_root(root);
     }
+
+    fn grant_read_path_root(&self, root: &Path) {
+        self.inner.grant_read_path_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &Path) {
+        self.inner.grant_write_path_root(root);
+    }
 }
 
 pub struct CapabilityToolsToolset {
@@ -353,6 +361,14 @@ impl Toolset for CapabilityToolsToolset {
     fn grant_path_root(&self, root: &Path) {
         self.inner.grant_path_root(root);
     }
+
+    fn grant_read_path_root(&self, root: &Path) {
+        self.inner.grant_read_path_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &Path) {
+        self.inner.grant_write_path_root(root);
+    }
 }
 
 pub struct DisabledToolsToolset {
@@ -441,6 +457,14 @@ impl Toolset for DisabledToolsToolset {
 
     fn grant_path_root(&self, root: &Path) {
         self.inner.grant_path_root(root);
+    }
+
+    fn grant_read_path_root(&self, root: &Path) {
+        self.inner.grant_read_path_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &Path) {
+        self.inner.grant_write_path_root(root);
     }
 }
 

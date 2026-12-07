@@ -42,6 +42,7 @@ struct ClientKey {
 pub struct LspToolset {
     workspace_root: PathBuf,
     readable_roots: Vec<PathBuf>,
+    extra_read_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
     overrides: HashMap<String, ServerSpec>,
     clients: Arc<AsyncMutex<HashMap<ClientKey, Arc<LspClient>>>>,
     #[cfg(test)]
@@ -98,6 +99,7 @@ impl LspToolset {
         Self {
             workspace_root: workspace_root.into(),
             readable_roots: Vec::new(),
+            extra_read_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
             overrides: HashMap::new(),
             clients: Arc::new(AsyncMutex::new(HashMap::new())),
             #[cfg(test)]
@@ -265,8 +267,15 @@ impl LspToolset {
         &self,
         raw_path: &str,
     ) -> Result<(PathBuf, PathBuf, lsp_types::Uri, Arc<LspClient>, bool), Box<ToolRun>> {
-        let guard =
-            CodeTools::new(&self.workspace_root).with_readable_roots(self.readable_roots.clone());
+        let mut roots = self.readable_roots.clone();
+        if let Ok(extra) = self.extra_read_roots.read() {
+            for root in extra.iter() {
+                if !roots.contains(root) {
+                    roots.push(root.clone());
+                }
+            }
+        }
+        let guard = CodeTools::new(&self.workspace_root).with_readable_roots(roots);
         let resolved = guard
             .resolve_for_read(raw_path)
             .await
@@ -543,6 +552,18 @@ impl Toolset for LspToolset {
 
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         true
+    }
+
+    fn grant_read_path_root(&self, root: &Path) {
+        if let Ok(mut extra) = self.extra_read_roots.write()
+            && !extra.iter().any(|existing| existing == root)
+        {
+            extra.push(root.to_path_buf());
+        }
+    }
+
+    fn grant_path_root(&self, root: &Path) {
+        self.grant_read_path_root(root);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

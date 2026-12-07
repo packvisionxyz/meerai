@@ -157,9 +157,15 @@ const SENSITIVE_FILE_PATTERNS: &[&str] = &[
     "_netrc",
     ".npmrc",
     ".pypirc",
+    ".git-credentials",
+    ".pgpass",
+    ".my.cnf",
     "auth.json",
     "credentials.json",
     "**/.aws/credentials",
+    "**/.cargo/credentials",
+    "**/.cargo/credentials.toml",
+    "**/.gem/credentials",
     "**/.docker/config.json",
     "**/.kube/config",
     "*secret*.json",
@@ -299,6 +305,26 @@ impl PolicyEngine {
             .collect()
     }
 
+    pub fn extra_workspace_roots(&self) -> &[PathBuf] {
+        &self.extra_workspace_roots
+    }
+
+    pub fn default_sensitive_rules_enabled(&self) -> bool {
+        !self.default_rules.is_empty()
+    }
+
+    pub fn agent_rules(&self) -> &[PermissionRule] {
+        &self.agent_rules
+    }
+
+    pub fn capability_allows(&self) -> &[PermissionRule] {
+        &self.capability_allows
+    }
+
+    pub fn tool_rules(&self) -> &[ToolPermissionRule] {
+        &self.tool_rules
+    }
+
     pub fn from_yaml(mode: ApprovalMode, permissions: &serde_yaml::Value) -> anyhow::Result<Self> {
         let rules = rules_from_yaml(permissions)?;
         Ok(Self::new(mode).with_rules(rules))
@@ -418,6 +444,12 @@ impl PolicyEngine {
     }
 
     pub fn record_grant(&self, grant: Grant) {
+        {
+            let existing = self.grants_read();
+            if existing.iter().any(|c| c.grant == grant) {
+                return;
+            }
+        }
         let pattern = ResourcePattern::compile(
             ActionSelector::Action(grant.action),
             &self.workspace_root,
@@ -583,43 +615,33 @@ impl PolicyEngine {
 }
 
 fn resolve_dir_path(workspace_root: &Path, raw: &Path) -> PathBuf {
+    use std::path::Component;
     let joined = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
         workspace_root.join(raw)
     };
-    let lexical = lexical_normalize(&joined);
-    if let Ok(canon) = std::fs::canonicalize(&lexical) {
+    if let Ok(canon) = std::fs::canonicalize(&joined) {
         return canon;
     }
-    let mut cur = lexical.as_path();
-    let mut suffix = Vec::new();
-    while let Some(parent) = cur.parent() {
-        if let Some(name) = cur.file_name() {
-            suffix.push(name.to_os_string());
-        }
-        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-            let mut out = canon_parent;
-            for part in suffix.into_iter().rev() {
-                out.push(part);
-            }
-            return out;
-        }
-        cur = parent;
-    }
-    lexical
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
     let mut out = PathBuf::new();
-    for comp in path.components() {
+    for comp in joined.components() {
         match comp {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
+                if let Ok(canon) = std::fs::canonicalize(&out) {
+                    out = canon;
+                }
                 out.pop();
             }
-            other => out.push(other.as_os_str()),
+            Component::Normal(part) => {
+                out.push(part);
+                if let Ok(canon) = std::fs::canonicalize(&out) {
+                    out = canon;
+                }
+            }
         }
     }
     out
@@ -2197,5 +2219,49 @@ read:
             )),
             Decision::Deny { .. }
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_rules_block_symlink_escape_from_writable_dir() {
+        let base = std::env::temp_dir().join(format!("meerai-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        let writable = ws.join("out");
+        let forbidden = ws.join("secret");
+        std::fs::create_dir_all(&writable).unwrap();
+        std::fs::create_dir_all(&forbidden).unwrap();
+        std::fs::write(forbidden.join("token.txt"), "topsecret").unwrap();
+        std::os::unix::fs::symlink(&forbidden, writable.join("link")).unwrap();
+
+        let engine = PolicyEngine::new(ApprovalMode::Auto)
+            .with_workspace_root(&ws)
+            .with_dir_rules(vec![
+                DirPermissionRule {
+                    path: writable.clone(),
+                    level: DirAccessLevel::ReadWrite,
+                },
+                DirPermissionRule {
+                    path: forbidden.clone(),
+                    level: DirAccessLevel::None,
+                },
+            ]);
+        assert!(matches!(
+            engine.decide(&check(
+                PermissionAction::Read,
+                "out/link/token.txt",
+                EffectClass::Read
+            )),
+            Decision::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                "out/link/../secret/token.txt",
+                EffectClass::Write
+            )),
+            Decision::Deny { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

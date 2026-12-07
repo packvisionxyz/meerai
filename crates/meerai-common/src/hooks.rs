@@ -3,6 +3,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookEvent {
@@ -70,6 +71,8 @@ impl HookEvent {
     }
 }
 
+const PROJECT_HOOKS_HASH_SEP: &str = "::sha256:";
+
 fn project_trust_key(project_root: &Path) -> String {
     std::fs::canonicalize(project_root)
         .unwrap_or_else(|_| project_root.to_path_buf())
@@ -77,24 +80,45 @@ fn project_trust_key(project_root: &Path) -> String {
         .to_string()
 }
 
-pub fn project_is_trusted(trusted: &[String], project_root: &Path) -> bool {
+pub fn project_hooks_sha256(project_root: &Path) -> Option<String> {
+    let bytes = fs::read(project_root.join(".meerai").join("hooks.json")).ok()?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
+fn project_trust_entry(project_root: &Path) -> String {
     let key = project_trust_key(project_root);
-    trusted.iter().any(|entry| entry == &key)
+    match project_hooks_sha256(project_root) {
+        Some(hex) => format!("{key}{PROJECT_HOOKS_HASH_SEP}{hex}"),
+        None => format!("{key}{PROJECT_HOOKS_HASH_SEP}absent"),
+    }
+}
+
+pub fn project_is_trusted(trusted: &[String], project_root: &Path) -> bool {
+    let expected = project_trust_entry(project_root);
+    trusted.iter().any(|entry| entry == &expected)
 }
 
 pub fn add_trusted_project(trusted: &mut Vec<String>, project_root: &Path) -> bool {
-    let key = project_trust_key(project_root);
-    if trusted.iter().any(|entry| entry == &key) {
+    let entry = project_trust_entry(project_root);
+    if trusted.iter().any(|existing| existing == &entry) {
         return false;
     }
-    trusted.push(key);
+    let _ = remove_trusted_project(trusted, project_root);
+    trusted.push(entry);
     true
 }
 
 pub fn remove_trusted_project(trusted: &mut Vec<String>, project_root: &Path) -> bool {
     let key = project_trust_key(project_root);
+    let prefix = format!("{key}{PROJECT_HOOKS_HASH_SEP}");
     let before = trusted.len();
-    trusted.retain(|entry| entry != &key);
+    trusted.retain(|entry| entry != &key && !entry.starts_with(&prefix));
     trusted.len() != before
 }
 
@@ -490,7 +514,7 @@ mod tests {
         let mut trusted = Vec::new();
         assert!(!project_is_trusted(&trusted, &dir));
         assert!(add_trusted_project(&mut trusted, &dir));
-        assert_eq!(trusted, vec![canonical]);
+        assert_eq!(trusted, vec![format!("{canonical}::sha256:absent")]);
         assert!(project_is_trusted(&trusted, &dir));
 
         let _ = fs::remove_dir_all(&dir);
@@ -588,6 +612,16 @@ mod tests {
         assert!(warnings.is_empty());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].command, "project.sh");
+
+        // Modifying `.meerai/hooks.json` invalidates SHA-256 trust automatically.
+        write_hooks(
+            &dir.join(".meerai"),
+            "hooks.json",
+            r#"[ { "event": "Stop", "command": "tampered.sh" } ]"#,
+        );
+        assert!(!project_is_trusted(&settings.trusted_projects, &dir));
+        let (tampered_entries, _) = load_hooks_for_run(None, &dir, Some(&settings));
+        assert!(tampered_entries.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
