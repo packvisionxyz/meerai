@@ -7,7 +7,7 @@ use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_session::SessionId;
 use meerai_store::{
     HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, NewHubRun, Store,
+    HubWebhookAuthMode, IngressOutcome, NewHubIngress, NewHubRun, Store,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -22,6 +22,8 @@ use crate::workspace_config::{
     CronRuntimeState, cron_runtime_key, load_cron_runtime_map, load_workspace_config,
     save_cron_runtime_map, workspace_crons_trust_state,
 };
+
+const INGRESS_KIND_SCHEDULE: &str = "schedule";
 
 const SCHEDULER_TICK_SECS: u64 = 1;
 const SCHEDULE_RUN_MAX_TURN_SECS: u64 = 0;
@@ -135,13 +137,6 @@ impl HubScheduler {
                 else {
                     continue;
                 };
-                runtime_map.insert(
-                    rt_key,
-                    CronRuntimeState {
-                        next_fire_ms: Some(new_next_ms),
-                    },
-                );
-                runtime_dirty = true;
 
                 let agent = agents
                     .iter()
@@ -151,6 +146,13 @@ impl HubScheduler {
                     continue;
                 };
                 if !cron.enabled || agent.state != HubAgentState::Active {
+                    runtime_map.insert(
+                        rt_key,
+                        CronRuntimeState {
+                            next_fire_ms: Some(new_next_ms),
+                        },
+                    );
+                    runtime_dirty = true;
                     let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
                         trigger: HubTrigger {
                             id: cron.id,
@@ -186,21 +188,34 @@ impl HubScheduler {
                         continue;
                     }
                 };
-                let _ = save_cron_runtime_map(&self.store, &runtime_map);
-                runtime_dirty = false;
-                let run = hub.create_run(&NewHubRun {
-                    agent_id: agent.id.clone(),
-                    trigger_id: Some(cron.id.clone()),
-                    task_id: None,
-                    parent_run_id: None,
-                    session_id: session_id.to_string(),
-                    prompt: cron.prompt.clone(),
-                    origin: HubRunOrigin::Schedule,
-                    state: HubRunState::Queued,
+                let cron_id = cron.id.clone();
+                let acceptance = hub.accept_ingress(&NewHubIngress {
+                    kind: INGRESS_KIND_SCHEDULE.to_string(),
+                    source_id: cron_id.clone(),
+                    event_key: expected_due_ms.to_string(),
+                    payload_hash: cron.prompt.clone(),
+                    run: NewHubRun {
+                        agent_id: agent.id.clone(),
+                        trigger_id: Some(cron_id.clone()),
+                        task_id: None,
+                        parent_run_id: None,
+                        chain_depth: 0,
+                        session_id: session_id.to_string(),
+                        prompt: cron.prompt.clone(),
+                        origin: HubRunOrigin::Schedule,
+                        state: HubRunState::Queued,
+                    },
                 })?;
+                runtime_map.insert(
+                    rt_key,
+                    CronRuntimeState {
+                        next_fire_ms: Some(new_next_ms),
+                    },
+                );
+                runtime_dirty = true;
                 let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
                     trigger: HubTrigger {
-                        id: cron.id,
+                        id: cron_id,
                         agent_id: agent.id,
                         kind: HubTriggerKind::Schedule,
                         spec: cron.spec,
@@ -213,7 +228,26 @@ impl HubScheduler {
                         updated_at_ms: now_ms,
                     },
                 });
-                dispatched.push(self.supervisor.adopt_persisted_run(run)?);
+                match acceptance.outcome {
+                    IngressOutcome::Accepted { ingress_id, .. } => {
+                        let run = acceptance.run.ok_or_else(|| {
+                            HubError::Internal(anyhow::anyhow!(
+                                "accepted schedule run {ingress_id} vanished"
+                            ))
+                        })?;
+                        let _ = hub.mark_ingress_dispatched(&ingress_id);
+                        dispatched.push(self.supervisor.adopt_persisted_run(run)?);
+                    }
+                    IngressOutcome::Duplicate { .. } => {}
+                    IngressOutcome::KeyReused { .. } => {
+                        if first_error.is_none() {
+                            first_error = Some(HubError::Conflict(format!(
+                                "schedule {} occurrence {} was already accepted with a different prompt",
+                                cron.id, expected_due_ms
+                            )));
+                        }
+                    }
+                }
             }
         }
 

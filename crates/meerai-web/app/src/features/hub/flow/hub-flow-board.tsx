@@ -51,6 +51,8 @@ import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import { Pending } from "@/components/pending.tsx"
+import { StatStrip } from "@/components/stat-strip.tsx"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
@@ -78,6 +80,7 @@ import {
 } from "./layout.ts"
 import {
   agentNodeId,
+  type FlowLane,
   projectHubGraph,
   validateFlowConnection,
 } from "./projection.ts"
@@ -212,12 +215,20 @@ function HubFlowBoardInner({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [saveState, setSaveState] = useState<
+    "idle" | "pending" | "saved" | "error"
+  >("idle")
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [notice, setNotice] = useState<{
     tone: "info" | "error"
     text: string
   } | null>(null)
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingBoardRef = useRef<WorkspaceBoard | null>(null)
+  const persistRef = useRef<
+    ((board: WorkspaceBoard, sha?: string | null) => Promise<void>) | null
+  >(null)
   const boardShaRef = useRef<string | null>(null)
   const onInspectSessionRef = useRef(onInspectSession)
   useEffect(() => {
@@ -245,15 +256,28 @@ function HubFlowBoardInner({
     setLivePositions({})
     setLiveSizes({})
     setNotice(null)
+    setSaveState("idle")
+    setSaveError(null)
+    pendingBoardRef.current = null
     onInspectSessionRef.current(null)
     void loadBoard()
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      const pending = pendingBoardRef.current
+      if (pending) {
+        pendingBoardRef.current = null
+        void persistRef.current?.(pending)
+      }
     }
   }, [loadBoard])
 
   const persistBoard = useCallback(
     async (nextBoard: WorkspaceBoard, overrideSha?: string | null) => {
+      setSaveState("pending")
+      setSaveError(null)
       try {
         const res = await hubApi.saveWorkspaceBoard({
           workspace: wsPath,
@@ -266,25 +290,41 @@ function HubFlowBoardInner({
             board: res.conflict.board,
             sha256: res.conflict.sha256 ?? null,
           })
+          setSaveState("error")
+          setSaveError("Board changed on disk. Reload or overwrite.")
           return
         }
         setBoardSha(res.data.sha256 ?? null)
         setConflictBoard(null)
+        setSaveState("saved")
+        setSaveError(null)
       } catch (e) {
-        onError(
-          e instanceof Error ? e.message : "Failed to save workflow board",
-        )
+        const message =
+          e instanceof Error ? e.message : "Failed to save workflow board"
+        setSaveState("error")
+        setSaveError(message)
+        onError(message)
       }
     },
     [onError, wsPath],
   )
 
+  useEffect(() => {
+    persistRef.current = persistBoard
+  }, [persistBoard])
+
   const scheduleBoardSave = useCallback(
     (nextBoard: WorkspaceBoard) => {
       setBoard(nextBoard)
+      pendingBoardRef.current = nextBoard
+      setSaveState("pending")
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = setTimeout(() => {
-        void persistBoard(nextBoard)
+        saveTimerRef.current = null
+        const pending = pendingBoardRef.current
+        if (!pending) return
+        pendingBoardRef.current = null
+        void persistBoard(pending)
       }, 600)
     },
     [persistBoard],
@@ -506,14 +546,27 @@ function HubFlowBoardInner({
     [onCatalogUpdated, onError, onRefresh, wsPath],
   )
 
-  const layout = useMemo(
-    () =>
-      computeOrgBoardLayout(
-        graph.nodes,
-        graph.edges,
-        board.nodes as Record<string, BoardNodePosition>,
-      ),
-    [board.nodes, graph.edges, graph.nodes],
+  const layout = useMemo(() => {
+    const collapsed = new Set(board.collapsed_lanes)
+    return computeOrgBoardLayout(
+      graph.nodes,
+      graph.edges,
+      board.nodes as Record<string, BoardNodePosition>,
+      { collapsedLanes: collapsed },
+    )
+  }, [board.collapsed_lanes, board.nodes, graph.edges, graph.nodes])
+
+  const toggleLane = useCallback(
+    (lane: string) => {
+      const has = board.collapsed_lanes.includes(lane)
+      scheduleBoardSave({
+        ...board,
+        collapsed_lanes: has
+          ? board.collapsed_lanes.filter((id) => id !== lane)
+          : [...board.collapsed_lanes, lane],
+      })
+    },
+    [board, scheduleBoardSave],
   )
 
   const canvasNodes = useMemo<BoardCanvasNode[]>(() => {
@@ -881,6 +934,29 @@ function HubFlowBoardInner({
     [graph.edges, selectedEdgeId],
   )
 
+  const laneStats = useMemo(() => {
+    const build = (lane: FlowLane) => {
+      const nodes = graph.nodes.filter((node) => node.lane === lane)
+      return {
+        lane,
+        count: nodes.length,
+        running: nodes.filter((node) => node.status === "running").length,
+        blocked: nodes.filter((node) => node.status === "blocked").length,
+      }
+    }
+    return [build("manager"), build("workers"), build("subagents")]
+  }, [graph.nodes])
+
+  const boardStats = useMemo(() => {
+    const workers = graph.nodes.filter((node) => node.kind === "worker")
+    const running = graph.nodes.filter((node) => node.status === "running")
+    const blocked = graph.nodes.filter((node) => node.status === "blocked")
+    const openTasks = workers.reduce((sum, n) => sum + n.ongoingTaskCount, 0)
+    const doneTasks = workers.reduce((sum, n) => sum + n.doneTaskCount, 0)
+    const spend = graph.nodes.reduce((sum, n) => sum + n.costUsd, 0)
+    return { running, blocked, openTasks, doneTasks, spend }
+  }, [graph.nodes])
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="border-border bg-background/95 flex flex-wrap items-center gap-1.5 border-b px-3 py-2 backdrop-blur-sm">
@@ -1014,6 +1090,93 @@ function HubFlowBoardInner({
         </div>
       </div>
 
+      {saveState !== "idle" && (
+        <div className="border-border/60 flex items-center gap-2 border-b px-3 py-1 text-xs">
+          <Pending
+            status={
+              saveState === "pending"
+                ? "pending"
+                : saveState === "saved"
+                  ? "ok"
+                  : "error"
+            }
+            label={
+              saveState === "pending"
+                ? "Saving board…"
+                : saveState === "saved"
+                  ? "Board saved"
+                  : (saveError ?? "Save failed")
+            }
+          />
+        </div>
+      )}
+
+      <div className="border-border/60 flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
+        <StatStrip
+          ariaLabel="Board status"
+          items={[
+            {
+              id: "running",
+              label: "running",
+              value: boardStats.running.length,
+              tone: boardStats.running.length > 0 ? "info" : "neutral",
+            },
+            {
+              id: "blocked",
+              label: "blocked",
+              value: boardStats.blocked.length,
+              tone: boardStats.blocked.length > 0 ? "warning" : "neutral",
+            },
+            {
+              id: "open",
+              label: "open tasks",
+              value: boardStats.openTasks,
+            },
+            {
+              id: "done",
+              label: "done tasks",
+              value: boardStats.doneTasks,
+              tone: boardStats.doneTasks > 0 ? "success" : "neutral",
+            },
+            {
+              id: "spend",
+              label: "spend",
+              value: `$${boardStats.spend.toFixed(2)}`,
+              tone: boardStats.spend >= 1 ? "warning" : "neutral",
+            },
+          ]}
+        />
+        <div
+          role="group"
+          aria-label="Board lanes"
+          className="ml-auto flex flex-wrap items-center gap-1"
+        >
+          {laneStats.map((lane) => {
+            const collapsed = board.collapsed_lanes.includes(lane.lane)
+            return (
+              <Button
+                key={lane.lane}
+                type="button"
+                size="xs"
+                variant={collapsed ? "outline" : "secondary"}
+                aria-pressed={!collapsed}
+                aria-label={`${lane.lane} lane: ${lane.count} nodes. ${collapsed ? "Show" : "Hide"} lane`}
+                disabled={lane.count === 0}
+                onClick={() => toggleLane(lane.lane)}
+              >
+                <span className="capitalize">{lane.lane}</span>
+                <span className="font-mono tabular-nums">{lane.count}</span>
+                {lane.running > 0 && (
+                  <span className="text-info font-mono tabular-nums">
+                    {lane.running}▶
+                  </span>
+                )}
+              </Button>
+            )
+          })}
+        </div>
+      </div>
+
       {conflictBoard && (
         <div className="border-warning/40 bg-status-warning-bg text-foreground flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
           <span className="flex items-center gap-1.5">
@@ -1104,6 +1267,7 @@ function HubFlowBoardInner({
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
               fitView
+              aria-label="Workflow board"
               onNodesChange={handleNodesChange}
               onConnect={handleConnect}
               onEdgesDelete={handleEdgesDelete}

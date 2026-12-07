@@ -664,6 +664,137 @@ async fn full_hub_worker_hides_untrusted_custom_tools_and_workspace_narrows_netw
     );
 }
 
+#[tokio::test]
+async fn support_worker_subagent_cannot_use_tools_the_worker_lacks() {
+    let dir = TempDir::new().unwrap();
+    let config_root = dir.path().join("config");
+    let sessions_root = dir.path().join("sessions");
+    let workspace_root = dir.path().join("workspace");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let canon_ws = workspace_root.canonicalize().unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "support-child-scope".to_string(),
+            workspace: canon_ws.to_string_lossy().to_string(),
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".to_string(),
+            tool_profile: HubToolProfile::Support,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                mcp_servers: Vec::new(),
+                working_dirs: Vec::new(),
+                subagents: vec![meerai_store::HubSubagentGrant {
+                    agent_type: "explore".to_string(),
+                    permission: HubPermissionLevel::Allow,
+                }],
+                tools: Vec::new(),
+                env_vars: Vec::new(),
+                network: None,
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws.clone());
+    session_config.root = sessions_root;
+
+    let host = SessionHost {
+        script_runtime: None,
+        workspace_root: canon_ws.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        streamer,
+        approval_mode: ApprovalMode::Ask,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Base system".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        mcp_runtime: Default::default(),
+        shared_routing: None,
+        hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
+    };
+
+    let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built = host
+        .build_agent_with_options(
+            session,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+
+    let child_tools = built.subagent_child_tool_names(false);
+    assert!(!child_tools.is_empty(), "support worker keeps read tools");
+    assert!(
+        !child_tools.contains(&"code-shell".to_string()),
+        "support profile must not leak a shell to a child, got {child_tools:?}"
+    );
+    assert!(
+        !child_tools.contains(&"code-write_file".to_string()),
+        "support profile must not leak writes to a child, got {child_tools:?}"
+    );
+    assert!(
+        !child_tools.contains(&"subagent-run".to_string()),
+        "a child must not spawn further children, got {child_tools:?}"
+    );
+}
+
 fn uuid_like() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

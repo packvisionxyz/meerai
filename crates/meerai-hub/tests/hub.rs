@@ -3,6 +3,8 @@ mod common;
 
 #[path = "hub/checkpoints.rs"]
 mod checkpoints;
+#[path = "hub/delegation.rs"]
+mod delegation;
 #[path = "hub/engine.rs"]
 mod engine;
 #[path = "hub/permissions.rs"]

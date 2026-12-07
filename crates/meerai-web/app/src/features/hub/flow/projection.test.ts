@@ -423,4 +423,45 @@ describe("projection & org layout", () => {
     expect(WORKSPACE_ENV_NOTE_NODE_ID).toBe("note:workspace-env")
     expect(DEFAULT_ENV_NOTE_POSITION.x).toBeGreaterThan(0)
   })
+
+  it("omits nodes from a collapsed lane and keeps the rest positioned", () => {
+    const graph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_A, WORKER_B],
+      runs: RUNS,
+      tasks: TASKS,
+      inbox: [],
+      permissionRequests: [],
+      envRequests: [],
+      catalog: CATALOG,
+      expandedSubagentOwners: new Set(["worker-1"]),
+    })
+
+    const all = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
+      forceTidy: true,
+    })
+    expect(all.visibleNodes.length).toBe(graph.nodes.length)
+
+    const noSubs = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
+      forceTidy: true,
+      collapsedLanes: new Set(["subagents"]),
+    })
+    expect(noSubs.visibleNodes.every((n) => n.lane !== "subagents")).toBe(true)
+    expect(noSubs.positions["subagent:builder:research"]).toBeUndefined()
+    expect(noSubs.positions["agent:builder"]).toBeDefined()
+
+    const noWorkers = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
+      forceTidy: true,
+      collapsedLanes: new Set(["workers"]),
+    })
+    expect(noWorkers.visibleNodes.every((n) => n.lane !== "workers")).toBe(true)
+    expect(noWorkers.positions["agent:builder"]).toBeUndefined()
+    expect(noWorkers.positions["agent:orchestrator"]).toBeDefined()
+
+    const empty = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
+      forceTidy: true,
+      collapsedLanes: new Set(["manager", "workers", "subagents"]),
+    })
+    expect(empty.visibleNodes).toEqual([])
+  })
 })

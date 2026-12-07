@@ -26,20 +26,27 @@ export interface LayoutResult {
   positions: Record<string, BoardNodePosition>
 }
 
+export interface LayoutOptions {
+  forceTidy?: boolean
+  collapsedLanes?: ReadonlySet<string>
+}
+
 export function computeOrgBoardLayout(
   nodes: FlowNodeItem[],
   _edges: FlowEdgeItem[],
   savedPositions: Record<string, BoardNodePosition>,
-  options: { forceTidy?: boolean } = {},
+  options: LayoutOptions = {},
 ): LayoutResult {
   const forceTidy = options.forceTidy ?? false
+  const collapsed = options.collapsedLanes ?? new Set<string>()
   const positions: Record<string, BoardNodePosition> = {}
 
-  const managers = nodes.filter((n) => n.kind === "orchestrator")
-  const workers = nodes
+  const shown = nodes.filter((node) => !collapsed.has(node.lane))
+  const managers = shown.filter((n) => n.kind === "orchestrator")
+  const workers = shown
     .filter((n) => n.kind === "worker")
     .sort((a, b) => a.title.localeCompare(b.title))
-  const subagents = nodes.filter((n) => n.kind === "subagent")
+  const subagents = shown.filter((n) => n.kind === "subagent")
 
   const subsByOwner = new Map<string, FlowNodeItem[]>()
   for (const sub of subagents) {
@@ -131,7 +138,7 @@ export function computeOrgBoardLayout(
   }
 
   return {
-    visibleNodes: nodes,
+    visibleNodes: shown,
     positions,
   }
 }

@@ -656,6 +656,21 @@ async fn webhook_idempotency_key_deduplicates_retries() {
 
     let runs = store.hub().list_runs(None, None, 50).unwrap();
     assert_eq!(runs.len(), 2);
+
+    let reused = engine
+        .ingest_webhook(
+            &created.trigger.id,
+            Some(&auth),
+            None,
+            br#"{"prompt":"Order #999 refunded","thread_key":"cust-100","idempotency_key":"evt-100"}"#,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(reused, HubError::Conflict(_)),
+        "reusing an accepted key with a different payload must be refused, got {reused:?}"
+    );
+    assert_eq!(store.hub().list_runs(None, None, 50).unwrap().len(), 2);
     engine.shutdown();
 }
 

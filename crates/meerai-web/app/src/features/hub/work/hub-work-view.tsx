@@ -19,7 +19,8 @@ import type {
 import type { HubWorkTab } from "@/state/hub-reducer.ts"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
@@ -33,6 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
 export interface HubWorkViewProps {
@@ -89,6 +91,7 @@ export function HubWorkView({
   const [deleteRunTarget, setDeleteRunTarget] = useState<HubRunDto | null>(null)
   const [cleanupScope, setCleanupScope] =
     useState<HubCleanupScope>("idle_sessions")
+  const actions = useHubActionMap()
 
   const wsAgents = agents.filter((a) => a.workspace === workspace)
   const agentMap = new Map(wsAgents.map((a) => [a.id, a]))
@@ -135,66 +138,96 @@ export function HubWorkView({
     }
   }
 
-  const renderTaskRow = (task: HubTaskDto) => (
-    <div key={task.id} className="flex flex-wrap items-center gap-3 py-2.5">
-      <div className="min-w-0 flex-1">
-        <div className="text-foreground font-medium">{task.title}</div>
-        <p className="text-muted-foreground text-2xs truncate">{task.goal}</p>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Select
-          value={task.status}
-          onValueChange={(v) => {
-            if (!v) return
-            void hubApi.upsertHubTask({
-              id: task.id,
-              workspace: task.workspace,
-              title: task.title,
-              goal: task.goal,
-              status: v as HubTaskStatus,
-              assigned_agent_id: task.assigned_agent_id,
-              active_run_id: task.active_run_id,
-              summary: task.summary,
-            })
-          }}
-        >
-          <SelectTrigger
-            aria-label={`Status for ${task.title}`}
-            className="w-32"
+  const renderTaskRow = (task: HubTaskDto) => {
+    const statusKey = `task-status:${task.id}`
+    const deleteKey = `task-delete:${task.id}`
+    const busy = actions.statusOf(statusKey) === "pending"
+    const error = actions.errorOf(statusKey) ?? actions.errorOf(deleteKey)
+    return (
+      <li
+        key={task.id}
+        aria-label={`Task ${task.title}, ${task.status}`}
+        className="flex flex-wrap items-center gap-3 py-2.5"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="text-foreground font-medium">{task.title}</div>
+          <p className="text-muted-foreground text-2xs truncate">{task.goal}</p>
+          {error && <Pending status="error" label={error} className="mt-1" />}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {busy && <Pending status="pending" />}
+          <Select
+            value={task.status}
+            disabled={busy}
+            onValueChange={(v) => {
+              if (!v) return
+              void actions.run(
+                statusKey,
+                () =>
+                  hubApi.upsertHubTask({
+                    id: task.id,
+                    workspace: task.workspace,
+                    title: task.title,
+                    goal: task.goal,
+                    status: v as HubTaskStatus,
+                    assigned_agent_id: task.assigned_agent_id,
+                    active_run_id: task.active_run_id,
+                    summary: task.summary,
+                  }),
+                "Failed to update task status",
+              )
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent alignItemWithTrigger={false}>
-            {TASK_STATUSES.map((st) => (
-              <SelectItem key={st} value={st}>
-                {st}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={`Delete task ${task.title}`}
-          onClick={() => setDeleteTaskTarget(task)}
-        >
-          <HugeiconsIcon
-            icon={Delete02Icon}
-            strokeWidth={2}
-            className="text-destructive size-3.5"
-            aria-hidden="true"
-          />
-        </Button>
-      </div>
-    </div>
-  )
+            <SelectTrigger
+              aria-label={`Status for ${task.title}`}
+              className="w-32"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              {TASK_STATUSES.map((st) => (
+                <SelectItem key={st} value={st}>
+                  {st}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={`Delete task ${task.title}`}
+            disabled={busy}
+            onClick={() => setDeleteTaskTarget(task)}
+          >
+            <HugeiconsIcon
+              icon={Delete02Icon}
+              strokeWidth={2}
+              className="text-destructive size-3.5"
+              aria-hidden="true"
+            />
+          </Button>
+        </div>
+      </li>
+    )
+  }
 
   const renderRunRow = (run: HubRunDto) => {
     const agent = agentMap.get(run.agent_id)
     const isRunning = run.state === "running" || run.state === "queued"
+    const canAmend = run.state === "running" || run.state === "parked"
+    const stopKey = `run-stop:${run.id}`
+    const continueKey = `run-continue:${run.id}`
+    const deleteKey = `run-delete:${run.id}`
+    const busy =
+      actions.statusOf(stopKey) === "pending" ||
+      actions.statusOf(continueKey) === "pending"
+    const error =
+      actions.errorOf(stopKey) ??
+      actions.errorOf(continueKey) ??
+      actions.errorOf(deleteKey)
     return (
-      <div key={run.id} className="space-y-2 py-3">
+      <li key={run.id} className="space-y-2 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-foreground font-semibold">
             {agent?.name ?? run.agent_id}
@@ -208,6 +241,7 @@ export function HubWorkView({
               ${run.est_cost_usd.toFixed(4)}
             </span>
           )}
+          {busy && <Pending status="pending" label="Working…" />}
           <div className="ml-auto flex flex-wrap items-center gap-1">
             <Button
               type="button"
@@ -221,6 +255,8 @@ export function HubWorkView({
               type="button"
               size="xs"
               variant="outline"
+              disabled={!canAmend}
+              title={canAmend ? undefined : "Only a running or parked run can be amended"}
               onClick={() => {
                 setAmendId(amendId === run.id ? null : run.id)
                 setAmendPrompt("")
@@ -233,12 +269,18 @@ export function HubWorkView({
                 type="button"
                 size="xs"
                 variant="outline"
+                disabled={busy}
                 onClick={() =>
-                  void hubApi.continueHubRun(run.id, {
-                    prompt: "",
-                    inspected: false,
-                    inspection_note: null,
-                  })
+                  void actions.run(
+                    continueKey,
+                    () =>
+                      hubApi.continueHubRun(run.id, {
+                        prompt: "",
+                        inspected: false,
+                        inspection_note: null,
+                      }),
+                    "Failed to continue run",
+                  )
                 }
               >
                 <HugeiconsIcon
@@ -255,7 +297,14 @@ export function HubWorkView({
                 type="button"
                 size="xs"
                 variant="destructive"
-                onClick={() => void hubApi.stopHubRun(run.id)}
+                disabled={busy}
+                onClick={() =>
+                  void actions.run(
+                    stopKey,
+                    () => hubApi.stopHubRun(run.id),
+                    "Failed to stop run",
+                  )
+                }
               >
                 <HugeiconsIcon
                   icon={SquareIcon}
@@ -271,6 +320,7 @@ export function HubWorkView({
                 size="icon-xs"
                 variant="ghost"
                 aria-label={`Delete run ${run.id}`}
+                disabled={busy}
                 onClick={() => setDeleteRunTarget(run)}
               >
                 <HugeiconsIcon
@@ -288,6 +338,7 @@ export function HubWorkView({
           {run.prompt}
         </p>
         {run.error && <p className="text-destructive">{run.error}</p>}
+        {error && <Pending status="error" label={error} />}
 
         {amendId === run.id && (
           <form
@@ -320,7 +371,7 @@ export function HubWorkView({
             </Button>
           </form>
         )}
-      </div>
+      </li>
     )
   }
 
@@ -338,11 +389,29 @@ export function HubWorkView({
             options={[
               {
                 value: "active",
-                label: `Active (${activeTasks.length + activeRuns.length})`,
+                label: "Active",
+                badge: (
+                  <Badge
+                    variant="secondary"
+                    className="font-mono"
+                    aria-hidden="true"
+                  >
+                    {activeTasks.length + activeRuns.length}
+                  </Badge>
+                ),
               },
               {
                 value: "history",
-                label: `History (${historyTasks.length + historyRuns.length})`,
+                label: "History",
+                badge: (
+                  <Badge
+                    variant="secondary"
+                    className="font-mono"
+                    aria-hidden="true"
+                  >
+                    {historyTasks.length + historyRuns.length}
+                  </Badge>
+                ),
               },
             ]}
           />
@@ -385,13 +454,14 @@ export function HubWorkView({
                 Tasks ({activeTasks.length})
               </h3>
               {activeTasks.length === 0 ? (
-                <p className="text-muted-foreground py-2 text-xs">
-                  No active tasks.
-                </p>
+                <EmptyState variant="inline" title="No active tasks." />
               ) : (
-                <div className="divide-border/60 border-border/60 divide-y border-y">
+                <ul
+                  aria-label="Active tasks"
+                  className="divide-border/60 border-border/60 divide-y border-y"
+                >
                   {activeTasks.map(renderTaskRow)}
-                </div>
+                </ul>
               )}
             </section>
 
@@ -400,13 +470,14 @@ export function HubWorkView({
                 Active Runs ({activeRuns.length})
               </h3>
               {activeRuns.length === 0 ? (
-                <p className="text-muted-foreground py-2 text-xs">
-                  No active runs.
-                </p>
+                <EmptyState variant="inline" title="No active runs." />
               ) : (
-                <div className="divide-border/60 border-border/60 divide-y border-y">
+                <ul
+                  aria-label="Active runs"
+                  className="divide-border/60 border-border/60 divide-y border-y"
+                >
                   {activeRuns.map(renderRunRow)}
-                </div>
+                </ul>
               )}
             </section>
           </>
@@ -465,7 +536,7 @@ export function HubWorkView({
             </div>
 
             {historyTasks.length === 0 && historyRuns.length === 0 ? (
-              <EmptyPanel
+              <EmptyState
                 title="No history yet"
                 description="Completed tasks and finished runs will appear here."
               />
@@ -476,9 +547,12 @@ export function HubWorkView({
                     <h3 className="text-foreground text-xs font-semibold">
                       Completed Tasks ({historyTasks.length})
                     </h3>
-                    <div className="divide-border/60 border-border/60 divide-y border-y">
+                    <ul
+                      aria-label="Completed tasks"
+                      className="divide-border/60 border-border/60 divide-y border-y"
+                    >
                       {historyTasks.map(renderTaskRow)}
-                    </div>
+                    </ul>
                   </section>
                 )}
 
@@ -487,9 +561,12 @@ export function HubWorkView({
                     <h3 className="text-foreground text-xs font-semibold">
                       Past Runs ({historyRuns.length})
                     </h3>
-                    <div className="divide-border/60 border-border/60 divide-y border-y">
+                    <ul
+                      aria-label="Past runs"
+                      className="divide-border/60 border-border/60 divide-y border-y"
+                    >
                       {historyRuns.map(renderRunRow)}
-                    </div>
+                    </ul>
                   </section>
                 )}
               </>

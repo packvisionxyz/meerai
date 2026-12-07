@@ -25,8 +25,9 @@ use meerai_store::{
     HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
     HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind, HubTelegramItemStatus,
     HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode,
-    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, NewHubAgent,
-    NewHubPermissionRequest, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
+    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, IngressOutcome,
+    NewHubAgent, NewHubIngress, NewHubPermissionRequest, NewHubRun, NewHubTask, NewHubTrigger,
+    NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
 
@@ -77,8 +78,8 @@ use crate::telegram_config::{
 use crate::templates::{default_worker_name, default_worker_templates};
 use crate::threads::open_or_create_thread;
 use crate::webhook::{
-    WebhookAuthFailure, compose_webhook_prompt, generate_webhook_token, verify_webhook_auth,
-    webhook_vault_key,
+    WebhookAuthFailure, compose_webhook_prompt, compute_hmac_sha256_hex, generate_webhook_token,
+    verify_webhook_auth, webhook_vault_key,
 };
 use crate::workspace_config::{
     CronRuntimeState, WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow,
@@ -94,6 +95,7 @@ const DEFAULT_RUN_MAX_TURN_SECS: u64 = 0;
 const MAX_AUTH_FAILURE_LOG: usize = 128;
 const MAX_THREAD_KEY_CHARS: usize = 256;
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
+const INGRESS_KIND_WEBHOOK: &str = "webhook";
 
 type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
 type WebhookDedupLockMap = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
@@ -284,6 +286,10 @@ impl HubRunner {
 
     pub fn supervisor(&self) -> &Arc<HubSupervisor> {
         &self.supervisor
+    }
+
+    pub fn scheduler(&self) -> &Arc<HubScheduler> {
+        &self.scheduler
     }
 
     pub fn check_stalled_runs(&self, now_ms: u64) -> Vec<String> {
@@ -2689,6 +2695,7 @@ impl HubRunner {
 
         let payload: WebhookPayload = serde_json::from_slice(raw_body)
             .map_err(|err| HubError::BadRequest(format!("invalid JSON body: {err}")))?;
+        let payload_hash = compute_hmac_sha256_hex(b"meerai-hub-ingress", raw_body);
         let prompt = payload.prompt.trim();
         if prompt.is_empty() {
             return Err(HubError::BadRequest("prompt is empty".to_string()));
@@ -2745,14 +2752,6 @@ impl HubRunner {
         };
 
         let result = async {
-            if let Some(key) = idempotency_key.as_deref()
-                && let Some((existing_run_id, existing_session_id)) =
-                    hub.find_webhook_dedup(&trigger.id, key)?
-                && let Some(existing_run) = hub.get_run(&existing_run_id)?
-            {
-                return Ok((existing_run, existing_session_id));
-            }
-
             let agent = hub.get_agent(&trigger.agent_id)?.ok_or_else(|| {
                 HubError::NotFound(format!("agent {} not found", trigger.agent_id))
             })?;
@@ -2769,16 +2768,60 @@ impl HubRunner {
                 .await?;
             let final_prompt =
                 compose_webhook_prompt(&trigger.prompt, prompt, &trigger.id, thread_key.as_deref());
-            let run = self.supervisor.enqueue_run_with_trigger(
-                &agent,
-                session_id.clone(),
-                final_prompt,
-                HubRunOrigin::Webhook,
-                Some(trigger.id.clone()),
-            )?;
-            if let Some(key) = idempotency_key.as_deref() {
-                let _ = hub.record_webhook_dedup(&trigger.id, key, &run.id, session_id.as_str());
-            }
+            let run = match idempotency_key.as_deref() {
+                Some(key) => {
+                    let acceptance = hub.accept_ingress(&NewHubIngress {
+                        kind: INGRESS_KIND_WEBHOOK.to_string(),
+                        source_id: trigger.id.clone(),
+                        event_key: key.to_string(),
+                        payload_hash: payload_hash.to_string(),
+                        run: NewHubRun {
+                            agent_id: agent.id.clone(),
+                            trigger_id: Some(trigger.id.clone()),
+                            task_id: None,
+                            parent_run_id: None,
+                            chain_depth: 0,
+                            session_id: session_id.to_string(),
+                            prompt: final_prompt,
+                            origin: HubRunOrigin::Webhook,
+                            state: HubRunState::Queued,
+                        },
+                    })?;
+                    match acceptance.outcome {
+                        IngressOutcome::KeyReused { .. } => {
+                            return Err(HubError::Conflict(
+                                "idempotency_key was already used with a different payload"
+                                    .to_string(),
+                            ));
+                        }
+                        IngressOutcome::Duplicate { .. } => {
+                            let run = acceptance.run.ok_or_else(|| {
+                                HubError::NotFound(format!(
+                                    "accepted webhook run for key {key} is missing"
+                                ))
+                            })?;
+                            return Ok((run, session_id.to_string()));
+                        }
+                        IngressOutcome::Accepted { ingress_id, .. } => {
+                            let run = acceptance.run.ok_or_else(|| {
+                                HubError::Internal(anyhow::anyhow!(
+                                    "accepted webhook run {ingress_id} vanished"
+                                ))
+                            })?;
+                            self.supervisor.adopt_persisted_run(run.clone())?;
+                            let _ = hub.mark_ingress_dispatched(&ingress_id);
+                            run
+                        }
+                    }
+                }
+                None => self.supervisor.enqueue_run_with_trigger(
+                    &agent,
+                    session_id.clone(),
+                    final_prompt,
+                    HubRunOrigin::Webhook,
+                    Some(trigger.id.clone()),
+                )?,
+            };
             Ok((run, session_id.to_string()))
         }
         .await;
@@ -2923,6 +2966,17 @@ impl HubRunner {
             )));
         }
         check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
+        if let Some(tid) = task_id.as_deref() {
+            let task = hub
+                .get_task(tid)?
+                .ok_or_else(|| HubError::NotFound(format!("task {tid} not found")))?;
+            if task.workspace != agent.workspace {
+                return Err(HubError::Forbidden(format!(
+                    "task {tid} does not belong to workspace {}",
+                    agent.workspace
+                )));
+            }
+        }
         let session_id = self.ensure_session_for_agent(&agent, None).await?;
         if hub.thread_title(session_id.as_str())?.is_none() {
             let title = title_from_prompt(&prompt);
@@ -2935,10 +2989,22 @@ impl HubRunner {
             Vec::new(),
             HubRunOrigin::Manual,
             None,
-            task_id,
+            task_id.clone(),
             parent_run_id,
             next_depth,
         )?;
+        if let Some(tid) = task_id.as_deref() {
+            self.upsert_task(UpsertTaskRequest {
+                id: Some(tid.to_string()),
+                workspace: agent.workspace.clone(),
+                title: String::new(),
+                goal: String::new(),
+                status: Some(HubTaskStatus::InProgress),
+                assigned_agent_id: Some(Some(agent.id.clone())),
+                active_run_id: Some(Some(run.id.clone())),
+                summary: None,
+            })?;
+        }
         self.supervisor.emit_activity(HubAgentActivityDto {
             agent_id: agent.id,
             workspace: agent.workspace,
@@ -3867,13 +3933,10 @@ impl HubRunner {
             ));
         }
         if let Some(orch) = ceiling {
-            if agent.workspace != orch.workspace {
+            if agent.workspace != orch.workspace || agent.role != HubAgentRole::Worker {
                 return Err(HubError::Forbidden(
-                    "cross-workspace amend denied".to_string(),
+                    "only subordinate runs in the same workspace can be amended".to_string(),
                 ));
-            }
-            if let Some(requested_mode) = req.approval_mode.take() {
-                req.approval_mode = Some(clamp_approval_mode(&requested_mode, &orch.approval_mode));
             }
             if let Some(cap) = orch.max_cost_usd {
                 let spent = self.store.usage().cost_by_agent_since(
@@ -3886,31 +3949,29 @@ impl HubRunner {
                 }
             }
         }
-        if !matches!(
-            run.state,
-            HubRunState::Queued | HubRunState::Running | HubRunState::Parked
-        ) {
+        if !matches!(run.state, HubRunState::Running | HubRunState::Parked) {
             return Err(HubError::Conflict(format!(
-                "run {run_id} is not active ({})",
+                "run {run_id} is not active ({}); use queued-prompt to edit queued work",
                 run.state.as_str()
             )));
         }
 
-        let sid = SessionId::from(run.session_id.as_str());
-        if let Some(steer) = req
-            .steer
+        let mode = req
+            .approval_mode
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.registry
-                .steer_prompt(&sid, steer.to_string(), None)
-                .map_err(|err| HubError::Conflict(err.to_string()))?;
-        }
-        if let Some(mode_str) = req.approval_mode.as_deref() {
-            let mode = ApprovalMode::parse(mode_str).ok_or_else(|| {
-                HubError::BadRequest(format!("invalid approval mode: {mode_str}"))
-            })?;
+            .map(|raw| {
+                let requested = ApprovalMode::parse(raw)
+                    .ok_or_else(|| HubError::BadRequest(format!("invalid approval mode: {raw}")))?;
+                Ok::<_, HubError>(ceiling.map_or(requested, |orch| {
+                    ApprovalMode::parse(&clamp_approval_mode(
+                        requested.label(),
+                        &orch.approval_mode,
+                    ))
+                    .unwrap_or(requested)
+                }))
+            })
+            .transpose()?;
+        if let Some(mode) = mode {
             if agent.role == HubAgentRole::Orchestrator && mode != ApprovalMode::Auto {
                 return Err(HubError::BadRequest(
                     "orchestrator approval mode is fixed to auto".to_string(),
@@ -3921,72 +3982,19 @@ impl HubRunner {
                     "readonly profile requires plan mode".to_string(),
                 ));
             }
-            let promoted_caps = if agent.role == HubAgentRole::Worker
-                && mode == ApprovalMode::Auto
-                && !agent.approval_mode.eq_ignore_ascii_case("auto")
-            {
-                let orch = match ceiling {
-                    Some(orch) => Some(orch.clone()),
-                    None => hub.active_orchestrator_for_workspace(&agent.workspace)?,
-                };
-                let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
-                let ws_net = self.workspace_network_for(&agent.workspace);
-                promote_capabilities_for_auto(
-                    &agent,
-                    orch.as_ref(),
-                    &workspace_dirs,
-                    ws_net,
-                    agent.tool_profile,
-                )
-            } else {
-                None
-            };
-            if self.registry.has_session(&sid) {
-                self.registry
-                    .set_approval_mode(&sid, mode)
-                    .map_err(|err| HubError::Conflict(err.to_string()))?;
-            }
-            let updated = hub.update_agent(
-                &agent.id,
-                &HubAgentPatch {
-                    approval_mode: Some(mode.label().to_string()),
-                    capabilities: promoted_caps.clone().map(Some),
-                    ..Default::default()
-                },
-            )?;
-            if let Some(updated) = updated
-                && promoted_caps.is_some()
-                && self.registry.has_session(&sid)
-            {
-                self.supervisor.mark_session_policy_dirty(&sid);
-                let update = build_live_policy_update(&self.store, &updated);
-                let _ = self.registry.update_policy(
-                    &sid,
-                    update.extra_workspace_roots,
-                    update.dir_rules,
-                    update.tool_rules,
-                    update.capability_allows,
-                    update.agent_rules,
-                );
-            }
         }
-        if req.max_session_tokens.is_some() || req.max_cost_usd.is_some() {
-            if self.registry.has_session(&sid) {
-                self.registry
-                    .set_budget(&sid, req.max_session_tokens, req.max_cost_usd)
-                    .map_err(|err| HubError::Conflict(err.to_string()))?;
-            }
-            self.supervisor.update_active_budget(&sid, req.max_cost_usd);
-            if let Some(cost) = req.max_cost_usd {
-                hub.update_agent(
-                    &agent.id,
-                    &HubAgentPatch {
-                        max_cost_usd: Some(Some(cost)),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
+        let steer = req
+            .steer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        self.supervisor.amend_active_run(
+            &run,
+            steer,
+            mode,
+            req.max_session_tokens,
+            req.max_cost_usd,
+        )?;
         hub.get_run(run_id)?
             .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))
     }
@@ -4077,19 +4085,33 @@ impl HubRunner {
             Vec::new(),
             HubRunOrigin::Manual,
             None,
-            None,
+            run.task_id.clone(),
             Some(run.id),
             next_depth,
         )
     }
 
-    pub async fn follow_worker(&self, agent_id: &str) -> Result<serde_json::Value, HubError> {
+    pub async fn follow_worker(
+        &self,
+        agent_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<serde_json::Value, HubError> {
         let hub = self.store.hub();
         let agent = hub
             .get_agent(agent_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        let requested_run = match run_id {
+            Some(id) => Some(
+                hub.get_run(id)?
+                    .filter(|run| run.agent_id == agent.id)
+                    .ok_or_else(|| {
+                        HubError::NotFound(format!("run {id} does not belong to agent {agent_id}"))
+                    })?,
+            ),
+            None => None,
+        };
         let runs = hub.list_runs(None, Some(&agent.id), 1)?;
-        let latest_run = runs.first();
+        let latest_run = requested_run.as_ref().or(runs.first());
         let session_id = latest_run
             .map(|r| r.session_id.clone())
             .or_else(|| hub.default_thread_for_agent(&agent.id).ok().flatten())

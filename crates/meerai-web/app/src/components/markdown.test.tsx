@@ -215,4 +215,38 @@ describe("Markdown component", () => {
     expect(container.querySelector(".tok-keyword")?.textContent).toBe("let")
     expect(container.querySelector(".tok-number")?.textContent).toBe("7")
   })
+
+  it("never strikes through display text", () => {
+    setWebCoreForTest({
+      isWasm: true,
+      renderMarkdownTree: () => ({
+        blocks: [
+          {
+            type: "paragraph",
+            data: {
+              inlines: [
+                { type: "text", data: { text: "Plain words stay readable. " } },
+                {
+                  type: "link",
+                  data: {
+                    url: null,
+                    inlines: [{ type: "text", data: { text: "bad" } }],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      highlight: () => [],
+      listCommands: () => [],
+      parseSlashCommand: () => null,
+      completeCommand: () => [],
+    })
+
+    const { container } = render(<Markdown source="ignored" />)
+    const blocked = container.querySelector("span.md-link-blocked")!
+    const style = getComputedStyle(blocked)
+    expect(style.textDecorationLine).not.toContain("line-through")
+  })
 })

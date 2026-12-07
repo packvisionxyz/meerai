@@ -793,8 +793,10 @@ function AgentInspector({
                           className={cn(
                             "text-2xs leading-snug",
                             item.status === "done"
-                              ? "text-muted-foreground line-through"
-                              : "text-foreground",
+                              ? "text-muted-foreground"
+                              : item.status === "failed"
+                                ? "text-destructive"
+                                : "text-foreground",
                           )}
                         >
                           {item.text}

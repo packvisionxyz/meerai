@@ -140,7 +140,7 @@ pub(crate) enum SubagentBudgetUpdate {
 pub(crate) struct SubagentBridge {
     pub(crate) event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) approval_tx: mpsc::UnboundedSender<ForwardedApproval>,
-    pub(crate) usage_tx: mpsc::UnboundedSender<Usage>,
+    pub(crate) usage_tx: mpsc::UnboundedSender<(Usage, Option<f64>)>,
     pub(crate) grant_tx: mpsc::UnboundedSender<Grant>,
     pub(crate) budget_tx: mpsc::UnboundedSender<SubagentBudgetUpdate>,
     pub(crate) cancel: CancellationToken,
@@ -563,6 +563,18 @@ impl SubagentToolset {
     pub fn with_allowed_agent_types(mut self, allowed: Vec<String>) -> Self {
         self.allowed_agent_types = Some(allowed);
         self
+    }
+
+    pub fn child_tool_names(&self, read_only: bool) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .build_child_tools(read_only, None)
+            .iter()
+            .flat_map(|tool| tool.definition())
+            .map(|definition| definition.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn with_hooks(mut self, hooks: Arc<HookEngine>) -> Self {
@@ -1189,7 +1201,8 @@ fn handle_child_event(
             monitor.steps_used = monitor.steps_used.saturating_add(1);
             monitor.usage = cumulative;
             if let Some(bridge) = bridge {
-                let _ = bridge.usage_tx.send(usage);
+                let step_cost = estimated_cost(usage, pricing_config);
+                let _ = bridge.usage_tx.send((usage, step_cost));
                 if emit_subagent_progress(bridge, pricing_config, monitor) {
                     child_cancel.cancel();
                     let _ = child_cmd_tx.send(AgentCommand::Cancel);
@@ -1300,6 +1313,26 @@ mod lenient_tests {
             clamp_mode(Some(ApprovalMode::Auto), ApprovalMode::Auto, true),
             ApprovalMode::Plan
         );
+    }
+
+    #[test]
+    fn child_usage_carries_its_own_step_cost() {
+        let config = HarnessConfig {
+            token_pricing: Some(TokenPricing {
+                input_per_mtok: 1_000_000.0,
+                output_per_mtok: 2_000_000.0,
+            }),
+            ..HarnessConfig::default()
+        };
+        let usage = Usage {
+            prompt_tokens: Some(1),
+            completion_tokens: Some(1),
+            total_tokens: Some(2),
+            ..Usage::default()
+        };
+        let cost = estimated_cost(usage, &config).expect("priced model yields a cost");
+        assert!((cost - 3.0).abs() < f64::EPSILON, "got {cost}");
+        assert_eq!(estimated_cost(usage, &HarnessConfig::default()), None);
     }
 
     #[test]

@@ -20,8 +20,8 @@ pub use hub::{
     HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
     HubParkedReason, HubRepo, HubRun, HubRunOrigin, HubRunState, HubTask, HubTaskPatch,
     HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
-    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, NewHubAgent, NewHubRun,
-    NewHubTask, NewHubTrigger, new_hub_thread_key,
+    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome,
+    NewHubAgent, NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
 };
 pub use hub_env::{
     HubEnvEntry, HubEnvRequest, HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry,

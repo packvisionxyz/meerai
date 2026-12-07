@@ -47,8 +47,8 @@ use crate::mcp_auth::{
 };
 use crate::toolsets::{
     AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
-    build_workspace_toolsets, build_workspace_toolsets_for_profile, last_loop_state,
-    matches_tool_pattern, parse_allowed_tools, tighten_only_rules,
+    build_workspace_toolsets_for_profile, last_loop_state, matches_tool_pattern,
+    parse_allowed_tools, tighten_only_rules,
 };
 
 #[cfg(feature = "host")]
@@ -1063,10 +1063,19 @@ impl SessionHost {
             .as_ref()
             .filter(|caps| !caps.tools.is_empty())
             .map(|caps| caps.tools.clone());
+        let subagent_profile = tool_profile;
+        let subagent_allowlist = agent_allowlist.clone();
+        let subagent_disabled = settings.disabled_tools.clone();
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || effective_read_only;
-            let mut tools =
-                build_workspace_toolsets(&code_tools, &repo_map, &lsp, &sac, effective_sub_ro);
+            let mut tools = build_workspace_toolsets_for_profile(
+                &code_tools,
+                &repo_map,
+                &lsp,
+                &sac,
+                effective_sub_ro,
+                subagent_profile,
+            );
             for server in mcp_for_subagents.servers() {
                 if !server.is_connectable() || effective_sub_ro {
                     continue;
@@ -1091,6 +1100,28 @@ impl SessionHost {
                             inner,
                             grants: grants.clone(),
                             allow_hub_manager: false,
+                        }) as Box<dyn Toolset>
+                    })
+                    .collect();
+            }
+            if !subagent_allowlist.is_empty() {
+                tools = tools
+                    .into_iter()
+                    .map(|inner| {
+                        Box::new(AllowlistToolset {
+                            inner,
+                            patterns: subagent_allowlist.clone(),
+                        }) as Box<dyn Toolset>
+                    })
+                    .collect();
+            }
+            if !subagent_disabled.is_empty() {
+                tools = tools
+                    .into_iter()
+                    .map(|inner| {
+                        Box::new(DisabledToolsToolset {
+                            inner,
+                            disabled: subagent_disabled.clone(),
                         }) as Box<dyn Toolset>
                     })
                     .collect();

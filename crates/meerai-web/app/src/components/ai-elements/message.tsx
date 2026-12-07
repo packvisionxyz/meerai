@@ -172,11 +172,13 @@ export function MessageAction({
   label,
   children,
   onClick,
+  disabled = false,
   className,
 }: {
   label: string
   children: ReactNode
   onClick: () => void
+  disabled?: boolean
   className?: string
 }) {
   return (
@@ -188,6 +190,7 @@ export function MessageAction({
             variant="ghost"
             size="icon-xs"
             aria-label={label}
+            disabled={disabled}
             onClick={onClick}
             className={cn(
               "text-muted-foreground hover:text-foreground hover:bg-surface-hover rounded-full",

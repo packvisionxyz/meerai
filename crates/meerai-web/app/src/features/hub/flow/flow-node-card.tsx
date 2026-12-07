@@ -13,6 +13,7 @@ import { Handle, type Node, type NodeProps, Position } from "@xyflow/react"
 import { memo } from "react"
 
 import { Badge } from "@/components/ui/badge.tsx"
+import { IconButton } from "@/components/icon-button.tsx"
 import { cn } from "@/lib/utils.ts"
 
 import type { FlowNodeItem, FlowNodeStatus } from "./projection.ts"
@@ -60,6 +61,27 @@ function activityLabel(item: FlowNodeItem): string | null {
   return null
 }
 
+function nodeDescription(item: FlowNodeItem): string {
+  const parts: string[] = [item.kind, item.status]
+  if (item.ongoingTaskCount > 0) {
+    parts.push(
+      `${item.ongoingTaskCount} open task${item.ongoingTaskCount === 1 ? "" : "s"}`,
+    )
+  }
+  if (item.doneTaskCount > 0) {
+    parts.push(`${item.doneTaskCount} done`)
+  }
+  if (item.subagentCount > 0) {
+    parts.push(
+      `${item.subagentCount} subagent${item.subagentCount === 1 ? "" : "s"}`,
+    )
+  }
+  if (item.pendingCount > 0) {
+    parts.push(`${item.pendingCount} waiting`)
+  }
+  return parts.join(", ")
+}
+
 export const FlowNodeCard = memo(function FlowNodeCard({
   data,
   selected,
@@ -75,6 +97,9 @@ export const FlowNodeCard = memo(function FlowNodeCard({
     return (
       <div
         data-testid={`flow-node-${item.id}`}
+        role="group"
+        aria-label={item.title}
+        aria-description={nodeDescription(item)}
         className={cn(
           "bg-card text-card-foreground w-36 rounded-xl border px-2.5 py-1.5 shadow-xs transition-all",
           STATUS_BORDER[item.status],
@@ -129,6 +154,9 @@ export const FlowNodeCard = memo(function FlowNodeCard({
   return (
     <div
       data-testid={`flow-node-${item.id}`}
+      role="group"
+      aria-label={item.title}
+      aria-description={nodeDescription(item)}
       className={cn(
         "bg-card text-card-foreground w-56 rounded-2xl border px-3 py-2.5 shadow-sm transition-all",
         isCeo && "border-primary/60 bg-surface-subtle",
@@ -265,7 +293,7 @@ export const FlowNodeCard = memo(function FlowNodeCard({
                     : "Show managed subagents"
                 }
                 className={cn(
-                  "text-3xs inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 transition-colors",
+                  "text-3xs inline-flex h-6 items-center gap-0.5 rounded-full border px-1.5 transition-colors",
                   item.subagentsExpanded
                     ? "border-primary/50 bg-primary/10 text-foreground"
                     : "border-border bg-background hover:bg-surface-hover text-muted-foreground",
@@ -288,23 +316,23 @@ export const FlowNodeCard = memo(function FlowNodeCard({
                 />
               </button>
             )}
-            <button
-              type="button"
+            <IconButton
+              label={`Permissions and skills for ${item.title}`}
+              tooltip={false}
               onClick={(e) => {
                 e.stopPropagation()
                 if (item.agentId) onOpenSetup?.(item.agentId)
               }}
-              aria-label={`Permissions and skills for ${item.title}`}
-              title="Permissions, skills & setup"
-              className="border-border bg-background hover:bg-surface-hover text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full border transition-colors"
-            >
-              <HugeiconsIcon
-                icon={Settings02Icon}
-                strokeWidth={2}
-                className="size-2.5"
-                aria-hidden="true"
-              />
-            </button>
+              className="border-border bg-background hover:bg-surface-hover text-muted-foreground hover:text-foreground rounded-full border"
+              icon={
+                <HugeiconsIcon
+                  icon={Settings02Icon}
+                  strokeWidth={2}
+                  className="size-3"
+                  aria-hidden="true"
+                />
+              }
+            />
           </div>
         )}
       </div>

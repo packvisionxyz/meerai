@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 12),
+            ("user_version", 13),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "12");
+        assert_eq!(version, "13");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -117,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -167,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -211,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -505,6 +505,7 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "sess-1".into(),
         prompt: "Hello customer".into(),
         origin: HubRunOrigin::Manual,
@@ -601,6 +602,7 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "s-a".into(),
         prompt: "first".into(),
         origin: HubRunOrigin::Manual,
@@ -618,6 +620,7 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "s-a".into(),
         prompt: "done".into(),
         origin: HubRunOrigin::Manual,
@@ -629,6 +632,7 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "s-a".into(),
         prompt: "waiting to dispatch".into(),
         origin: HubRunOrigin::Schedule,
@@ -1068,7 +1072,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1216,6 +1220,7 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "ses-done".to_string(),
         prompt: "finished".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1226,6 +1231,7 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "ses-other".to_string(),
         prompt: "failed".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1236,6 +1242,7 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "ses-active".to_string(),
         prompt: "running".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1572,6 +1579,7 @@ fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
         trigger_id: Some("cron-from-config-jsonc".to_string()),
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "s-v9".to_string(),
         prompt: "scheduled sweep".to_string(),
         origin: HubRunOrigin::Schedule,
@@ -1654,6 +1662,7 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
         trigger_id: None,
         task_id: Some(task.id.clone()),
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "sess-1".to_string(),
         prompt: "first turn".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1664,6 +1673,7 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
         trigger_id: None,
         task_id: Some(task.id.clone()),
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "sess-1".to_string(),
         prompt: "retry turn".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1674,6 +1684,7 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
         trigger_id: None,
         task_id: None,
         parent_run_id: None,
+        chain_depth: 0,
         session_id: "sess-1".to_string(),
         prompt: "active".to_string(),
         origin: HubRunOrigin::Manual,
@@ -1707,6 +1718,7 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
     let conn = Connection::open(&path)?;
     conn.execute_batch(
         "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+         ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_env_requests;
          DROP TABLE IF EXISTS hub_env_entries;",
     )?;
@@ -1770,9 +1782,9 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
     drop(Store::open(&path)?);
 
     let conn = Connection::open(&path)?;
-    conn.execute(
-        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json",
-        [],
+    conn.execute_batch(
+        "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+         ALTER TABLE hub_runs DROP COLUMN chain_depth;",
     )?;
     conn.pragma_update(None, "user_version", 10)?;
     conn.execute(
@@ -1826,7 +1838,11 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
     drop(Store::open(&path)?);
 
     let conn = Connection::open(&path)?;
-    conn.execute("DROP TABLE mcp_tool_cache", [])?;
+    conn.execute_batch(
+        "DROP TABLE mcp_tool_cache;
+         ALTER TABLE hub_runs DROP COLUMN chain_depth;
+         DROP TABLE IF EXISTS hub_ingress;",
+    )?;
     conn.pragma_update(None, "user_version", 11)?;
     conn.execute(
         "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
@@ -1855,5 +1871,95 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
         repo.list_workspace_tools("/tmp/ws", Some("packvision"))?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn ingress_acceptance_is_atomic_and_rejects_key_reuse() -> Result<()> {
+    use meerai_store::{
+        HubRunOrigin, HubRunState, IngressOutcome, NewHubAgent, NewHubIngress, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("ingress.db"))?;
+    let hub = store.hub();
+    let worker = hub.create_agent(&NewHubAgent {
+        name: "ingress-worker".to_string(),
+        workspace: "/tmp/biz-ingress".to_string(),
+        role: meerai_store::HubAgentRole::Worker,
+        state: meerai_store::HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: meerai_store::HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+        notify_manager: meerai_store::HubNotifyMode::Never,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, agent_id, created_at_ms, updated_at_ms)
+             VALUES ('sess-ingress', '/tmp/biz-ingress', '/tmp/biz-ingress', ?1, 1, 1)",
+            rusqlite::params![worker.id],
+        )?;
+        Ok(())
+    })?;
+
+    let draft = |key: &str, hash: &str| NewHubIngress {
+        kind: "webhook".to_string(),
+        source_id: "trig-1".to_string(),
+        event_key: key.to_string(),
+        payload_hash: hash.to_string(),
+        run: NewHubRun {
+            agent_id: worker.id.clone(),
+            trigger_id: Some("trig-1".to_string()),
+            task_id: None,
+            parent_run_id: None,
+            chain_depth: 0,
+            session_id: "sess-ingress".to_string(),
+            prompt: "handle event".to_string(),
+            origin: HubRunOrigin::Webhook,
+            state: HubRunState::Queued,
+        },
+    };
+
+    let first = hub.accept_ingress(&draft("evt-1", "hash-a"))?;
+    let first_run_id = match &first.outcome {
+        IngressOutcome::Accepted { run_id, .. } => run_id.clone(),
+        other => panic!("expected acceptance, got {other:?}"),
+    };
+    assert_eq!(hub.list_runs(None, None, 10)?.len(), 1);
+
+    let retry = hub.accept_ingress(&draft("evt-1", "hash-a"))?;
+    assert!(matches!(retry.outcome, IngressOutcome::Duplicate { .. }));
+    assert_eq!(
+        retry.run.as_ref().map(|run| run.id.as_str()),
+        Some(first_run_id.as_str()),
+        "a retry must return the originally accepted run"
+    );
+    assert_eq!(
+        hub.list_runs(None, None, 10)?.len(),
+        1,
+        "a retry must not create a second run"
+    );
+
+    let reused = hub.accept_ingress(&draft("evt-1", "hash-b"))?;
+    assert!(matches!(reused.outcome, IngressOutcome::KeyReused { .. }));
+    assert_eq!(hub.list_runs(None, None, 10)?.len(), 1);
+
+    let second = hub.accept_ingress(&draft("evt-2", "hash-c"))?;
+    assert!(matches!(second.outcome, IngressOutcome::Accepted { .. }));
+    assert_eq!(hub.list_runs(None, None, 10)?.len(), 2);
     Ok(())
 }

@@ -2500,6 +2500,7 @@ async fn log_harness_event(
 
 fn record_child_usage(
     usage: Usage,
+    est_cost_usd: Option<f64>,
     cumulative_usage: &mut Usage,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
@@ -2507,17 +2508,17 @@ fn record_child_usage(
     let _ = event_tx.send(AgentEvent::UsageUpdated {
         usage,
         cumulative: *cumulative_usage,
-        est_cost_usd: None,
+        est_cost_usd,
     });
 }
 
 fn drain_child_usage(
-    usage_rx: &mut mpsc::UnboundedReceiver<Usage>,
+    usage_rx: &mut mpsc::UnboundedReceiver<(Usage, Option<f64>)>,
     cumulative_usage: &mut Usage,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
-    while let Ok(usage) = usage_rx.try_recv() {
-        record_child_usage(usage, cumulative_usage, event_tx);
+    while let Ok((usage, est_cost_usd)) = usage_rx.try_recv() {
+        record_child_usage(usage, est_cost_usd, cumulative_usage, event_tx);
     }
 }
 
@@ -2560,7 +2561,7 @@ where
     }
 
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<ForwardedApproval>();
-    let (usage_tx, mut usage_rx) = mpsc::unbounded_channel::<Usage>();
+    let (usage_tx, mut usage_rx) = mpsc::unbounded_channel::<(Usage, Option<f64>)>();
     let (grant_tx, mut grant_rx) = mpsc::unbounded_channel::<meerai_policy::Grant>();
     let (budget_tx, mut budget_rx) = mpsc::unbounded_channel::<SubagentBudgetUpdate>();
     let bridge_cancel = cancel.child_token();
@@ -2701,7 +2702,9 @@ where
             }
             maybe_usage = usage_rx.recv(), if usage_open => {
                 match maybe_usage {
-                    Some(usage) => record_child_usage(usage, ctx.cumulative_usage, event_tx),
+                    Some((usage, est_cost_usd)) => {
+                        record_child_usage(usage, est_cost_usd, ctx.cumulative_usage, event_tx)
+                    }
                     None => usage_open = false,
                 }
             }

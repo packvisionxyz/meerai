@@ -124,4 +124,92 @@ describe("HubShell", () => {
     render(<HubShell />)
     expect(screen.getByText("Select or create a Hub workspace")).toBeTruthy()
   })
+
+  it("groups the header controls and exposes the attention entry point", () => {
+    seed()
+    render(<HubShell />)
+
+    expect(screen.getByRole("group", { name: "Hub display" })).toBeTruthy()
+    expect(screen.getByRole("group", { name: "Hub views" })).toBeTruthy()
+    expect(screen.getByRole("group", { name: "Hub actions" })).toBeTruthy()
+
+    const attention = screen.getByRole("button", {
+      name: "Needs attention: none pending",
+    })
+    expect(attention.getAttribute("aria-expanded")).toBe("false")
+
+    fireEvent.click(attention)
+    expect(useHubStore.getState().hub.attentionOpen).toBe(true)
+    expect(
+      screen.getByRole("region", { name: "Needs attention" }),
+    ).toBeTruthy()
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close attention panel" }),
+    )
+    expect(useHubStore.getState().hub.attentionOpen).toBe(false)
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull()
+  })
+
+  it("docks the attention panel beside the content column, not inside it", () => {
+    seed()
+    render(<HubShell />)
+    fireEvent.click(
+      screen.getByRole("button", { name: "Needs attention: none pending" }),
+    )
+
+    const panel = screen.getByRole("region", { name: "Needs attention" })
+    const main = document.getElementById("main-content")
+    expect(main).toBeTruthy()
+    expect(main?.contains(panel)).toBe(false)
+    expect(panel.parentElement).toBe(main?.parentElement)
+  })
+
+  it("counts attention items from inbox and requests in the header badge", () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        inbox: [
+          {
+            kind: "approval",
+            workspace: WORKSPACE.workspace,
+            agent_id: "orch-1",
+            agent_name: "orchestrator",
+            session_id: "ses-1",
+            request_id: "req-1",
+            created_at_ms: 1,
+            stale: false,
+            interrupted: false,
+            preview: { title: "Run git status", detail: "git status" },
+            questions: null,
+          },
+        ] as never,
+        permissionRequests: [
+          {
+            id: "perm-1",
+            workspace: WORKSPACE.workspace,
+            worker_id: "w-1",
+            worker_name: "builder",
+            session_id: "ses-2",
+            kind: "mcp",
+            target: "github",
+            requested_level: "allow",
+            reason: "Read PR",
+            status: "pending_orchestrator",
+            decision_note: null,
+            decided_by: null,
+            created_at_ms: 2,
+            updated_at_ms: 2,
+          },
+        ] as never,
+      },
+    })
+    render(<HubShell />)
+
+    expect(
+      screen.getByRole("button", { name: "Needs attention: 2 pending" }),
+    ).toBeTruthy()
+  })
 })

@@ -24,6 +24,8 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@/components/ui/hover-card.tsx"
+import { Pending } from "@/components/pending.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
 export interface HubNotificationsDialogProps {
@@ -41,6 +43,10 @@ export function HubNotificationsDialog({
 }: HubNotificationsDialogProps) {
   const wsNotifs = notifications.filter((n) => n.workspace === workspace)
   const unreadCount = wsNotifs.filter((n) => !n.acknowledged).length
+  const actions = useHubActionMap()
+  const bulkKey = "notifications:bulk"
+  const bulkBusy = actions.statusOf(bulkKey) === "pending"
+  const bulkError = actions.errorOf(bulkKey)
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -69,7 +75,14 @@ export function HubNotificationsDialog({
               type="button"
               size="xs"
               variant="outline"
-              onClick={() => void hubApi.ackAllNotifications({ workspace })}
+              disabled={bulkBusy}
+              onClick={() =>
+                void actions.run(
+                  bulkKey,
+                  () => hubApi.ackAllNotifications({ workspace }),
+                  "Acknowledge all failed",
+                )
+              }
             >
               <HugeiconsIcon
                 icon={CheckCheckIcon}
@@ -83,15 +96,23 @@ export function HubNotificationsDialog({
               type="button"
               size="xs"
               variant="outline"
+              disabled={bulkBusy}
               onClick={() =>
-                void hubApi.clearNotifications({
-                  workspace,
-                  only_acknowledged: true,
-                })
+                void actions.run(
+                  bulkKey,
+                  () =>
+                    hubApi.clearNotifications({
+                      workspace,
+                      only_acknowledged: true,
+                    }),
+                  "Clear acknowledged failed",
+                )
               }
             >
               Clear acked
             </Button>
+            {bulkBusy && <Pending status="pending" label="Working…" />}
+            {bulkError && <Pending status="error" label={bulkError} />}
           </div>
         )}
 
@@ -154,7 +175,14 @@ export function HubNotificationsDialog({
                       size="icon-xs"
                       variant="ghost"
                       aria-label="Acknowledge notification"
-                      onClick={() => void hubApi.ackNotification(n.id)}
+                      disabled={actions.statusOf(`ack:${n.id}`) === "pending"}
+                      onClick={() =>
+                        void actions.run(
+                          `ack:${n.id}`,
+                          () => hubApi.ackNotification(n.id),
+                          "Acknowledge failed",
+                        )
+                      }
                     >
                       <HugeiconsIcon
                         icon={Tick02Icon}
@@ -169,7 +197,14 @@ export function HubNotificationsDialog({
                     size="icon-xs"
                     variant="ghost"
                     aria-label="Dismiss notification"
-                    onClick={() => void hubApi.dismissNotification(n.id)}
+                    disabled={actions.statusOf(`dismiss:${n.id}`) === "pending"}
+                    onClick={() =>
+                      void actions.run(
+                        `dismiss:${n.id}`,
+                        () => hubApi.dismissNotification(n.id),
+                        "Dismiss failed",
+                      )
+                    }
                   >
                     <HugeiconsIcon
                       icon={Delete02Icon}

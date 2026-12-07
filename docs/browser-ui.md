@@ -158,6 +158,7 @@ The replay projection reconstructs transcript entries from logged events ([`meer
 | Workspace review and search | Implemented: changed files with per-file Stage and Unstage actions, unified diff with a split toggle, debounced file/content search, highlighted preview. |
 | User shell | Implemented through `SessionOpener::run_user_shell`; concurrent runs are tracked by id, the dialog and transcript receive the output, and the composer chips open the run list. |
 | Status and usage | Implemented: workspace, branch, connection, mode, model, effective temperature with its tier (`temp 0.20 · medium`), live turn timer, active tool, cost, throughput, update status badge, and clickable `N agents` / `N shells` counters for running work. The composer hint keeps cost and throughput only; token counters live in the inspector. The inspector's Diagnose block shows last-request tokens, last-request cache hit ratio, last-request cache write tokens, context use, memory tokens, and tool schema tokens, and is shown by default. The Changed files block is also shown by default and has a Show/Hide control. It does not show a cumulative cache ratio: the percentage is always the last request, and a fork or a resumed stored session shows `n/a` until a new request reports usage. Browser notifications are not shown yet. |
+| Hub attention | Implemented: one derived list in `src/state/hub-attention.ts` classifies approvals, questions, worker permission requests, env requests, failed runs, stale or interrupted sessions, and pending trust. The Hub header carries one `Attention` entry point whose accessible name includes the count; the panel behind it is URL-addressable at `/hub/attention` and `/hub/attention/{kind}`. The `Ops` tab and the Hub `Chat` requests sidebar render the same `AttentionItemCard` over the same list, so an approval has one shape and one action set wherever it appears. Every decision reports pending and failure inline through `useHubActionMap`. |
 | Reload | Implemented through `/reload`; it reloads config and reports warnings. |
 | Context, loop, memory, routing, packs, subagents | Implemented as one tabbed Control panel: `/context`, `/loop`, `/memory`, `/routing`, `/packs`, `/definitions`, and `/subagent` open the matching tab. The Context tab shows the token breakdown, projection toggles, turn pin/unpin, summarize-from-here, the summary-focus input, and a blob viewer. The Loop tab shows the objective, done condition, constraints, phase, items with action and observation, and round and turn counts; use `@goal <instruction>` for the goal preset or `@orchestrate <instruction>` for the multi-area preset. The Subagent tab exposes name (one word, optional), agent, task, model, mode, steps, tokens, cost, and tool subset. The Packs tab installs, pins, enables, trusts, and removes packs and lists definition diagnostics with a `model`/`manual` marker for skills. The panel fetches `GET /api/memories`, `/api/routes`, `/api/packs`, and `/api/definitions/diagnostics`; mutations and spawns call `POST /api/actions`, which runs the same `meerai-host` executor as the TUI. Context and loop state arrive through `ContextUpdated` and `LoopUpdated`; blobs use `GET /api/sessions/{id}/blobs/{key}`. `/vault-reset` opens a confirmation panel that calls the shared reset action. |
 | Providers and sign-in | Implemented: provider status, model choice, API key, ChatGPT sign-in, paste, cancel, removal. |
@@ -179,10 +180,33 @@ The browser client targets WCAG 2.2 AA. These rules are enforced by tests, not b
 | Composer | The textarea carries `aria-expanded`, `aria-controls`, `aria-activedescendant`, and `aria-autocomplete` while suggestions are open, so the active option is announced. |
 | Status | The connection indicator is a polite live region. Status-bar chips carry the action in their accessible name, and the full workspace path is exposed as text rather than a focus stop. |
 | Dialogs | `ConfirmDialog` focuses Cancel on open and supports a typed `confirmPhrase` for destructive actions. |
-| Drawers | Rail and inspector backdrops are `aria-hidden` and out of the tab order; the panel itself is the labelled landmark. |
+| Drawers | Rail and inspector backdrops are `aria-hidden` and out of the tab order; the panel itself is the labelled landmark. The Hub attention panel is a labelled `role="region"` with the same backdrop rule. |
+| Hub header | The Hub sub-bar is three named `role="group"` clusters: `Hub display`, `Hub views`, and `Hub actions`. The attention entry point puts its count in the accessible name (`Needs attention: 3 pending`) and reports open state through `aria-expanded`. |
+| Attention panel | One derived list backs the header panel, the `Ops` tab, and the Hub Chat requests sidebar. The panel announces its count in a polite live region, filters by kind through a `SegmentedControl` radiogroup, and reports per-item pending and failure inline instead of silently. |
+| Workflow board | The canvas is named (`Workflow board`). Each node card is a `role="group"` with the worker name and an `aria-description` of kind, status, task counts, and subagent count, so a node is not read as one run-on string. Lane toggles are `aria-pressed` buttons with the lane name, node count, and show/hide action in the name. |
+| Workflow outline | `role="tree"` with roving tabindex, `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`/`Home`/`End`, `aria-expanded` lane toggles, and `role="group"` wrappers. |
+| Target size | Interactive controls are at least 24×24 px. The board node actions were raised from 20 px. |
 | Motion | `prefers-reduced-motion` neutralises animation, transition, and shimmer globally. |
 
-Shared primitives live in `src/components/`: `icon-button.tsx`, `pending.tsx`, `empty-state.tsx`, and `field.tsx`. Prefer them over ad-hoc markup so a new screen inherits the contract.
+Shared primitives live in `src/components/`: `icon-button.tsx`, `pending.tsx`, `empty-state.tsx`, `field.tsx`, `attention-item.tsx`, and `stat-strip.tsx`. Prefer them over ad-hoc markup so a new screen inherits the contract.
+
+Hub mutations go through `useHubAction` / `useHubActionMap` in `src/features/hub/use-hub-action.ts`. A mutation that can fail must expose `pending` and `error`, not fire and forget. `src/state/hub-attention.ts` is the single derivation of "what needs the operator", consumed by `countPendingRequests` and by every attention surface.
+
+### 2.11 Hub routes
+
+The Hub keeps its state in the URL so a reload or a shared link restores the same view. `src/app/router.tsx` parses the path into store state and writes the store back to the path.
+
+| Path | Restores |
+| --- | --- |
+| `/hub` | The last classic tab, or `Chat` with its open thread. |
+| `/hub/board` | Board display mode. |
+| `/hub/chat/{sessionId}` | Classic Chat with that thread open. |
+| `/hub/work/{active\|history}` | The Work tab and its sub-tab. |
+| `/hub/workspace/{general\|integrations\|extensions\|access}` | The Workspace settings section. |
+| `/hub/attention` | The attention panel, unfiltered. |
+| `/hub/attention/{kind}` | The attention panel filtered to one kind (`approval`, `question`, `permission`, `env`, `failed_run`, `stale_session`, `trust`). An unknown kind falls back to unfiltered. |
+
+Closing the attention panel leaves the attention path. The panel is an overlay, not a seventh tab, so `HubTab` and the classic view switch are unchanged.
 
 ## 3. Planned
 

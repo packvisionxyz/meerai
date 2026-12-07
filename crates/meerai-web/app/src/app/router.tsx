@@ -18,6 +18,7 @@ import { AgentWorkbench } from "@/features/agent/agent-workbench.tsx"
 import { openAndSelectSession } from "@/features/agent/use-agent-actions.ts"
 import { HubShell } from "@/features/hub/hub-shell.tsx"
 import { useAgentStore } from "@/state/agent-store.ts"
+import { ATTENTION_KINDS, type AttentionKind } from "@/state/hub-attention.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 
 import { AppShell } from "./app-shell.tsx"
@@ -37,6 +38,10 @@ const HUB_WORKSPACE_SECTIONS: ReadonlyArray<HubWorkspaceSection> = [
   "extensions",
   "access",
 ]
+
+function parseHubAttentionKind(raw: string | undefined): AttentionKind | null {
+  return ATTENTION_KINDS.find((kind) => kind === raw) ?? null
+}
 
 function parseHubTab(raw: string | undefined): HubTab | null {
   return HUB_TABS.find((tab) => tab === raw) ?? null
@@ -65,12 +70,24 @@ function parseHubPath(pathname: string): {
   sessionId?: string
   workTab?: HubWorkTab
   workspaceSection?: HubWorkspaceSection
+  attention?: { kind: AttentionKind | null } | null
 } {
   if (pathname === "/hub" || pathname === "/hub/") {
     return { mode: null, tab: null }
   }
   if (pathname === "/hub/board") {
     return { mode: "board", tab: null }
+  }
+  if (pathname === "/hub/attention") {
+    return { mode: null, tab: null, attention: { kind: null } }
+  }
+  if (pathname.startsWith("/hub/attention/")) {
+    const raw = pathname.slice("/hub/attention/".length)
+    return {
+      mode: null,
+      tab: null,
+      attention: { kind: parseHubAttentionKind(raw) },
+    }
   }
   if (pathname.startsWith("/hub/chat/")) {
     const raw = pathname.slice("/hub/chat/".length)
@@ -112,7 +129,14 @@ function hubTargetForState(hub: {
   activeChatSessionId: string | null
   workTab: HubWorkTab
   workspaceSection: HubWorkspaceSection
+  attentionOpen: boolean
+  attentionFilter: AttentionKind | null
 }): string {
+  if (hub.attentionOpen) {
+    return hub.attentionFilter
+      ? `/hub/attention/${hub.attentionFilter}`
+      : "/hub/attention"
+  }
   if (hub.displayMode === "board") {
     return "/hub/board"
   }
@@ -192,6 +216,8 @@ function HubRoute() {
   const activeChatSessionId = useHubStore((s) => s.hub.activeChatSessionId)
   const workTab = useHubStore((s) => s.hub.workTab)
   const workspaceSection = useHubStore((s) => s.hub.workspaceSection)
+  const attentionOpen = useHubStore((s) => s.hub.attentionOpen)
+  const attentionFilter = useHubStore((s) => s.hub.attentionFilter)
   const dispatch = useHubStore((s) => s.dispatch)
   const appliedPathRef = useRef<string | null>(null)
 
@@ -202,6 +228,23 @@ function HubRoute() {
       appliedPathRef.current = pathname
       const parsed = parseHubPath(pathname)
       let dispatched = false
+
+      if (parsed.attention) {
+        if (!attentionOpen) {
+          dispatch({ type: "toggleAttention", open: true })
+          dispatched = true
+        }
+        if (parsed.attention.kind !== attentionFilter) {
+          dispatch({
+            type: "setAttentionFilter",
+            filter: parsed.attention.kind,
+          })
+          dispatched = true
+        }
+      } else if (attentionOpen) {
+        dispatch({ type: "toggleAttention", open: false })
+        dispatched = true
+      }
 
       if (parsed.mode && parsed.mode !== displayMode) {
         dispatch({ type: "setDisplayMode", mode: parsed.mode })
@@ -239,6 +282,8 @@ function HubRoute() {
       activeChatSessionId,
       workTab,
       workspaceSection,
+      attentionOpen,
+      attentionFilter,
     })
     if (pathname !== targetPath) {
       appliedPathRef.current = targetPath
@@ -251,6 +296,8 @@ function HubRoute() {
     activeChatSessionId,
     workTab,
     workspaceSection,
+    attentionOpen,
+    attentionFilter,
     dispatch,
     navigate,
   ])
@@ -284,6 +331,18 @@ const hubBoardRoute = createRoute({
   component: HubRoute,
 })
 
+const hubAttentionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/hub/attention",
+  component: HubRoute,
+})
+
+const hubAttentionKindRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/hub/attention/$kind",
+  component: HubRoute,
+})
+
 const hubWorkTabRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/hub/work/$workTab",
@@ -313,6 +372,8 @@ const routeTree = rootRoute.addChildren([
   agentSessionRoute,
   hubIndexRoute,
   hubBoardRoute,
+  hubAttentionRoute,
+  hubAttentionKindRoute,
   hubWorkTabRoute,
   hubWorkspaceSectionRoute,
   hubTabRoute,

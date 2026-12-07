@@ -579,9 +579,9 @@ async fn persisted_queued_run_survives_a_restart_without_a_dead_trigger() {
             )?;
             tx.execute(
                 "INSERT INTO hub_runs (id, agent_id, trigger_id, session_id, prompt, origin,
-                                       state, started_at_ms, last_event_at_ms)
+                                       state, started_at_ms, last_event_at_ms, chain_depth)
                  VALUES ('run-queued-restart', ?1, ?2, 'queued-ses', 'Durable tick', 'schedule',
-                         'queued', 1, 1)",
+                         'queued', 1, 1, 3)",
                 rusqlite::params![orch.id, trigger.id],
             )?;
             Ok(())
@@ -609,6 +609,10 @@ async fn persisted_queued_run_survives_a_restart_without_a_dead_trigger() {
         reloaded.state,
         HubRunState::Running,
         "a queued schedule run must be adopted, not orphaned"
+    );
+    assert_eq!(
+        reloaded.chain_depth, 3,
+        "a recovered run must keep its persisted chain depth"
     );
     let worker = wait_for_worker(&opener2, "queued-ses").await;
     assert!(matches!(
@@ -670,6 +674,53 @@ async fn untrusted_config_jsonc_crons_do_not_fire_until_explicitly_trusted() {
     let after_trust = engine.runner().tick_schedules_at(400_000).await.unwrap();
     assert_eq!(after_trust.len(), 1);
     assert_eq!(after_trust[0].trigger_id.as_deref(), Some("cron-ext"));
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn a_replayed_schedule_occurrence_creates_only_one_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("biz-cron-replay");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), false, store.clone(), opener);
+
+    register_ws(&engine, &ws, "orch-cron-replay");
+    let created = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
+            agent_id: store
+                .hub()
+                .active_orchestrator_for_workspace(&ws.canonicalize().unwrap().to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .id,
+            kind: HubTriggerKind::Schedule,
+            spec: "every 1h".into(),
+            timezone: None,
+            prompt: "Hourly report".into(),
+            enabled: true,
+            auth_mode: Some(HubWebhookAuthMode::Bearer),
+        })
+        .unwrap();
+    set_cron_next_fire_ms(&store, &ws, &created.trigger.id, Some(100_000));
+
+    let first = engine.runner().tick_schedules_at(400_000).await.unwrap();
+    assert_eq!(first.len(), 1, "the due occurrence must fire once");
+
+    set_cron_next_fire_ms(&store, &ws, &created.trigger.id, Some(100_000));
+    let replay = engine.runner().tick_schedules_at(400_000).await.unwrap();
+    assert!(
+        replay.is_empty(),
+        "replaying the same occurrence must not create a second run"
+    );
+    assert_eq!(
+        store.hub().list_runs(None, None, 50).unwrap().len(),
+        1,
+        "one accepted occurrence means one run"
+    );
 
     engine.shutdown();
 }

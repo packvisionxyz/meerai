@@ -2,6 +2,7 @@ import {
   Add01Icon,
   BotIcon,
   FolderAddIcon,
+  MoreHorizontalIcon,
   PlayIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
@@ -20,16 +21,25 @@ import type {
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
 
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
+import { IconButton } from "@/components/icon-button.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { basename } from "@/lib/path.ts"
 import { cn } from "@/lib/utils.ts"
 import { startWorkspace, stopWorkspace } from "@/transport/hub-api.ts"
 
 import { type AgentChatStatus, buildAgentRoster } from "./chat/agent-roster.ts"
+import { useHubActionMap } from "./use-hub-action.ts"
 
 export interface HubWorkspaceRailProps {
   open: boolean
@@ -92,6 +102,7 @@ export function HubWorkspaceRail({
   onCloseRail,
 }: HubWorkspaceRailProps) {
   const [teamFilter, setTeamFilter] = useState("")
+  const actions = useHubActionMap()
 
   const roster = useMemo(
     () =>
@@ -143,36 +154,31 @@ export function HubWorkspaceRail({
             Workspaces
           </span>
           <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              title="Register existing directory"
-              aria-label="Register existing workspace"
+            <IconButton
+              label="Register existing workspace"
+              tooltip
               onClick={onRegisterWorkspace}
-            >
-              <HugeiconsIcon
-                icon={FolderAddIcon}
-                strokeWidth={2}
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              title="Create new Hub workspace"
-              aria-label="Create new Hub workspace"
+              icon={
+                <HugeiconsIcon
+                  icon={FolderAddIcon}
+                  strokeWidth={2}
+                  className="size-3.5"
+                  aria-hidden="true"
+                />
+              }
+            />
+            <IconButton
+              label="Create new Hub workspace"
               onClick={onCreateWorkspace}
-            >
-              <HugeiconsIcon
-                icon={Add01Icon}
-                strokeWidth={2}
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            </Button>
+              icon={
+                <HugeiconsIcon
+                  icon={Add01Icon}
+                  strokeWidth={2}
+                  className="size-3.5"
+                  aria-hidden="true"
+                />
+              }
+            />
           </div>
         </div>
 
@@ -183,8 +189,8 @@ export function HubWorkspaceRail({
           )}
         >
           {workspaces.length === 0 ? (
-            <EmptyPanel
-              className="p-4"
+            <EmptyState
+              className="px-3 py-6"
               title="No Hub workspaces yet."
               actions={
                 <Button type="button" size="xs" onClick={onCreateWorkspace}>
@@ -197,45 +203,99 @@ export function HubWorkspaceRail({
               const active = ws.workspace === selectedWorkspace
               const trustWarn = hasPendingTrust(ws)
               const orchPaused = ws.orchestrator?.state === "paused"
+              const name = basename(ws.workspace)
+              const lifecycleKey = `lifecycle:${ws.workspace}`
+              const lifecycleBusy =
+                actions.statusOf(lifecycleKey) === "pending"
+              const lifecycleError = actions.errorOf(lifecycleKey)
               return (
                 <div
                   key={ws.workspace}
                   className={cn(
-                    "rounded-2xl border p-3 transition-colors",
+                    "group relative rounded-2xl border p-3 transition-colors",
                     active
                       ? "border-primary/60 bg-surface-active text-foreground shadow-2xs"
                       : "bg-background/40 text-muted-foreground hover:border-border hover:bg-surface-row-hover border-transparent",
                   )}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-start gap-1">
                     <button
                       type="button"
                       onClick={() => onSelectWorkspace(ws.workspace)}
-                      className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                      aria-current={active ? "true" : undefined}
+                      className="flex min-w-0 flex-1 flex-col gap-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:rounded-lg"
                     >
                       <span className="text-foreground truncate font-medium">
-                        {basename(ws.workspace)}
+                        {name}
                       </span>
                       <span className="text-faint text-3xs truncate font-mono">
                         {ws.workspace}
                       </span>
                     </button>
-                    {trustWarn && (
-                      <button
-                        type="button"
-                        title="Workspace needs trust review"
-                        aria-label={`Review trust for ${basename(ws.workspace)}`}
-                        onClick={() => onOpenTrust(ws)}
-                        className="text-warning hover:bg-status-warning-bg rounded-full p-1 transition-colors"
-                      >
-                        <HugeiconsIcon
-                          icon={ShieldAlertIcon}
-                          strokeWidth={2}
-                          className="size-3.5"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    )}
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <IconButton
+                            label={`Actions for ${name}`}
+                            tooltip={false}
+                            className="opacity-100 data-[state=open]:bg-surface-active"
+                            icon={
+                              <HugeiconsIcon
+                                icon={MoreHorizontalIcon}
+                                strokeWidth={2}
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            }
+                          />
+                        }
+                      />
+                      <DropdownMenuContent align="end" className="w-48">
+                        <DropdownMenuItem
+                          onSelect={() => onOpenTrust(ws)}
+                          disabled={!trustWarn}
+                        >
+                          <HugeiconsIcon
+                            icon={trustWarn ? ShieldAlertIcon : ShieldCheckIcon}
+                            strokeWidth={2}
+                            className={cn(
+                              "size-3.5",
+                              trustWarn && "text-warning",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {trustWarn ? "Review trust" : "Trusted"}
+                          </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={lifecycleBusy}
+                          onSelect={() => {
+                            void actions.run(
+                              lifecycleKey,
+                              () =>
+                                orchPaused
+                                  ? startWorkspace(ws.workspace)
+                                  : stopWorkspace(ws.workspace),
+                              "Workspace lifecycle change failed",
+                            ).then(onRefresh)
+                          }}
+                        >
+                          <HugeiconsIcon
+                            icon={orchPaused ? PlayIcon : SquareIcon}
+                            strokeWidth={2}
+                            className={cn(
+                              "size-3.5",
+                              orchPaused ? "text-success" : "text-warning",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {orchPaused ? "Start orchestrator" : "Pause orchestrator"}
+                          </span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
 
                   <div className="mt-2.5 flex items-center gap-1.5">
@@ -252,46 +312,59 @@ export function HubWorkspaceRail({
                         {ws.failed_runs} failed
                       </Badge>
                     )}
+                    {trustWarn && (
+                      <StatusBadge tone="warning" className="gap-1">
+                        <HugeiconsIcon
+                          icon={ShieldAlertIcon}
+                          strokeWidth={2}
+                          className="size-3"
+                          aria-hidden="true"
+                        />
+                        <span>trust</span>
+                      </StatusBadge>
+                    )}
                     <div className="ml-auto flex items-center gap-1">
-                      {orchPaused ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          title="Start workspace orchestrator"
-                          aria-label={`Start ${basename(ws.workspace)}`}
-                          onClick={() =>
-                            void startWorkspace(ws.workspace).then(onRefresh)
-                          }
-                        >
-                          <HugeiconsIcon
-                            icon={PlayIcon}
-                            strokeWidth={2}
-                            className="text-success size-3"
-                            aria-hidden="true"
-                          />
-                        </Button>
+                      {lifecycleBusy ? (
+                        <Pending status="pending" label="…" />
                       ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          title="Pause workspace orchestrator"
-                          aria-label={`Stop ${basename(ws.workspace)}`}
-                          onClick={() =>
-                            void stopWorkspace(ws.workspace).then(onRefresh)
+                        <IconButton
+                          label={
+                            orchPaused
+                              ? `Start ${name} orchestrator`
+                              : `Pause ${name} orchestrator`
                           }
-                        >
-                          <HugeiconsIcon
-                            icon={SquareIcon}
-                            strokeWidth={2}
-                            className="text-warning size-3"
-                            aria-hidden="true"
-                          />
-                        </Button>
+                          disabled={lifecycleBusy}
+                          onClick={() => {
+                            void actions
+                              .run(
+                                lifecycleKey,
+                                () =>
+                                  orchPaused
+                                    ? startWorkspace(ws.workspace)
+                                    : stopWorkspace(ws.workspace),
+                                "Workspace lifecycle change failed",
+                              )
+                              .then(onRefresh)
+                          }}
+                          icon={
+                            <HugeiconsIcon
+                              icon={orchPaused ? PlayIcon : SquareIcon}
+                              strokeWidth={2}
+                              className={cn(
+                                "size-3",
+                                orchPaused ? "text-success" : "text-warning",
+                              )}
+                              aria-hidden="true"
+                            />
+                          }
+                        />
                       )}
                     </div>
                   </div>
+
+                  {lifecycleError && (
+                    <Pending status="error" label={lifecycleError} className="mt-1.5" />
+                  )}
                 </div>
               )
             })
@@ -328,11 +401,13 @@ export function HubWorkspaceRail({
                   const selected =
                     isChatActive && activeChatAgentId === agent.id
                   const isCeo = agent.role === "orchestrator"
+                  const statusId = `hub-agent-status-${agent.id}`
                   return (
                     <button
                       key={agent.id}
                       type="button"
                       aria-label={`Chat with ${agent.name}`}
+                      aria-describedby={statusId}
                       aria-current={selected ? "true" : undefined}
                       onClick={() => onSelectAgent(agent.id)}
                       className={cn(
@@ -381,6 +456,8 @@ export function HubWorkspaceRail({
                           </Badge>
                         )}
                         <span
+                          id={statusId}
+                          role="img"
                           aria-label={`Status ${status}`}
                           title={status}
                           className={cn(

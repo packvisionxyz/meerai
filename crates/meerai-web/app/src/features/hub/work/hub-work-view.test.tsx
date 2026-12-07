@@ -120,12 +120,51 @@ describe("HubWorkView", () => {
     expect(screen.queryByText("Setup CI pipeline")).toBeNull()
     expect(screen.queryByText("Configure workflow yaml")).toBeNull()
 
-    fireEvent.click(screen.getByRole("radio", { name: "History (2)" }))
+    fireEvent.click(screen.getByRole("radio", { name: "History" }))
 
     expect(screen.getByText("Setup CI pipeline")).toBeTruthy()
     expect(screen.getByText("Configure workflow yaml")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Cleanup" })).toBeTruthy()
     expect(screen.queryByText("Implement billing API")).toBeNull()
     expect(screen.queryByText("Working on checkout endpoint")).toBeNull()
+  })
+
+  it("keeps the Active and History names stable and shows counts as badges", () => {
+    render(
+      <HubWorkView
+        workspace="/repo/demo"
+        agents={[AGENT]}
+        tasks={TASKS}
+        runs={RUNS}
+        onOpenSession={vi.fn()}
+        onError={vi.fn()}
+      />,
+    )
+
+    const active = screen.getByRole("radio", { name: "Active" })
+    const history = screen.getByRole("radio", { name: "History" })
+    expect(active.getAttribute("aria-checked")).toBe("true")
+    expect(history.textContent).toContain("2")
+  })
+
+  it("names each row list and each task row", () => {
+    render(
+      <HubWorkView
+        workspace="/repo/demo"
+        agents={[AGENT]}
+        tasks={TASKS}
+        runs={RUNS}
+        onOpenSession={vi.fn()}
+        onError={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole("list", { name: "Active tasks" })).toBeTruthy()
+    expect(screen.getByRole("list", { name: "Active runs" })).toBeTruthy()
+    expect(
+      screen.getByRole("listitem", {
+        name: "Task Implement billing API, in_progress",
+      }),
+    ).toBeTruthy()
   })
 })

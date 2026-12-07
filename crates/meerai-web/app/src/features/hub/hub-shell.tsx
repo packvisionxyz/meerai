@@ -1,4 +1,5 @@
 import {
+  Alert02Icon,
   BellIcon,
   Copy01Icon,
   Key01Icon,
@@ -8,21 +9,29 @@ import {
   WorkflowSquareIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { HubSessionEventsResponse } from "@/protocol/generated/HubSessionEventsResponse.ts"
 import type { HubThreadSummaryDto } from "@/protocol/generated/HubThreadSummaryDto.ts"
+import type { InboxItemDto } from "@/protocol/generated"
+import {
+  type AttentionItem,
+  buildAttention,
+} from "@/state/hub-attention.ts"
 import { countPendingRequests, type HubTab } from "@/state/hub-reducer.ts"
 
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
 import { ErrorBanner } from "@/components/error-banner.tsx"
+import { IconButton } from "@/components/icon-button.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
-import { Separator } from "@/components/ui/separator.tsx"
+import { cn } from "@/lib/utils.ts"
 import { useHubStore } from "@/state/hub-store.ts"
+import * as hubApi from "@/transport/hub-api.ts"
 import { HubStreamManager } from "@/transport/hub-sse.ts"
 
+import { AttentionDrawer } from "./attention/attention-drawer.tsx"
 import { HubChatView } from "./chat/hub-chat-view.tsx"
 import { HubFlowBoard } from "./flow/hub-flow-board.tsx"
 import { HubWorkspaceRail } from "./hub-workspace-rail.tsx"
@@ -39,6 +48,7 @@ import { TrustReviewDialog } from "./modals/trust-review-dialog.tsx"
 import { HubOpsView } from "./ops/hub-ops-view.tsx"
 import { HubTeamView } from "./team/hub-team-view.tsx"
 import { HubTriggersView } from "./triggers/hub-triggers-view.tsx"
+import { useHubActionMap } from "./use-hub-action.ts"
 import { HubWorkView } from "./work/hub-work-view.tsx"
 import { HubWorkspaceView } from "./workspace/hub-workspace-view.tsx"
 
@@ -55,6 +65,10 @@ export function HubShell() {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
   const streamRef = useRef<HubStreamManager | null>(null)
+  const actions = useHubActionMap()
+  const [envDraftByKey, setEnvDraftByKey] = useState<Record<string, string>>(
+    {},
+  )
 
   useEffect(() => {
     const stream = new HubStreamManager({
@@ -90,6 +104,212 @@ export function HubShell() {
   const catalog = wsPath ? (hub.catalogByWorkspace[wsPath] ?? null) : null
 
   const opsCount = countPendingRequests(hub, wsPath)
+
+  const attention = useMemo(
+    () =>
+      buildAttention(
+        {
+          inbox: hub.inbox,
+          permissionRequests: hub.permissionRequests,
+          envRequests: hub.envRequests,
+          runs: hub.runs,
+          agents: hub.agents,
+          workspaces: hub.workspaces,
+        },
+        wsPath,
+      ),
+    [
+      hub.agents,
+      hub.envRequests,
+      hub.inbox,
+      hub.permissionRequests,
+      hub.runs,
+      hub.workspaces,
+      wsPath,
+    ],
+  )
+
+  const recoveryItems = useMemo(
+    () => hub.inbox.filter((item) => item.stale || item.interrupted),
+    [hub.inbox],
+  )
+
+  const busyKeys = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of attention) {
+      if (actions.statusOf(item.id) === "pending") set.add(item.id)
+    }
+    return set
+  }, [actions, attention])
+
+  const errorByKey = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const item of attention) {
+      const error = actions.errorOf(item.id)
+      if (error) map[item.id] = error
+    }
+    return map
+  }, [actions, attention])
+
+  const handleAttentionApprove = useCallback(
+    (item: AttentionItem) => {
+      if (!item.sessionId || !item.requestId) return
+      void actions
+        .run(
+          item.id,
+          () =>
+            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
+              decision:
+                item.kind === "permission"
+                  ? { type: "accept" }
+                  : { type: "accept" },
+              scope: item.kind === "permission" ? "session" : "turn",
+              rerun: false,
+              prompt: null,
+            }),
+          "Approval failed",
+        )
+        .then((ok) => {
+          if (ok) void streamRef.current?.refreshInbox()
+        })
+    },
+    [actions],
+  )
+
+  const handleAttentionAllowSession = useCallback(
+    (item: AttentionItem) => {
+      if (!item.sessionId || !item.requestId) return
+      void actions
+        .run(
+          item.id,
+          () =>
+            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
+              decision: { type: "accept_for_session" },
+              scope: "session",
+              rerun: false,
+              prompt: null,
+            }),
+          "Approval failed",
+        )
+        .then((ok) => {
+          if (ok) void streamRef.current?.refreshInbox()
+        })
+    },
+    [actions],
+  )
+
+  const handleAttentionDecline = useCallback(
+    (item: AttentionItem) => {
+      if (!item.requestId) return
+      if (item.kind === "permission") {
+        void actions
+          .run(
+            item.id,
+            () =>
+              hubApi.decidePermissionRequest(item.requestId as string, {
+                approve: false,
+                note: null,
+                resume_worker: false,
+              }),
+            "Permission decision failed",
+          )
+          .then((ok) => {
+            if (ok) void streamRef.current?.refreshInbox()
+          })
+        return
+      }
+      if (item.kind === "env") {
+        void actions
+          .run(
+            item.id,
+            () =>
+              hubApi.decideEnvRequest(item.requestId as string, {
+                approve: false,
+              }),
+            "Env decision failed",
+          )
+          .then((ok) => {
+            if (ok) void streamRef.current?.refreshInbox()
+          })
+        return
+      }
+      if (!item.sessionId || !item.requestId) return
+      void actions
+        .run(
+          item.id,
+          () =>
+            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
+              decision: { type: "decline" },
+              scope: null,
+              rerun: false,
+              prompt: null,
+            }),
+          "Decline failed",
+        )
+        .then((ok) => {
+          if (ok) void streamRef.current?.refreshInbox()
+        })
+    },
+    [actions],
+  )
+
+  const handleAttentionProvideEnv = useCallback(
+    (item: AttentionItem, value: string) => {
+      if (!item.requestId || !value) return
+      void actions
+        .run(
+          item.id,
+          () =>
+            hubApi.provideEnvRequest(item.requestId as string, {
+              value,
+              is_secret: true,
+              grant_to_worker: true,
+            }),
+          "Failed to provide env",
+        )
+        .then((ok) => {
+          if (!ok) return
+          setEnvDraftByKey((prev) => {
+            const next = { ...prev }
+            delete next[item.id]
+            return next
+          })
+          void streamRef.current?.refreshInbox()
+        })
+    },
+    [actions],
+  )
+
+  const handleAttentionTrust = useCallback(
+    (item: AttentionItem) => {
+      const target = hub.workspaces.find((ws) => ws.workspace === item.workspace)
+      if (!target) return
+      dispatchHub({
+        type: "openModal",
+        modal: { kind: "trustReview", workspace: target },
+      })
+    },
+    [dispatchHub, hub.workspaces],
+  )
+
+  const handleAttentionOpenSession = useCallback(
+    (item: AttentionItem) => {
+      if (!item.sessionId) return
+      dispatchHub({ type: "openChatSession", sessionId: item.sessionId })
+      dispatchHub({ type: "setDisplayMode", mode: "classic" })
+      dispatchHub({ type: "setActiveTab", tab: "chat" })
+    },
+    [dispatchHub],
+  )
+
+  const handleAttentionRecovery = useCallback(
+    (item: InboxItemDto) =>
+      dispatchHub({
+        type: "openModal",
+        modal: { kind: "sessionRecovery", item },
+      }),
+    [dispatchHub],
+  )
 
   const unreadNotifCount = wsPath
     ? hub.notifications.filter((n) => n.workspace === wsPath && !n.acknowledged)
@@ -171,65 +391,95 @@ export function HubShell() {
         className="bg-background flex min-w-0 flex-1 flex-col outline-none"
       >
         <div className="border-border bg-card/90 flex min-h-11 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs backdrop-blur-sm">
-          <SegmentedControl
-            ariaLabel="Hub display mode"
-            value={hub.displayMode}
-            onChange={(mode) => dispatchHub({ type: "setDisplayMode", mode })}
-            options={[
-              {
-                value: "classic",
-                label: "Classic",
-                icon: (
-                  <HugeiconsIcon
-                    icon={ListIcon}
-                    strokeWidth={2}
-                    className="size-3"
-                    aria-hidden="true"
-                  />
-                ),
-              },
-              {
-                value: "board",
-                label: "Board",
-                icon: (
-                  <HugeiconsIcon
-                    icon={WorkflowSquareIcon}
-                    strokeWidth={2}
-                    className="size-3"
-                    aria-hidden="true"
-                  />
-                ),
-              },
-            ]}
-          />
+          <div role="group" aria-label="Hub display" className="flex items-center">
+            <SegmentedControl
+              ariaLabel="Hub display mode"
+              value={hub.displayMode}
+              onChange={(mode) => dispatchHub({ type: "setDisplayMode", mode })}
+              options={[
+                {
+                  value: "classic",
+                  label: "Classic",
+                  icon: (
+                    <HugeiconsIcon
+                      icon={ListIcon}
+                      strokeWidth={2}
+                      className="size-3"
+                      aria-hidden="true"
+                    />
+                  ),
+                },
+                {
+                  value: "board",
+                  label: "Board",
+                  icon: (
+                    <HugeiconsIcon
+                      icon={WorkflowSquareIcon}
+                      strokeWidth={2}
+                      className="size-3"
+                      aria-hidden="true"
+                    />
+                  ),
+                },
+              ]}
+            />
+          </div>
 
           {hub.displayMode === "classic" && (
-            <>
-              <Separator
-                orientation="vertical"
-                className="hidden h-4 sm:block"
+            <div
+              role="group"
+              aria-label="Hub views"
+              className="flex min-w-0 items-center overflow-x-auto"
+            >
+              <SegmentedControl
+                ariaLabel="Hub views"
+                value={hub.activeTab}
+                onChange={(tab) => dispatchHub({ type: "setActiveTab", tab })}
+                options={CLASSIC_TABS.map((t) => ({
+                  value: t.id,
+                  label: t.label,
+                  badge:
+                    t.id === "ops" && opsCount > 0 ? (
+                      <StatusBadge tone="warning">{opsCount}</StatusBadge>
+                    ) : undefined,
+                }))}
               />
-              <div className="flex min-w-0 items-center overflow-x-auto">
-                <SegmentedControl
-                  ariaLabel="Hub views"
-                  value={hub.activeTab}
-                  onChange={(tab) =>
-                    dispatchHub({ type: "setActiveTab", tab })
-                  }
-                  options={CLASSIC_TABS.map((t) => ({
-                    value: t.id,
-                    label: t.label,
-                    badge:
-                      t.id === "ops" && opsCount > 0 ? (
-                        <StatusBadge tone="warning">{opsCount}</StatusBadge>
-                      ) : undefined,
-                  }))}
-                />
-              </div>
-            </>
+            </div>
           )}
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Hub actions"
+            className="ml-auto flex items-center gap-1.5"
+          >
+            <Button
+              type="button"
+              size="xs"
+              variant={attention.length > 0 ? "default" : "outline"}
+              aria-label={
+                attention.length > 0
+                  ? `Needs attention: ${attention.length} pending`
+                  : "Needs attention: none pending"
+              }
+              aria-expanded={hub.attentionOpen}
+              onClick={() => dispatchHub({ type: "toggleAttention" })}
+            >
+              <HugeiconsIcon
+                icon={Alert02Icon}
+                strokeWidth={2}
+                className={cn(
+                  "size-3",
+                  attention.length > 0 ? undefined : "text-primary",
+                )}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Attention</span>
+              {attention.length > 0 && (
+                <span className="font-mono font-semibold tabular-nums">
+                  {attention.length > 99 ? "99+" : attention.length}
+                </span>
+              )}
+            </Button>
             {selectedWs && (
               <Button
                 type="button"
@@ -271,11 +521,11 @@ export function HubShell() {
               (unreadNotifCount > 0 ? (
                 <Button
                   type="button"
-                  size="icon-xs"
+                  size="xs"
                   variant="ghost"
                   aria-label="Notifications"
                   title={`${unreadNotifCount} unread notifications`}
-                  className="border-warning/40 bg-status-warning-bg text-warning text-2xs min-w-6 rounded-full border px-1.5 font-mono font-semibold tabular-nums hover:brightness-110"
+                  className="border-warning/40 bg-status-warning-bg text-warning text-2xs rounded-full border px-1.5 font-mono font-semibold tabular-nums hover:brightness-110"
                   onClick={() =>
                     dispatchHub({
                       type: "openModal",
@@ -286,41 +536,36 @@ export function HubShell() {
                   {unreadNotifCount > 99 ? "99+" : unreadNotifCount}
                 </Button>
               ) : (
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="outline"
-                  aria-label="Notifications"
-                  title="Workspace notifications"
+                <IconButton
+                  label="Notifications"
                   onClick={() =>
                     dispatchHub({
                       type: "openModal",
                       modal: { kind: "notifications" },
                     })
                   }
-                >
-                  <HugeiconsIcon
-                    icon={BellIcon}
-                    strokeWidth={2}
-                    className="size-3.5"
-                    aria-hidden="true"
-                  />
-                </Button>
+                  icon={
+                    <HugeiconsIcon
+                      icon={BellIcon}
+                      strokeWidth={2}
+                      className="size-3.5"
+                      aria-hidden="true"
+                    />
+                  }
+                />
               ))}
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Refresh Hub"
+            <IconButton
+              label="Refresh Hub"
               onClick={() => void streamRef.current?.bootstrap()}
-            >
-              <HugeiconsIcon
-                icon={RefreshIcon}
-                strokeWidth={2}
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            </Button>
+              icon={
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  strokeWidth={2}
+                  className="size-3.5"
+                  aria-hidden="true"
+                />
+              }
+            />
           </div>
         </div>
 
@@ -384,7 +629,7 @@ export function HubShell() {
 
         {!wsPath || !selectedWs ? (
           <main className="flex flex-1 items-center justify-center p-6">
-            <EmptyPanel
+            <EmptyState
               className="w-full max-w-lg py-10"
               title="Select or create a Hub workspace"
               description="Hub isolates autonomous workspace teams, triggers, and vaults cleanly from standalone Agent sessions."
@@ -567,6 +812,9 @@ export function HubShell() {
             inbox={hub.inbox}
             permissionRequests={hub.permissionRequests}
             envRequests={hub.envRequests}
+            agents={hub.agents}
+            runs={hub.runs}
+            workspaces={hub.workspaces}
             onOpenRecovery={(item) =>
               dispatchHub({
                 type: "openModal",
@@ -575,6 +823,17 @@ export function HubShell() {
             }
             onRefresh={() => void streamRef.current?.refreshInbox()}
             onError={(message) => dispatchHub({ type: "setError", message })}
+            onTrust={(ws) =>
+              dispatchHub({
+                type: "openModal",
+                modal: { kind: "trustReview", workspace: ws },
+              })
+            }
+            onOpenSession={(sessionId) => {
+              dispatchHub({ type: "openChatSession", sessionId })
+              dispatchHub({ type: "setDisplayMode", mode: "classic" })
+              dispatchHub({ type: "setActiveTab", tab: "chat" })
+            }}
           />
         ) : (
           <HubWorkspaceView
@@ -604,6 +863,31 @@ export function HubShell() {
           />
         )}
       </div>
+
+      <AttentionDrawer
+        open={hub.attentionOpen}
+        items={attention}
+        filter={hub.attentionFilter}
+        workspace={wsPath}
+        onFilterChange={(filter) =>
+          dispatchHub({ type: "setAttentionFilter", filter })
+        }
+        onClose={() => dispatchHub({ type: "toggleAttention", open: false })}
+        onOpenRecovery={handleAttentionRecovery}
+        recoveryItems={recoveryItems}
+        busyKeys={busyKeys}
+        errorByKey={errorByKey}
+        envDraftByKey={envDraftByKey}
+        onEnvDraftChange={(key, value) =>
+          setEnvDraftByKey((prev) => ({ ...prev, [key]: value }))
+        }
+        onApprove={handleAttentionApprove}
+        onAllowSession={handleAttentionAllowSession}
+        onDecline={handleAttentionDecline}
+        onProvideEnv={handleAttentionProvideEnv}
+        onTrust={handleAttentionTrust}
+        onOpenSession={handleAttentionOpenSession}
+      />
 
       <CreateWorkspaceWizard
         open={hub.activeModal?.kind === "createWorkspace"}

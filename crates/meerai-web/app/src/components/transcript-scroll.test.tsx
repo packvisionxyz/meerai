@@ -140,9 +140,116 @@ describe("TranscriptScroll session scroll retention", () => {
       expect(getSavedSessionScrollPosition("sess-1")?.atBottom).toBe(true)
     })
 
-    // Non-user scroll event while layout expands must not mark session as scrolled away
+    // A scroll that lands away from the bottom means the user is not at the
+    // bottom, however it was produced. It must not be recorded as at-bottom.
     viewport.scrollTop = 0
     fireEvent.scroll(viewport)
+    expect(getSavedSessionScrollPosition("sess-1")?.atBottom).toBe(false)
+  })
+
+  it("does not yank the reader to the bottom when they scrolled away", async () => {
+    const tab = makeTab("sess-1", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1500,
+      clientHeight: 400,
+    })
+    flushRaf()
+    await waitFor(() => expect(viewport.scrollTop).toBe(1100))
+
+    // Reader scrolls up a little, still inside the 80px button threshold.
+    viewport.scrollTop = 1050
+    fireEvent.wheel(viewport, { deltaY: -30 })
+    fireEvent.scroll(viewport)
+
+    // New content arrives while the reader is 50px from the bottom.
+    metrics.setScrollHeight(1900)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={{
+          ...tab,
+          entriesVersion: tab.entriesVersion + 1,
+          entries: [
+            ...tab.entries,
+            {
+              type: "assistant",
+              data: {
+                id: "sess-1-a9",
+                text: "Streaming reply",
+                reasoning: "",
+                atMs: 1_400,
+              },
+            },
+          ],
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    // The reader stays where they were instead of being dragged to 1500.
+    expect(viewport.scrollTop).toBe(1050)
+  })
+
+  it("keeps pinning when the reader really is at the bottom", async () => {
+    const tab = makeTab("sess-1", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1500,
+      clientHeight: 400,
+    })
+    flushRaf()
+    await waitFor(() => expect(viewport.scrollTop).toBe(1100))
+
+    metrics.setScrollHeight(1800)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={{
+          ...tab,
+          entriesVersion: tab.entriesVersion + 1,
+          entries: [
+            ...tab.entries,
+            {
+              type: "assistant",
+              data: {
+                id: "sess-1-a10",
+                text: "Another reply",
+                reasoning: "",
+                atMs: 1_500,
+              },
+            },
+          ],
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+
+    expect(viewport.scrollTop).toBe(1400)
     expect(getSavedSessionScrollPosition("sess-1")?.atBottom).toBe(true)
   })
 
@@ -604,5 +711,54 @@ describe("TranscriptScroll session scroll retention", () => {
       />,
     )
     expect(viewport.scrollTop).toBe(800)
+  })
+
+  it("rewinds and forks by turn id, not by entry id", () => {
+    const onRewind = vi.fn()
+    const onFork = vi.fn()
+    render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={makeTab("sess-1", true)}
+        connection="connected"
+        onToggleExpand={() => {}}
+        onRewind={onRewind}
+        onFork={onFork}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Rewind to turn" }))
+    fireEvent.click(screen.getByRole("button", { name: "Fork from turn" }))
+
+    expect(onRewind).toHaveBeenCalledWith("sess-1-t1")
+    expect(onFork).toHaveBeenCalledWith("sess-1-t1")
+    expect(onRewind).not.toHaveBeenCalledWith("sess-1-u1")
+    expect(onFork).not.toHaveBeenCalledWith("sess-1-u1")
+  })
+
+  it("disables rewind and fork when the turn id is missing", () => {
+    const onRewind = vi.fn()
+    const onFork = vi.fn()
+    const tab = makeTab("sess-1", true)
+    tab.entries = tab.entries.map((entry) =>
+      entry.type === "user"
+        ? { ...entry, data: { ...entry.data, turnId: null } }
+        : entry,
+    )
+    render(
+      <TranscriptScroll
+        sessionId="sess-1"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+        onRewind={onRewind}
+        onFork={onFork}
+      />,
+    )
+
+    const rewind = screen.getByRole("button", { name: "Rewind to turn" })
+    expect(rewind.hasAttribute("disabled")).toBe(true)
+    fireEvent.click(rewind)
+    expect(onRewind).not.toHaveBeenCalled()
   })
 })

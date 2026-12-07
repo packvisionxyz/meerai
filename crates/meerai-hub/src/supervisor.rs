@@ -22,7 +22,8 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::context::{
-    build_orchestrator_runtime_context, count_uncompacted_turns, idle_compact_focus,
+    build_orchestrator_runtime_context, count_uncompacted_turns, format_question_request,
+    idle_compact_focus,
 };
 use crate::dto::{
     HubActivityKind, HubAgentActivityDto, HubMessageDirection, HubNotificationDto,
@@ -32,7 +33,7 @@ use crate::error::HubError;
 use crate::permissions::{canonicalize_path_allowing_missing, match_tool_permission};
 use crate::profile::{ToolProfileSpec, allowed_tools_can_write_workspace};
 use crate::runner::sync_thread_model;
-use crate::threads::open_or_create_latest_thread;
+use crate::threads::open_or_create_internal_thread;
 use crate::workspace_notifications::{
     WorkspaceNotificationEntry, WorkspaceNotificationState, load_workspace_notifications,
     save_workspace_notifications,
@@ -137,6 +138,7 @@ fn try_acquire_write_lock(
 #[derive(Default)]
 struct SupervisorState {
     queue: VecDeque<QueuedRun>,
+    starting: HashSet<String>,
     active: HashMap<SessionId, ActiveRunState>,
     policy_dirty_sessions: HashSet<SessionId>,
 }
@@ -443,7 +445,7 @@ impl HubSupervisor {
             return Ok(run);
         }
         self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
-        self.push_queued(&run, agent.id, 0, Vec::new())?;
+        self.push_queued(&run, agent.id, run.chain_depth, Vec::new())?;
         self.dispatch_notify.notify_one();
         Ok(run)
     }
@@ -475,11 +477,32 @@ impl HubSupervisor {
         chain_depth: u32,
         images: Vec<meerai_agents::PromptImage>,
     ) -> Result<(), HubError> {
+        {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            if state.queue.iter().any(|queued| queued.run_id == run.id)
+                || state.starting.contains(&run.id)
+            {
+                return Ok(());
+            }
+        }
+        if !self
+            .store
+            .hub()
+            .get_run(&run.id)?
+            .is_some_and(|row| row.state == HubRunState::Queued)
+        {
+            return Ok(());
+        }
         let mut state = self
             .state
             .lock()
             .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
-        if state.queue.iter().any(|queued| queued.run_id == run.id) {
+        if state.queue.iter().any(|queued| queued.run_id == run.id)
+            || state.starting.contains(&run.id)
+        {
             return Ok(());
         }
         state.queue.push_back(QueuedRun {
@@ -569,6 +592,7 @@ impl HubSupervisor {
             trigger_id,
             task_id,
             parent_run_id,
+            chain_depth,
             session_id: session_id.to_string(),
             prompt: prompt.clone(),
             origin,
@@ -635,7 +659,7 @@ impl HubSupervisor {
             return None;
         }
 
-        let session_id = open_or_create_latest_thread(
+        let session_id = open_or_create_internal_thread(
             &self.store,
             &self.registry,
             &self.opener,
@@ -818,9 +842,13 @@ impl HubSupervisor {
             }
 
             for (run_id, reason) in drop_failed {
-                if let Ok(mut state) = self.state.lock() {
-                    state.queue.retain(|q| q.run_id != run_id);
-                }
+                let Ok(mut state) = self.state.lock() else {
+                    break;
+                };
+                let Some(pos) = state.queue.iter().position(|item| item.run_id == run_id) else {
+                    continue;
+                };
+                state.queue.remove(pos);
                 if let Ok(Some(failed)) = self.store.hub().update_run_state(
                     &run_id,
                     HubRunState::Failed,
@@ -842,7 +870,11 @@ impl HubSupervisor {
                     break;
                 };
                 let pos = state.queue.iter().position(|q| q.run_id == queued.run_id);
-                pos.and_then(|idx| state.queue.remove(idx))
+                let removed = pos.and_then(|idx| state.queue.remove(idx));
+                if let Some(run) = &removed {
+                    state.starting.insert(run.run_id.clone());
+                }
+                removed
             };
             let Some(queued) = removed else {
                 drop(write_guard);
@@ -896,6 +928,12 @@ impl HubSupervisor {
                 Err(err) => {
                     drop(write_guard);
                     drop(permit);
+                    let Ok(mut state) = self.state.lock() else {
+                        return;
+                    };
+                    if !state.starting.remove(&queued.run_id) {
+                        return;
+                    }
                     if let Ok(Some(failed)) = self.store.hub().update_run_state(
                         &queued.run_id,
                         HubRunState::Failed,
@@ -977,6 +1015,14 @@ impl HubSupervisor {
             .usage()
             .cost_by_workspace_since(&agent.workspace, workspace_window_start_ms)
             .unwrap_or(0.0);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if !state.starting.remove(&queued.run_id) {
+            drop(state);
+            self.registry.close_if_idle(&queued.session_id);
+            return;
+        }
         let run_deadline = Duration::from_secs(agent.run_deadline_secs);
         let deadline_task = if !run_deadline.is_zero() {
             Some(self.spawn_deadline_timer(
@@ -988,45 +1034,40 @@ impl HubSupervisor {
             None
         };
 
-        {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            state.active.insert(
-                queued.session_id.clone(),
-                ActiveRunState {
-                    run_id: queued.run_id.clone(),
-                    agent_id: agent.id.clone(),
-                    workspace: agent.workspace.clone(),
-                    chain_depth: queued.chain_depth,
-                    max_cost_usd: agent.max_cost_usd,
-                    cost_window: agent.cost_window,
-                    window_start_ms,
-                    baseline_cost_usd,
-                    agent_live_cost_usd: 0.0,
-                    workspace_max_cost_usd,
-                    workspace_cost_window,
-                    workspace_window_start_ms,
-                    baseline_workspace_cost_usd,
-                    workspace_live_cost_usd: 0.0,
-                    live_cost_usd: 0.0,
-                    latest_prompt_tokens: None,
-                    last_event_at_ms: now,
-                    run_deadline,
-                    active_elapsed: Duration::ZERO,
-                    active_since: Some(Instant::now()),
-                    deadline_task,
-                    active_permit: Some(permit),
-                    write_guard,
-                    parked: false,
-                    notified_parked_reason: None,
-                    pending_input: None,
-                    env_wait_requests: std::collections::HashSet::new(),
-                    budget_exceeded: None,
-                    deadline_exceeded: false,
-                },
-            );
-        }
+        state.active.insert(
+            queued.session_id.clone(),
+            ActiveRunState {
+                run_id: queued.run_id.clone(),
+                agent_id: agent.id.clone(),
+                workspace: agent.workspace.clone(),
+                chain_depth: queued.chain_depth,
+                max_cost_usd: agent.max_cost_usd,
+                cost_window: agent.cost_window,
+                window_start_ms,
+                baseline_cost_usd,
+                agent_live_cost_usd: 0.0,
+                workspace_max_cost_usd,
+                workspace_cost_window,
+                workspace_window_start_ms,
+                baseline_workspace_cost_usd,
+                workspace_live_cost_usd: 0.0,
+                live_cost_usd: 0.0,
+                latest_prompt_tokens: None,
+                last_event_at_ms: now,
+                run_deadline,
+                active_elapsed: Duration::ZERO,
+                active_since: Some(Instant::now()),
+                deadline_task,
+                active_permit: Some(permit),
+                write_guard,
+                parked: false,
+                notified_parked_reason: None,
+                pending_input: None,
+                env_wait_requests: std::collections::HashSet::new(),
+                budget_exceeded: None,
+                deadline_exceeded: false,
+            },
+        );
 
         if let Ok(Some(running)) = self.store.hub().update_run_state(
             &queued.run_id,
@@ -1060,8 +1101,7 @@ impl HubSupervisor {
             )
         };
         if let Err(err) = submit {
-            if let Ok(mut state) = self.state.lock()
-                && let Some(mut active) = state.active.remove(&queued.session_id)
+            if let Some(mut active) = state.active.remove(&queued.session_id)
                 && let Some(handle) = active.deadline_task.take()
             {
                 handle.abort();
@@ -1136,15 +1176,7 @@ impl HubSupervisor {
                 session_id,
                 request,
             } => {
-                let first_q = request
-                    .questions
-                    .first()
-                    .map(|q| q.question.as_str())
-                    .unwrap_or("question");
-                let summary = format!(
-                    "worker question on session {} request {}: {}",
-                    session_id, request.request_id, first_q
-                );
+                let summary = format_question_request(&request);
                 self.park_active_run(&session_id, HubParkedReason::Question, Some(summary));
             }
             SessionLifecycleEvent::ApprovalResolved { .. } => {
@@ -1216,7 +1248,8 @@ impl HubSupervisor {
             ) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: updated });
             }
-            let should_notify = active.notified_parked_reason != Some(reason);
+            let should_notify = active.notified_parked_reason != Some(reason)
+                || reason == HubParkedReason::Question;
             if should_notify {
                 active.notified_parked_reason = Some(reason);
                 Some((
@@ -1971,13 +2004,52 @@ impl HubSupervisor {
             .clear_question_escalation(session_id, request_id);
     }
 
-    pub fn update_active_budget(&self, session_id: &SessionId, max_cost_usd: Option<f64>) {
-        if let Ok(mut state) = self.state.lock()
-            && let Some(active) = state.active.get_mut(session_id)
-            && let Some(cap) = max_cost_usd
+    pub(crate) fn amend_active_run(
+        &self,
+        run: &HubRun,
+        steer: Option<&str>,
+        mode: Option<meerai_policy::ApprovalMode>,
+        max_session_tokens: Option<u64>,
+        max_cost_usd: Option<f64>,
+    ) -> Result<(), HubError> {
+        let sid = self.confirm_active_run(run)?;
+        if let Some(mode) = mode {
+            self.registry
+                .set_approval_mode(&sid, mode)
+                .map_err(|err| HubError::Conflict(err.to_string()))?;
+        }
+        if max_session_tokens.is_some() || max_cost_usd.is_some() {
+            self.registry
+                .set_budget(&sid, max_session_tokens, max_cost_usd)
+                .map_err(|err| HubError::Conflict(err.to_string()))?;
+        }
+        if let Some(steer) = steer {
+            self.registry
+                .steer_prompt(&sid, steer.to_string(), None)
+                .map_err(|err| HubError::Conflict(err.to_string()))?;
+        }
+        if let Some(cap) = max_cost_usd
+            && let Ok(mut state) = self.state.lock()
+            && let Some(active) = state.active.get_mut(&sid)
+            && active.run_id == run.id
         {
             active.max_cost_usd = Some(cap);
         }
+        Ok(())
+    }
+
+    fn confirm_active_run(&self, run: &HubRun) -> Result<SessionId, HubError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+        let sid = SessionId::from(run.session_id.as_str());
+        state
+            .active
+            .get(&sid)
+            .filter(|active| active.run_id == run.id)
+            .map(|_| sid)
+            .ok_or_else(|| HubError::Conflict(format!("run {} is not the active run", run.id)))
     }
 
     pub fn update_active_agent_budget(
@@ -2103,49 +2175,24 @@ impl HubSupervisor {
     }
 
     pub fn cancel_run(&self, run_id: &str) -> Result<HubRun, HubError> {
-        let queued_sid = {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
-            if let Some(pos) = state.queue.iter().position(|q| q.run_id == run_id) {
-                let removed = state.queue.remove(pos);
-                removed.map(|item| item.session_id)
-            } else {
-                None
-            }
-        };
-        if queued_sid.is_some() {
-            let updated = self
-                .store
-                .hub()
-                .update_run_state(
-                    run_id,
-                    HubRunState::Cancelled,
-                    None,
-                    None,
-                    Some("cancelled by operator or orchestrator"),
-                )?
-                .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
-            self.emit_sse(HubSseEvent::RunUpdated {
-                run: updated.clone(),
-            });
-            return Ok(updated);
-        }
-
-        let live_sid = {
+        let (live_sid, starting) = {
             let state = self
                 .state
                 .lock()
                 .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
-            state
-                .active
-                .iter()
-                .find(|(_, active)| active.run_id == run_id)
-                .map(|(sid, _)| sid.clone())
+            (
+                state
+                    .active
+                    .iter()
+                    .find(|(_, active)| active.run_id == run_id)
+                    .map(|(sid, _)| sid.clone()),
+                state.starting.contains(run_id),
+            )
         };
         if let Some(sid) = live_sid {
-            let _ = self.registry.cancel_turn(&sid);
+            self.registry
+                .cancel_turn(&sid)
+                .map_err(|err| HubError::Conflict(err.to_string()))?;
             return self
                 .store
                 .hub()
@@ -2158,10 +2205,7 @@ impl HubSupervisor {
             .hub()
             .get_run(run_id)?
             .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
-        if matches!(
-            existing.state,
-            HubRunState::Queued | HubRunState::Running | HubRunState::Parked
-        ) {
+        if starting || matches!(existing.state, HubRunState::Queued) {
             let updated = self
                 .store
                 .hub()
@@ -2173,9 +2217,16 @@ impl HubSupervisor {
                     Some("cancelled by operator or orchestrator"),
                 )?
                 .unwrap_or(existing);
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            state.starting.remove(run_id);
+            state.queue.retain(|queued| queued.run_id != run_id);
             self.emit_sse(HubSseEvent::RunUpdated {
                 run: updated.clone(),
             });
+            self.dispatch_notify.notify_one();
             return Ok(updated);
         }
         Ok(existing)

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use meerai_core::{ToolOutput, Toolset};
 use meerai_hub::{
-    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubManagerToolset,
+    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubError, HubManagerToolset,
     HubRuntimeConfig, HubWorkerToolset,
 };
 use meerai_store::{
@@ -748,13 +748,13 @@ async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
         .await
         .unwrap();
     let ask_worker_2: HubAgent = serde_json::from_str(&ok_text(ask_impl_2)).unwrap();
-    let run = runner
+    let queued = runner
         .run_manual(&ask_worker_2.id, "run check".to_string())
         .await
         .unwrap();
-    runner
+    let rejected = runner
         .amend_run(
-            &run.id,
+            &queued.id,
             meerai_hub::AmendRunRequest {
                 steer: None,
                 approval_mode: Some("auto".into()),
@@ -764,11 +764,23 @@ async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
             None,
         )
         .await
+        .unwrap_err();
+    assert!(matches!(rejected, HubError::Conflict(_)));
+    let unchanged = store.hub().get_agent(&ask_worker_2.id).unwrap().unwrap();
+    assert_eq!(unchanged.approval_mode, "ask");
+
+    let promoted_2 = runner
+        .update_agent(
+            &ask_worker_2.id,
+            meerai_hub::UpdateAgentRequest {
+                approval_mode: Some("auto".into()),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    let after_amend = store.hub().get_agent(&ask_worker_2.id).unwrap().unwrap();
-    assert_eq!(after_amend.approval_mode, "auto");
+    assert_eq!(promoted_2.approval_mode, "auto");
     assert_eq!(
-        after_amend
+        promoted_2
             .capabilities
             .as_ref()
             .and_then(|c| c.tools.iter().find(|t| t.tool == "code-shell"))

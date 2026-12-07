@@ -7,6 +7,34 @@ use crate::error::HubError;
 use crate::permissions::format_capabilities_brief;
 use crate::templates::default_worker_templates;
 
+pub fn format_question_request(request: &meerai_agents::QuestionRequest) -> String {
+    let mut out = format!(
+        "worker question request {} ({} question(s)):",
+        request.request_id,
+        request.questions.len()
+    );
+    for (idx, question) in request.questions.iter().enumerate() {
+        out.push_str(&format!(
+            "\n  {}. [{}] {}",
+            idx + 1,
+            question.header,
+            question.question
+        ));
+        for option in &question.options {
+            match option.description.as_deref() {
+                Some(description) => {
+                    out.push_str(&format!("\n     - {}: {description}", option.label))
+                }
+                None => out.push_str(&format!("\n     - {}", option.label)),
+            }
+        }
+        if question.multiple {
+            out.push_str("\n     (multiple answers allowed)");
+        }
+    }
+    out
+}
+
 pub fn build_orchestrator_runtime_context(
     store: &Store,
     workspace: &str,

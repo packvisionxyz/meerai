@@ -234,4 +234,60 @@ describe("route to store sync", () => {
       expect(probe.state.location.pathname).toBe("/hub/workspace/access")
     })
   })
+
+  it("opens the attention panel from /hub/attention", async () => {
+    await mountAt("/hub/attention")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.attentionOpen).toBe(true)
+      expect(useHubStore.getState().hub.attentionFilter).toBeNull()
+    })
+  })
+
+  it("restores and updates the attention filter in the URL", async () => {
+    const probe = await mountAt("/hub/attention/approval")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.attentionOpen).toBe(true)
+      expect(useHubStore.getState().hub.attentionFilter).toBe("approval")
+    })
+
+    act(() => {
+      useHubStore
+        .getState()
+        .dispatch({ type: "setAttentionFilter", filter: "permission" })
+    })
+
+    await waitFor(() => {
+      expect(probe.state.location.pathname).toBe("/hub/attention/permission")
+    })
+  })
+
+  it("drops the attention URL when the panel closes", async () => {
+    const probe = await mountAt("/hub/attention/env")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.attentionOpen).toBe(true)
+    })
+
+    act(() => {
+      useHubStore.getState().dispatch({ type: "toggleAttention", open: false })
+    })
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.attentionOpen).toBe(false)
+      expect(probe.state.location.pathname.startsWith("/hub/attention")).toBe(
+        false,
+      )
+    })
+  })
+
+  it("treats an unknown attention kind as the unfiltered panel", async () => {
+    await mountAt("/hub/attention/nonsense")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.attentionOpen).toBe(true)
+      expect(useHubStore.getState().hub.attentionFilter).toBeNull()
+    })
+  })
 })

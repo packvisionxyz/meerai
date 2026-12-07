@@ -153,6 +153,7 @@ async fn orchestrator_checkpoint_tools_enforce_role_and_running_worker_guard() {
             trigger_id: None,
             task_id: None,
             parent_run_id: None,
+            chain_depth: 0,
             session_id: "ses-active-worker".to_string(),
             prompt: "writing files".to_string(),
             origin: HubRunOrigin::Manual,

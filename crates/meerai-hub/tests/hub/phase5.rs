@@ -424,9 +424,9 @@ async fn ac_5_4_hub_amend_steers_changes_mode_and_updates_budget_live() {
         } if (*cost - 1.25).abs() < f64::EPSILON
     )));
 
-    let updated = store.hub().get_agent(&worker.id).unwrap().unwrap();
-    assert_eq!(updated.approval_mode, "plan");
-    assert_eq!(updated.max_cost_usd, Some(1.25));
+    let unchanged = store.hub().get_agent(&worker.id).unwrap().unwrap();
+    assert_eq!(unchanged.approval_mode, "ask");
+    assert_eq!(unchanged.max_cost_usd, None);
     engine.shutdown();
 }
 
@@ -596,7 +596,7 @@ async fn ac_5_7_coalesced_chain_wakeups_and_max_chain_depth_cap() {
 }
 
 #[tokio::test]
-async fn chain_wakeup_reuses_keyed_orchestrator_thread_without_creating_a_session() {
+async fn chain_wakeup_uses_a_separate_internal_thread_and_never_the_keyed_chat() {
     let dir = TempDir::new().unwrap();
     let ws = dir.path().join("biz-wakeup-thread");
     std::fs::create_dir_all(&ws).unwrap();
@@ -625,8 +625,16 @@ async fn chain_wakeup_reuses_keyed_orchestrator_thread_without_creating_a_sessio
         .enqueue_coalesced_wakeup(&orch.workspace, None, 1, "worker failed")
         .await
         .expect("wakeup should enqueue");
-    assert_eq!(wake.session_id, chat.session_id);
-    assert_eq!(store.hub().list_agent_threads(&orch.id).unwrap().len(), 1);
+    assert_ne!(
+        wake.session_id, chat.session_id,
+        "internal wake-ups must not enter a keyed conversation thread"
+    );
+    assert_eq!(store.hub().list_agent_threads(&orch.id).unwrap().len(), 2);
+    let wake_thread = store
+        .hub()
+        .find_thread_by_key(&orch.id, meerai_hub::threads::INTERNAL_OPS_THREAD_KEY)
+        .unwrap();
+    assert_eq!(wake_thread.as_deref(), Some(wake.session_id.as_str()));
 
     hw.event_tx
         .as_ref()
@@ -1206,6 +1214,7 @@ async fn ac_5_11_stall_watchdog_hub_restarted_continue_inspection_gate_and_rewin
             trigger_id: None,
             task_id: None,
             parent_run_id: None,
+            chain_depth: 0,
             session_id: running.session_id.clone(),
             prompt: "before crash".into(),
             origin: HubRunOrigin::Manual,
@@ -1562,6 +1571,7 @@ async fn reconcile_skips_auto_wakeup_and_queued_resume_when_orchestrator_run_int
             trigger_id: None,
             task_id: None,
             parent_run_id: None,
+            chain_depth: 0,
             session_id: orch_running.session_id.clone(),
             prompt: "queued follow-up on broken session".into(),
             origin: HubRunOrigin::Manual,

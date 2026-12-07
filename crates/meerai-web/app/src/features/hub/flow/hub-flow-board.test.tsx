@@ -294,6 +294,74 @@ describe("HubFlowBoard", () => {
     vi.unstubAllGlobals()
   })
 
+  function renderBoard() {
+    render(
+      <HubFlowBoard
+        workspace={WORKSPACE}
+        agents={[ORCH, WORKER]}
+        runs={[] as HubRunDto[]}
+        tasks={TASKS}
+        triggers={[]}
+        inbox={[]}
+        permissionRequests={[]}
+        envRequests={[]}
+        catalog={CATALOG}
+        templates={[]}
+        activitiesByAgent={{}}
+        sessionViews={{}}
+        threadsByAgent={{}}
+        onOpenChat={vi.fn()}
+        onOpenSession={vi.fn()}
+        onOpenAgentForm={vi.fn()}
+        onOpenOps={vi.fn()}
+        onOpenWorkspaceSettings={vi.fn()}
+        onInspectSession={vi.fn()}
+        onSessionEventsLoaded={vi.fn()}
+        onThreadsLoaded={vi.fn()}
+        onCatalogUpdated={vi.fn()}
+        onRefresh={onRefresh}
+        onError={onError}
+      />,
+    )
+  }
+
+  it("shows the board status strip and lane controls", async () => {
+    renderBoard()
+    await waitFor(() => {
+      expect(screen.getByLabelText("Board status")).toBeTruthy()
+    })
+    expect(screen.getByRole("group", { name: "Board lanes" })).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: /workers lane: 1 nodes/ }),
+    ).toBeTruthy()
+  })
+
+  it("writes collapsed_lanes when a lane is collapsed", async () => {
+    renderBoard()
+    const laneButton = await screen.findByRole("button", {
+      name: /workers lane: 1 nodes\. Hide lane/,
+    })
+    expect(laneButton.getAttribute("aria-pressed")).toBe("true")
+
+    fireEvent.click(laneButton)
+
+    await waitFor(() => {
+      const saveCall = fetchSpy.mock.calls.find(
+        ([url, init]) =>
+          String(url).startsWith("/api/hub/workspaces/board") &&
+          (init as RequestInit | undefined)?.method === "POST",
+      )
+      expect(saveCall).toBeTruthy()
+      const init = saveCall?.[1] as RequestInit | undefined
+      const body = JSON.parse(String(init?.body))
+      expect(body.board.collapsed_lanes).toEqual(["workers"])
+      expect(body.board.version).toBe(1)
+      expect(body.board.nodes).toEqual({})
+      expect(body.board.groups).toEqual([])
+      expect(body.board.notes).toEqual([])
+    })
+  })
+
   it("renders Env Note without graph env nodes, inspects worker plan/setup, and exports blueprint", async () => {
     const activities: Record<string, HubAgentActivityDto> = {
       "worker-1": {

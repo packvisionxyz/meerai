@@ -19,12 +19,14 @@ import type {
 } from "@/protocol/generated"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Switch } from "@/components/ui/switch.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
 export interface HubTriggersViewProps {
@@ -46,6 +48,7 @@ export function HubTriggersView({
 }: HubTriggersViewProps) {
   const [deleteTarget, setDeleteTarget] = useState<HubTriggerDto | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const actions = useHubActionMap()
   const wsAgents = agents.filter((a) => a.workspace === workspace)
   const agentMap = new Map(wsAgents.map((a) => [a.id, a]))
   const wsTriggers = triggers.filter((t) => agentMap.has(t.agent_id))
@@ -86,7 +89,7 @@ export function HubTriggersView({
         }
       >
         {wsTriggers.length === 0 ? (
-          <EmptyPanel
+          <EmptyState
             title="No schedule or webhook triggers configured yet"
             description="Add a cron schedule or webhook endpoint to run agents automatically."
           />
@@ -95,6 +98,17 @@ export function HubTriggersView({
             {wsTriggers.map((trig) => {
               const target = agentMap.get(trig.agent_id)
               const isWebhook = trig.kind === "webhook"
+              const toggleKey = `toggle:${trig.id}`
+              const rotateKey = `rotate:${trig.id}`
+              const revokeKey = `revoke:${trig.id}`
+              const busy =
+                actions.statusOf(toggleKey) === "pending" ||
+                actions.statusOf(rotateKey) === "pending" ||
+                actions.statusOf(revokeKey) === "pending"
+              const error =
+                actions.errorOf(toggleKey) ??
+                actions.errorOf(rotateKey) ??
+                actions.errorOf(revokeKey)
               return (
                 <div key={trig.id} className="space-y-2 py-3.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -128,19 +142,17 @@ export function HubTriggersView({
                       <Badge variant="secondary">{trig.timezone}</Badge>
                     )}
                     <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                      {busy && <Pending status="pending" />}
                       <Switch
                         checked={trig.enabled}
+                        disabled={busy}
                         aria-label={`Toggle trigger ${trig.id}`}
                         onCheckedChange={(enabled) =>
-                          void hubApi
-                            .toggleHubTrigger(trig.id, { enabled })
-                            .catch((e) =>
-                              onError(
-                                e instanceof Error
-                                  ? e.message
-                                  : "Toggle failed",
-                              ),
-                            )
+                          void actions.run(
+                            toggleKey,
+                            () => hubApi.toggleHubTrigger(trig.id, { enabled }),
+                            "Toggle failed",
+                          )
                         }
                       />
                       {isWebhook && (
@@ -171,17 +183,17 @@ export function HubTriggersView({
                             type="button"
                             size="xs"
                             variant="outline"
+                            disabled={busy}
                             onClick={() =>
-                              void hubApi
-                                .rotateWebhookToken(trig.id)
-                                .then(onTokenRotated)
-                                .catch((e) =>
-                                  onError(
-                                    e instanceof Error
-                                      ? e.message
-                                      : "Rotate failed",
-                                  ),
+                              void actions
+                                .run(
+                                  rotateKey,
+                                  () => hubApi.rotateWebhookToken(trig.id),
+                                  "Rotate failed",
                                 )
+                                .then((res) => {
+                                  if (res) onTokenRotated(res)
+                                })
                             }
                           >
                             <HugeiconsIcon
@@ -196,16 +208,13 @@ export function HubTriggersView({
                             type="button"
                             size="xs"
                             variant="outline"
+                            disabled={busy}
                             onClick={() =>
-                              void hubApi
-                                .revokeWebhookToken(trig.id)
-                                .catch((e) =>
-                                  onError(
-                                    e instanceof Error
-                                      ? e.message
-                                      : "Revoke failed",
-                                  ),
-                                )
+                              void actions.run(
+                                revokeKey,
+                                () => hubApi.revokeWebhookToken(trig.id),
+                                "Revoke failed",
+                              )
                             }
                           >
                             <HugeiconsIcon
@@ -250,6 +259,7 @@ export function HubTriggersView({
                       <span>/api/hub/hooks/{trig.id}</span>
                     </div>
                   )}
+                  {error && <Pending status="error" label={error} />}
                 </div>
               )
             })}
@@ -268,11 +278,19 @@ export function HubTriggersView({
           if (!deleteTarget) return
           const target = deleteTarget
           setDeleteTarget(null)
-          void hubApi
-            .deleteHubTrigger(target.id)
-            .catch((e) =>
-              onError(e instanceof Error ? e.message : "Delete failed"),
+          void actions
+            .run(
+              `delete:${target.id}`,
+              () => hubApi.deleteHubTrigger(target.id),
+              "Delete failed",
             )
+            .then((ok) => {
+              if (ok === undefined) {
+                onError(
+                  actions.errorOf(`delete:${target.id}`) ?? "Delete failed",
+                )
+              }
+            })
         }}
       />
     </>

@@ -54,6 +54,7 @@ import {
 } from "@/state/digest.ts"
 
 import {
+  AT_BOTTOM_EPSILON_PX,
   Conversation,
   ConversationContent,
   ConversationEmptyState,
@@ -470,7 +471,10 @@ function renderBlock(
               {onRewind && (
                 <MessageAction
                   label="Rewind to turn"
-                  onClick={() => onRewind(block.id)}
+                  disabled={!block.turnId}
+                  onClick={() => {
+                    if (block.turnId) onRewind(block.turnId)
+                  }}
                 >
                   <HugeiconsIcon
                     icon={RotateLeft01Icon}
@@ -483,7 +487,10 @@ function renderBlock(
               {onFork && (
                 <MessageAction
                   label="Fork from turn"
-                  onClick={() => onFork(block.id)}
+                  disabled={!block.turnId}
+                  onClick={() => {
+                    if (block.turnId) onFork(block.turnId)
+                  }}
                 >
                   <HugeiconsIcon
                     icon={GitBranchIcon}
@@ -791,12 +798,23 @@ function TranscriptScrollContainer({
     }
   }, [sessionId, hasContent, pinViewportToBottom])
 
+  const unpinFromGesture = () => {
+    userScrollGestureRef.current = true
+    pinnedToBottomRef.current = false
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const distance = Math.max(
+      0,
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
+    )
+    if (distance > AT_BOTTOM_EPSILON_PX) {
+      setShowScrollButton(distance > NEAR_BOTTOM_THRESHOLD_PX)
+    }
+  }
+
   const handleViewportWheel = (e: WheelEvent<HTMLDivElement>) => {
     if (e.deltaY > 0) return
-    userScrollGestureRef.current = true
-    if (e.deltaY < 0) {
-      pinnedToBottomRef.current = false
-    }
+    unpinFromGesture()
   }
 
   const handleViewportTouchMove = () => {
@@ -811,8 +829,7 @@ function TranscriptScrollContainer({
 
   const handleViewportKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
-      userScrollGestureRef.current = true
-      pinnedToBottomRef.current = false
+      unpinFromGesture()
     }
   }
 
@@ -824,7 +841,7 @@ function TranscriptScrollContainer({
       0,
       viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
     )
-    const atBottom = distance <= NEAR_BOTTOM_THRESHOLD_PX
+    const atBottom = distance <= AT_BOTTOM_EPSILON_PX
     prevLayoutRef.current.scrollHeight = viewport.scrollHeight
     if (atBottom) {
       pinnedToBottomRef.current = true
@@ -834,9 +851,9 @@ function TranscriptScrollContainer({
         scrollTop: viewport.scrollTop,
         atBottom: true,
       })
-    } else if (userScrollGestureRef.current || !pinnedToBottomRef.current) {
+    } else {
       pinnedToBottomRef.current = false
-      setShowScrollButton(true)
+      setShowScrollButton(distance > NEAR_BOTTOM_THRESHOLD_PX)
       sessionScrollPositions.set(sessionId, {
         scrollTop: viewport.scrollTop,
         atBottom: false,

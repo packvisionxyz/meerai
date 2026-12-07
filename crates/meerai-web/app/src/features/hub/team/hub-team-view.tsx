@@ -14,11 +14,13 @@ import { useState } from "react"
 import type { HubAgentDto, WorkerTemplateDto } from "@/protocol/generated"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
@@ -44,6 +46,7 @@ export function HubTeamView({
   const [runPromptById, setRunPromptById] = useState<Record<string, string>>({})
   const [deleteTarget, setDeleteTarget] = useState<HubAgentDto | null>(null)
   const [seeding, setSeeding] = useState(false)
+  const actions = useHubActionMap()
 
   const wsAgents = agents.filter((a) => a.workspace === workspace)
   const orchestrator = wsAgents.find((a) => a.role === "orchestrator") ?? null
@@ -52,20 +55,28 @@ export function HubTeamView({
   const handleQuickRun = async (agent: HubAgentDto) => {
     const prompt = (runPromptById[agent.id] ?? "").trim()
     if (!prompt) return
-    try {
-      await hubApi.runHubAgent(agent.id, { prompt, new_thread: false })
+    const ok = await actions.run(
+      `run:${agent.id}`,
+      () => hubApi.runHubAgent(agent.id, { prompt, new_thread: false }),
+      "Failed to run agent",
+    )
+    if (ok !== undefined) {
       setRunPromptById((prev) => ({ ...prev, [agent.id]: "" }))
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Failed to run agent")
     }
   }
 
   const renderCard = (agent: HubAgentDto) => {
     const isPaused = agent.state === "paused"
     const isOrch = agent.role === "orchestrator"
+    const pauseKey = `pause:${agent.id}`
+    const runKey = `run:${agent.id}`
+    const busy = actions.statusOf(pauseKey) === "pending"
+    const running = actions.statusOf(runKey) === "pending"
+    const error = actions.errorOf(pauseKey) ?? actions.errorOf(runKey)
     return (
-      <div
+      <article
         key={agent.id}
+        aria-label={`${isOrch ? "Orchestrator" : "Worker"} ${agent.name}`}
         className={cn(
           "bg-card flex flex-col gap-3 rounded-xl border p-3.5 text-xs",
           isOrch ? "border-primary/60" : "border-border",
@@ -140,15 +151,15 @@ export function HubTeamView({
               aria-label={
                 isPaused ? `Resume ${agent.name}` : `Pause ${agent.name}`
               }
+              disabled={busy}
               onClick={() =>
-                void (
-                  isPaused
-                    ? hubApi.resumeHubAgent(agent.id)
-                    : hubApi.pauseHubAgent(agent.id)
-                ).catch((e) =>
-                  onError(
-                    e instanceof Error ? e.message : "State update failed",
-                  ),
+                void actions.run(
+                  pauseKey,
+                  () =>
+                    isPaused
+                      ? hubApi.resumeHubAgent(agent.id)
+                      : hubApi.pauseHubAgent(agent.id),
+                  "State update failed",
                 )
               }
             >
@@ -214,12 +225,16 @@ export function HubTeamView({
           <Button
             type="submit"
             size="sm"
-            disabled={isPaused || !(runPromptById[agent.id] ?? "").trim()}
+            disabled={
+              isPaused || running || !(runPromptById[agent.id] ?? "").trim()
+            }
           >
-            Run
+            {running ? "Running…" : "Run"}
           </Button>
+          {running && <Pending status="pending" />}
         </form>
-      </div>
+        {error && <Pending status="error" label={error} />}
+      </article>
     )
   }
 
@@ -234,15 +249,14 @@ export function HubTeamView({
               type="button"
               size="sm"
               variant="outline"
-              disabled={seeding}
+              disabled={seeding || actions.statusOf("seed") === "pending"}
               onClick={() => {
                 setSeeding(true)
-                void hubApi
-                  .seedStarterWorkers({ workspace })
-                  .catch((e) =>
-                    onError(
-                      e instanceof Error ? e.message : "Seed workers failed",
-                    ),
+                void actions
+                  .run(
+                    "seed",
+                    () => hubApi.seedStarterWorkers({ workspace }),
+                    "Seed workers failed",
                   )
                   .finally(() => setSeeding(false))
               }}
@@ -298,7 +312,7 @@ export function HubTeamView({
             )}
           </div>
           {workers.length === 0 ? (
-            <EmptyPanel
+            <EmptyState
               title="No workers yet"
               description="Create a specialized worker or seed starter workers above."
             />
@@ -321,11 +335,17 @@ export function HubTeamView({
           if (!deleteTarget) return
           const target = deleteTarget
           setDeleteTarget(null)
-          void hubApi
-            .deleteHubAgent(target.id)
-            .catch((e) =>
-              onError(e instanceof Error ? e.message : "Delete failed"),
+          void actions
+            .run(
+              `delete:${target.id}`,
+              () => hubApi.deleteHubAgent(target.id),
+              "Delete failed",
             )
+            .then((ok) => {
+              if (ok === undefined) {
+                onError(actions.errorOf(`delete:${target.id}`) ?? "Delete failed")
+              }
+            })
         }}
       />
     </>

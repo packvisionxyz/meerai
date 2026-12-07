@@ -17,6 +17,8 @@ import { cn } from "@/lib/utils.ts"
 
 export const NEAR_BOTTOM_THRESHOLD_PX = 80
 
+export const AT_BOTTOM_EPSILON_PX = 2
+
 export function Conversation({
   className,
   children,

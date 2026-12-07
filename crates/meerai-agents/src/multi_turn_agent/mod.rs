@@ -622,6 +622,20 @@ impl MultiTurnAgent {
             .collect()
     }
 
+    pub fn subagent_child_tool_names(&self, read_only: bool) -> Vec<String> {
+        let Some(factory) = &self.subagent_factory else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = factory(read_only)
+            .iter()
+            .flat_map(|toolset| toolset.definition())
+            .map(|definition| definition.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     pub fn add_interceptor(&mut self, interceptor: impl crate::intercept::Interceptor + 'static) {
         self.interceptors.push(Arc::new(interceptor));
     }
@@ -954,13 +968,13 @@ impl MultiTurnAgent {
                         .await;
                     let _ = request.reply.send((outcome.decision, outcome.scope));
                 }
-                Some(usage) = usage_rx.recv() => {
+                Some((usage, step_cost)) = usage_rx.recv() => {
                     self.cumulative_usage.add(usage);
                     let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
                     let _ = event_tx.send(AgentEvent::UsageUpdated {
                         usage,
                         cumulative: self.cumulative_usage,
-                        est_cost_usd: cumulative_cost_usd,
+                        est_cost_usd: cumulative_cost_usd.or(step_cost),
                     });
                 }
                 Some(grant) = grant_rx.recv() => {

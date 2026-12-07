@@ -28,9 +28,14 @@ import type {
 import type { ConnectionState, ExpandTarget } from "./transcript-reducer.ts"
 
 import { entryIdOf } from "./digest.ts"
+import {
+  type AttentionKind,
+  countPendingRequests as countAttentionPending,
+} from "./hub-attention.ts"
 
 export type HubDisplayMode = "classic" | "board"
 export type HubTab = "chat" | "team" | "work" | "triggers" | "ops" | "workspace"
+export type BoardSaveState = "idle" | "pending" | "saved" | "error"
 export type HubWorkTab = "active" | "history"
 export type HubWorkspaceSection =
   | "general"
@@ -135,6 +140,10 @@ export interface HubState {
   activeModal: HubModal | null
   revealedSecret: RevealedSecretBanner | null
   errorBanner: string | null
+  attentionOpen: boolean
+  attentionFilter: AttentionKind | null
+  boardSaving: BoardSaveState
+  boardDirty: boolean
   mcpOAuthPending: Record<
     string,
     {
@@ -226,6 +235,9 @@ export type HubAction =
   | { type: "closeModal" }
   | { type: "setRevealedSecret"; secret: RevealedSecretBanner | null }
   | { type: "setError"; message: string | null }
+  | { type: "toggleAttention"; open?: boolean }
+  | { type: "setAttentionFilter"; filter: AttentionKind | null }
+  | { type: "setBoardSaveState"; state: BoardSaveState; dirty?: boolean }
   | { type: "clearMcpOAuthPending"; workspace: string; server: string }
   | { type: "applyHubEvent"; event: HubSseEvent }
 
@@ -233,22 +245,7 @@ export function countPendingRequests(
   state: Pick<HubState, "inbox" | "permissionRequests" | "envRequests">,
   workspace: string | null,
 ): number {
-  if (!workspace) return 0
-  return (
-    state.inbox.filter((i) => i.workspace === workspace).length +
-    state.permissionRequests.filter(
-      (p) =>
-        p.workspace === workspace &&
-        (p.status === "pending_orchestrator" || p.status === "escalated"),
-    ).length +
-    state.envRequests.filter(
-      (e) =>
-        e.workspace === workspace &&
-        (e.status === "pending_orchestrator" ||
-          e.status === "pending_user" ||
-          e.status === "escalated"),
-    ).length
-  )
+  return countAttentionPending(state, workspace)
 }
 
 export function createInitialHubState(): HubState {
@@ -288,6 +285,10 @@ export function createInitialHubState(): HubState {
     activeModal: null,
     revealedSecret: null,
     errorBanner: null,
+    attentionOpen: false,
+    attentionFilter: null,
+    boardSaving: "idle",
+    boardDirty: false,
     mcpOAuthPending: {},
   }
 }
@@ -972,6 +973,19 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return { ...state, revealedSecret: action.secret }
     case "setError":
       return { ...state, errorBanner: action.message }
+    case "toggleAttention":
+      return {
+        ...state,
+        attentionOpen: action.open ?? !state.attentionOpen,
+      }
+    case "setAttentionFilter":
+      return { ...state, attentionFilter: action.filter }
+    case "setBoardSaveState":
+      return {
+        ...state,
+        boardSaving: action.state,
+        boardDirty: action.dirty ?? state.boardDirty,
+      }
     case "clearMcpOAuthPending": {
       const key = `${action.workspace}::${action.server}`
       if (!(key in state.mcpOAuthPending)) return state

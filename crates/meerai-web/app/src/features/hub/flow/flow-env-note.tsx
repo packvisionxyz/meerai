@@ -14,6 +14,7 @@ import type {
 
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import { IconButton } from "@/components/icon-button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { cn } from "@/lib/utils.ts"
 
@@ -120,34 +121,30 @@ export const FlowEnvNote = memo(function FlowEnvNote({
           )}
         </div>
         <div className="nodrag flex items-center gap-0.5">
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Add workspace env"
+          <IconButton
+            label="Add workspace env"
             onClick={() => setAdding((v) => !v)}
-          >
-            <HugeiconsIcon
-              icon={Add01Icon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
-            />
-          </Button>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Open env settings"
+            icon={
+              <HugeiconsIcon
+                icon={Add01Icon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+            }
+          />
+          <IconButton
+            label="Open env settings"
             onClick={onOpenSettings}
-          >
-            <HugeiconsIcon
-              icon={Settings02Icon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
-            />
-          </Button>
+            icon={
+              <HugeiconsIcon
+                icon={Settings02Icon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+            }
+          />
         </div>
       </div>
 

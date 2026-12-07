@@ -148,6 +148,7 @@ export const FlowAnnotatedEdge = memo(function FlowAnnotatedEdge({
             <button
               type="button"
               data-testid={`edge-bubble-${id}`}
+              aria-label={`${fromLabel || "source"} to ${toLabel || "target"}, ${kind}`}
               onClick={(e) => {
                 e.stopPropagation()
                 data?.onSelectEdge?.(id)

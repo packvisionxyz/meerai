@@ -25,10 +25,11 @@ import type {
 import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
+import { AttentionItemCard } from "@/components/attention-item.tsx"
 import { ComposerControls } from "@/components/composer-controls.tsx"
 import { Composer } from "@/components/composer.tsx"
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
-import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { EmptyState } from "@/components/empty-state.tsx"
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
@@ -40,8 +41,10 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import { collectPromptAttachments } from "@/lib/mentions.ts"
 import { cn } from "@/lib/utils.ts"
+import { buildAttention } from "@/state/hub-attention.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
@@ -156,6 +159,7 @@ export function HubChatView({
 }: HubChatViewProps) {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
+  const chatActions = useHubActionMap()
 
   const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null)
   const [editingQueueRun, setEditingQueueRun] = useState<HubRunDto | null>(null)
@@ -398,32 +402,22 @@ export function HubChatView({
     [runs, activeSessionId, selectedAgentId],
   )
 
-  const pendingPermissions = useMemo(
+  const attentionItems = useMemo(
     () =>
-      permissionRequests.filter(
-        (p) =>
-          p.workspace === workspace &&
-          (p.status === "pending_orchestrator" || p.status === "escalated"),
+      buildAttention(
+        {
+          inbox,
+          permissionRequests,
+          envRequests,
+          runs,
+          agents,
+          workspaces: [],
+        },
+        workspace,
       ),
-    [permissionRequests, workspace],
+    [agents, envRequests, inbox, permissionRequests, runs, workspace],
   )
-  const pendingEnvs = useMemo(
-    () =>
-      envRequests.filter(
-        (e) =>
-          e.workspace === workspace &&
-          (e.status === "pending_orchestrator" ||
-            e.status === "pending_user" ||
-            e.status === "escalated"),
-      ),
-    [envRequests, workspace],
-  )
-  const wsInbox = useMemo(
-    () => inbox.filter((i) => i.workspace === workspace),
-    [inbox, workspace],
-  )
-  const requestCount =
-    wsInbox.length + pendingPermissions.length + pendingEnvs.length
+  const requestCount = attentionItems.length
 
   const draftKey =
     activeSessionId ?? (selectedAgentId ? `__agent__:${selectedAgentId}` : null)
@@ -797,7 +791,7 @@ export function HubChatView({
 
         {!activeSessionId && selectedAgent ? (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-            <EmptyPanel
+            <EmptyState
               className="w-full max-w-md py-8"
               title={`Start a chat with ${selectedAgent.name}`}
               description={
@@ -1144,183 +1138,114 @@ export function HubChatView({
           </div>
           <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
             {requestCount === 0 && (
-              <EmptyPanel
-                className="p-4"
+              <EmptyState
+                variant="inline"
                 title="No pending requests"
                 description="Approvals, questions, and env requests appear here."
               />
             )}
-            {wsInbox.map((item) => (
-              <div
-                key={`${item.session_id}:${item.request_id}`}
-                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-foreground font-medium">
-                    {item.agent_name}
-                  </span>
-                  <StatusBadge tone="warning">{item.kind}</StatusBadge>
-                </div>
-                {item.preview && (
-                  <p className="text-muted-foreground text-2xs line-clamp-2">
-                    {item.preview.title}
-                  </p>
-                )}
-                {item.stale || item.interrupted ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => onOpenRecovery(item)}
-                  >
-                    Recover
-                  </Button>
-                ) : item.kind === "approval" ? (
-                  <div className="flex gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      onClick={() =>
-                        void hubApi
-                          .decideHubApproval(item.session_id, item.request_id, {
-                            decision: { type: "accept" },
-                            scope: "turn",
-                            rerun: false,
-                            prompt: null,
-                          })
-                          .then(onRefreshInbox)
-                      }
-                    >
-                      Accept
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="destructive"
-                      onClick={() =>
-                        void hubApi
-                          .decideHubApproval(item.session_id, item.request_id, {
-                            decision: { type: "decline" },
-                            scope: null,
-                            rerun: false,
-                            prompt: null,
-                          })
-                          .then(onRefreshInbox)
-                      }
-                    >
-                      Decline
-                    </Button>
-                  </div>
-                ) : (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => onOpenRecovery(item)}
-                  >
-                    Answer
-                  </Button>
-                )}
-              </div>
-            ))}
-
-            {pendingPermissions.map((req) => (
-              <div
-                key={req.id}
-                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium">{req.worker_name}</span>
-                  <StatusBadge tone="warning">{req.kind}</StatusBadge>
-                </div>
-                <div className="text-faint text-2xs font-mono">
-                  {req.target} ({req.requested_level})
-                </div>
-                <p className="text-muted-foreground text-2xs">{req.reason}</p>
-                <div className="flex gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    onClick={() =>
-                      void hubApi
-                        .decidePermissionRequest(req.id, {
-                          approve: true,
-                          resume_worker: true,
-                        })
-                        .then(onRefreshInbox)
-                    }
-                  >
-                    Approve
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="destructive"
-                    onClick={() =>
-                      void hubApi
-                        .decidePermissionRequest(req.id, {
-                          approve: false,
-                          resume_worker: false,
-                        })
-                        .then(onRefreshInbox)
-                    }
-                  >
-                    Deny
-                  </Button>
-                </div>
-              </div>
-            ))}
-
-            {pendingEnvs.map((req) => (
-              <div
-                key={req.id}
-                className="border-border bg-card space-y-2 rounded-xl border p-3 shadow-2xs"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium">{req.worker_name}</span>
-                  <StatusBadge tone="info">{req.key}</StatusBadge>
-                </div>
-                <p className="text-muted-foreground text-2xs">{req.reason}</p>
-                <div className="flex gap-1.5">
-                  <Input
-                    type={req.is_secret ? "password" : "text"}
-                    aria-label={`Value for ${req.key}`}
-                    value={envSecretInputs[req.id] ?? ""}
-                    onChange={(e) =>
-                      setEnvSecretInputs((prev) => ({
-                        ...prev,
-                        [req.id]: e.target.value,
-                      }))
-                    }
-                    placeholder="Value…"
-                    className="h-7 text-xs"
-                  />
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={!(envSecretInputs[req.id] ?? "").trim()}
-                    onClick={() => {
-                      const val = (envSecretInputs[req.id] ?? "").trim()
-                      if (!val) return
-                      setEnvSecretInputs((prev) => {
-                        const copy = { ...prev }
-                        delete copy[req.id]
-                        return copy
+            {attentionItems.map((item) => {
+              const recovery = inbox.find(
+                (candidate) =>
+                  candidate.session_id === item.sessionId &&
+                  candidate.request_id === item.requestId,
+              )
+              return (
+                <AttentionItemCard
+                  key={item.id}
+                  item={item}
+                  busy={chatActions.statusOf(item.id) === "pending"}
+                  error={chatActions.errorOf(item.id)}
+                  envDraft={envSecretInputs[item.id] ?? ""}
+                  onEnvDraftChange={(value) =>
+                    setEnvSecretInputs((prev) => ({
+                      ...prev,
+                      [item.id]: value,
+                    }))
+                  }
+                  onApprove={(target) => {
+                    void chatActions
+                      .run<unknown>(
+                        target.id,
+                        () =>
+                          target.kind === "permission"
+                            ? hubApi.decidePermissionRequest(
+                                target.requestId as string,
+                                { approve: true, resume_worker: true },
+                              )
+                            : hubApi.decideHubApproval(
+                                target.sessionId as string,
+                                target.requestId as string,
+                                {
+                                  decision: { type: "accept" },
+                                  scope: "turn",
+                                  rerun: false,
+                                  prompt: null,
+                                },
+                              ),
+                        "Approval failed",
+                      )
+                      .then((ok) => {
+                        if (ok) onRefreshInbox()
                       })
-                      void hubApi
-                        .provideEnvRequest(req.id, {
-                          value: val,
-                          is_secret: req.is_secret,
-                          grant_to_worker: true,
+                  }}
+                  onDecline={(target) => {
+                    void chatActions
+                      .run<unknown>(
+                        target.id,
+                        () =>
+                          target.kind === "permission"
+                            ? hubApi.decidePermissionRequest(
+                                target.requestId as string,
+                                { approve: false, resume_worker: false },
+                              )
+                            : hubApi.decideHubApproval(
+                                target.sessionId as string,
+                                target.requestId as string,
+                                {
+                                  decision: { type: "decline" },
+                                  scope: null,
+                                  rerun: false,
+                                  prompt: null,
+                                },
+                              ),
+                        "Decline failed",
+                      )
+                      .then((ok) => {
+                        if (ok) onRefreshInbox()
+                      })
+                  }}
+                  onProvideEnv={(target, value) => {
+                    void chatActions
+                      .run(
+                        target.id,
+                        () =>
+                          hubApi.provideEnvRequest(target.requestId as string, {
+                            value,
+                            is_secret: true,
+                            grant_to_worker: true,
+                          }),
+                        "Failed to provide env",
+                      )
+                      .then((ok) => {
+                        if (!ok) return
+                        setEnvSecretInputs((prev) => {
+                          const copy = { ...prev }
+                          delete copy[target.id]
+                          return copy
                         })
-                        .then(onRefreshInbox)
-                    }}
-                  >
-                    Set
-                  </Button>
-                </div>
-              </div>
-            ))}
+                        onRefreshInbox()
+                      })
+                  }}
+                  onRecover={() => {
+                    if (recovery) onOpenRecovery(recovery)
+                  }}
+                  onAnswer={() => {
+                    if (recovery) onOpenRecovery(recovery)
+                  }}
+                />
+              )
+            })}
           </div>
         </aside>
       )}

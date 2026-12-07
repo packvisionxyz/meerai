@@ -313,6 +313,8 @@ pub struct HubRun {
     pub trigger_id: Option<String>,
     pub task_id: Option<String>,
     pub parent_run_id: Option<String>,
+    #[serde(default)]
+    pub chain_depth: u32,
     pub session_id: String,
     pub prompt: String,
     pub origin: HubRunOrigin,
@@ -331,6 +333,7 @@ pub struct NewHubRun {
     pub trigger_id: Option<String>,
     pub task_id: Option<String>,
     pub parent_run_id: Option<String>,
+    pub chain_depth: u32,
     pub session_id: String,
     pub prompt: String,
     pub origin: HubRunOrigin,
@@ -1067,12 +1070,13 @@ impl HubRepo {
         let id = new_id()?;
         let now = now_millis();
         let ts = i64::try_from(now)?;
+        let depth = i64::from(draft.chain_depth);
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO hub_runs (
                     id, agent_id, trigger_id, task_id, parent_run_id, session_id,
-                    prompt, origin, state, started_at_ms, last_event_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    prompt, origin, state, started_at_ms, last_event_at_ms, chain_depth
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     id,
                     draft.agent_id,
@@ -1085,6 +1089,7 @@ impl HubRepo {
                     draft.state.as_str(),
                     ts,
                     ts,
+                    depth,
                 ],
             )?;
             Ok(())
@@ -1803,6 +1808,135 @@ impl HubRepo {
             )?)
         })
     }
+
+    pub fn accept_ingress(&self, draft: &NewHubIngress) -> Result<IngressAcceptance> {
+        let now = now_millis();
+        let ts = i64::try_from(now)?;
+        let run_id = new_id()?;
+        let ingress_id = new_id()?;
+        let outcome = self.store.immediate(|tx| {
+            let existing: Option<(String, String, Option<String>, String)> = tx
+                .query_row(
+                    "SELECT payload_hash, state, run_id, id FROM hub_ingress
+                     WHERE kind = ?1 AND source_id = ?2 AND event_key = ?3",
+                    params![draft.kind, draft.source_id, draft.event_key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            if let Some((payload_hash, state, existing_run_id, existing_id)) = existing {
+                if payload_hash != draft.payload_hash {
+                    return Ok(IngressOutcome::KeyReused {
+                        ingress_id: existing_id,
+                    });
+                }
+                return Ok(IngressOutcome::Duplicate {
+                    ingress_id: existing_id,
+                    state,
+                    run_id: existing_run_id,
+                });
+            }
+            tx.execute(
+                "INSERT INTO hub_runs (
+                    id, agent_id, trigger_id, task_id, parent_run_id, session_id,
+                    prompt, origin, state, started_at_ms, last_event_at_ms, chain_depth
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    run_id,
+                    draft.run.agent_id,
+                    draft.run.trigger_id,
+                    draft.run.task_id,
+                    draft.run.parent_run_id,
+                    draft.run.session_id,
+                    draft.run.prompt,
+                    draft.run.origin.as_str(),
+                    draft.run.state.as_str(),
+                    ts,
+                    ts,
+                    i64::from(draft.run.chain_depth),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO hub_ingress (
+                    id, kind, source_id, event_key, payload_hash, run_id, state,
+                    created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    ingress_id,
+                    draft.kind,
+                    draft.source_id,
+                    draft.event_key,
+                    draft.payload_hash,
+                    run_id,
+                    INGRESS_STATE_ACCEPTED,
+                    ts,
+                    ts,
+                ],
+            )?;
+            Ok(IngressOutcome::Accepted { ingress_id, run_id })
+        })?;
+        let run = match &outcome {
+            IngressOutcome::Accepted { run_id, .. } => self.get_run(run_id)?,
+            IngressOutcome::Duplicate { run_id, .. } => match run_id {
+                Some(id) => self.get_run(id)?,
+                None => None,
+            },
+            IngressOutcome::KeyReused { .. } => None,
+        };
+        Ok(IngressAcceptance { outcome, run })
+    }
+
+    pub fn mark_ingress_dispatched(&self, ingress_id: &str) -> Result<bool> {
+        let ts = i64::try_from(now_millis())?;
+        let updated = self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_ingress SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                params![ingress_id, INGRESS_STATE_DISPATCHED, ts],
+            )
+            .map_err(Into::into)
+        })?;
+        Ok(updated > 0)
+    }
+
+    pub fn prune_ingress_before(&self, cutoff_ms: u64) -> Result<usize> {
+        let cutoff = i64::try_from(cutoff_ms)?;
+        self.store.immediate(|tx| {
+            Ok(tx.execute("DELETE FROM hub_ingress WHERE created_at_ms < ?1", [cutoff])?)
+        })
+    }
+}
+
+pub const INGRESS_STATE_ACCEPTED: &str = "accepted";
+pub const INGRESS_STATE_DISPATCHED: &str = "dispatched";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewHubIngress {
+    pub kind: String,
+    pub source_id: String,
+    pub event_key: String,
+    pub payload_hash: String,
+    pub run: NewHubRun,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IngressOutcome {
+    Accepted {
+        ingress_id: String,
+        run_id: String,
+    },
+    Duplicate {
+        ingress_id: String,
+        state: String,
+        run_id: Option<String>,
+    },
+    KeyReused {
+        ingress_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IngressAcceptance {
+    pub outcome: IngressOutcome,
+    pub run: Option<HubRun>,
 }
 
 const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
@@ -1821,11 +1955,11 @@ const TASK_COLUMNS: &str = "id, workspace, orchestrator_id, title, goal, status,
 
 const RUN_COLUMNS: &str = "id, agent_id, trigger_id, task_id, parent_run_id, session_id, \
     prompt, origin, state, parked_reason, started_at_ms, ended_at_ms, last_event_at_ms, \
-    est_cost_usd, error";
+    est_cost_usd, error, chain_depth";
 
 const RUN_PREFIXED_COLUMNS: &str = "r.id, r.agent_id, r.trigger_id, r.task_id, r.parent_run_id, \
     r.session_id, r.prompt, r.origin, r.state, r.parked_reason, r.started_at_ms, r.ended_at_ms, \
-    r.last_event_at_ms, r.est_cost_usd, r.error";
+    r.last_event_at_ms, r.est_cost_usd, r.error, r.chain_depth";
 
 pub(crate) fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -1955,6 +2089,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<HubRun> {
             .and_then(|v| u64::try_from(v).ok()),
         est_cost_usd: row.get(13)?,
         error: row.get(14)?,
+        chain_depth: u32::try_from(row.get::<_, i64>(15)?).unwrap_or(0),
     })
 }
 

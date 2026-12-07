@@ -10,7 +10,15 @@ import {
   SquareIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { type ReactNode, useEffect, useState } from "react"
+import {
+  cloneElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useId,
+  useState,
+} from "react"
 
 import type {
   HubCostWindow,
@@ -23,9 +31,9 @@ import type {
 import type { HubWorkspaceSection } from "@/state/hub-reducer.ts"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
-import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import {
@@ -39,7 +47,9 @@ import { Switch } from "@/components/ui/switch.tsx"
 import { BlueprintExportDialog } from "@/features/hub/flow/blueprint-export-dialog.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
+import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import { WorkspaceMcpSection } from "@/features/hub/workspace/workspace-mcp-section.tsx"
+import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
 const EMPTY_VALUE = "__default__"
@@ -88,15 +98,23 @@ function FieldLabel({
   children: ReactNode
   className?: string
 }) {
+  const id = useId()
+  const child = isValidElement(children)
+    ? cloneElement(
+        children as ReactElement<{ id?: string; "aria-label"?: string }>,
+        { id, "aria-label": label },
+      )
+    : children
   return (
-    <label
-      className={className ? `block space-y-1 ${className}` : "block space-y-1"}
-    >
-      <span className="text-muted-foreground text-2xs block font-medium">
+    <div className={cn("space-y-1", className)}>
+      <label
+        htmlFor={id}
+        className="text-muted-foreground text-2xs block font-medium"
+      >
         {label}
-      </span>
-      {children}
-    </label>
+      </label>
+      {child}
+    </div>
   )
 }
 
@@ -152,6 +170,7 @@ export function HubWorkspaceView({
     null,
   )
   const [statusNote, setStatusNote] = useState<string | null>(null)
+  const actions = useHubActionMap()
 
   useEffect(() => {
     if (!catalog) {
@@ -407,12 +426,43 @@ export function HubWorkspaceView({
               title="Lifecycle & danger zone"
               description="Start, stop, unregister, or reset Hub records for this workspace."
             >
+              <div className="flex flex-wrap items-center gap-2">
+                {(["lifecycle:start", "lifecycle:stop", "lifecycle:remove"] as const).map(
+                  (key) =>
+                    actions.statusOf(key) === "pending" ? (
+                      <Pending key={key} status="pending" label="Working…" />
+                    ) : null,
+                )}
+                {actions.errorOf("lifecycle:start") && (
+                  <Pending
+                    status="error"
+                    label={actions.errorOf("lifecycle:start") ?? undefined}
+                  />
+                )}
+                {actions.errorOf("lifecycle:stop") && (
+                  <Pending
+                    status="error"
+                    label={actions.errorOf("lifecycle:stop") ?? undefined}
+                  />
+                )}
+                {actions.errorOf("lifecycle:remove") && (
+                  <Pending
+                    status="error"
+                    label={actions.errorOf("lifecycle:remove") ?? undefined}
+                  />
+                )}
+              </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   size="sm"
+                  disabled={actions.statusOf("lifecycle:start") === "pending"}
                   onClick={() =>
-                    void hubApi.startWorkspace(wsPath).then(onRefresh)
+                    void actions.run(
+                      "lifecycle:start",
+                      () => hubApi.startWorkspace(wsPath),
+                      "Failed to start workspace",
+                    ).then(onRefresh)
                   }
                 >
                   <HugeiconsIcon
@@ -427,8 +477,13 @@ export function HubWorkspaceView({
                   type="button"
                   size="sm"
                   variant="outline"
+                  disabled={actions.statusOf("lifecycle:stop") === "pending"}
                   onClick={() =>
-                    void hubApi.stopWorkspace(wsPath).then(onRefresh)
+                    void actions.run(
+                      "lifecycle:stop",
+                      () => hubApi.stopWorkspace(wsPath),
+                      "Failed to stop workspace",
+                    ).then(onRefresh)
                   }
                 >
                   <HugeiconsIcon
@@ -443,8 +498,13 @@ export function HubWorkspaceView({
                   type="button"
                   size="sm"
                   variant="outline"
+                  disabled={actions.statusOf("lifecycle:remove") === "pending"}
                   onClick={() =>
-                    void hubApi.removeWorkspace(wsPath).then(onRefresh)
+                    void actions.run(
+                      "lifecycle:remove",
+                      () => hubApi.removeWorkspace(wsPath),
+                      "Failed to remove workspace",
+                    ).then(onRefresh)
                   }
                 >
                   Unregister
@@ -1064,9 +1124,17 @@ export function HubWorkspaceView({
           const act = confirmAction
           setConfirmAction(null)
           if (act === "delete")
-            void hubApi.deleteWorkspace(wsPath).then(onRefresh)
+            void actions.run(
+              "lifecycle:delete",
+              () => hubApi.deleteWorkspace(wsPath),
+              "Failed to delete workspace",
+            ).then(onRefresh)
           if (act === "reset")
-            void hubApi.resetWorkspace(wsPath).then(onRefresh)
+            void actions.run(
+              "lifecycle:reset",
+              () => hubApi.resetWorkspace(wsPath),
+              "Failed to reset workspace",
+            ).then(onRefresh)
         }}
       />
     </>

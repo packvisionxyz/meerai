@@ -41,6 +41,8 @@ pub struct FakeOpener {
     pub created_cwds: Mutex<Vec<(String, PathBuf)>>,
     pub session_cwds: Mutex<HashMap<String, String>>,
     pub heal_count: Mutex<HashMap<String, usize>>,
+    pub append_gate: Arc<tokio::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    pub append_waits: Arc<std::sync::atomic::AtomicUsize>,
     heal_on_open: bool,
 }
 
@@ -52,6 +54,12 @@ impl FakeOpener {
     pub fn with_healing(store: Store) -> Self {
         let mut opener = Self::new(store);
         opener.heal_on_open = true;
+        opener
+    }
+
+    pub fn with_open_gate(store: Store, gate: Arc<tokio::sync::Semaphore>) -> Self {
+        let mut opener = Self::new(store);
+        opener.append_gate = Arc::new(tokio::sync::Mutex::new(Some(gate)));
         opener
     }
 
@@ -70,6 +78,8 @@ impl FakeOpener {
             created_cwds: Mutex::new(Vec::new()),
             session_cwds: Mutex::new(HashMap::new()),
             heal_count: Mutex::new(HashMap::new()),
+            append_gate: Arc::new(tokio::sync::Mutex::new(None)),
+            append_waits: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             heal_on_open: false,
         }
     }
@@ -280,6 +290,14 @@ impl SessionOpener for FakeOpener {
     ) -> anyhow::Result<()> {
         if self.heal_on_open {
             self.heal_dangling(id.as_str());
+        }
+        if let Some(gate) = self.append_gate.lock().await.clone() {
+            self.append_waits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gate.acquire()
+                .await
+                .map_err(|_| anyhow::anyhow!("append gate closed"))?
+                .forget();
         }
         self.push_event(id.as_str(), 1_000, event);
         Ok(())

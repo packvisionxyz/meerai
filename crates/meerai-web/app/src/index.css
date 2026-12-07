@@ -489,7 +489,10 @@ ol.md-list {
 
 .md-link-blocked {
   color: var(--muted-foreground);
-  text-decoration: line-through;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--m-faint);
+  cursor: default;
 }
 
 .md-dl {
@@ -573,18 +576,11 @@ ol.md-list {
   line-height: 1rem;
 }
 
-[data-slot="button"]:not([class~="h-auto"]):not([class~="h-6"]):not(
-    [class~="h-7"]
-  ):not([class~="h-8"]):not([class~="h-10"]):not([class~="size-6"]):not(
-    [class~="size-7"]
-  ):not([class~="size-8"]):not([class~="size-9"]):not([class~="size-10"]) {
-  height: 2rem;
-}
-
-[data-slot="button"]:not([class~="rounded-full"]):not(
-    [class~="rounded-2xl"]
-  ):not([class~="rounded-xl"]):not([class~="rounded-md"]) {
-  border-radius: var(--radius-lg);
+@layer base {
+  [data-slot="button"] {
+    height: 2rem;
+    border-radius: var(--radius-lg);
+  }
 }
 
 [data-slot="input"] {
