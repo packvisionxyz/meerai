@@ -6,7 +6,7 @@ break the application when changed.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-11-17 |
+| **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Contributors and coding agents changing the harness |
 | **Scope** | All crates; implementation-level invariants (not user-facing behavior) |
 | **Related** | [AGENTS.md](../AGENTS.md) (working rules) · [harness-spec.md](harness-spec.md) (behavior, milestones) · [architecture.md](architecture.md) (layout) · [tui-design.md](tui-design.md) · [acp.md](acp.md) · [threat-model.md](threat-model.md) |
@@ -277,9 +277,10 @@ selected direct production edges. The diagram and build surfaces are in
   overlay: a CWD that holds `.meerai/settings.yml` is itself the project
   root, so its theme applies through the project merge.
 - Keys: the AEAD vault encrypts API keys and ChatGPT plan OAuth credentials in
-  `vault_secrets`. The 256-bit DEK lives in the OS keychain (`/usr/bin/security`
-  on macOS, `secret-tool` on Linux, Credential Manager on Windows) under a
-  per-database `vault-master-key-v1-<id>` account; without a keychain,
+  `vault_secrets`. The 256-bit DEK lives in the OS keychain (`security -i` via
+  stdin on macOS so secrets stay off argv/process listings, `secret-tool` on
+  Linux, Credential Manager on Windows) under a per-database
+  `vault-master-key-v1-<id>` account; without a keychain,
   `MEERAI_VAULT_PASSPHRASE` derives the key with Argon2id and the vault fails
   closed. The macOS CLI keeps the keychain grant across rebuilds, but the grant
   covers `/usr/bin/security` rather than meerai, so it is not a per-application
@@ -294,11 +295,12 @@ selected direct production edges. The diagram and build surfaces are in
   `sessions/<id>/`. Dirs `0700`, files `0600` on Unix. `--continue` picks the
   most recently updated non-child session (falls back to the newest overall
   when only children exist).
-- `sac-run_script` registers only when `ScriptRuntime::detect()` finds
-  `python3` (preferred) or `node`. Inline `script` or `path` (validated
-  via `resolve_for_read`); 15 s default timeout clamped to 60 s; 64 KiB
-  output cap. `prompt::append_script_guidance` tells the model to prefer
-  one analysis script and derive paths from the workspace root.
+- `sac-run_script` registers only when `ScriptRuntime::detect()` (cached once
+  per process via `OnceLock`; awaited via `ScriptRuntime::detect_async()` in
+  engine setup) finds `python3` (preferred) or `node`. Inline `script` or
+  `path` (validated via `resolve_for_read`); 15 s default timeout clamped to
+  60 s; 64 KiB output cap. `prompt::append_script_guidance` tells the model to
+  prefer one analysis script and derive paths from the workspace root.
 - Headless non-`--json` prints `tokens: prompt=… completion=… total=…`
   (plus `cached=…`) on stderr; counters are session-cumulative and seed
   from the last logged `UsageUpdated` on resume. Session titles: first
@@ -366,12 +368,22 @@ implementation invariants.
 - Serde tagging: internally tagged enums cannot hold newtype variants
   with bare strings. `ItemDelta`/`AgentCommand`/`ContentBlock` use
   adjacent tagging (`tag = "type", content = "data"`); keep that shape.
-- With a harness attached, requests come from `session.derive_messages`;
-  `chat_history` is a mirror, never the source of truth.
-  `request_messages` caches the full projection keyed by
-  `(event_count, policy)` and invalidates on `set_harness`,
-  `reload_config`, and `reset`. The key relies on the append-only log:
-  any future in-place log mutation would silently serve stale messages.
+- With a harness attached, requests come from `session.derive_messages`,
+  which borrows the event slice without cloning, sorts/merges
+  `shadowed_ranges` for binary-search exclusion (`is_shadowed`), and tracks
+  pinned turns in a `HashSet`; `chat_history` is a mirror, never the source of
+  truth. `request_messages` caches the full projection keyed by
+  `(event_count, policy)` and invalidates on `set_harness`, `reload_config`,
+  and `reset`. Static tool schemas (`CodeTools`, `LspToolset`, `WebTools`,
+  `SearchAsCodeToolset`) cache in `OnceLock`, `MultiTurnAgent::tool_schema_cache`
+  avoids redundant `genai` conversions when tool sets stay unchanged, and
+  `step_index > 0` appends newly loaded MCP tools without busting earlier
+  cached prefixes.
+- `context.prompt_caching` (default true) sets request-level
+  `CacheControl::Ephemeral` and applies rolling message cache breakpoints
+  (`apply_rolling_cache_breakpoints`) on the last two `User`/`Tool` messages per
+  step and same-model compaction request. Cached/cache-write counts land in
+  `Usage`; headless prints `cached=<n>`, the TUI shows `↻<n>`.
 - System prompt composition is not the projection:
   `BASE_SYSTEM_PROMPT` + `Workspace root:` line + `--system` + root
   `AGENTS.md` + `.meerai/instructions.md` (32 KiB/file, 64 KiB block) via
@@ -385,12 +397,12 @@ implementation invariants.
   boundary.
 - Projection clearing is a rule, not a rewrite:
   `ProjectionPolicy::clear_old_tool_results` (default true) stubs results
-  outside `verbatim_window_turns`; the call stays paired and a spilled stub
-  names its blob. The same-model summarizer
-  keeps the parent clearing policy; a distinct summarizer disables
+  outside `verbatim_window_turns`, quantized by `clear_epoch_turns` (default 1);
+  the call stays paired and a spilled stub names its blob. The same-model
+  summarizer keeps the parent clearing policy; a distinct summarizer disables
   clearing. Never clear at log-write time or delete a result.
   `ProjectionPolicy` fields: `strip_ephemera`, `prune_reasoning`,
-  `verbatim_window_turns`, `clear_old_tool_results`,
+  `verbatim_window_turns`, `clear_old_tool_results`, `clear_epoch_turns`,
   `include_system_messages`, and `pinned_turns` (the harness sets
   `include_system_messages` to false; the config knob is
   `reasoning_pruning`). `SessionEvent::ContextTurnPinned` persists pins;
@@ -424,26 +436,28 @@ implementation invariants.
 - `collect_stream` merges streamed tool-call chunks with captured calls;
   a later chunk replaces an earlier partial for the same id, and a
   captured call fills a streamed call that carried no thought signature.
-- Breakers: the 3rd identical failing call injects a diagnostic, the 4th
-  fails with `LoopDetected` (key: name + args + normalized failure text;
-  success resets) and logs `RepeatedToolFailure`. The same tool failing
-  with the same error text but different arguments logs
-  `RepeatedSameToolError`: the 4th injects a diagnostic and the 5th fails.
-  Five consecutive steps whose calls all fail log `RepeatedFailingSteps`:
-  the 5th injects a diagnostic and the 6th fails. The 3rd identical batch
-  injects a diagnostic, the 5th fails; edit/write-only batches also log
-  `CircuitBreaker { RepeatedIdenticalEdit }` (other batches log the
-  runtime message only). `NoProgress` diagnoses at 8 write steps without a
-  file change and fails at 12; a read-only step never increments it; disabled
-  in `plan` and without a write tool; a `subagent-run`/`acp-run` delegation
-  resets it. `RepeatedRead` counts successful read calls per turn by
-  name + args, so interleaved repeats that the adjacent-batch check misses
-  still count: the 4th injects a diagnostic and the 6th fails with
-  `LoopDetected`. `ReadOnlyDrift` counts consecutive steps whose calls are
-  all `Read`: the 16th injects a diagnostic and the 24th fails; any write,
-  delegation, or non-read step resets it. Both fail the turn with or
-  without a harness; `log_event` is a no-op without one, so the
-  `CircuitBreaker` events appear only in a harnessed session.
+- Breakers: `FailureTracker` keeps per-tool streaks plus a bounded 16-entry
+  sliding window, normalizing whitespace, hex addresses, and numbers so
+  interleaved retries and changing PIDs/addresses cannot evade detection;
+  `record_success` clears only the succeeded tool's failure streak. The 3rd
+  identical failing call injects a diagnostic and the 4th fails with
+  `LoopDetected` and logs `RepeatedToolFailure`; multi-tool identical batches
+  diagnose on the 3rd repeat and fail on the 4th (`repeated identical tool
+  calls`; single-tool batches fail on the 5th unless `FailureTracker` fires at
+  4). The same tool failing with the same normalized error across varying
+  arguments logs `RepeatedSameToolError` (4th diagnoses, 5th fails); 5/6
+  consecutive failing steps log `RepeatedFailingSteps`. `NoProgress` counts
+  write-intended steps (`code-edit_file`/`code-write_file` without file
+  changes, or failed/unproductive `Execute`/`External` calls), treats
+  non-filesystem `Write` tools and mutating subagent delegations as progress,
+  and is disabled in `plan` mode and without mutating tools. Dynamic polling
+  tools (`loop-status`, `hub-observe`, `hub-follow`, `lsp-get_diagnostics`) do
+  not trip `RepeatedRead`; other repeated reads diagnose at 4 and fail at 6.
+  `ReadOnlyDrift` diagnoses at 16 consecutive read-only steps and fails at 24
+  (exempt in `ApprovalMode::Plan`). Both fail the turn with or without a
+  harness; `log_event` is a no-op without one, so `CircuitBreaker` events
+  appear only in a harnessed session. Tool retries (`run_tool_from`) apply only
+  to `EffectClass::Read`, and `timeout_ms == Some(0)` is treated as no timeout.
 - Breaker scope: `FailureTracker` and `ReadTracker` reset at the start of
   every turn, so no breaker state crosses a turn boundary. A recovery turn
   therefore starts clean and cannot re-trip the breaker that failed the
@@ -468,23 +482,28 @@ implementation invariants.
   stall or a fully empty stream is transient and retried; a stream that
   fails after content discards the started `AgentMessage`/`Reasoning` items
   (`AgentEvent::ItemDiscarded`) and retries under the same classification;
-  no partial text reaches the log. A stream with
-  usage but no content is a normal end. An empty stream carries a
+  no partial text reaches the log. A stream with non-zero
+  `completion_tokens` and no text/tool content is a normal end; streams without
+  completion tokens trigger `EmptyStream`. An empty stream carries a
   diagnostic block (`provider`, `model`, `stop_reason`, `events`,
-  `elapsed`, and a hint) into the turn error. A provider stop reason of
+  `elapsed`, and a hint) into the turn error. Retry waits (`sleep_for_retry`)
+  are capped to `clock.remaining()`. A provider stop reason of
   `content_filter`, `max_tokens`, or `stop_sequence` is reported as a
   non-retryable provider error instead of an empty transient stream, and
   captured reasoning counts as content. When the endpoint itself is
   blocked, route around it (proxy, VPN, another provider, `base_url`
   override); meerai uses plain HTTPS.
-- The worker queues one recovery turn after a retryable provider or
-  `LoopDetected` failure (`MAX_RECOVERY_ATTEMPTS = 1`, reset on any
-  successful turn). The user-visible prompt names the failure and runs
-  before the next queued prompt; `context.recovery_model` overrides the
-  model for that turn only and the session model is restored (meta keeps
-  the session model). Budget, config, tool, and non-retryable provider
-  failures do not recover. Headless one-shot runs go through
-  `spawn_worker`, wait for the recovery turn (`RecoveryStarted`), and
+- The worker queues bounded recovery after a retryable provider or
+  `LoopDetected` failure (`MAX_RECOVERY_ATTEMPTS = 1`, cumulative across all
+  auto-continuations for the same explicit user prompt and only reset on a new
+  explicit user prompt). Cumulative wall-clock deadlines (`prompt_started`)
+  also gate recovery and `loop_auto_continue` follow-up turns, and
+  `follow_up_turn` triggers only on `TurnStopKind::StepLimit` or `Ok` with
+  `Completed`/`MaxTokens` (never on `WallClock` or spend decline). The
+  user-visible prompt names the failure and runs before the next queued prompt;
+  `context.recovery_model` overrides the model for that turn only and the
+  session model is restored (meta keeps the session model). Headless one-shot
+  runs go through `spawn_worker`, wait for recovery (`RecoveryStarted`), and
   exit `0` when it completes.
 - Spend approval at the session token cap: `Accept` raises the cap by one
   context window, `AcceptForSession` removes it, `Decline` fails the turn
@@ -567,12 +586,15 @@ implementation invariants.
   when one is set; the `Stop` hook
   keeps running at each stop until it blocks once. Checkpoint
   capture is the built-in `CheckpointInterceptor` on `before_tool`
-  (Write-effect tools only). The built-in `LoopInterceptor` continues
-  the turn while the loop has an open item, up to `MAX_LOOP_ROUNDS` (24)
-  and at the phase the tool state names. When the turn still ends with an
-  open item (`Ok` or `Budget`), the worker logs
+  (Write-effect tools only), and `SnapshotStore::restore` rolls back earlier
+  files atomically if a later file fails. The built-in `LoopInterceptor`
+  continues the turn while the loop has an open item, up to
+  `MAX_LOOP_ROUNDS` (24) per turn and `MAX_TOTAL_LOOP_ROUNDS` (96) monotonically
+  across resets, at the phase the tool state names. When the turn still ends
+  with an open item (`Completed`/`MaxTokens` or `StepLimit`), the worker logs
   `SessionEvent::LoopUpdated`, emits `AgentEvent::LoopUpdated` and
-  `LoopContinued`, and pushes one continuation turn (max 4). The
+  `LoopContinued`, and pushes one continuation turn (max 4, bounded by the
+  cumulative prompt wall clock and `MAX_TOTAL_LOOP_ROUNDS`). The
   `loop-plan`, `loop-act`, `loop-observe`, `loop-adjust`, and `loop-status`
   tools are Read-classified: they change session state only, never a
   workspace file. Hooks do **not** use the interceptor chain:
@@ -728,7 +750,8 @@ implementation invariants.
   `gopls`, `dart language-server --protocol=lsp`, `pyright-langserver
   --stdio`, overridable) are env-scrubbed but run outside `ExecutionWorld`.
   Requests time out after 15 s; a stalled stdin write times out and retires
-  the cached server so the next call respawns it.
+  the cached server so the next call respawns it; `read_frame` caps header
+  count (64), header line length (8 KiB), and body length (16 MiB).
 
 ### 2.6 ACP invariants
 

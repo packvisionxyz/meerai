@@ -5,7 +5,7 @@ implemented in the tree, the decisions behind it, and what remains planned.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-11-23 |
+| **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Contributors and maintainers of the agent loop, session log, and tools |
 | **Scope** | `meerai-agents`, `meerai-session`, `meerai-tools`, `meerai-core`, `meerai-common`, `meerai-cli`, `meerai-tui` |
 | **Related** | [harness-spec.md](harness-spec.md) · [architecture.md](architecture.md) · [threat-model.md](threat-model.md) · [harness-internals.md](harness-internals.md) |
@@ -36,11 +36,19 @@ Phase 7 hardening are planned (§3).
 Every model step sends a request-level cache intent, and provider cache
 counters are reported end to end.
 
-- `context.prompt_caching` (default `true`) sets
-  `CacheControl::Ephemeral` on every step request and on the compaction
-  summary request (`meerai-agents/src/harness.rs`,
+- `context.prompt_caching` (default `true`) sets request-level
+  `CacheControl::Ephemeral` and applies rolling message cache breakpoints
+  (`apply_rolling_cache_breakpoints`) on the last two `User`/`Tool` messages of
+  each step and same-model compaction request (`meerai-agents/src/harness.rs`,
   `multi_turn_agent/turn.rs`, `multi_turn_agent/compaction.rs`). Setting it
   to `false` sends no cache control.
+- System prompt ordering keeps static instructions and memory blocks ahead of
+  per-turn context so prefix bytes stay cache-stable; within a turn
+  (`step_index > 0`), newly discovered MCP tools are appended without reordering
+  or busting earlier tool schemas. Static `ToolDefinition` schemas in
+  `CodeTools`, `LspToolset`, `WebTools`, and `SearchAsCodeToolset` are cached
+  with `OnceLock`, and `MultiTurnAgent::tool_schema_cache` avoids recomputing
+  `genai` tool conversions or schema token sums when unchanged.
 - With the native Anthropic adapter, genai places a breakpoint on the static
   tools+system prefix. The native OpenAI adapter uses the intent for
   GPT-5.6 and later. OpenAI-compatible gateways such as OpenRouter send
@@ -76,8 +84,10 @@ Old tool results leave the working context without touching the log.
 
 - `ProjectionPolicy::clear_old_tool_results` (default `true`) replaces tool
   results outside `context.verbatim_window_turns` (default 4) with a short
-  stub. The call stays paired, the newest window stays verbatim, and a
-  spilled stub names its blob (`meerai-session/src/projection.rs`).
+  stub aligned to `clear_epoch_turns` boundaries so older turns age out in
+  cache-preserving batches rather than shifting every single turn. The call
+  stays paired, the newest window stays verbatim, and a spilled stub names its
+  blob (`meerai-session/src/projection.rs`).
 - The log keeps every result. Clearing is a projection rule, never a
   log-write rewrite.
 - The same-model summarizer keeps the parent clearing policy so its cached
@@ -97,8 +107,10 @@ A long turn can compact before it blocks.
   the last tool-pairing-balanced `StepEnded` outside the newest window
   (`meerai-session/src/compaction.rs`). A boundary never cuts between a tool
   call and its result.
-- The watermark estimate is schema-aware: the turn's tool-schema token
-  estimate is summed into the pressure check.
+- The watermark estimate uses provider-reported `last_prompt_tokens` when
+  available and otherwise sums projected history, system prompt, and
+  `tool_schema_tokens`. Multi-compaction `shadowed_ranges` accumulate cleanly so
+  earlier compacted spans stay hidden across repeated compactions.
 - With no `context.summarizer_model`, the summary request reuses the parent
   system prompt, tools, and projected history and appends
   `SUMMARY_INSTRUCTION` as the last user message, so the provider cache
@@ -132,10 +144,11 @@ Completion can be gated on an external verifier, and loops are bounded.
   under the transient classification. No partial text reaches the session
   log, and the worker recovery turn follows when the attempts are spent
   (`multi_turn_agent/turn.rs`).
-- One bounded recovery turn follows a retryable provider error or a
-  `LoopDetected` failure (`multi_turn_agent/worker.rs`,
-  `MAX_RECOVERY_ATTEMPTS = 1`). The user-visible prompt names the failure
-  and runs before the next queued prompt. Budget, config, tool, and
+- Bounded recovery attempts (`MAX_RECOVERY_ATTEMPTS = 1`) and cumulative turn
+  deadlines apply across an entire explicit user prompt including any
+  `loop_auto_continue` follow-up turns (`multi_turn_agent/worker.rs`). A
+  retryable provider error or `LoopDetected` failure queues recovery only while
+  the prompt-level attempt count and wall clock allow. Budget, config, tool, and
   non-retryable provider failures do not recover. Headless runs wait for the
   recovery turn (`RecoveryStarted`) and exit `0` when it completes
   (`meerai-cli/src/headless.rs`).
@@ -165,13 +178,17 @@ Completion can be gated on an external verifier, and loops are bounded.
   `multi_turn_agent/tools.rs`). The lenient parser first repairs malformed
   JSON (JSON-in-string unwrap, wrapper objects, invalid escapes). Valid
   values are never rewritten.
-- The request projection is cached. `request_messages` reuses the derived
-  messages while the session event count and projection policy are
-  unchanged; new events or a policy change recompute it
-  (`multi_turn_agent/mod.rs::ProjectionCache`). The cache is invalidated on
-  `set_harness`, `reload_config`, and `reset`. It is an internal
-  optimization: `Session::derive_messages` remains the single pure
-  projection, and the cache key relies on the append-only log.
+- The request projection is cached and optimized end to end: `request_messages`
+  reuses derived messages while event count and policy match
+  (`multi_turn_agent/mod.rs::ProjectionCache`), `Session::derive_messages` and
+  `latest_closed_turn` borrow the event vector in-place without cloning,
+  `shadowed_ranges` merges intervals for binary search via `is_shadowed`,
+  pinned-turn lookup uses a `HashSet`, `Session::read_blob` offloads SQLite
+  reads onto `storage::blocking`, `ScriptRuntime::detect_async` caches runtime
+  probing via `OnceLock` off the async executor, and `mcp-search` probes and
+  connects allowed servers concurrently (`buffer_unordered(8)`). Large tool
+  outputs and error outputs spill before entering the model context, and unused
+  MCP servers stay gated behind explicit discovery.
 
 ### 2.8 Recovery depth (phase 6)
 

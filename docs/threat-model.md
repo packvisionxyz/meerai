@@ -6,7 +6,7 @@ controls, and explicit residual risks.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-11-19 |
+| **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Security reviewers, operators, contributors |
 | **Scope** | All crates; CI and release packaging (`.github/workflows/`, `deny.toml`) |
 | **Related** | [harness-spec.md](harness-spec.md) · [acp.md](acp.md) · [token-efficiency.md](token-efficiency.md) · [harness-internals.md](harness-internals.md) |
@@ -100,12 +100,20 @@ to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
   via `HTTP_PROXY`/`HTTPS_PROXY` (proxy-bypassing clients are not blocked at
   the kernel boundary on Linux).
 - **Allowlist proxy (`AllowlistProxy`):** `meerai-tools/src/net_proxy.rs`
-  starts an ephemeral `127.0.0.1:0` HTTP/CONNECT proxy for the duration of
-  the command and sets `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (clearing
-  `NO_PROXY`). Allowlist entries are anchored (`^(?:...)$`) case-insensitive
-  regexes matched against `host` or `host:port`. Localhost/private/link-local/CGNAT
-  IPs and `.local`/`.localhost` names are rejected before and after DNS
-  resolution (using `is_blocked_ip`), and connections pin to the validated IP.
+  starts an ephemeral `127.0.0.1:0` HTTP/CONNECT proxy with a per-instance
+  24-byte random `Basic` credential (`http://meerai:<token>@127.0.0.1:<port>`)
+  and injects `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (clearing `NO_PROXY`).
+  Every request verifies `Proxy-Authorization` with constant-time
+  comparison (`subtle::ConstantTimeEq`), returning `407` on mismatch. Plain
+  HTTP requests strip `Proxy-Authorization`, normalize `Host` to the target
+  URL authority, and reject conflicting `Transfer-Encoding` /
+  `Content-Length` smuggling (`400`). Allowlist entries are anchored
+  (`^(?:...)$`) case-insensitive regexes matched against `host` or
+  `host:port`. Localhost, private, link-local, CGNAT, benchmark, TEST-NET,
+  reserved IPv4/IPv6 (including NAT64, 6to4, Teredo, documentation, and
+  site-local) addresses and `.local`/`.localhost` names are rejected before
+  and after DNS resolution (`is_blocked_ip`), connections pin to the
+  validated IP, and active client tunnels shut down on drop.
 - **Sensitive-path masking:** both worlds deny reads (and writes in
   `WorkspaceWrite`) on `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
   `~/.docker`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,
@@ -150,21 +158,25 @@ to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
   `_PASSWORD`, `_PASSWD`, `_CREDENTIAL`, `_CREDENTIALS`),
   case-insensitively, plus caller-configured extras.
 - **Redaction** (`redact_run`/`redact_text`, `meerai-agents/src/redact.rs`):
-  9 static regex patterns replace matches with `[REDACTED:<kind>]` —
-  Anthropic `sk-ant-`, OpenAI/OpenRouter `sk-`, Google `AIza`, GitHub
-  `ghp_`/`github_pat_`, AWS `AKIA`, Slack `xox*`, `Bearer` tokens, and PEM
-  private keys. Applied to observation stdout/stderr/hint, `ToolOutput`
-  text, `FileChange` diffs, and dispatch errors, immediately after a tool
-  run and before spill, the session log, UI events, and model text. The
-  original value is discarded; there is no log-only copy. Paths are not
-  redacted.
+  13 static regex patterns replace matches with `[REDACTED:<kind>]` —
+  Anthropic `sk-ant-`, Stripe live keys (`sk_live_`/`rk_live_`),
+  OpenAI/OpenRouter `sk-`, Google `AIza`, GitHub `gh[pousr]_`/`github_pat_`,
+  AWS `AKIA`, Slack `xox*`, Telegram bot tokens, JWTs, case-insensitive
+  `Bearer` tokens, URL basic-auth credentials (`http(s)://user:pass@`), and
+  PEM private keys (including alphanumeric labels). Applied to observation
+  stdout/stderr/hint, `ToolOutput` text, `FileChange` diffs, and dispatch
+  errors, immediately after a tool run and before spill, the session log, UI
+  events, and model text. The original value is discarded; there is no
+  log-only copy. Paths are not redacted.
 - **Credential storage** (`meerai-providers/src/secrets/vault.rs`):
   `VaultSecretStore` encrypts both API keys and ChatGPT plan OAuth credentials
   with ChaCha20-Poly1305 in `vault_secrets`; the 256-bit DEK is generated on the
   first write and stored in the OS keychain (macOS Keychain, Linux Secret
   Service, Windows Credential Manager) under service `meerai` and a per-database
-  `vault-master-key-v1-<id>` account. macOS uses `/usr/bin/security`, so the
-  keychain grants access to Apple's tool rather than to the meerai binary: a
+  `vault-master-key-v1-<id>` account. macOS reads via `/usr/bin/security` and
+  writes via `/usr/bin/security -i` over stdin (after identifier validation
+  and buffer zeroization so secrets never enter argv/`ps`). Because the
+  keychain grants access to Apple's tool rather than to the meerai binary, a
   rebuild or upgrade keeps the grant, and any process that runs as the user can
   read the item through the same tool. The vault is an at-rest control, not a
   same-user boundary (see residual risk 7). Without a keychain,
@@ -370,23 +382,29 @@ network access. MCP is an extension, not a sandbox boundary.
 caps it, and `step_limit_continuations` (default 2) can extend a cap; the
 absolute final step strips tools and asks for a summary; subagents get no
 continuations). The per-turn wall clock
-(`max_turn_secs`, default 1800, `0` disables; a subagent child gets the
-parent's remaining turn time minus a 5 s margin, with a 1 s minimum, so it
-normally fails its own turn first), per-tool timeout (default 120 s),
-`no_progress_fail_steps` (default 12; a
-turn that makes no file change on that many write steps fails; read-only
-steps do not count; a diagnostic notice fires at two thirds), and an optional
-session token cap with a Spend approval pause bound runaway execution by
-default. Breakers: the 3rd identical failing call injects a
-diagnostic and the 4th fails the turn; the 3rd identical batch injects a
-diagnostic and the 5th fails; `NoProgress` diagnoses at 8 write-less steps
-and fails at 12 (disabled in `plan` and without a write tool; read-only
-steps do not increment). Because a loop of *different* successful reads
-trips neither of those, `RepeatedRead` diagnoses the 4th repeat of the
-same read call and fails the 6th, and `ReadOnlyDrift` diagnoses the 16th
-consecutive all-read step and fails the 24th. Provider
-retries are status-classified, 3 attempts, jittered backoff; one bounded
-recovery turn follows a retryable failure.
+(`max_turn_secs`, default 1800, `0` disables; cumulative across recovery
+and `loop_auto_continue` turns for one user prompt; a subagent child gets
+the parent's remaining turn time minus a 5 s margin, with a 1 s minimum, so it
+normally fails its own turn first), per-tool timeout (default 120 s; `0`
+normalized to none; transient retries restricted to `EffectClass::Read`),
+`no_progress_fail_steps` (default 12; a turn that stalls on file edits or
+execute/external calls without a file change, non-file write, or mutating
+delegation fails; read-only steps do not count; a diagnostic notice fires at
+two thirds), and an optional session token cap with a Spend approval pause
+bound runaway execution by default. `FailureTracker` uses per-tool streaks
+and a bounded sliding window (`16` entries) with hex/number-normalized
+failures and per-tool success resets: the 3rd identical failing call injects
+a diagnostic and the 4th fails the turn (the 3rd identical multi-tool batch
+diagnoses and the 4th reports `loop detected`); `NoProgress` is disabled in
+`plan` and without mutating tools. Dynamic polling tools
+(`loop-status`, `hub-observe`, `hub-follow`, `lsp-get_diagnostics`) are
+exempt from `RepeatedRead`; `RepeatedRead` diagnoses on the 4th repeat and
+fails the 6th; `ReadOnlyDrift` diagnoses at 16 and fails at 24 (exempt in
+`plan` mode); `LoopState::total_rounds` enforces a monotonic cap
+(`MAX_TOTAL_LOOP_ROUNDS = 96`) even when `loop-plan` resets `rounds`. Provider
+retries are status-classified, 3 attempts, jittered backoff capped to remaining
+turn time; `MAX_RECOVERY_ATTEMPTS` (`1`) and `Budget`/`StepLimit` tracking
+stay cumulative per user prompt across follow-up turns.
 
 Credential vault initialization is silent when the OS keychain is available:
 meerai generates a 256-bit data key on the first write and stores it under
@@ -407,7 +425,10 @@ only narrow a preset, and step/token/cost caps stay within the parent.
 ### 2.12 Session privacy and retention
 
 Session directories are `0700` and the SQLite database plus session lock files
-are `0600` on Unix, re-tightened on open. The `sessions` row records cwd, git
+are `0600` on Unix, re-tightened on open. Private file helpers (`fs_perms`)
+write atomically via `0600` (`O_CREAT | O_EXCL`), `sync_all`, and `rename`,
+and both `write_private_sync` and `set_mode_sync` inspect `symlink_metadata`
+and refuse symlinks. The `sessions` row records cwd, git
 branch/SHA, title, model, approval mode, lineage, and timestamps.
 Retention is user-controlled only: manual `sessions prune`, opt-in
 `sessions.auto_prune_days`/`keep` (active session always spared), and
@@ -478,25 +499,24 @@ processes cannot write or delete the same live session concurrently;
   file cannot grant them.
 - **URL guard.** `web-fetch` accepts `http`/`https` only, rejects URL
   userinfo, and resolves the host before each request. Loopback, private,
-  link-local, CGNAT, broadcast, multicast, and IPv4-mapped private
-  addresses are refused, as are `localhost` and `.local` names. The
-  request then connects through a client pinned to the addresses just
-  validated, so a second lookup cannot swap in an address the guard never
-  saw. Redirects are followed manually, at most five, with the guard
-  re-applied to each hop. A redirect must stay on the approved host and
-  port, and may only upgrade `http` to `https`; any other destination is
-  refused before the next request and has to be fetched on its own, so a
-  single approval cannot be spent on an origin the user never allowed.
-  Policy and execution share one URL parser, so the `url`, `uri`, and
+  link-local, CGNAT, benchmark (`198.18.0.0/15`), TEST-NET, reserved IPv4/IPv6
+  (NAT64, 6to4, Teredo, documentation, site-local), broadcast, multicast, and
+  IPv4-mapped private addresses are refused, as are `localhost` and `.local`
+  names. Both `web-fetch` and `web-search` connect through a client pinned to
+  the addresses just validated, so a second DNS lookup cannot swap in an
+  address the guard never saw. Redirects are followed manually in `web-fetch`,
+  at most five, with the guard re-applied to each hop. A redirect must stay on
+  the approved host and port, and may only upgrade `http` to `https`; any other
+  destination is refused before the next request and has to be fetched on its
+  own, so a single approval cannot be spent on an origin the user never
+  allowed. Policy and execution share one URL parser, so the `url`, `uri`, and
   `link` argument forms always authorize exactly the URL that is fetched.
 - **Limits.** Bodies stop at 2 MiB and output at 60,000 characters. HTML is
   reduced to plain text; binary content is refused.
 - **Search.** `web-search` queries DuckDuckGo over HTTPS without an
-  account. It returns titles, URLs, and snippets only; it does not fetch
-  pages and reports a blocked provider without retrying. Its endpoint is a
-  fixed built-in host, so it runs the same address guard but keeps the
-  shared client instead of a pinned one: the pin exists for a
-  caller-supplied host, and no caller supplies this one.
+  account through the same `resolve_target` + DNS-pinned `client_for` guard.
+  It returns titles, URLs, and snippets only; it does not fetch
+  pages and reports a blocked provider without retrying.
 - **Residual risk.** A configured HTTP proxy still resolves names itself, so
   the pin does not apply through a proxy; a proxy is outside the guard's
   reach. The tools are policy gates, not a kernel boundary. In
@@ -518,11 +538,18 @@ processes cannot write or delete the same live session concurrently;
   or calling `getMe`, and `api_base_url` allows only `https://` or loopback `http://127.0.0.1` /
   `http://localhost` / `http://[::1]` without userinfo, query, or fragment. Tokens live AEAD-encrypted
   in Hub `vault_secrets` (`kind = 'telegram'`, isolated from provider keys) or connect-time
-  `token_env`, and `reqwest` errors are mapped to fixed static strings without token substrings.
+  `token_env`, `HttpTelegramApi` disables HTTP redirects (`redirect::Policy::none()`)
+  so bearer URLs cannot redirect to third-party hosts, and `reqwest` errors are
+  mapped to fixed static strings without token substrings.
   `HubTelegramBridge` uses outbound HTTPS `getUpdates` long-polling so `meerai web` remains
   loopback-only (`127.0.0.1`). Every update checks `msg.chat.id == cfg.chat_id` and sender
   `from.id` (requiring non-empty `allowed_user_ids` for negative group chat IDs), and callbacks
   only invoke existing `HubRunner` approval/question/permission methods.
+- **Worktree isolation and run chains.** `GitWorktree` workers resolve worktree
+  directories via collision-resistant hashes (`worktree.rs`), serialize per-path
+  creation and removal under an in-process mutex table, and honor the worktree
+  CWD in both `open_or_create_thread` and `open_or_create_latest_thread`. Hub
+  agent run chains enforce bounded chain depth alongside per-window cost limits.
 
 ## 3. Planned controls
 
@@ -581,7 +608,7 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
 
 ## 5. Residual risks and non-guarantees
 
-1. **Best-effort redaction and screening.** Redaction uses 9 static regex
+1. **Best-effort redaction and screening.** Redaction uses 13 static regex
    patterns with no entropy detection: novel token formats, encoded or
    split secrets, and file paths are not redacted. Screening uses 10
    English/token-marker heuristics: paraphrased, encoded, split, or
@@ -605,9 +632,10 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
 5. **Broad read visibility; unscoped LSP.** Both sandbox worlds mask the
    listed sensitive locations but allow other host reads so toolchains
    work; files beyond the scan cap/depth remain readable. LSP servers are
-   env-scrubbed but run unsandboxed; requests time out after 15 s and a
-   stalled stdin write retires the server, but there is no kernel
-   isolation for the server process.
+   env-scrubbed but run unsandboxed; requests time out after 15 s, a
+   stalled stdin write retires the server, and `read_frame` caps headers at 64,
+   header lines at 8 KiB, and `Content-Length` at 16 MiB, but there is no
+   kernel isolation for the server process.
 6. **Unsigned releases.** Until signing secrets are configured, macOS and
    Windows archives publish unsigned; Gatekeeper/SmartScreen may warn.
    Verify `SHA256SUMS.txt`.
@@ -615,8 +643,8 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
    `/usr/bin/security`. That stable Apple signature keeps the keychain grant
    across meerai rebuilds and upgrades. The grant covers the tool, not meerai:
    any process that runs as the user can read the item with
-   `security find-generic-password -w`, and a write passes the secret in hex
-   through the `security` argument list. Use another OS account or host
+   `security find-generic-password -w`, though writes go through `security -i`
+   stdin rather than argv. Use another OS account or host
    isolation for a same-user boundary. Without Secret Service/`secret-tool` (or
    with `MEERAI_DISABLE_KEYCHAIN`), the vault requires
    `MEERAI_VAULT_PASSPHRASE` and fails closed; it never falls back to plaintext.
