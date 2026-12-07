@@ -758,7 +758,9 @@ mod tests {
             parent_dir_rules: Vec::new(),
             parent_harness_config: HarnessConfig::default(),
             parent_used_tokens: 0,
+            shared_used_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             routing: None,
+            parent_agent_id: None,
         };
         Fixture {
             bridge,

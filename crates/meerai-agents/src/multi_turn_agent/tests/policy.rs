@@ -1147,8 +1147,9 @@ async fn live_set_permission_mode_to_plan_refreshes_step_tools_and_set_budget_lo
     ]));
 
     let session = memory_session();
+    let routing = Arc::new(crate::routing::RoutingCoordinator::new(1));
     let policy = PolicyEngine::new(ApprovalMode::Ask);
-    let agent = harness_agent(
+    let mut agent = harness_agent(
         streamer.clone(),
         vec![
             Box::new(EchoToolset),
@@ -1164,6 +1165,7 @@ async fn live_set_permission_mode_to_plan_refreshes_step_tools_and_set_budget_lo
         policy,
         HarnessConfig::default(),
     );
+    agent.harness_mut().unwrap().routing = Some(Arc::clone(&routing));
 
     let (cmd_tx, mut rx) = spawn_worker(agent);
     cmd_tx
@@ -1237,6 +1239,7 @@ async fn live_set_permission_mode_to_plan_refreshes_step_tools_and_set_budget_lo
     )));
 
     let _ = cmd_tx.send(AgentCommand::Quit);
+    assert_eq!(routing.cap(), Some(0.5));
 }
 
 #[tokio::test]

@@ -724,14 +724,16 @@ impl HubManagerToolset {
                 .supervisor()
                 .active_run_id(&SessionId::from(sid))
         });
+        let caller_depth = self.runner.supervisor().active_chain_depth(&orch.id);
         let run = self
             .runner
-            .run_delegated(
+            .run_delegated_with_depth(
                 &target.id,
                 req.prompt,
                 req.task_id.clone(),
                 parent_run_id,
                 Some(orch.id),
+                caller_depth,
             )
             .await
             .map_err(hub_err)?;
@@ -864,15 +866,17 @@ impl HubManagerToolset {
                 )));
             }
         }
+        let caller_depth = self.runner.supervisor().active_chain_depth(&orch.id);
         let next = self
             .runner
-            .continue_run(
+            .continue_run_with_depth(
                 &req.run_id,
                 ContinueRunRequest {
                     prompt: req.prompt,
                     inspected: req.inspected,
                     inspection_note: req.inspection_note,
                 },
+                caller_depth,
             )
             .await
             .map_err(hub_err)?;

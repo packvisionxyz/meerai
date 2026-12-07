@@ -486,6 +486,7 @@ struct SessionRecord {
     pending_approvals: VecDeque<ApprovalRequest>,
     pending_questions: VecDeque<QuestionRequest>,
     usage: UsageStatsSnapshot,
+    last_est_cost_usd: Option<f64>,
     metrics: TurnMetricsSnapshot,
     context: Option<meerai_session::ContextBreakdown>,
     loop_state: Option<meerai_session::LoopState>,
@@ -662,9 +663,27 @@ async fn run_pump(
     mut event_rx: mpsc::UnboundedReceiver<AgentEvent>,
 ) {
     while let Some(event) = event_rx.recv().await {
-        let lifecycle = lifecycle_from_agent_event(&session_id, &event);
+        let mut lifecycle = lifecycle_from_agent_event(&session_id, &event);
         match inner.state.lock() {
             Ok(mut state) => {
+                if let Some(SessionLifecycleEvent::UsageUpdated { est_cost_usd, .. }) =
+                    &mut lifecycle
+                    && let Some(record) = state.sessions.get_mut(&session_id)
+                {
+                    *est_cost_usd = match (*est_cost_usd, record.last_est_cost_usd) {
+                        (Some(cur), Some(prev)) => {
+                            let cur = cur.max(0.0);
+                            record.last_est_cost_usd = Some(cur.max(prev));
+                            Some((cur - prev).max(0.0))
+                        }
+                        (Some(cur), None) => {
+                            let cur = cur.max(0.0);
+                            record.last_est_cost_usd = Some(cur);
+                            Some(cur)
+                        }
+                        (None, _) => None,
+                    };
+                }
                 apply_agent_event(&mut state, &inner.broadcast_tx, &session_id, event.clone());
                 state.trim_session_entries(&session_id);
                 if let Some(lc) = lifecycle {

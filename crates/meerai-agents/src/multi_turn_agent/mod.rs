@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -421,6 +422,22 @@ pub(super) enum StepFailure {
     Error(TurnError),
 }
 
+pub(super) enum TokenBudgetCounter {
+    Local(Arc<AtomicU64>),
+    SubagentShared {
+        used: Arc<AtomicU64>,
+        parent_cap: Option<u64>,
+    },
+}
+
+impl TokenBudgetCounter {
+    pub(super) fn used(&self) -> &Arc<AtomicU64> {
+        match self {
+            Self::Local(used) | Self::SubagentShared { used, .. } => used,
+        }
+    }
+}
+
 struct ProjectionCache {
     event_count: usize,
     policy: ProjectionPolicy,
@@ -463,10 +480,13 @@ pub struct MultiTurnAgent {
     pub(super) task_type: meerai_common::settings::TaskType,
     pub(super) subagent_factory: Option<SubagentToolFactory>,
     pub(super) subagent_agents: Vec<meerai_common::definitions::AgentDefinition>,
+    pub(super) subagent_pricing: Option<crate::subagent::ModelPricingResolver>,
     pub(super) active_subagents: HashMap<ItemId, CancellationToken>,
     pub(super) memory_capture: Option<crate::memory::MemoryCapture>,
     pub(super) loop_state: Option<meerai_skills::LoopHandle>,
+    pub(super) token_counter: TokenBudgetCounter,
     pub(super) loop_auto_continue: bool,
+    pub(super) auto_recovery: bool,
     pub(super) auto_approved_notified: bool,
 }
 
@@ -529,10 +549,13 @@ impl MultiTurnAgent {
             task_type: meerai_common::settings::TaskType::Default,
             subagent_factory: None,
             subagent_agents: Vec::new(),
+            subagent_pricing: None,
             active_subagents: HashMap::new(),
             memory_capture: None,
             loop_state: None,
+            token_counter: TokenBudgetCounter::Local(Arc::new(AtomicU64::new(0))),
             loop_auto_continue: true,
+            auto_recovery: true,
             auto_approved_notified: false,
         }
     }
@@ -586,6 +609,36 @@ impl MultiTurnAgent {
 
     pub fn loop_auto_continue(&self) -> bool {
         self.loop_auto_continue
+    }
+
+    pub fn set_auto_recovery(&mut self, auto: bool) {
+        self.auto_recovery = auto;
+    }
+
+    pub fn auto_recovery(&self) -> bool {
+        self.auto_recovery
+    }
+
+    pub fn set_subagent_pricing_resolver(
+        &mut self,
+        resolver: crate::subagent::ModelPricingResolver,
+    ) {
+        self.subagent_pricing = Some(resolver);
+    }
+
+    pub(crate) fn set_subagent_token_budget(
+        &mut self,
+        used: Arc<AtomicU64>,
+        parent_cap: Option<u64>,
+    ) {
+        self.token_counter = TokenBudgetCounter::SubagentShared { used, parent_cap };
+    }
+
+    pub(crate) fn subagent_parent_token_cap(&self) -> Option<u64> {
+        match &self.token_counter {
+            TokenBudgetCounter::SubagentShared { parent_cap, .. } => *parent_cap,
+            TokenBudgetCounter::Local(_) => None,
+        }
     }
 
     pub fn emit_loop_updated(&self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
@@ -777,13 +830,18 @@ impl MultiTurnAgent {
             parent_dir_rules: harness.policy.dir_rules().to_vec(),
             parent_harness_config: harness.config.clone(),
             parent_used_tokens: self.cumulative_usage_tokens(),
+            shared_used_tokens: Arc::clone(self.token_counter.used()),
             routing: harness.routing.clone(),
+            parent_agent_id: harness.agent_id.clone(),
         };
 
-        let toolset =
+        let mut toolset =
             SubagentToolset::new(self.streamer.clone(), self.shared_model.clone(), factory)
                 .with_custom_agents(self.subagent_agents.clone())
                 .with_hooks(self.hooks.clone());
+        if let Some(resolver) = &self.subagent_pricing {
+            toolset = toolset.with_pricing_resolver(Arc::clone(resolver));
+        }
 
         let mut args = serde_json::json!({
             "agent": spec.agent,
@@ -849,13 +907,11 @@ impl MultiTurnAgent {
                 }
                 Some(usage) = usage_rx.recv() => {
                     self.cumulative_usage.add(usage);
-                    let est_cost_usd = self.estimated_cost(self.cumulative_usage);
-                    self.note_routing_cost(est_cost_usd);
-                    self.record_usage_row(None, &usage, est_cost_usd).await;
+                    let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
                     let _ = event_tx.send(AgentEvent::UsageUpdated {
                         usage,
                         cumulative: self.cumulative_usage,
-                        est_cost_usd,
+                        est_cost_usd: cumulative_cost_usd,
                     });
                 }
                 Some(grant) = grant_rx.recv() => {
@@ -1236,6 +1292,9 @@ impl MultiTurnAgent {
         if let Some(usage) = seeded {
             self.cumulative_usage = usage;
         }
+        if let TokenBudgetCounter::Local(used) = &self.token_counter {
+            used.store(self.cumulative_usage_tokens(), Ordering::Relaxed);
+        }
         self.harness = Some(harness);
         self.projection_cache = None;
     }
@@ -1435,6 +1494,9 @@ impl MultiTurnAgent {
         self.chat_history.clear();
         self.session_id = generate_opencode_session_id();
         self.cumulative_usage = Usage::default();
+        if let TokenBudgetCounter::Local(used) = &self.token_counter {
+            used.store(0, Ordering::Relaxed);
+        }
         self.pending_steers.clear();
         self.pending_compact = None;
         self.failure_tracker = FailureTracker::default();

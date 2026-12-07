@@ -44,8 +44,8 @@ pub use routing::{
     DEFAULT_GLOBAL_CONCURRENCY, RoutingCoordinator, RoutingPermit, resolve_route, route_model,
 };
 pub use subagent::{
-    BuiltinAgent, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory, SubagentToolset, builtin_agents,
-    find_builtin_agent,
+    BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory,
+    SubagentToolset, builtin_agents, find_builtin_agent,
 };
 pub use workspace::{
     WORKSPACE_CD_TOOL, WorkspaceAction, WorkspaceCd, WorkspaceToolset, action_from_answer,

@@ -106,6 +106,7 @@ pub fn spawn_worker(
                     }) = queued.pop_front()
                     {
                         let harnessed = agent.harness.is_some();
+                        let auto_recovery = agent.auto_recovery();
                         let cancel = CancellationToken::new();
                         let mut pending_quit = false;
                         let mut pending_reset = false;
@@ -154,6 +155,7 @@ pub fn spawn_worker(
                                                                     _ => false,
                                                                 };
                                                                 let will_recover = recoverable
+                                                                    && auto_recovery
                                                                     && recovery_attempts < MAX_RECOVERY_ATTEMPTS
                                                                     && !pending_quit
                                                                     && !pending_reset;

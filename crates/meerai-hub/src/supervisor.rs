@@ -684,8 +684,9 @@ impl HubSupervisor {
                 state
                     .active
                     .values()
-                    .find(|run| run.agent_id == agent_id)
+                    .filter(|run| run.agent_id == agent_id)
                     .map(|run| run.chain_depth)
+                    .max()
             })
             .unwrap_or(0)
     }
@@ -770,8 +771,21 @@ impl HubSupervisor {
                     drop_failed.push((item.run_id, format!("agent '{}' is paused", agent.name)));
                     continue;
                 }
+                let now = now_millis();
+                let (inflight_agent, inflight_ws) = {
+                    let Ok(state) = self.state.lock() else {
+                        break;
+                    };
+                    inflight_budget_totals(&state, &agent, now)
+                };
                 if let Err(HubError::BudgetExceeded(msg)) =
-                    check_agent_and_workspace_budget(&self.store, &agent, now_millis())
+                    check_agent_and_workspace_budget_with_inflight(
+                        &self.store,
+                        &agent,
+                        now,
+                        inflight_agent,
+                        inflight_ws,
+                    )
                 {
                     drop_failed.push((item.run_id, msg));
                     continue;
@@ -1296,87 +1310,178 @@ impl HubSupervisor {
         self: &Arc<Self>,
         permit: OwnedSemaphorePermit,
     ) -> Option<OwnedSemaphorePermit> {
-        let mut state = self.state.lock().ok()?;
-        let ready: Vec<_> = state
-            .active
-            .iter()
-            .filter(|(_, run)| run.parked && run.pending_input.is_some())
-            .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
-            .collect();
-        for (sid, agent_id) in ready {
-            let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) else {
-                continue;
+        let mut failed_runs: Vec<(SessionId, ActiveRunState, String)> = Vec::new();
+        let mut remaining_permit = Some(permit);
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return remaining_permit;
             };
-            if agent.state != HubAgentState::Active
-                || agent
-                    .max_concurrency
-                    .is_some_and(|max| state.active_for_agent(&agent_id) >= max as usize)
-            {
-                continue;
-            }
-            let lock_paths = resolve_write_lock_paths(&self.store, &agent);
-            let write_guard = if lock_paths.is_empty() {
-                None
-            } else {
-                let Some(guard) = try_acquire_write_lock(&self.write_locks, &lock_paths) else {
+            let ready: Vec<_> = state
+                .active
+                .iter()
+                .filter(|(_, run)| run.parked && run.pending_input.is_some())
+                .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
+                .collect();
+            for (sid, agent_id) in ready {
+                let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) else {
                     continue;
                 };
-                Some(guard)
-            };
-            let Some(active) = state.active.get_mut(&sid) else {
-                continue;
-            };
-            let remaining = active.run_deadline.saturating_sub(active.active_elapsed);
-            if !active.run_deadline.is_zero() && remaining.is_zero() {
-                active.pending_input = None;
-                active.deadline_exceeded = true;
-                let _ = self.registry.cancel_turn(&sid);
-                continue;
-            }
-            let Some(input) = active.pending_input.take() else {
-                continue;
-            };
-            let sent = match input {
-                ParkedInput::Approval(id, decision, scope) => {
-                    self.registry.decide_approval(&sid, id, decision, scope)
+                if agent.state != HubAgentState::Active
+                    || agent
+                        .max_concurrency
+                        .is_some_and(|max| state.active_for_agent(&agent_id) >= max as usize)
+                {
+                    continue;
                 }
-                ParkedInput::Question(id, answers) => {
-                    self.registry.answer_question(&sid, id, answers)
+                let now = now_millis();
+                let (inflight_agent, inflight_ws) = inflight_budget_totals(&state, &agent, now);
+                if let Err(HubError::BudgetExceeded(msg)) =
+                    check_agent_and_workspace_budget_with_inflight(
+                        &self.store,
+                        &agent,
+                        now,
+                        inflight_agent,
+                        inflight_ws,
+                    )
+                {
+                    if let Some(active) = state.active.get_mut(&sid) {
+                        active.pending_input = None;
+                        active.budget_exceeded = Some(msg.clone());
+                    }
+                    if self.registry.cancel_turn(&sid).is_err()
+                        && let Some(mut failed) = state.active.remove(&sid)
+                    {
+                        if let Some(handle) = failed.deadline_task.take() {
+                            handle.abort();
+                        }
+                        failed.write_guard.take();
+                        failed.active_permit.take();
+                        failed_runs.push((sid, failed, msg));
+                    }
+                    continue;
                 }
-                ParkedInput::EnvResume(tx) => {
-                    let _ = tx.send(());
-                    Ok(())
+                let lock_paths = resolve_write_lock_paths(&self.store, &agent);
+                let write_guard = if lock_paths.is_empty() {
+                    None
+                } else {
+                    let Some(guard) = try_acquire_write_lock(&self.write_locks, &lock_paths) else {
+                        continue;
+                    };
+                    Some(guard)
+                };
+                let Some(active) = state.active.get_mut(&sid) else {
+                    drop(write_guard);
+                    continue;
+                };
+                let remaining = active.run_deadline.saturating_sub(active.active_elapsed);
+                if !active.run_deadline.is_zero() && remaining.is_zero() {
+                    active.pending_input = None;
+                    active.deadline_exceeded = true;
+                    drop(write_guard);
+                    let _ = self.registry.cancel_turn(&sid);
+                    continue;
                 }
-            };
-            if sent.is_err() {
-                if let Some(active) = state.active.get_mut(&sid) {
-                    active.parked = false;
+                let Some(input) = active.pending_input.take() else {
+                    drop(write_guard);
+                    continue;
+                };
+                let sent = match input {
+                    ParkedInput::Approval(id, decision, scope) => {
+                        self.registry.decide_approval(&sid, id, decision, scope)
+                    }
+                    ParkedInput::Question(id, answers) => {
+                        self.registry.answer_question(&sid, id, answers)
+                    }
+                    ParkedInput::EnvResume(tx) => {
+                        let _ = tx.send(());
+                        Ok(())
+                    }
+                };
+                if sent.is_err() {
+                    drop(write_guard);
+                    if let Some(mut failed) = state.active.remove(&sid) {
+                        if let Some(handle) = failed.deadline_task.take() {
+                            handle.abort();
+                        }
+                        failed.write_guard.take();
+                        failed.active_permit.take();
+                        failed_runs.push((
+                            sid,
+                            failed,
+                            "worker exited before resuming parked input".to_string(),
+                        ));
+                    }
+                    continue;
+                }
+                let Some(active) = state.active.get_mut(&sid) else {
+                    drop(write_guard);
+                    continue;
+                };
+                active.active_permit = remaining_permit.take();
+                active.write_guard = write_guard;
+                active.parked = false;
+                active.last_event_at_ms = now;
+                active.active_since = Some(Instant::now());
+                if !active.run_deadline.is_zero() {
+                    active.deadline_task =
+                        Some(self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
+                }
+                if let Ok(Some(run)) = self.store.hub().update_run_state(
+                    &active.run_id,
+                    HubRunState::Running,
+                    None,
+                    None,
+                    None,
+                ) {
+                    self.emit_sse(HubSseEvent::RunUpdated { run });
                 }
                 self.emit_sse(HubSseEvent::InboxUpdated);
-                continue;
+                break;
             }
-            active.active_permit = Some(permit);
-            active.write_guard = write_guard;
-            active.parked = false;
-            active.last_event_at_ms = now_millis();
-            active.active_since = Some(Instant::now());
-            if !active.run_deadline.is_zero() {
-                active.deadline_task =
-                    Some(self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
-            }
-            if let Ok(Some(run)) = self.store.hub().update_run_state(
-                &active.run_id,
-                HubRunState::Running,
-                None,
-                None,
-                None,
-            ) {
-                self.emit_sse(HubSseEvent::RunUpdated { run });
-            }
-            self.emit_sse(HubSseEvent::InboxUpdated);
-            return None;
         }
-        Some(permit)
+        for (sid, active, reason) in failed_runs {
+            self.finalize_removed_run_failure(&sid, active, reason);
+        }
+        remaining_permit
+    }
+
+    fn finalize_removed_run_failure(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+        mut active: ActiveRunState,
+        error: String,
+    ) {
+        if let Some(handle) = active.deadline_task.take() {
+            handle.abort();
+        }
+        if let Ok(mut set) = self.stalled_notified.lock() {
+            set.remove(&active.run_id);
+        }
+        self.registry.clear_pending_inputs(session_id);
+        drop(active.write_guard.take());
+        drop(active.active_permit.take());
+
+        if let Ok(Some(updated)) = self.store.hub().update_run_state(
+            &active.run_id,
+            HubRunState::Failed,
+            None,
+            Some(active.live_cost_usd),
+            Some(&error),
+        ) {
+            self.emit_sse(HubSseEvent::RunUpdated {
+                run: updated.clone(),
+            });
+            self.record_notification(&updated);
+        }
+        self.maybe_notify_manager(
+            active.agent_id,
+            active.run_id,
+            active.chain_depth.saturating_add(1),
+            WorkerTransition::Failed,
+            error,
+        );
+        self.emit_sse(HubSseEvent::InboxUpdated);
+        self.dispatch_notify.notify_one();
     }
 
     fn handle_usage_updated(
@@ -1530,6 +1635,9 @@ impl HubSupervisor {
         if let Some(handle) = active.deadline_task.take() {
             handle.abort();
         }
+        if let Ok(mut set) = self.stalled_notified.lock() {
+            set.remove(&active.run_id);
+        }
         self.registry.clear_pending_inputs(session_id);
         drop(active.write_guard.take());
         drop(active.active_permit.take());
@@ -1608,6 +1716,9 @@ impl HubSupervisor {
         if let Some(mut active) = removed {
             if let Some(handle) = active.deadline_task.take() {
                 handle.abort();
+            }
+            if let Ok(mut set) = self.stalled_notified.lock() {
+                set.remove(&active.run_id);
             }
             self.registry.clear_pending_inputs(session_id);
             drop(active.write_guard.take());
@@ -2461,10 +2572,43 @@ pub(crate) fn check_agent_and_workspace_budget(
     agent: &HubAgent,
     now_ms: u64,
 ) -> Result<(), HubError> {
+    check_agent_and_workspace_budget_with_inflight(store, agent, now_ms, 0.0, 0.0)
+}
+
+fn inflight_budget_totals(state: &SupervisorState, agent: &HubAgent, now_ms: u64) -> (f64, f64) {
+    let agent_window_start = agent.cost_window.window_start_ms(now_ms);
+    let mut agent_baseline = 0.0f64;
+    let mut agent_live = 0.0f64;
+    let mut ws_baseline = 0.0f64;
+    let mut ws_live = 0.0f64;
+    for active in state.active.values() {
+        if active.agent_id == agent.id && active.window_start_ms == agent_window_start {
+            agent_baseline = agent_baseline.max(active.baseline_cost_usd);
+            agent_live += active.agent_live_cost_usd;
+        }
+        if active.workspace == agent.workspace
+            && active.workspace_window_start_ms
+                == active.workspace_cost_window.window_start_ms(now_ms)
+        {
+            ws_baseline = ws_baseline.max(active.baseline_workspace_cost_usd);
+            ws_live += active.workspace_live_cost_usd;
+        }
+    }
+    (agent_baseline + agent_live, ws_baseline + ws_live)
+}
+
+fn check_agent_and_workspace_budget_with_inflight(
+    store: &Store,
+    agent: &HubAgent,
+    now_ms: u64,
+    inflight_agent: f64,
+    inflight_workspace: f64,
+) -> Result<(), HubError> {
     if let Some(cap) = agent.max_cost_usd {
-        let spent = store
+        let persisted = store
             .usage()
             .cost_by_agent_since(&agent.id, agent.cost_window.window_start_ms(now_ms))?;
+        let spent = persisted.max(inflight_agent);
         if spent >= cap {
             return Err(HubError::BudgetExceeded(format!(
                 "agent '{}' {} spend cap reached (${spent:.4} / ${cap:.4})",
@@ -2476,9 +2620,10 @@ pub(crate) fn check_agent_and_workspace_budget(
     if let Some(ws) = store.hub().get_workspace_by_path(&agent.workspace)?
         && let Some(cap) = ws.max_cost_usd
     {
-        let spent = store
+        let persisted = store
             .usage()
             .cost_by_workspace_since(&agent.workspace, ws.cost_window.window_start_ms(now_ms))?;
+        let spent = persisted.max(inflight_workspace);
         if spent >= cap {
             return Err(HubError::BudgetExceeded(format!(
                 "workspace '{}' {} spend cap reached (${spent:.4} / ${cap:.4})",

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, OnceLock, RwLock};
 use tokio::time::Instant;
 
 use async_trait::async_trait;
@@ -21,7 +22,7 @@ use crate::events::{
     AgentCommand, AgentEvent, ApprovalDecision, ApprovalRequest, ItemDelta, ItemId, ItemStatus,
     SessionItem, TurnEndReason,
 };
-use crate::harness::{AgentHarness, HarnessConfig};
+use crate::harness::{AgentHarness, HarnessConfig, TokenPricing};
 use crate::hooks::{HookContext, HookDecision, HookEngine};
 use crate::multi_turn_agent::{ChatStreamer, MultiTurnAgent, MultiTurnAgentConfig};
 
@@ -122,6 +123,8 @@ pub fn find_builtin_agent(id: &str) -> Option<&'static BuiltinAgent> {
 pub type SubagentToolFactory =
     Arc<dyn Fn(bool /* read_only */) -> Vec<Box<dyn Toolset>> + Send + Sync>;
 
+pub type ModelPricingResolver = Arc<dyn Fn(&str, &str) -> Option<TokenPricing> + Send + Sync>;
+
 pub(crate) struct ForwardedApproval {
     pub(crate) request: ApprovalRequest,
     pub(crate) reply: oneshot::Sender<(ApprovalDecision, Option<GrantScope>)>,
@@ -155,7 +158,9 @@ pub(crate) struct SubagentBridge {
     pub(crate) parent_dir_rules: Vec<meerai_policy::DirPermissionRule>,
     pub(crate) parent_harness_config: HarnessConfig,
     pub(crate) parent_used_tokens: u64,
+    pub(crate) shared_used_tokens: Arc<AtomicU64>,
     pub(crate) routing: Option<Arc<crate::routing::RoutingCoordinator>>,
+    pub(crate) parent_agent_id: Option<String>,
 }
 
 tokio::task_local! {
@@ -229,6 +234,17 @@ impl SubagentMonitor {
             ..Self::default()
         }
     }
+}
+
+fn bundled_model_pricing(provider: &str, model: &str) -> Option<TokenPricing> {
+    static BUNDLED: OnceLock<meerai_common::providers::ProviderCatalog> = OnceLock::new();
+    let catalog =
+        BUNDLED.get_or_init(|| meerai_common::providers::ProviderCatalog::load_with_user_dir(None));
+    let info = catalog.model_info(provider, model)?;
+    Some(TokenPricing {
+        input_per_mtok: info.input_cost_per_mtok?,
+        output_per_mtok: info.output_cost_per_mtok?,
+    })
 }
 
 fn estimated_cost(usage: Usage, config: &HarnessConfig) -> Option<f64> {
@@ -515,6 +531,7 @@ pub struct SubagentToolset {
     custom_agents: Vec<AgentDefinition>,
     allowed_agent_types: Option<Vec<String>>,
     hooks: Option<Arc<HookEngine>>,
+    pricing_resolver: Option<ModelPricingResolver>,
 }
 
 impl SubagentToolset {
@@ -530,6 +547,7 @@ impl SubagentToolset {
             custom_agents: Vec::new(),
             allowed_agent_types: None,
             hooks: None,
+            pricing_resolver: None,
         }
     }
 
@@ -549,6 +567,11 @@ impl SubagentToolset {
 
     pub fn with_hooks(mut self, hooks: Arc<HookEngine>) -> Self {
         self.hooks = Some(hooks);
+        self
+    }
+
+    pub fn with_pricing_resolver(mut self, resolver: ModelPricingResolver) -> Self {
+        self.pricing_resolver = Some(resolver);
         self
     }
 
@@ -878,7 +901,7 @@ impl Toolset for SubagentToolset {
                 .map(|(provider, _)| provider.trim().to_string())
                 .filter(|provider| !provider.is_empty())
         });
-        if let Some(provider) = child_provider {
+        if let Some(provider) = child_provider.as_deref() {
             child_agent.set_provider(provider);
         }
         child_agent.set_task_type(subagent_task_type(&agent_id));
@@ -886,6 +909,23 @@ impl Toolset for SubagentToolset {
             child_agent.set_hooks(hooks.clone());
         }
 
+        let mut monitor_config = bridge
+            .as_ref()
+            .map_or_else(HarnessConfig::default, |b| b.parent_harness_config.clone());
+        if child_model != parent_model {
+            let child_prov = child_provider
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::routing::provider_of(&child_model));
+            let resolved_pricing = self
+                .pricing_resolver
+                .as_ref()
+                .and_then(|resolver| resolver(&child_prov, &child_model))
+                .or_else(|| bundled_model_pricing(&child_prov, &child_model));
+            if resolved_pricing.is_some() {
+                monitor_config.token_pricing = resolved_pricing;
+            }
+        }
         let mut child_mode = if read_only {
             ApprovalMode::Plan
         } else {
@@ -939,26 +979,32 @@ impl Toolset for SubagentToolset {
             for grant in &bridge.parent_policy_grants {
                 child_policy.record_grant(grant.clone());
             }
-            let mut child_harness_config = bridge.parent_harness_config.clone();
+            let mut child_harness_config = monitor_config.clone();
             child_harness_config.max_steps_per_turn = max_steps;
             child_harness_config.step_limit_continuations = 0;
             child_harness_config.max_turn_secs =
                 child_turn_secs(bridge.turn_deadline, Instant::now());
+            child_harness_config.max_session_tokens = None;
             child_agent.set_harness(AgentHarness {
                 session: child_session,
                 policy: child_policy,
                 config: child_harness_config,
                 routing: bridge.routing.clone(),
-                agent_id: None,
+                agent_id: bridge.parent_agent_id.clone(),
             });
-            if let Some(cap) = child_session_token_cap(
+            child_agent.set_subagent_token_budget(
+                Arc::clone(&bridge.shared_used_tokens),
                 bridge.parent_harness_config.max_session_tokens,
-                bridge.parent_used_tokens,
-                child_agent.cumulative_usage_tokens(),
-                parsed.max_tokens,
-            ) {
-                child_initial_cap = Some(cap);
-                child_agent.set_max_session_tokens(Some(cap));
+            );
+            if let Some(requested) = parsed.max_tokens {
+                let cap = child_session_token_cap(
+                    None,
+                    bridge.parent_used_tokens,
+                    child_agent.cumulative_usage_tokens(),
+                    Some(requested),
+                );
+                child_initial_cap = cap;
+                child_agent.set_max_session_tokens(cap);
             }
         }
 
@@ -995,7 +1041,7 @@ impl Toolset for SubagentToolset {
             let mut turn_fut = std::pin::pin!(child_agent.prompt_streaming_with_commands(
                 &parsed.task,
                 &child_event_tx,
-                child_cancel,
+                child_cancel.clone(),
                 &mut child_cmd_rx,
             ));
 
@@ -1006,6 +1052,8 @@ impl Toolset for SubagentToolset {
                         handle_child_event(
                             event,
                             bridge.as_ref(),
+                            &monitor_config,
+                            &child_cancel,
                             &child_cmd_tx,
                             &mut monitor,
                         );
@@ -1015,7 +1063,14 @@ impl Toolset for SubagentToolset {
         };
 
         while let Ok(event) = child_event_rx.try_recv() {
-            handle_child_event(event, bridge.as_ref(), &child_cmd_tx, &mut monitor);
+            handle_child_event(
+                event,
+                bridge.as_ref(),
+                &monitor_config,
+                &child_cancel,
+                &child_cmd_tx,
+                &mut monitor,
+            );
         }
 
         if let Some(bridge) = &bridge
@@ -1026,6 +1081,19 @@ impl Toolset for SubagentToolset {
                     && !bridge.parent_policy_grants.contains(&grant)
                 {
                     let _ = bridge.grant_tx.send(grant);
+                }
+            }
+            if let Some(initial_parent_cap) = bridge.parent_harness_config.max_session_tokens {
+                match child_agent.subagent_parent_token_cap() {
+                    None => {
+                        let _ = bridge.budget_tx.send(SubagentBudgetUpdate::Unlimited);
+                    }
+                    Some(final_cap) if final_cap > initial_parent_cap => {
+                        let _ = bridge.budget_tx.send(SubagentBudgetUpdate::Increase(
+                            final_cap - initial_parent_cap,
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
             if let Some(initial_cap) = child_initial_cap {
@@ -1109,6 +1177,8 @@ impl Toolset for SubagentToolset {
 fn handle_child_event(
     event: AgentEvent,
     bridge: Option<&SubagentBridge>,
+    pricing_config: &HarnessConfig,
+    child_cancel: &CancellationToken,
     child_cmd_tx: &mpsc::UnboundedSender<AgentCommand>,
     monitor: &mut SubagentMonitor,
 ) {
@@ -1120,7 +1190,8 @@ fn handle_child_event(
             monitor.usage = cumulative;
             if let Some(bridge) = bridge {
                 let _ = bridge.usage_tx.send(usage);
-                if emit_subagent_progress(bridge, monitor) {
+                if emit_subagent_progress(bridge, pricing_config, monitor) {
+                    child_cancel.cancel();
                     let _ = child_cmd_tx.send(AgentCommand::Cancel);
                 }
             }
@@ -1130,7 +1201,7 @@ fn handle_child_event(
         } => {
             monitor.active_tool = Some(name);
             if let Some(bridge) = bridge {
-                emit_subagent_progress(bridge, monitor);
+                emit_subagent_progress(bridge, pricing_config, monitor);
             }
         }
         AgentEvent::ItemCompleted {
@@ -1138,7 +1209,7 @@ fn handle_child_event(
         } => {
             monitor.active_tool = None;
             if let Some(bridge) = bridge {
-                emit_subagent_progress(bridge, monitor);
+                emit_subagent_progress(bridge, pricing_config, monitor);
             }
         }
         AgentEvent::ApprovalRequested { request } => {
@@ -1185,8 +1256,12 @@ fn handle_child_event(
     }
 }
 
-fn emit_subagent_progress(bridge: &SubagentBridge, monitor: &SubagentMonitor) -> bool {
-    let est_cost_usd = estimated_cost(monitor.usage, &bridge.parent_harness_config);
+fn emit_subagent_progress(
+    bridge: &SubagentBridge,
+    pricing_config: &HarnessConfig,
+    monitor: &SubagentMonitor,
+) -> bool {
+    let est_cost_usd = estimated_cost(monitor.usage, pricing_config);
     let _ = bridge.event_tx.send(AgentEvent::ItemDelta {
         item_id: monitor.item_id.clone(),
         delta: ItemDelta::SubagentProgress {

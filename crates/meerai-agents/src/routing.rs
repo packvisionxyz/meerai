@@ -96,7 +96,6 @@ impl RoutingCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(provider)
             .cloned();
-        let global = self.global.clone().acquire_owned().await.ok()?;
         let provider_permit = match provider_semaphore {
             Some(semaphore) => {
                 let permit = semaphore.acquire_owned().await.ok();
@@ -105,6 +104,7 @@ impl RoutingCoordinator {
             }
             None => None,
         };
+        let global = self.global.clone().acquire_owned().await.ok()?;
         Some(RoutingPermit {
             _global: global,
             _provider: provider_permit,
@@ -234,6 +234,30 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn saturated_provider_does_not_starve_other_providers_on_global_slots() {
+        let settings = RoutingSettings {
+            routes: vec![
+                route(TaskType::Build, "openai", "o3", Some(1)),
+                route(TaskType::Explore, "anthropic", "sonnet", Some(1)),
+            ],
+        };
+        let coordinator = Arc::new(RoutingCoordinator::from_settings(&settings, 2));
+        let held_openai = coordinator.acquire("openai").await.unwrap();
+        let waiter_coordinator = Arc::clone(&coordinator);
+        let waiter = tokio::spawn(async move { waiter_coordinator.acquire("openai").await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let anthropic =
+            tokio::time::timeout(Duration::from_millis(100), coordinator.acquire("anthropic"))
+                .await
+                .expect("anthropic must not be starved behind queued openai waiters")
+                .expect("anthropic permit");
+        drop(anthropic);
+        drop(held_openai);
+        assert!(waiter.await.unwrap().is_some());
     }
 
     #[tokio::test]

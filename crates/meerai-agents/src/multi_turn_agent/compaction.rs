@@ -476,12 +476,18 @@ impl MultiTurnAgent {
             return;
         };
         self.cumulative_usage.add(usage);
-        let est_cost_usd = self.estimated_cost(self.cumulative_usage);
-        self.note_routing_cost(est_cost_usd);
+        let step_tokens = usage.total_tokens.unwrap_or(0).max(0) as u64;
+        self.token_counter
+            .used()
+            .fetch_add(step_tokens, std::sync::atomic::Ordering::Relaxed);
+        let step_cost_usd = self.estimated_cost(usage);
+        let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
+        self.note_routing_cost(step_cost_usd);
+        self.record_usage_row(None, &usage, step_cost_usd).await;
         let _ = event_tx.send(AgentEvent::UsageUpdated {
             usage,
             cumulative: self.cumulative_usage,
-            est_cost_usd,
+            est_cost_usd: cumulative_cost_usd,
         });
         self.log_event(
             event_tx,
@@ -576,27 +582,96 @@ impl MultiTurnAgent {
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
     ) -> BudgetOutcome {
-        let Some((cap, window)) = self.harness.as_ref().and_then(|harness| {
-            harness
-                .config
-                .max_session_tokens
-                .map(|cap| (cap, harness.config.context_window_tokens))
-        }) else {
+        let window = self
+            .harness
+            .as_ref()
+            .map_or(0, |harness| harness.config.context_window_tokens);
+
+        let shared_breach = match &self.token_counter {
+            TokenBudgetCounter::SubagentShared {
+                used,
+                parent_cap: Some(cap),
+            } if *cap > 0 => {
+                let total = used.load(std::sync::atomic::Ordering::Relaxed);
+                (total >= *cap).then_some((total, *cap))
+            }
+            _ => None,
+        };
+        if let Some((used, cap)) = shared_breach {
+            let outcome = self
+                .request_token_budget_decision(turn_id, used, cap, event_tx, cancel, inbox)
+                .await;
+            return match outcome {
+                TokenBudgetDecision::Continue => {
+                    if let TokenBudgetCounter::SubagentShared { parent_cap, .. } =
+                        &mut self.token_counter
+                    {
+                        *parent_cap = Some(cap.saturating_add(window));
+                    }
+                    BudgetOutcome::Continue
+                }
+                TokenBudgetDecision::Unlimited => {
+                    if let TokenBudgetCounter::SubagentShared { parent_cap, .. } =
+                        &mut self.token_counter
+                    {
+                        *parent_cap = None;
+                    }
+                    BudgetOutcome::Continue
+                }
+                TokenBudgetDecision::Other(result) => result,
+            };
+        }
+
+        let Some(cap) = self
+            .harness
+            .as_ref()
+            .and_then(|harness| harness.config.max_session_tokens)
+        else {
             return BudgetOutcome::Continue;
         };
         if cap == 0 {
             return BudgetOutcome::Continue;
         }
 
-        let used = self
-            .cumulative_usage
-            .total_tokens
-            .map(|tokens| tokens.max(0) as u64)
-            .unwrap_or(0);
+        let used = match &self.token_counter {
+            TokenBudgetCounter::Local(shared) => self
+                .cumulative_usage_tokens()
+                .max(shared.load(std::sync::atomic::Ordering::Relaxed)),
+            TokenBudgetCounter::SubagentShared { .. } => self.cumulative_usage_tokens(),
+        };
         if used < cap {
             return BudgetOutcome::Continue;
         }
 
+        match self
+            .request_token_budget_decision(turn_id, used, cap, event_tx, cancel, inbox)
+            .await
+        {
+            TokenBudgetDecision::Continue => {
+                if let Some(harness) = &mut self.harness {
+                    harness.config.max_session_tokens = Some(cap.saturating_add(window));
+                }
+                BudgetOutcome::Continue
+            }
+            TokenBudgetDecision::Unlimited => {
+                if let Some(harness) = &mut self.harness {
+                    harness.config.max_session_tokens = None;
+                }
+                BudgetOutcome::Continue
+            }
+            TokenBudgetDecision::Other(result) => result,
+        }
+    }
+
+    async fn request_token_budget_decision(
+        &mut self,
+        turn_id: &TurnId,
+        used: u64,
+        cap: u64,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+        inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+    ) -> TokenBudgetDecision {
         let request_id = RequestId::new();
         let preview = ApprovalPreview {
             title: "Session token budget reached".to_string(),
@@ -626,28 +701,26 @@ impl MultiTurnAgent {
             .await;
 
         match outcome.decision {
-            ApprovalDecision::Accept => {
-                if let Some(harness) = &mut self.harness {
-                    harness.config.max_session_tokens = Some(cap.saturating_add(window));
-                }
-                BudgetOutcome::Continue
-            }
-            ApprovalDecision::AcceptForSession => {
-                if let Some(harness) = &mut self.harness {
-                    harness.config.max_session_tokens = None;
-                }
-                BudgetOutcome::Continue
-            }
+            ApprovalDecision::Accept => TokenBudgetDecision::Continue,
+            ApprovalDecision::AcceptForSession => TokenBudgetDecision::Unlimited,
             ApprovalDecision::Cancel => {
                 cancel.cancel();
-                BudgetOutcome::Cancelled
+                TokenBudgetDecision::Other(BudgetOutcome::Cancelled)
             }
-            ApprovalDecision::Decline => BudgetOutcome::Declined {
+            ApprovalDecision::Decline => TokenBudgetDecision::Other(BudgetOutcome::Declined {
                 detail: TOKEN_BUDGET_DECLINED.to_string(),
-            },
-            ApprovalDecision::DeclineWithReason(reason) => BudgetOutcome::Declined {
-                detail: format!("{TOKEN_BUDGET_DECLINED}: {reason}"),
-            },
+            }),
+            ApprovalDecision::DeclineWithReason(reason) => {
+                TokenBudgetDecision::Other(BudgetOutcome::Declined {
+                    detail: format!("{TOKEN_BUDGET_DECLINED}: {reason}"),
+                })
+            }
         }
     }
+}
+
+enum TokenBudgetDecision {
+    Continue,
+    Unlimited,
+    Other(BudgetOutcome),
 }

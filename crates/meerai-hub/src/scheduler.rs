@@ -169,6 +169,14 @@ impl HubScheduler {
                     continue;
                 }
 
+                if let Err(err) =
+                    crate::supervisor::check_agent_and_workspace_budget(&self.store, &agent, now_ms)
+                {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                    continue;
+                }
                 let session_id = match self.open_thread(&agent).await {
                     Ok(session_id) => session_id,
                     Err(err) => {

@@ -160,6 +160,10 @@ impl SessionHost {
         } else {
             approval_mode
         };
+        if is_hub {
+            agent.set_loop_auto_continue(false);
+            agent.set_auto_recovery(false);
+        }
         let session_effort = agent.harness().and_then(|harness| harness.config.effort);
         if let Some(harness) = agent.harness_mut() {
             let persisted_effort = meta

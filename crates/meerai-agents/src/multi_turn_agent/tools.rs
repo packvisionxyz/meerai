@@ -3,6 +3,7 @@ use crate::harness::HarnessConfig;
 use crate::question::{QUESTION_TOOL, format_answers, parse_questions};
 use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate};
 use crate::workspace::WORKSPACE_CD_TOOL;
+use std::sync::atomic::AtomicU64;
 
 #[derive(Default)]
 pub(super) struct FailureTracker {
@@ -756,6 +757,7 @@ impl MultiTurnAgent {
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
+            shared_used_tokens: self.token_counter.used().clone(),
         };
         let mut halted = false;
         let mut cursor = 0;
@@ -1768,6 +1770,7 @@ impl MultiTurnAgent {
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
+            shared_used_tokens: self.token_counter.used().clone(),
         }
     }
 
@@ -1869,6 +1872,7 @@ struct DecisionCtx<'a> {
     model: &'a mut String,
     shared_model: &'a Arc<std::sync::RwLock<String>>,
     cumulative_usage: &'a mut Usage,
+    shared_used_tokens: Arc<AtomicU64>,
 }
 
 impl DecisionCtx<'_> {
@@ -2091,6 +2095,32 @@ impl DecisionCtx<'_> {
                 if let Some(harness) = self.harness.as_mut() {
                     if let Some(tokens) = max_session_tokens {
                         harness.config.max_session_tokens = Some(tokens);
+                    }
+                    if let Some(cost) = max_cost_usd {
+                        if let Some(routing) = harness.routing.as_ref() {
+                            routing.set_cap(Some(cost));
+                        }
+                        if cost.is_finite() && cost > 0.0 {
+                            if let Some(route) =
+                                harness.config.routing.routes.iter_mut().find(|r| {
+                                    r.task_type == meerai_common::settings::TaskType::Default
+                                })
+                            {
+                                route.max_cost_usd = Some(cost);
+                            } else {
+                                harness.config.routing.routes.push(
+                                    meerai_common::settings::ModelRoute {
+                                        task_type: meerai_common::settings::TaskType::Default,
+                                        provider: crate::routing::provider_of(self.model),
+                                        model: self.model.clone(),
+                                        effort: None,
+                                        max_tokens_per_turn: None,
+                                        max_cost_usd: Some(cost),
+                                        max_concurrency: None,
+                                    },
+                                );
+                            }
+                        }
                     }
                     let _ = harness
                         .session
@@ -2455,7 +2485,9 @@ where
             .total_tokens
             .map(|tokens| tokens.max(0) as u64)
             .unwrap_or(0),
+        shared_used_tokens: Arc::clone(&ctx.shared_used_tokens),
         routing: ctx.harness.as_ref().and_then(|h| h.routing.clone()),
+        parent_agent_id: ctx.harness.as_ref().and_then(|h| h.agent_id.clone()),
     };
 
     let mut scoped = std::pin::pin!(SUBAGENT_BRIDGE.scope(bridge, fut));

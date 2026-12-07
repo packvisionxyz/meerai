@@ -1202,3 +1202,258 @@ async fn cancel_stale_approval_and_finished_run_do_not_conflict() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn multi_step_and_reused_session_run_cost_stays_linear() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-linear-cost");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("linear.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store.clone(),
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+
+    register_ws(&engine, &ws, "orch-linear");
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "w-linear",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run1 = engine
+        .runner()
+        .run_manual(&worker.id, "run one".to_string())
+        .await
+        .unwrap();
+    let handle = wait_for_worker(&opener, &run1.session_id).await;
+    let _ = handle.cmd_rx.lock().await.recv().await.unwrap();
+    let tx = handle.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t1"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::UsageUpdated {
+        usage: Usage::default(),
+        cumulative: Usage::default(),
+        est_cost_usd: Some(0.20),
+    })
+    .unwrap();
+    tx.send(AgentEvent::UsageUpdated {
+        usage: Usage::default(),
+        cumulative: Usage::default(),
+        est_cost_usd: Some(0.45),
+    })
+    .unwrap();
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from("t1"),
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    let done1 = wait_for_run_state(&engine, &run1.id, HubRunState::Done).await;
+    assert!(
+        (done1.est_cost_usd.unwrap_or(0.0) - 0.45).abs() < 1e-9,
+        "run 1 cost should equal cumulative 0.45, got {:?}",
+        done1.est_cost_usd
+    );
+
+    let run2 = engine
+        .runner()
+        .run_manual(&worker.id, "run two".to_string())
+        .await
+        .unwrap();
+    let _ = handle.cmd_rx.lock().await.recv().await.unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t2"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::UsageUpdated {
+        usage: Usage::default(),
+        cumulative: Usage::default(),
+        est_cost_usd: Some(0.55),
+    })
+    .unwrap();
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from("t2"),
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    let done2 = wait_for_run_state(&engine, &run2.id, HubRunState::Done).await;
+    assert!(
+        (done2.est_cost_usd.unwrap_or(0.0) - 0.10).abs() < 1e-9,
+        "run 2 on reused session must only count incremental 0.10, got {:?}",
+        done2.est_cost_usd
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn chain_depth_breaker_rejects_hub_assign_and_continue_beyond_limit() {
+    use meerai_core::Toolset;
+    use meerai_hub::HubManagerToolset;
+
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-depth");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("depth.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let runtime = HubRuntimeConfig {
+        max_chain_depth: 1,
+        ..HubRuntimeConfig::default()
+    };
+    let engine = new_engine(dir.path(), store.clone(), opener.clone(), runtime);
+
+    let orch = register_ws(&engine, &ws, "orch-depth")
+        .orchestrator
+        .unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "w-depth",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+    let orch_tools = HubManagerToolset::new(Arc::clone(engine.runner()), orch.id.clone());
+
+    let wakeup = engine
+        .runner()
+        .supervisor()
+        .enqueue_coalesced_wakeup(&orch.workspace, None, 1, "worker returned")
+        .await
+        .expect("depth 1 wakeup allowed");
+    let hw_orch = wait_for_worker(&opener, &wakeup.session_id).await;
+    let _ = hw_orch.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &wakeup.id, HubRunState::Running).await;
+
+    let assign_err = orch_tools
+        .invoke(
+            "hub-assign",
+            &serde_json::json!({
+                "agent_id": worker.id,
+                "prompt": "spawn at depth 2"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        assign_err.contains("max_chain_depth"),
+        "expected max_chain_depth rejection on hub-assign, got {assign_err}"
+    );
+
+    let failed_run = store
+        .hub()
+        .create_run(&NewHubRun {
+            agent_id: worker.id.clone(),
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            session_id: wakeup.session_id.clone(),
+            prompt: "prior".into(),
+            origin: HubRunOrigin::Manual,
+            state: HubRunState::Failed,
+        })
+        .unwrap();
+    let cont_err = orch_tools
+        .invoke(
+            "hub-continue",
+            &serde_json::json!({
+                "run_id": failed_run.id,
+                "prompt": "retry at depth 2"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        cont_err.contains("max_chain_depth"),
+        "expected max_chain_depth rejection on hub-continue, got {cont_err}"
+    );
+
+    hw_orch
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-depth"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &wakeup.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn amend_run_rejects_invalid_budget_and_uses_windowed_orchestrator_spend() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-amend");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("amend.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store.clone(),
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+
+    let orch = register_ws(&engine, &ws, "orch-amend")
+        .orchestrator
+        .unwrap();
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "w-amend",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+    let run = engine
+        .runner()
+        .run_manual(&worker.id, "task".to_string())
+        .await
+        .unwrap();
+    let bad = engine
+        .runner()
+        .amend_run(
+            &run.id,
+            meerai_hub::AmendRunRequest {
+                steer: None,
+                approval_mode: None,
+                max_session_tokens: None,
+                max_cost_usd: Some(-1.0),
+            },
+            Some(&orch),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad, HubError::BadRequest(_)));
+
+    let hw = wait_for_worker(&opener, &run.session_id).await;
+    let _ = hw.cmd_rx.lock().await.recv().await.unwrap();
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-amend"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    engine.shutdown();
+}

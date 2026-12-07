@@ -75,6 +75,7 @@ impl SessionRegistry {
             pending_approvals: VecDeque::new(),
             pending_questions: VecDeque::new(),
             usage: UsageStatsSnapshot::default(),
+            last_est_cost_usd: None,
             metrics,
             context: None,
             loop_state: last_loop_from_events(&opened.events),

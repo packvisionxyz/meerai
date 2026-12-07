@@ -2889,8 +2889,28 @@ impl HubRunner {
         parent_run_id: Option<String>,
         orchestrator_id: Option<String>,
     ) -> Result<HubRun, HubError> {
+        self.run_delegated_with_depth(agent_id, prompt, task_id, parent_run_id, orchestrator_id, 0)
+            .await
+    }
+
+    pub async fn run_delegated_with_depth(
+        &self,
+        agent_id: &str,
+        prompt: String,
+        task_id: Option<String>,
+        parent_run_id: Option<String>,
+        orchestrator_id: Option<String>,
+        caller_chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
         if prompt.trim().is_empty() {
             return Err(HubError::BadRequest("prompt is empty".to_string()));
+        }
+        let next_depth = caller_chain_depth.saturating_add(1);
+        if next_depth > self.runtime.max_chain_depth {
+            return Err(HubError::Conflict(format!(
+                "max_chain_depth ({}) exceeded",
+                self.runtime.max_chain_depth
+            )));
         }
         let hub = self.store.hub();
         let agent = hub
@@ -2917,7 +2937,7 @@ impl HubRunner {
             None,
             task_id,
             parent_run_id,
-            0,
+            next_depth,
         )?;
         self.supervisor.emit_activity(HubAgentActivityDto {
             agent_id: agent.id,
@@ -3839,6 +3859,13 @@ impl HubRunner {
         let agent = hub
             .get_agent(&run.agent_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
+        if let Some(cost) = req.max_cost_usd
+            && (!cost.is_finite() || cost < 0.0)
+        {
+            return Err(HubError::BadRequest(
+                "max_cost_usd must be finite and non-negative".to_string(),
+            ));
+        }
         if let Some(orch) = ceiling {
             if agent.workspace != orch.workspace {
                 return Err(HubError::Forbidden(
@@ -3849,7 +3876,10 @@ impl HubRunner {
                 req.approval_mode = Some(clamp_approval_mode(&requested_mode, &orch.approval_mode));
             }
             if let Some(cap) = orch.max_cost_usd {
-                let spent = self.store.usage().total_cost_by_agent(&orch.id)?;
+                let spent = self.store.usage().cost_by_agent_since(
+                    &orch.id,
+                    orch.cost_window.window_start_ms(now_millis()),
+                )?;
                 let remaining = (cap - spent).max(0.0);
                 if let Some(requested_budget) = req.max_cost_usd {
                     req.max_cost_usd = Some(requested_budget.max(0.0).min(remaining));
@@ -3966,11 +3996,27 @@ impl HubRunner {
         run_id: &str,
         req: ContinueRunRequest,
     ) -> Result<HubRun, HubError> {
+        self.continue_run_with_depth(run_id, req, 0).await
+    }
+
+    pub async fn continue_run_with_depth(
+        &self,
+        run_id: &str,
+        req: ContinueRunRequest,
+        caller_chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
         let prompt = req.prompt.trim().to_string();
         if prompt.is_empty() {
             return Err(HubError::BadRequest(
                 "continuation prompt is empty".to_string(),
             ));
+        }
+        let next_depth = caller_chain_depth.saturating_add(1);
+        if next_depth > self.runtime.max_chain_depth {
+            return Err(HubError::Conflict(format!(
+                "max_chain_depth ({}) exceeded",
+                self.runtime.max_chain_depth
+            )));
         }
         let hub = self.store.hub();
         let run = hub
@@ -4024,13 +4070,16 @@ impl HubRunner {
             Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
             None => prompt,
         };
-        self.supervisor.enqueue_run_full(
+        self.supervisor.enqueue_run_with_details(
             &agent,
             sid,
             full_prompt,
+            Vec::new(),
             HubRunOrigin::Manual,
             None,
+            None,
             Some(run.id),
+            next_depth,
         )
     }
 

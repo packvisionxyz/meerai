@@ -187,6 +187,7 @@ impl RegistryState {
                         record.entries.truncate(idx);
                         record.summary.active_turn_id = None;
                         record.summary.active_tool = None;
+                        record.last_est_cost_usd = None;
                         (Some(record.entries.clone()), prompt)
                     } else {
                         (None, None)

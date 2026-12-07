@@ -825,14 +825,19 @@ impl MultiTurnAgent {
                     .and_then(|v| u64::try_from(v).ok())
                     .filter(|&v| v > 0);
                 self.cumulative_usage.add(step_usage);
-                let est_cost_usd = self.estimated_cost(self.cumulative_usage);
-                self.note_routing_cost(est_cost_usd);
-                self.record_usage_row(Some(turn_id), &step_usage, est_cost_usd)
+                let step_tokens = step_usage.total_tokens.unwrap_or(0).max(0) as u64;
+                self.token_counter
+                    .used()
+                    .fetch_add(step_tokens, std::sync::atomic::Ordering::Relaxed);
+                let step_cost_usd = self.estimated_cost(step_usage);
+                let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
+                self.note_routing_cost(step_cost_usd);
+                self.record_usage_row(Some(turn_id), &step_usage, step_cost_usd)
                     .await;
                 let _ = event_tx.send(AgentEvent::UsageUpdated {
                     usage: step_usage,
                     cumulative: self.cumulative_usage,
-                    est_cost_usd,
+                    est_cost_usd: cumulative_cost_usd,
                 });
             }
 

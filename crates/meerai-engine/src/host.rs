@@ -1181,14 +1181,26 @@ impl SessionHost {
                 (!filtered.is_empty()).then_some(Some(filtered))
             });
         if let Some(allowed_types) = subagent_access {
+            let pricing_runtime = Arc::clone(&self.runtime);
+            let pricing_resolver: meerai_agents::ModelPricingResolver =
+                Arc::new(move |prov, model_name| {
+                    let rt = pricing_runtime.read().ok()?;
+                    let info = rt.catalog.model_info(prov, model_name)?;
+                    Some(TokenPricing {
+                        input_per_mtok: info.input_cost_per_mtok?,
+                        output_per_mtok: info.output_cost_per_mtok?,
+                    })
+                });
             let mut subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
                 .with_hooks(effective_hooks)
-                .with_custom_agents(custom_agents.clone());
+                .with_custom_agents(custom_agents.clone())
+                .with_pricing_resolver(pricing_resolver.clone());
             if let Some(types) = allowed_types {
                 subagent_tool = subagent_tool.with_allowed_agent_types(types);
             }
             agent.add_tool(subagent_tool);
             agent.set_subagent_support(subagent_factory, custom_agents);
+            agent.set_subagent_pricing_resolver(pricing_resolver);
         }
         let plan_usage = config.plan_usage;
         if let Ok(mut runtime) = self.runtime.write() {

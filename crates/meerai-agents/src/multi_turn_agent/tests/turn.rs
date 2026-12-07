@@ -1467,6 +1467,80 @@ async fn usage_reports_estimated_cost_when_pricing_is_configured() {
     assert!((cost - 0.000105).abs() < 1e-12, "unexpected cost {cost}");
 }
 
+#[tokio::test]
+async fn multi_step_cost_accounting_is_linear_across_routing_and_ledger() {
+    let root = std::env::temp_dir().join(format!(
+        "meerai-linear-cost-{}-{}",
+        std::process::id(),
+        SessionId::new().as_str()
+    ));
+    let session = persistent_session(&root).await;
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end_counting(
+            vec![ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "echo-say".to_string(),
+                fn_arguments: serde_json::json!({ "text": "one" }),
+                thought_signatures: None,
+            }],
+            30,
+        ))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+    let routing = Arc::new(crate::routing::RoutingCoordinator::new(2));
+    let config = HarnessConfig {
+        token_pricing: Some(crate::harness::TokenPricing {
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+        }),
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(EchoToolset)],
+        "",
+        &session,
+        auto_mode(),
+        config,
+    );
+    agent.harness_mut().unwrap().routing = Some(Arc::clone(&routing));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let mut costs = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UsageUpdated { est_cost_usd, .. } = event {
+            costs.push(est_cost_usd.expect("cost reported"));
+        }
+    }
+    let expected_step1 = 30.0 / 1_000_000.0 * 3.0;
+    let expected_step2 = 10.0 / 1_000_000.0 * 3.0 + 5.0 / 1_000_000.0 * 15.0;
+    let expected_total = expected_step1 + expected_step2;
+    assert_eq!(costs.len(), 2);
+    assert!((costs[0] - expected_step1).abs() < 1e-12);
+    assert!((costs[1] - expected_total).abs() < 1e-12);
+    assert!(
+        (routing.spent_usd() - expected_total).abs() < 1e-12,
+        "routing spend must equal linear total {expected_total}, got {}",
+        routing.spent_usd()
+    );
+    let db = meerai_store::Store::open(root.join("meerai.db")).unwrap();
+    let ledger_total = db
+        .usage()
+        .total_cost(session.id().as_str())
+        .unwrap()
+        .expect("usage ledger rows");
+    assert!(
+        (ledger_total - expected_total).abs() < 1e-12,
+        "usage ledger sum must equal linear total {expected_total}, got {ledger_total}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn user_prompt_submit_block_fails_the_turn_without_logging_user_message() {
