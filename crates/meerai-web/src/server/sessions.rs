@@ -11,7 +11,7 @@ pub(super) async fn handle_create_session(
 
     let opened = match create_req.backend {
         Some(BackendKind::Acp { preset, .. }) => {
-            if !state.auth.is_enabled() {
+            if !state.has_operator_auth() {
                 return unauthorized_response("authentication required for ACP sessions");
             }
             state.opener.create_acp_session(&preset).await
@@ -36,7 +36,7 @@ pub(super) async fn handle_create_session(
                 // A session root outside the launched workspace is a new trust
                 // boundary, so it needs the same authenticated consent an ACP
                 // session does.
-                if !state.auth.is_enabled() && !known_session_root(state, &target) {
+                if !state.has_operator_auth() && !known_session_root(state, &target) {
                     return unauthorized_response(
                         "authentication required to open a session outside the workspace",
                     );

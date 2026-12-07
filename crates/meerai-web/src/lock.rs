@@ -16,6 +16,20 @@ pub struct WebLockInfo {
     pub started_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebLockStatus {
+    pub info: WebLockInfo,
+    pub alive: bool,
+    pub path: PathBuf,
+}
+
+pub fn read_lock_status(lock_dir: &Path) -> Option<WebLockStatus> {
+    let path = lock_dir.join(LOCK_FILE_NAME);
+    let info = read_existing_lock(&path)?;
+    let alive = is_process_alive(info.pid);
+    Some(WebLockStatus { info, alive, path })
+}
+
 #[derive(Debug, Error)]
 pub enum WebLockError {
     #[error("meerai web is already running (pid {pid}, port {port}, lock {})", path.display())]

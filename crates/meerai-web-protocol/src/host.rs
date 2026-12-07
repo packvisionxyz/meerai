@@ -210,3 +210,53 @@ pub struct SnapshotResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_info: Option<HostInfoDto>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub exposure: String,
+    pub port: u16,
+    pub hub_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatusResponse {
+    pub pid: u32,
+    pub version: String,
+    pub exposure: String,
+    pub bind_addr: String,
+    pub port: u16,
+    #[serde(default)]
+    pub public_origins: Vec<String>,
+    pub auth_mode: String,
+    pub cloudflare_access_enabled: bool,
+    pub hub_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    pub started_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AuthLoginRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatusResponse {
+    pub authenticated: bool,
+    pub exposure: String,
+    pub auth_mode: String,
+    pub cloudflare_access_enabled: bool,
+    #[serde(default)]
+    pub public_origins: Vec<String>,
+}

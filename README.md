@@ -767,6 +767,59 @@ MCP is not a sandbox boundary. A stdio server runs as you, outside `CodeTools`
 and `ExecutionWorld`, exactly like a hook. See
 [threat-model.md](docs/threat-model.md) §3.
 
+#### Remote OAuth servers (Meta Ads and similar)
+
+A remote server that needs OAuth reports `needs auth`. Configure it in
+`.meerai/mcp.json` (or your user `.mcp.json`) and start sign-in from the MCP
+panel or `/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "meta-ads": {
+      "type": "remote",
+      "url": "https://mcp.facebook.com/ads",
+      "auth": {
+        "type": "o_auth",
+        "client_id": "<META_APP_ID>",
+        "redirect_uri": "http://[IP_ADDRESS]:12345/oauth/callback",
+        "scopes": ["ads_mcp_management", "ads_read"]
+      }
+    }
+  }
+}
+```
+
+| Auth field | Meaning |
+| --- | --- |
+| `client_id` | Skips dynamic client registration. For Meta servers, use the Meta app ID. |
+| `redirect_uri` | Must match a valid OAuth redirect URI in the provider console. A loopback URI needs an explicit port. |
+| `scopes` | Requested scopes. They are merged with the scopes the endpoint advertises in `WWW-Authenticate`, and duplicates are dropped. |
+| `authorization_url`, `token_url` | Skip discovery. Set both to use static endpoints. |
+
+Meta's servers need special handling, and meerai does it automatically:
+
+- **No dynamic registration.** Meta returns `invalid_client_metadata`, so
+  `client_id` is required. The error text says so.
+- **Comma-separated scopes.** The Facebook Login dialog takes
+  `scope=ads_read,ads_management`, not the RFC 6749 space-separated form.
+  meerai uses commas when the authorization endpoint is a Facebook
+  `/dialog/oauth` URL.
+- **No `resource` parameter.** Facebook and Graph endpoints reject the
+  RFC 8707 `resource` parameter, so meerai omits it there.
+- **No `refresh_token`.** A Meta token is short-lived (about one to two hours)
+  and is not refreshed. When it expires, the status shows `needs auth` again;
+  sign in again from the MCP panel.
+
+Meta registers the redirect URI by exact string. Copy the `callback_url` meerai
+prints at sign-in start into the Meta app under **Facebook Login for Business →
+Settings → Valid OAuth redirect URIs**, and keep the port in `redirect_uri`
+fixed so the URI keeps matching.
+
+A Meta app access token can also be stored with `Bearer` auth instead of OAuth.
+That path needs no app and no redirect URI. Meta recommends an **Employee**
+system-user token; admin system-user tokens cannot call the ads server.
+
 ### Headless exit codes
 
 | Code | Meaning |

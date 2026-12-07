@@ -2273,6 +2273,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.11.3",
+ "url",
 ]
 
 [[package]]
@@ -2605,6 +2606,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
  "futures",
@@ -2613,6 +2615,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonwebtoken",
  "meerai-agents",
  "meerai-common",
  "meerai-core",
@@ -2623,13 +2626,16 @@ dependencies = [
  "meerai-store",
  "meerai-web-protocol",
  "mime_guess",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
+ "url",
 ]
 
 [[package]]

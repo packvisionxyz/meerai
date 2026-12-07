@@ -4,10 +4,10 @@ Crate layout, dependency direction, and build surfaces for the meerai workspace.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-12-03 |
+| **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Contributors and reviewers |
 | **Scope** | Workspace crates, dependency direction, build surfaces, design boundaries |
-| **Related** | [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [agent-vs-hub.md](agent-vs-hub.md) · [AGENTS.md](../AGENTS.md) |
+| **Related** | [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [agent-vs-hub.md](agent-vs-hub.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) · [AGENTS.md](../AGENTS.md) |
 
 Agent mode serves the terminal, headless CLI, and local browser. These surfaces share runtime composition in `meerai-engine` and the host interface in `meerai-host`. Session history is the source of truth; clients render projections of that history.
 
@@ -27,7 +27,7 @@ Defer a new provider trait until a backend needs an abstraction beyond genai. Th
 
 ### 3.1 Non-goals
 
-- No remote or multi-user browser hosting, desktop GUI, or actor framework. A non-loopback bind or per-user identity changes the trust model, not just deployment. See [Hub](hub.md) for its local, single-operator design.
+- No multi-user or multi-tenant browser hosting, and no actor framework. Single-operator remote URL access (`ExposureMode::LocalTunnel` / `RemoteServer`) and the planned external Flutter desktop shell (`apps/meerai-desktop`) follow [desktop-and-remote-access.md](desktop-and-remote-access.md) without adding GUI dependencies to the Rust Cargo workspace; see [Hub](hub.md) for its single-operator design.
 - Use lexical and structural retrieval for live code, not embeddings.
 - Preserve history across rewind and compaction; prefer shadowing to destructive rewrites.
 - Use startup composition, hooks, and definitions rather than a dynamically hot-swappable plugin runtime.

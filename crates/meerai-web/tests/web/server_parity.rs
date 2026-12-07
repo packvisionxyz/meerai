@@ -549,12 +549,7 @@ async fn spawn_server(
     registry: Arc<SessionRegistry>,
 ) -> RunningServer {
     start_server(
-        ServeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            lock_dir: None,
-            hub: None,
-            auth,
-        },
+        ServeConfig::local_loopback(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0), auth),
         opener,
         registry,
     )

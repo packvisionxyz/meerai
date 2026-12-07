@@ -1,10 +1,13 @@
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue, Method};
+use meerai_common::server_config::{ExposureMode, PublicOrigin};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -13,8 +16,14 @@ pub const DEFAULT_SERVE_PORT: u16 = 28860;
 pub const DEFAULT_SERVE_SECRET: &str = "12345678";
 pub const MIN_SECRET_CHARS: usize = 8;
 pub const WWW_AUTHENTICATE_VALUE: &str = "Basic realm=\"meerai\", charset=\"UTF-8\"";
+pub const SESSION_COOKIE_NAME: &str = "meerai_session";
 
 const GENERATED_SECRET_BYTES: usize = 24;
+const SESSION_TOKEN_BYTES: usize = 32;
+const SESSION_COOKIE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_SESSION_COOKIES: usize = 64;
+const BOOTSTRAP_TOKEN_TTL: Duration = Duration::from_secs(60);
+const MAX_BOOTSTRAP_TOKENS: usize = 16;
 const BACKOFF_BASE_MS: u64 = 50;
 const BACKOFF_MAX_MS: u64 = 1_000;
 const BACKOFF_MAX_SHIFT: u32 = 5;
@@ -90,6 +99,46 @@ impl ServeAuth {
     pub fn is_enabled(&self) -> bool {
         !matches!(self, Self::None)
     }
+
+    pub fn is_default_secret(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Basic {
+                secret: Some(secret),
+                ..
+            } => ct_str_eq(secret.expose(), DEFAULT_SERVE_SECRET),
+            Self::Basic { secret: None, .. } => false,
+        }
+    }
+
+    pub fn verify_credentials(
+        &self,
+        username: Option<&str>,
+        secret: &str,
+    ) -> Result<(), AuthFailureReason> {
+        let Self::Basic {
+            username: expected_user,
+            secret: expected_secret,
+        } = self
+        else {
+            return Ok(());
+        };
+
+        let user_ok = match (expected_user.as_deref(), username) {
+            (Some(expected), Some(actual)) => ct_str_eq(actual, expected),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let secret_ok = match expected_secret.as_ref() {
+            Some(expected) => ct_str_eq(secret, expected.expose()),
+            None => ct_str_eq(secret, ""),
+        };
+        if user_ok & secret_ok {
+            Ok(())
+        } else {
+            Err(AuthFailureReason::InvalidCredentials)
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -158,13 +207,9 @@ pub fn verify_basic_auth(
     headers: &HeaderMap,
     expected: &ServeAuth,
 ) -> Result<(), AuthFailureReason> {
-    let ServeAuth::Basic {
-        username: expected_user,
-        secret: expected_secret,
-    } = expected
-    else {
+    if !expected.is_enabled() {
         return Ok(());
-    };
+    }
 
     let mut values = headers.get_all(http::header::AUTHORIZATION).iter();
     let Some(header) = values.next() else {
@@ -192,18 +237,155 @@ pub fn verify_basic_auth(
         return Err(AuthFailureReason::MissingSeparator);
     };
 
-    let user_ok = match expected_user.as_deref() {
-        Some(expected) => ct_str_eq(user, expected),
-        None => true,
-    };
-    let secret_ok = match expected_secret.as_ref() {
-        Some(expected) => ct_str_eq(secret, expected.expose()),
-        None => ct_str_eq(secret, ""),
-    };
-    if user_ok & secret_ok {
-        Ok(())
+    expected.verify_credentials(Some(user), secret)
+}
+
+pub fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    for header in headers.get_all(http::header::COOKIE) {
+        let Ok(raw) = header.to_str() else {
+            continue;
+        };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            let Some((k, v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            if k.trim() == name {
+                let value = v.trim();
+                if !value.is_empty() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Default)]
+pub struct SessionCookieStore {
+    entries: Mutex<Vec<([u8; 32], Instant)>>,
+}
+
+impl SessionCookieStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn issue(&self) -> Result<String, SecretError> {
+        let mut bytes = [0u8; SESSION_TOKEN_BYTES];
+        getrandom::fill(&mut bytes).map_err(|_| SecretError::RandomUnavailable)?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let hash = hash_token(&token);
+        let now = Instant::now();
+        let expires_at = now + SESSION_COOKIE_TTL;
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(_, exp)| *exp > now);
+            while guard.len() >= MAX_SESSION_COOKIES {
+                guard.remove(0);
+            }
+            guard.push((hash, expires_at));
+        }
+        Ok(token)
+    }
+
+    pub fn verify_headers(&self, headers: &HeaderMap) -> bool {
+        let Some(token) = extract_cookie(headers, SESSION_COOKIE_NAME) else {
+            return false;
+        };
+        self.verify_token(token)
+    }
+
+    pub fn verify_token(&self, token: &str) -> bool {
+        let hash = hash_token(token);
+        let now = Instant::now();
+        let Ok(mut guard) = self.entries.lock() else {
+            return false;
+        };
+        guard.retain(|(_, exp)| *exp > now);
+        guard
+            .iter()
+            .any(|(stored, _)| bool::from(stored.ct_eq(&hash)))
+    }
+
+    pub fn revoke_headers(&self, headers: &HeaderMap) {
+        let Some(token) = extract_cookie(headers, SESSION_COOKIE_NAME) else {
+            return;
+        };
+        let hash = hash_token(token);
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(stored, _)| !bool::from(stored.ct_eq(&hash)));
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct BootstrapTokenStore {
+    entries: Mutex<Vec<([u8; 32], Instant)>>,
+}
+
+impl BootstrapTokenStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn issue(&self) -> Result<String, SecretError> {
+        let mut bytes = [0u8; GENERATED_SECRET_BYTES];
+        getrandom::fill(&mut bytes).map_err(|_| SecretError::RandomUnavailable)?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let hash = hash_token(&token);
+        let now = Instant::now();
+        let expires_at = now + BOOTSTRAP_TOKEN_TTL;
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(_, exp)| *exp > now);
+            while guard.len() >= MAX_BOOTSTRAP_TOKENS {
+                guard.remove(0);
+            }
+            guard.push((hash, expires_at));
+        }
+        Ok(token)
+    }
+
+    pub fn consume(&self, token: &str) -> bool {
+        let hash = hash_token(token);
+        let now = Instant::now();
+        let Ok(mut guard) = self.entries.lock() else {
+            return false;
+        };
+        guard.retain(|(_, exp)| *exp > now);
+        if let Some(pos) = guard
+            .iter()
+            .position(|(stored, _)| bool::from(stored.ct_eq(&hash)))
+        {
+            guard.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn hash_token(token: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hasher.finalize().into()
+}
+
+pub fn issue_session_cookie_header(token: &str, secure: bool) -> String {
+    let max_age = SESSION_COOKIE_TTL.as_secs();
+    if secure {
+        format!(
+            "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}; Secure"
+        )
     } else {
-        Err(AuthFailureReason::InvalidCredentials)
+        format!("{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}")
+    }
+}
+
+pub fn clear_session_cookie_header(secure: bool) -> String {
+    if secure {
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure")
+    } else {
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
     }
 }
 
@@ -236,7 +418,48 @@ impl RequestCheckError {
     }
 }
 
-pub fn validate_host(headers: &HeaderMap, port: u16) -> Result<String, RequestCheckError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedOrigin {
+    pub host: String,
+    pub origin: String,
+    pub is_loopback: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginPolicy {
+    pub allow_loopback: bool,
+    pub port: u16,
+    pub public_origins: Vec<PublicOrigin>,
+}
+
+impl OriginPolicy {
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            allow_loopback: true,
+            port,
+            public_origins: Vec::new(),
+        }
+    }
+
+    pub fn for_exposure(
+        exposure: ExposureMode,
+        port: u16,
+        bind_addr: IpAddr,
+        public_origins: Vec<PublicOrigin>,
+    ) -> Self {
+        let allow_loopback = exposure != ExposureMode::RemoteServer || bind_addr.is_loopback();
+        Self {
+            allow_loopback,
+            port,
+            public_origins,
+        }
+    }
+}
+
+pub fn validate_host_with_policy(
+    headers: &HeaderMap,
+    policy: &OriginPolicy,
+) -> Result<ValidatedOrigin, RequestCheckError> {
     let mut values = headers.get_all(http::header::HOST).iter();
     let Some(header) = values.next() else {
         return Err(RequestCheckError::MissingHost);
@@ -248,19 +471,48 @@ pub fn validate_host(headers: &HeaderMap, port: u16) -> Result<String, RequestCh
         return Err(RequestCheckError::DisallowedHost);
     };
     let host = host.trim();
-    let expected_ip = format!("127.0.0.1:{port}");
-    let expected_local = format!("localhost:{port}");
-    if host == expected_ip {
-        Ok(expected_ip)
-    } else if host.eq_ignore_ascii_case(&expected_local) {
-        Ok(expected_local)
-    } else {
-        Err(RequestCheckError::DisallowedHost)
+
+    if policy.allow_loopback {
+        let expected_ip = format!("127.0.0.1:{}", policy.port);
+        let expected_local = format!("localhost:{}", policy.port);
+        if host == expected_ip {
+            return Ok(ValidatedOrigin {
+                origin: format!("http://{expected_ip}"),
+                host: expected_ip,
+                is_loopback: true,
+            });
+        }
+        if host.eq_ignore_ascii_case(&expected_local) {
+            return Ok(ValidatedOrigin {
+                origin: format!("http://{expected_local}"),
+                host: expected_local,
+                is_loopback: true,
+            });
+        }
     }
+
+    for public_origin in &policy.public_origins {
+        if public_origin.matches_host(host) {
+            return Ok(ValidatedOrigin {
+                host: host.to_string(),
+                origin: public_origin.as_str().to_string(),
+                is_loopback: false,
+            });
+        }
+    }
+
+    Err(RequestCheckError::DisallowedHost)
+}
+
+pub fn validate_host(headers: &HeaderMap, port: u16) -> Result<String, RequestCheckError> {
+    validate_host_with_policy(headers, &OriginPolicy::loopback(port)).map(|v| v.host)
 }
 
 pub fn is_state_changing(method: &Method) -> bool {
-    matches!(method, &Method::POST | &Method::PUT | &Method::DELETE)
+    matches!(
+        method,
+        &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
+    )
 }
 
 pub fn validate_state_changing(
@@ -275,6 +527,19 @@ pub fn validate_state_changing_with_method(
     validated_host: &str,
     method: &Method,
 ) -> Result<(), RequestCheckError> {
+    let validated = ValidatedOrigin {
+        host: validated_host.to_string(),
+        origin: format!("http://{validated_host}"),
+        is_loopback: true,
+    };
+    validate_state_changing_for_origin(headers, &validated, method)
+}
+
+pub fn validate_state_changing_for_origin(
+    headers: &HeaderMap,
+    validated: &ValidatedOrigin,
+    method: &Method,
+) -> Result<(), RequestCheckError> {
     let mut origins = headers.get_all(http::header::ORIGIN).iter();
     let Some(origin) = origins.next() else {
         return Err(RequestCheckError::MissingOrigin);
@@ -285,8 +550,7 @@ pub fn validate_state_changing_with_method(
     let Ok(origin_str) = origin.to_str() else {
         return Err(RequestCheckError::DisallowedOrigin);
     };
-    let expected_origin = format!("http://{validated_host}");
-    if origin_str.trim() != expected_origin {
+    if !origin_str.trim().eq_ignore_ascii_case(&validated.origin) {
         return Err(RequestCheckError::DisallowedOrigin);
     }
 
@@ -509,5 +773,90 @@ mod tests {
             validate_state_changing_with_method(&headers, &host, &Method::POST),
             Err(RequestCheckError::UnsupportedContentType)
         );
+    }
+
+    #[test]
+    fn public_origin_policy_allows_https_and_blocks_downgrades() {
+        let origin = PublicOrigin::parse("https://hub.example.com").unwrap();
+        let policy = OriginPolicy::for_exposure(
+            ExposureMode::LocalTunnel,
+            28860,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            vec![origin],
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            HeaderValue::from_static("hub.example.com"),
+        );
+        let validated = validate_host_with_policy(&headers, &policy).unwrap();
+        assert!(!validated.is_loopback);
+        assert_eq!(validated.origin, "https://hub.example.com");
+
+        headers.insert(
+            http::header::ORIGIN,
+            HeaderValue::from_static("https://hub.example.com"),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        assert_eq!(
+            validate_state_changing_for_origin(&headers, &validated, &Method::POST),
+            Ok(())
+        );
+
+        headers.insert(
+            http::header::ORIGIN,
+            HeaderValue::from_static("http://hub.example.com"),
+        );
+        assert_eq!(
+            validate_state_changing_for_origin(&headers, &validated, &Method::POST),
+            Err(RequestCheckError::DisallowedOrigin)
+        );
+
+        headers.insert(
+            http::header::HOST,
+            HeaderValue::from_static("127.0.0.1:28860"),
+        );
+        let loopback = validate_host_with_policy(&headers, &policy).unwrap();
+        assert!(loopback.is_loopback);
+
+        let remote_policy = OriginPolicy::for_exposure(
+            ExposureMode::RemoteServer,
+            28860,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
+        );
+        assert_eq!(
+            validate_host_with_policy(&headers, &remote_policy),
+            Err(RequestCheckError::DisallowedHost)
+        );
+    }
+
+    #[test]
+    fn session_cookie_and_bootstrap_token_stores() {
+        let auth = ServeAuth::from_parts(
+            Some(BASIC_USERNAME.to_string()),
+            Some(ServeSecret::validate(DEFAULT_SERVE_SECRET).unwrap()),
+        );
+        assert!(auth.is_default_secret());
+
+        let cookies = SessionCookieStore::new();
+        let token = cookies.issue().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            HeaderValue::from_str(&format!("foo=bar; {SESSION_COOKIE_NAME}={token}")).unwrap(),
+        );
+        assert!(cookies.verify_headers(&headers));
+        cookies.revoke_headers(&headers);
+        assert!(!cookies.verify_headers(&headers));
+
+        let bootstrap = BootstrapTokenStore::new();
+        let one_time = bootstrap.issue().unwrap();
+        assert!(bootstrap.consume(&one_time));
+        assert!(!bootstrap.consume(&one_time));
     }
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -15,6 +15,10 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use meerai_agents::{AgentCommand, TurnId};
+use meerai_common::server_config::{
+    CloudflareAccessConfig, ExposureMode, PublicOrigin, ServerAuthMode,
+};
+use meerai_core::env::now_millis;
 use meerai_host::diff::{build_file_diff, list_git_changes, stage_file, unstage_file};
 use meerai_host::search::{
     SearchMatch, SearchMode, build_search_preview, discover_workspace_dirs,
@@ -29,18 +33,19 @@ use meerai_host::{
 
 use meerai_session::{RequestId, SessionEvent, SessionId};
 use meerai_web_protocol::{
-    ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, BackendKind,
-    BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest, ChatGptLoginStartResponse,
-    CreateSessionRequest, CreateSessionResponse, ForkSessionRequest, FsEntryDto, FsEntryKindDto,
-    FsListResponse, FsShortcutDto, HostActionRequest, HostActionResponse, McpAuthActionResponse,
-    McpAuthClearRequest, McpAuthStatusResponse, McpAuthStoreRequest, McpOAuthCompleteRequest,
-    McpOAuthStartRequest, McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, PacksResponse,
-    PromptAttachmentDto, PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse,
-    RewindRequest, RewindResponse, RoutesResponse, RunShellRequest, RunShellResponse,
-    SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest, SetModeRequest,
-    SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest, SetSamplingRequest,
-    SetSamplingResponse, StoredSessionDto, SubmitPromptRequest, SubmitPromptResponse,
-    UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
+    ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, AuthLoginRequest,
+    AuthStatusResponse, BackendKind, BlobResponse, BtwSessionRequest, ChatGptLoginPasteRequest,
+    ChatGptLoginStartResponse, CreateSessionRequest, CreateSessionResponse, DaemonStatusResponse,
+    ForkSessionRequest, FsEntryDto, FsEntryKindDto, FsListResponse, FsShortcutDto, HealthResponse,
+    HostActionRequest, HostActionResponse, McpAuthActionResponse, McpAuthClearRequest,
+    McpAuthStatusResponse, McpAuthStoreRequest, McpOAuthCompleteRequest, McpOAuthStartRequest,
+    McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, PacksResponse, PromptAttachmentDto,
+    PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse,
+    RoutesResponse, RunShellRequest, RunShellResponse, SessionEventsResponse,
+    SessionHistoryResponse, SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse,
+    SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse, StoredSessionDto,
+    SubmitPromptRequest, SubmitPromptResponse, UpdateSettingsRequest, ViewEvent,
+    WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -50,9 +55,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::auth::{
-    AuthBackoff, RequestCheckError, ServeAuth, WWW_AUTHENTICATE_VALUE, is_state_changing,
-    log_rejection, validate_host, validate_state_changing_with_method, verify_basic_auth,
+    AuthBackoff, BootstrapTokenStore, OriginPolicy, RequestCheckError, ServeAuth,
+    SessionCookieStore, ValidatedOrigin, WWW_AUTHENTICATE_VALUE, clear_session_cookie_header,
+    is_state_changing, issue_session_cookie_header, log_rejection, validate_host_with_policy,
+    validate_state_changing_for_origin, verify_basic_auth,
 };
+use crate::cloudflare_access::{CloudflareAccessVerifier, CloudflareAuthError};
 use crate::mapper;
 
 mod hub;
@@ -93,9 +101,30 @@ type RespBody = BoxBody<Bytes, Infallible>;
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
     pub bind_addr: SocketAddr,
+    pub exposure: ExposureMode,
+    pub public_origins: Vec<PublicOrigin>,
     pub auth: ServeAuth,
+    pub auth_mode: ServerAuthMode,
+    pub cloudflare_access: Option<CloudflareAccessConfig>,
+    pub cloudflare_certs_url_override: Option<String>,
     pub lock_dir: Option<PathBuf>,
     pub hub: Option<HubMountConfig>,
+}
+
+impl ServeConfig {
+    pub fn local_loopback(bind_addr: SocketAddr, auth: ServeAuth) -> Self {
+        Self {
+            bind_addr,
+            exposure: ExposureMode::LocalOnly,
+            public_origins: Vec::new(),
+            auth,
+            auth_mode: ServerAuthMode::Basic,
+            cloudflare_access: None,
+            cloudflare_certs_url_override: None,
+            lock_dir: None,
+            hub: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -116,10 +145,15 @@ pub struct RunningServer {
     pub addr: SocketAddr,
     pub shutdown_tx: oneshot::Sender<()>,
     pub handle: JoinHandle<anyhow::Result<()>>,
+    bootstrap_tokens: Arc<BootstrapTokenStore>,
     _lock: Option<WebLock>,
 }
 
 impl RunningServer {
+    pub fn issue_bootstrap_token(&self) -> anyhow::Result<String> {
+        self.bootstrap_tokens.issue().map_err(anyhow::Error::from)
+    }
+
     pub async fn shutdown(self) -> anyhow::Result<()> {
         let _lock = self._lock;
         let _ = self.shutdown_tx.send(());
@@ -137,15 +171,29 @@ struct ActiveOAuthAttempt {
 }
 
 struct AppState {
-    port: u16,
+    bind_addr: SocketAddr,
+    exposure: ExposureMode,
+    origin_policy: OriginPolicy,
     auth: ServeAuth,
-    backoff: AuthBackoff,
+    auth_mode: ServerAuthMode,
+    basic_backoff: AuthBackoff,
+    cf_backoff: AuthBackoff,
+    session_cookies: SessionCookieStore,
+    bootstrap_tokens: Arc<BootstrapTokenStore>,
+    cloudflare: Option<CloudflareAccessVerifier>,
+    started_at_ms: u64,
     opener: Arc<dyn SessionOpener>,
     registry: Arc<SessionRegistry>,
     shutdown_rx: watch::Receiver<bool>,
     oauth_seq: AtomicU64,
     oauth_attempts: Mutex<HashMap<String, ActiveOAuthAttempt>>,
     hub: Option<Arc<HubMount>>,
+}
+
+impl AppState {
+    pub(super) fn has_operator_auth(&self) -> bool {
+        self.auth.is_enabled() || self.cloudflare.is_some()
+    }
 }
 
 struct HubMount {
@@ -159,17 +207,88 @@ pub fn is_hub_path(path: &str) -> bool {
     path == "/api/hub" || path.starts_with("/api/hub/")
 }
 
+fn validate_serve_config(config: &ServeConfig) -> anyhow::Result<Option<CloudflareAccessVerifier>> {
+    match config.exposure {
+        ExposureMode::LocalOnly => {
+            if !config.bind_addr.ip().is_loopback() {
+                anyhow::bail!(
+                    "refusing to bind non-loopback address {}; use 127.0.0.1",
+                    config.bind_addr
+                );
+            }
+            if !config.public_origins.is_empty() {
+                anyhow::bail!(
+                    "public_origins requires exposure mode `local_tunnel` or `remote_server`"
+                );
+            }
+        }
+        ExposureMode::LocalTunnel => {
+            if !config.bind_addr.ip().is_loopback() {
+                anyhow::bail!(
+                    "refusing to bind non-loopback address {} under local_tunnel; use 127.0.0.1",
+                    config.bind_addr
+                );
+            }
+            if config.public_origins.is_empty() {
+                anyhow::bail!("local_tunnel exposure requires at least one https public_origin");
+            }
+            if let Some(bad) = config.public_origins.iter().find(|o| !o.is_https()) {
+                anyhow::bail!(
+                    "local_tunnel public_origin `{}` must use https://",
+                    bad.as_str()
+                );
+            }
+        }
+        ExposureMode::RemoteServer => {
+            if config.public_origins.is_empty() {
+                anyhow::bail!("remote_server exposure requires at least one https public_origin");
+            }
+            if let Some(bad) = config.public_origins.iter().find(|o| !o.is_https()) {
+                anyhow::bail!(
+                    "remote_server public_origin `{}` must use https://",
+                    bad.as_str()
+                );
+            }
+        }
+    }
+
+    if config.exposure != ExposureMode::LocalOnly {
+        if config.auth.is_default_secret() {
+            anyhow::bail!(
+                "refusing to start {} exposure with the default secret; set a strong password or configure Cloudflare Access",
+                config.exposure.as_str()
+            );
+        }
+        if !config.auth.is_enabled() && config.cloudflare_access.is_none() {
+            anyhow::bail!(
+                "refusing to start {} exposure without authentication; set a strong password or configure Cloudflare Access",
+                config.exposure.as_str()
+            );
+        }
+    }
+
+    if config.auth_mode.requires_cloudflare_access() && config.cloudflare_access.is_none() {
+        anyhow::bail!(
+            "auth mode `{}` requires Cloudflare Access configuration",
+            config.auth_mode.as_str()
+        );
+    }
+
+    match config.cloudflare_access.as_ref() {
+        Some(cf) => Ok(Some(CloudflareAccessVerifier::new(
+            cf,
+            config.cloudflare_certs_url_override.clone(),
+        )?)),
+        None => Ok(None),
+    }
+}
+
 pub async fn start_server(
     config: ServeConfig,
     opener: Arc<dyn SessionOpener>,
     registry: Arc<SessionRegistry>,
 ) -> anyhow::Result<RunningServer> {
-    if !config.bind_addr.ip().is_loopback() {
-        anyhow::bail!(
-            "refusing to bind non-loopback address {}; use 127.0.0.1",
-            config.bind_addr
-        );
-    }
+    let cloudflare = validate_serve_config(&config)?;
 
     let mut lock = match config.lock_dir.as_deref() {
         Some(dir) => Some(WebLock::acquire(dir, config.bind_addr.port())?),
@@ -193,10 +312,26 @@ pub async fn start_server(
         })
     });
 
+    let origin_policy = OriginPolicy::for_exposure(
+        config.exposure,
+        addr.port(),
+        addr.ip(),
+        config.public_origins,
+    );
+    let bootstrap_tokens = Arc::new(BootstrapTokenStore::new());
+
     let state = Arc::new(AppState {
-        port: addr.port(),
+        bind_addr: addr,
+        exposure: config.exposure,
+        origin_policy,
         auth: config.auth,
-        backoff: AuthBackoff::new(),
+        auth_mode: config.auth_mode,
+        basic_backoff: AuthBackoff::new(),
+        cf_backoff: AuthBackoff::new(),
+        session_cookies: SessionCookieStore::new(),
+        bootstrap_tokens: Arc::clone(&bootstrap_tokens),
+        cloudflare,
+        started_at_ms: now_millis(),
         opener,
         registry,
         shutdown_rx: stop_rx.clone(),
@@ -251,6 +386,7 @@ pub async fn start_server(
         addr,
         shutdown_tx,
         handle,
+        bootstrap_tokens,
         _lock: lock,
     })
 }
@@ -359,8 +495,8 @@ async fn dispatch_request(
     method: &Method,
     path: &str,
 ) -> Response<RespBody> {
-    let validated_host = match validate_host(req.headers(), state.port) {
-        Ok(host) => host,
+    let validated = match validate_host_with_policy(req.headers(), &state.origin_policy) {
+        Ok(origin) => origin,
         Err(err) => {
             log_rejection(method, path, err.as_str());
             let (status, code) = match err {
@@ -373,6 +509,10 @@ async fn dispatch_request(
         }
     };
 
+    if *method == Method::GET && path == "/api/health" {
+        return handle_health(&state);
+    }
+
     if *method == Method::POST && meerai_hub::is_webhook_ingest_path(path) {
         let Some(mount) = state.hub.as_ref() else {
             return hub_not_mounted();
@@ -380,14 +520,22 @@ async fn dispatch_request(
         return hub::handle_webhook_ingest(mount, req, path).await;
     }
 
-    if state.auth.is_enabled() {
-        if let Err(reason) = verify_basic_auth(req.headers(), &state.auth) {
-            let delay = state.backoff.record_failure();
-            log_rejection(method, path, reason.as_str());
-            tokio::time::sleep(delay).await;
-            return unauthorized_response(reason.as_str());
-        }
-        state.backoff.reset();
+    if *method == Method::POST && path == "/api/auth/login" {
+        return handle_auth_login(&state, req, &validated).await;
+    }
+
+    if *method == Method::GET && path == "/api/auth/bootstrap" {
+        return handle_auth_bootstrap(&state, &req, &validated);
+    }
+
+    if *method == Method::GET && path == "/api/auth/status" {
+        return handle_auth_status(&state, req.headers()).await;
+    }
+
+    if state.has_operator_auth()
+        && let Err(resp) = authenticate_operator(&state, req.headers(), method, path).await
+    {
+        return resp;
     }
 
     if method == Method::OPTIONS {
@@ -396,8 +544,7 @@ async fn dispatch_request(
     }
 
     if is_state_changing(method)
-        && let Err(err) =
-            validate_state_changing_with_method(req.headers(), &validated_host, method)
+        && let Err(err) = validate_state_changing_for_origin(req.headers(), &validated, method)
     {
         log_rejection(method, path, err.as_str());
         let (status, code) = match err {
@@ -407,6 +554,10 @@ async fn dispatch_request(
             _ => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
         };
         return json_error(status, code, err.as_str());
+    }
+
+    if *method == Method::POST && path == "/api/auth/logout" {
+        return handle_auth_logout(&state, &req, &validated);
     }
 
     if is_hub_path(path) {
@@ -436,6 +587,258 @@ async fn dispatch_request(
     }
 }
 
+async fn authenticate_operator(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Result<(), Response<RespBody>> {
+    if let Some(cf) = state.cloudflare.as_ref()
+        && CloudflareAccessVerifier::has_jwt(headers)
+    {
+        return match cf.verify(headers).await {
+            Ok(_) => {
+                state.cf_backoff.reset();
+                Ok(())
+            }
+            Err(CloudflareAuthError::EmailNotAllowed) => {
+                log_rejection(method, path, CloudflareAuthError::EmailNotAllowed.as_str());
+                Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    ApiErrorCode::Forbidden,
+                    CloudflareAuthError::EmailNotAllowed.as_str(),
+                ))
+            }
+            Err(CloudflareAuthError::JwksUnavailable) => {
+                log_rejection(method, path, CloudflareAuthError::JwksUnavailable.as_str());
+                Err(json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    ApiErrorCode::Internal,
+                    CloudflareAuthError::JwksUnavailable.as_str(),
+                ))
+            }
+            Err(err) => {
+                let delay = state.cf_backoff.record_failure();
+                log_rejection(method, path, err.as_str());
+                tokio::time::sleep(delay).await;
+                Err(json_error(
+                    StatusCode::UNAUTHORIZED,
+                    ApiErrorCode::Unauthorized,
+                    err.as_str(),
+                ))
+            }
+        };
+    }
+
+    if state.session_cookies.verify_headers(headers) {
+        return Ok(());
+    }
+
+    if state.auth.is_enabled() {
+        return match verify_basic_auth(headers, &state.auth) {
+            Ok(()) => {
+                state.basic_backoff.reset();
+                Ok(())
+            }
+            Err(reason) => {
+                let delay = state.basic_backoff.record_failure();
+                log_rejection(method, path, reason.as_str());
+                tokio::time::sleep(delay).await;
+                Err(unauthorized_response(reason.as_str()))
+            }
+        };
+    }
+
+    log_rejection(method, path, "Cloudflare Access JWT required");
+    Err(json_error(
+        StatusCode::UNAUTHORIZED,
+        ApiErrorCode::Unauthorized,
+        "Cloudflare Access JWT required",
+    ))
+}
+
+fn auth_status_payload(state: &AppState, authenticated: bool) -> AuthStatusResponse {
+    AuthStatusResponse {
+        authenticated,
+        exposure: state.exposure.as_str().to_string(),
+        auth_mode: state.auth_mode.as_str().to_string(),
+        cloudflare_access_enabled: state.cloudflare.is_some(),
+        public_origins: state
+            .origin_policy
+            .public_origins
+            .iter()
+            .map(|o| o.as_str().to_string())
+            .collect(),
+    }
+}
+
+fn handle_health(state: &AppState) -> Response<RespBody> {
+    json_response(
+        StatusCode::OK,
+        &HealthResponse {
+            status: "ok".to_string(),
+            exposure: state.exposure.as_str().to_string(),
+            port: state.bind_addr.port(),
+            hub_enabled: state.hub.is_some(),
+        },
+    )
+}
+
+async fn handle_auth_status(state: &AppState, headers: &HeaderMap) -> Response<RespBody> {
+    let authenticated = if !state.has_operator_auth() {
+        true
+    } else if let Some(cf) = state.cloudflare.as_ref()
+        && CloudflareAccessVerifier::has_jwt(headers)
+    {
+        cf.verify(headers).await.is_ok()
+    } else if state.session_cookies.verify_headers(headers) {
+        true
+    } else if state.auth.is_enabled() {
+        verify_basic_auth(headers, &state.auth).is_ok()
+    } else {
+        false
+    };
+    json_response(StatusCode::OK, &auth_status_payload(state, authenticated))
+}
+
+async fn handle_auth_login(
+    state: &AppState,
+    req: Request<Incoming>,
+    validated: &ValidatedOrigin,
+) -> Response<RespBody> {
+    if let Err(err) = validate_state_changing_for_origin(req.headers(), validated, &Method::POST) {
+        log_rejection(&Method::POST, "/api/auth/login", err.as_str());
+        let (status, code) = match err {
+            RequestCheckError::MissingContentType | RequestCheckError::UnsupportedContentType => {
+                (StatusCode::UNSUPPORTED_MEDIA_TYPE, ApiErrorCode::BadRequest)
+            }
+            _ => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
+        };
+        return json_error(status, code, err.as_str());
+    }
+    if !state.auth.is_enabled() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "password login is not enabled on this server",
+        );
+    }
+    let body: AuthLoginRequest = match parse_json(req).await {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    if let Err(reason) = state
+        .auth
+        .verify_credentials(body.username.as_deref(), &body.password)
+    {
+        let delay = state.basic_backoff.record_failure();
+        log_rejection(&Method::POST, "/api/auth/login", reason.as_str());
+        tokio::time::sleep(delay).await;
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            reason.as_str(),
+        );
+    }
+    state.basic_backoff.reset();
+
+    let Ok(token) = state.session_cookies.issue() else {
+        return internal_error("failed to issue session cookie");
+    };
+    let cookie = issue_session_cookie_header(&token, !validated.is_loopback);
+    let mut resp = json_response(StatusCode::OK, &auth_status_payload(state, true));
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().append(http::header::SET_COOKIE, value);
+    }
+    resp
+}
+
+fn handle_auth_bootstrap(
+    state: &AppState,
+    req: &Request<Incoming>,
+    validated: &ValidatedOrigin,
+) -> Response<RespBody> {
+    let params = parse_query_params(req.uri().query());
+    let Some(token) = params.get("token").map(String::as_str) else {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "missing bootstrap token",
+        );
+    };
+    if !state.bootstrap_tokens.consume(token) {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            ApiErrorCode::Unauthorized,
+            "invalid or expired bootstrap token",
+        );
+    }
+    let next = params
+        .get("next")
+        .map(String::as_str)
+        .filter(|path| path.starts_with('/') && !path.starts_with("//"))
+        .unwrap_or("/");
+    let Ok(session_token) = state.session_cookies.issue() else {
+        return internal_error("failed to issue session cookie");
+    };
+    let cookie = issue_session_cookie_header(&session_token, !validated.is_loopback);
+    let Ok(mut resp) = Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(http::header::LOCATION, next)
+        .header(http::header::SET_COOKIE, cookie)
+        .body(Full::new(Bytes::new()).boxed())
+    else {
+        return internal_error("failed to build bootstrap redirect");
+    };
+    resp.headers_mut().insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    resp
+}
+
+fn handle_auth_logout(
+    state: &AppState,
+    req: &Request<Incoming>,
+    validated: &ValidatedOrigin,
+) -> Response<RespBody> {
+    state.session_cookies.revoke_headers(req.headers());
+    let cookie = clear_session_cookie_header(!validated.is_loopback);
+    let mut resp = json_response(StatusCode::OK, &auth_status_payload(state, false));
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().append(http::header::SET_COOKIE, value);
+    }
+    resp
+}
+
+async fn handle_daemon_status(state: &AppState) -> Response<RespBody> {
+    let workspace_root = state
+        .opener
+        .workspace_root()
+        .map(|p| p.display().to_string());
+    json_response(
+        StatusCode::OK,
+        &DaemonStatusResponse {
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            exposure: state.exposure.as_str().to_string(),
+            bind_addr: state.bind_addr.to_string(),
+            port: state.bind_addr.port(),
+            public_origins: state
+                .origin_policy
+                .public_origins
+                .iter()
+                .map(|o| o.as_str().to_string())
+                .collect(),
+            auth_mode: state.auth_mode.as_str().to_string(),
+            cloudflare_access_enabled: state.cloudflare.is_some(),
+            hub_enabled: state.hub.is_some(),
+            workspace_root,
+            started_at_ms: state.started_at_ms,
+        },
+    )
+}
+
 async fn dispatch_privileged_route(
     state: &Arc<AppState>,
     req: Request<Incoming>,
@@ -451,13 +854,14 @@ async fn dispatch_privileged_route(
         return method_not_allowed();
     }
 
-    if !state.auth.is_enabled() {
+    if !state.has_operator_auth() {
         return unauthorized_response("authentication required for privileged routes");
     }
 
     match *method {
         Method::GET => {
             match path {
+                "/api/daemon/status" => return handle_daemon_status(state).await,
                 "/api/sessions/history" => return handle_sessions_history(state).await,
                 "/api/workspace/files" => return handle_workspace_files(state).await,
                 "/api/fs/list" => return handle_fs_list(state, &req).await,
@@ -591,7 +995,7 @@ async fn dispatch_privileged_route(
 }
 
 async fn handle_snapshot(state: &AppState) -> Response<RespBody> {
-    let host_info = if state.auth.is_enabled() {
+    let host_info = if state.has_operator_auth() {
         Some(state.opener.host_info().await)
     } else {
         None

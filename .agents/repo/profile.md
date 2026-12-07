@@ -151,7 +151,7 @@ Notes:
 
 ## 4. Invariants
 
-1. **Scope discipline:** Keep the workspace focused on the local agent harness and local browser companion (`web` feature). Do not introduce a desktop GUI, remote browser hosting, actor frameworks, or unrelated bot integrations.
+1. **Scope discipline:** Keep the Cargo workspace focused on the local agent harness, browser companion (`web` feature), and headless single-operator daemon/tunnel server (`ExposureMode`). Do not introduce multi-user/multi-tenant browser hosting, actor frameworks, unrelated bot integrations, or GUI/Dart dependencies inside Rust crates (the planned Flutter desktop shell in `apps/meerai-desktop` stays separate).
 2. **Macro dependency contract:** Proc-macros emit paths to `meerai_core`, `schemars`, and
    `serde_json`; every crate using `#[tool]` or `#[derive(Toolset)]` must list all three as direct
    dependencies.
@@ -776,12 +776,14 @@ Detail in [`infra.md`](infra.md). Summary:
   through `UpdateSettingsRequest.forget_model`.
 - Terminal-first UX with modal interaction (`Normal` / `Insert` input modes, `ActiveModal`
   overlays, `/` slash commands, multi-instance `meerai tui`, no `/serve`) paired with the
-  single-instance (`web.lock`) React + Wasm browser companion (`web` feature, `meerai web`); see
-  [browser-ui.md](../../docs/browser-ui.md). Desktop GUIs and actor frameworks remain out of scope.
+  single-instance (`web.lock`) React + Wasm browser companion (`web` feature, `meerai web` /
+  `meerai daemon`); see [browser-ui.md](../../docs/browser-ui.md) and
+  [desktop-and-remote-access.md](../../docs/desktop-and-remote-access.md). Actor frameworks and
+  multi-user hosting remain out of scope.
 - The agent hub is an integrated mode of `meerai web` (`meerai-web/app`). `meerai-hub` is a
   pure-Rust UI-agnostic engine mounted by `meerai-web` under `/api/hub/` on the web port via
-  `meerai-engine` (with `ServeAuth` gating all routes except trigger-secret webhooks at
-  `/api/hub/hooks/{id}`). `meerai tui` and `meerai web` are the two top-level UI commands; there
+  `meerai-engine` (with `ServeAuth` / Cloudflare Access gating all routes except trigger-secret webhooks at
+  `/api/hub/hooks/{id}`). `meerai tui` and `meerai web` / `meerai daemon` are the top-level UI/server commands; there
   is no `meerai hub` or `meerai serve`. Agent and Hub profiles isolate config dirs (`meerai` vs
   `meerai/hub`), data dirs, credential vaults (`MEERAI_VAULT_PASSPHRASE` vs
   `MEERAI_HUB_VAULT_PASSPHRASE`), and stores; `meerai auth [--hub]` and `meerai config [--hub]`

@@ -298,13 +298,15 @@ async fn spawn_unified(
 
     let server = start_server(
         ServeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            auth: ServeAuth::from_parts(
-                Some("meerai".to_string()),
-                Some(ServeSecret::validate(TEST_SECRET).expect("secret")),
-            ),
             lock_dir: lock_dir.map(Path::to_path_buf),
             hub: hub_mount,
+            ..ServeConfig::local_loopback(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                ServeAuth::from_parts(
+                    Some("meerai".to_string()),
+                    Some(ServeSecret::validate(TEST_SECRET).expect("secret")),
+                ),
+            )
         },
         Arc::new(ProfileFakeOpener::new("openai")),
         SessionRegistry::new(),
@@ -372,10 +374,11 @@ async fn web_lock_blocks_second_web_instance_on_different_port() {
 
     let second = start_server(
         ServeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            auth: ServeAuth::None,
             lock_dir: Some(dir.path().to_path_buf()),
-            hub: None,
+            ..ServeConfig::local_loopback(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                ServeAuth::None,
+            )
         },
         Arc::new(ProfileFakeOpener::new("openai")),
         SessionRegistry::new(),

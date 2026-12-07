@@ -502,3 +502,63 @@ fn session_summary_carries_sampling_and_tolerates_older_payloads() {
     assert!(decoded.effort.is_none());
     assert!(decoded.temperature.is_none());
 }
+
+#[test]
+fn daemon_and_auth_dtos_round_trip() {
+    let health = HealthResponse {
+        status: "ok".to_string(),
+        exposure: "local_only".to_string(),
+        port: 28860,
+        hub_enabled: true,
+    };
+    let health_json = serde_json::to_value(&health).unwrap();
+    assert_eq!(health_json["hubEnabled"], true);
+    assert_eq!(
+        serde_json::from_value::<HealthResponse>(health_json).unwrap(),
+        health
+    );
+
+    let daemon = DaemonStatusResponse {
+        pid: 4242,
+        version: "0.4.1".to_string(),
+        exposure: "local_tunnel".to_string(),
+        bind_addr: "127.0.0.1:28860".to_string(),
+        port: 28860,
+        public_origins: vec!["https://hub.example.com".to_string()],
+        auth_mode: "cloudflare_access_or_secret".to_string(),
+        cloudflare_access_enabled: true,
+        hub_enabled: true,
+        workspace_root: Some("/tmp/ws".to_string()),
+        started_at_ms: 1_700_000_000_000,
+    };
+    let daemon_json = serde_json::to_value(&daemon).unwrap();
+    assert_eq!(daemon_json["cloudflareAccessEnabled"], true);
+    assert_eq!(
+        serde_json::from_value::<DaemonStatusResponse>(daemon_json).unwrap(),
+        daemon
+    );
+
+    let login = AuthLoginRequest {
+        username: None,
+        password: "secret-password".to_string(),
+    };
+    let login_json = serde_json::to_value(&login).unwrap();
+    assert!(login_json.get("username").is_none());
+    assert_eq!(
+        serde_json::from_value::<AuthLoginRequest>(login_json).unwrap(),
+        login
+    );
+
+    let auth_status = AuthStatusResponse {
+        authenticated: true,
+        exposure: "local_tunnel".to_string(),
+        auth_mode: "session_cookie".to_string(),
+        cloudflare_access_enabled: false,
+        public_origins: vec!["https://hub.example.com".to_string()],
+    };
+    let status_json = serde_json::to_value(&auth_status).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AuthStatusResponse>(status_json).unwrap(),
+        auth_status
+    );
+}

@@ -9,7 +9,7 @@ controls, and explicit residual risks.
 | **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Security reviewers, operators, contributors |
 | **Scope** | All crates; CI and release packaging (`.github/workflows/`, `deny.toml`) |
-| **Related** | [harness-spec.md](harness-spec.md) · [acp.md](acp.md) · [token-efficiency.md](token-efficiency.md) · [harness-internals.md](harness-internals.md) |
+| **Related** | [harness-spec.md](harness-spec.md) · [acp.md](acp.md) · [token-efficiency.md](token-efficiency.md) · [harness-internals.md](harness-internals.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) |
 
 ## 1. Overview
 
@@ -440,19 +440,14 @@ processes cannot write or delete the same live session concurrently;
 
 ### 2.13 Browser companion server (`meerai-web`, `web` feature)
 
-- **Loopback only:** `meerai web` binds strictly to
-  `127.0.0.1` (default port `28860` unless overridden).
-- **Mandatory launch Basic auth:** Launch surfaces require Basic auth
-  (`ServeAuth::Basic`, constant-time secret compare via `subtle`), defaulting to
-  local credentials (`meerai` / `12345678`) unless `--password`,
-  `MEERAI_SERVE_SECRET`, `--auth`, or the `ServeDialog` field sets another
-  password (never written to session logs or browser storage). Server instances configured with
-  `ServeAuth::None` fail closed (`401`) on privileged parity endpoints; the
-  snapshot, SSE stream, session creation, and prompt routes stay open. Both
-  launch surfaces always use `ServeAuth::Basic`.
-- **CSRF / cross-origin guards:** Mutating `POST`/`DELETE` `/api/*` requests
-  verify loopback `Host` (`127.0.0.1:<port>` or `localhost:<port>`), a same-origin
-  `Origin`, and an `application/json` content type.
+- **Exposure modes & bind policy:** Default `ExposureMode::LocalOnly` binds strictly to `127.0.0.1` (default port `28860`). `ExposureMode::LocalTunnel` keeps the `127.0.0.1` bind (zero inbound LAN/WAN ports) while allowlisting explicit `https://` `public_origins` for reverse-proxy or Cloudflare Tunnel access. `ExposureMode::RemoteServer` permits configuring a non-loopback `bind_addr` behind an `https://` TLS-terminating reverse proxy. Host server defaults live only in `<config_dir>/meerai/server.yml`, never in project `.meerai/`.
+- **Fail-closed authentication:**
+  - `LocalOnly` launch surfaces default to Basic auth (`meerai` / `12345678`, constant-time compare via `subtle`) unless `--password`, `MEERAI_SERVE_SECRET`, or `--auth` sets another password (never written to `server.yml`, session logs, or browser storage). Server instances configured with `ServeAuth::None` fail closed (`401`) on privileged parity endpoints; snapshot, SSE, session creation, and prompt routes stay open on loopback.
+  - `LocalTunnel` and `RemoteServer` fail closed on startup if `ServeAuth::None` is combined with no Cloudflare Access config, or if `DEFAULT_SERVE_SECRET` (`12345678`) is configured.
+  - **Session cookies & local bootstrap:** `POST /api/auth/login` verifies credentials and issues a CSPRNG opaque `meerai_session` cookie (`HttpOnly; SameSite=Lax`, plus `Secure` when accessed over a non-loopback public origin), stored server-side as a SHA-256 hash. `GET /api/auth/bootstrap` consumes a single-use short-lived token for local launcher redirects.
+  - **Cloudflare Access JWT verification:** When `CloudflareAccessConfig` is configured, requests carrying `Cf-Access-Jwt-Assertion` (or `CF_Authorization` cookie) are verified against the team's JWKS (`RS256`, `iss`, `aud`, `exp`, and optional `allowed_emails`), failing closed (`401`, `403` for email mismatch, `503` when JWKS is unavailable with no valid cached key). Basic-auth and Cloudflare JWT failure backoffs are isolated so unauthenticated Basic probes cannot lock out valid JWT requests.
+  - **Health vs daemon status & webhooks:** `GET /api/health` is an unauthenticated liveness check returning exposure/port/hub flags only; `GET /api/daemon/status` is a privileged authenticated route. `POST /api/hub/hooks/{id}` remains authenticated by per-trigger webhook secrets (not operator Basic/JWT auth) and requires a scoped edge bypass if routed through Cloudflare Access.
+- **CSRF / cross-origin guards:** Mutating `POST`/`PUT`/`PATCH`/`DELETE` `/api/*` requests verify `Host` against `OriginPolicy` (loopback `127.0.0.1:<port>`/`localhost:<port>` plus configured `https://` `public_origins`), an exact matching `Origin`, and `application/json` content type for body-carrying methods (`DELETE` ignores `Content-Type`).
 - **Session root containment:** `POST /api/sessions` accepts a `cwd`, which is how
   the browser opens a second session at a new root. The path is canonicalized,
   must be a directory, and must resolve to the launched workspace or below it.

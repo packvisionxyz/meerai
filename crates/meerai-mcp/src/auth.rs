@@ -181,6 +181,95 @@ fn push_unique(list: &mut Vec<String>, candidate: String) {
     }
 }
 
+fn uses_comma_separated_scopes(authorization_endpoint: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(authorization_endpoint) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let meta_host = matches!(
+        host.as_str(),
+        "facebook.com" | "www.facebook.com" | "m.facebook.com" | "web.facebook.com"
+    );
+    meta_host && parsed.path().contains("/dialog/oauth")
+}
+
+fn supports_resource_parameter(endpoint: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(endpoint) else {
+        return true;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    !matches!(
+        host.as_str(),
+        "facebook.com"
+            | "www.facebook.com"
+            | "m.facebook.com"
+            | "web.facebook.com"
+            | "graph.facebook.com"
+    )
+}
+
+fn split_scope_list(raw: &str) -> Vec<String> {
+    raw.split(|ch: char| ch.is_whitespace() || ch == ',')
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn merge_requested_scopes(
+    configured: &[String],
+    probe_scopes: Option<&str>,
+    advertised: &[String],
+) -> Vec<String> {
+    let mut merged = Vec::new();
+    for scope in configured {
+        push_unique(&mut merged, scope.trim().to_string());
+    }
+    if let Some(probe) = probe_scopes {
+        for scope in split_scope_list(probe) {
+            push_unique(&mut merged, scope);
+        }
+    }
+    if merged.is_empty() {
+        for scope in advertised {
+            push_unique(&mut merged, scope.trim().to_string());
+        }
+    }
+    merged
+}
+
+fn describe_oauth_error_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return "no response body".to_string();
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return trimmed.to_string();
+    };
+    let candidates = [
+        value.get("error_description"),
+        value.get("error").and_then(|v| v.get("message")),
+        value.get("message"),
+        value.get("error"),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(text) = candidate.as_str() {
+            return text.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn classify_oauth_http_body(body: &str) -> String {
+    let detail = describe_oauth_error_body(body);
+    if detail.contains("Dynamic registration is not available") {
+        return format!(
+            "{detail}; this provider does not accept dynamic client registration, so set OAuth client_id (for Meta servers, the Meta app ID) in server auth settings"
+        );
+    }
+    detail
+}
+
 fn auth_server_metadata_candidates(base: &str) -> Vec<String> {
     let trimmed = base.trim().trim_end_matches('/');
     let mut candidates = Vec::new();
@@ -419,7 +508,7 @@ async fn register_dynamic_client_with_grants(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let detail = resp.text().await.unwrap_or_default();
+        let detail = classify_oauth_http_body(&resp.text().await.unwrap_or_default());
         if status.is_client_error() {
             return Err(McpError::Protocol(format!(
                 "OAuth dynamic registration returned HTTP {status}: {detail}; configure OAuth client_id and redirect_uri in server auth settings"
@@ -651,14 +740,12 @@ pub async fn start_oauth_flow_with_probe_scopes(
         },
     };
 
-    let probe_scope_list: Vec<String> = probe_scopes
-        .map(|s| s.split_whitespace().map(str::to_string).collect())
-        .unwrap_or_default();
-    let scopes = match auth_cfg {
+    let configured_scopes = match auth_cfg {
         McpAuthConfig::OAuth { scopes, .. } if !scopes.is_empty() => scopes.clone(),
-        _ if !probe_scope_list.is_empty() => probe_scope_list,
-        _ => metadata.scopes_supported,
+        _ => Vec::new(),
     };
+    let scopes =
+        merge_requested_scopes(&configured_scopes, probe_scopes, &metadata.scopes_supported);
     let resource = metadata
         .resource
         .filter(|r| !r.trim().is_empty())
@@ -674,6 +761,8 @@ pub async fn start_oauth_flow_with_probe_scopes(
             metadata.authorization_endpoint
         ))
     })?;
+    let meta_dialect = uses_comma_separated_scopes(&metadata.authorization_endpoint);
+    let send_resource = supports_resource_parameter(&metadata.authorization_endpoint);
     {
         let mut query = auth_url.query_pairs_mut();
         query.append_pair("response_type", "code");
@@ -682,9 +771,12 @@ pub async fn start_oauth_flow_with_probe_scopes(
         query.append_pair("state", &state);
         query.append_pair("code_challenge", &code_challenge);
         query.append_pair("code_challenge_method", "S256");
-        query.append_pair("resource", &resource);
+        if send_resource {
+            query.append_pair("resource", &resource);
+        }
         if !scopes.is_empty() {
-            query.append_pair("scope", &scopes.join(" "));
+            let separator = if meta_dialect { "," } else { " " };
+            query.append_pair("scope", &scopes.join(separator));
         }
     }
 
@@ -761,7 +853,9 @@ pub async fn exchange_oauth_code_with_resource(
             ("client_id", client_id),
             ("code_verifier", code_verifier),
         ]);
-        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty())
+            && supports_resource_parameter(token_endpoint)
+        {
             serializer.append_pair("resource", res);
         }
         serializer.finish()
@@ -781,7 +875,7 @@ pub async fn exchange_oauth_code_with_resource(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let detail = resp.text().await.unwrap_or_default();
+        let detail = classify_oauth_http_body(&resp.text().await.unwrap_or_default());
         return Err(McpError::AuthRequired(format!(
             "OAuth token exchange returned HTTP {status}: {detail}"
         )));
@@ -823,7 +917,9 @@ pub async fn refresh_oauth_token_with_resource(
             ("refresh_token", refresh_token),
             ("client_id", client_id),
         ]);
-        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Some(res) = resource.map(str::trim).filter(|r| !r.is_empty())
+            && supports_resource_parameter(token_endpoint)
+        {
             serializer.append_pair("resource", res);
         }
         serializer.finish()
@@ -843,7 +939,7 @@ pub async fn refresh_oauth_token_with_resource(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let detail = resp.text().await.unwrap_or_default();
+        let detail = describe_oauth_error_body(&resp.text().await.unwrap_or_default());
         return Err(McpError::AuthRequired(format!(
             "OAuth token refresh returned HTTP {status}: {detail}"
         )));

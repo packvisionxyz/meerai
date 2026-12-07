@@ -38,6 +38,7 @@ use meerai_common::providers::{
     resolve_credential,
 };
 use meerai_common::secrets::Credential;
+use meerai_common::server_config::{ServerConfig, load_server_config, server_config_path};
 #[cfg(feature = "tui")]
 use meerai_common::settings::Temperature;
 use meerai_common::settings::{
@@ -64,7 +65,7 @@ use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tui::{TuiLaunchConfig, transcript_from_events};
 
 use auth_cmd::run_auth;
-use cli::{CliSubcommand, help_text, parse_args};
+use cli::{CliSubcommand, DaemonCommand, WebStartCommand, help_text, parse_args};
 use headless::{run_headless, run_headless_channels};
 use hooks_cmd::run_hooks;
 #[cfg(feature = "tui")]
@@ -362,24 +363,45 @@ async fn main() -> Result<()> {
         Some(CliSubcommand::Memory(command)) => return store_cmd::run_memory(command.clone()),
         Some(CliSubcommand::Routes(command)) => return store_cmd::run_routes(command.clone()),
         Some(CliSubcommand::Pack(command)) => return store_cmd::run_pack(command.clone()),
+        Some(CliSubcommand::Daemon(DaemonCommand::Config { json })) => {
+            return run_daemon_config(*json);
+        }
+        #[cfg(feature = "web")]
+        Some(CliSubcommand::Daemon(DaemonCommand::Status { json })) => {
+            return web_cmd::run_daemon_status(*json);
+        }
+        #[cfg(feature = "web")]
+        Some(CliSubcommand::Daemon(DaemonCommand::Stop)) => {
+            return web_cmd::run_daemon_stop().await;
+        }
+        #[cfg(not(feature = "web"))]
+        Some(CliSubcommand::Daemon(DaemonCommand::Status { .. } | DaemonCommand::Stop)) => {
+            bail!("meerai daemon requires a build with the `web` feature enabled");
+        }
         _ => {}
     }
 
-    let is_web = matches!(cli.subcommand, Some(CliSubcommand::Web(_)));
+    let web_cmd_ref = match cli.subcommand.as_ref() {
+        Some(CliSubcommand::Web(cmd)) | Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => {
+            Some(cmd)
+        }
+        _ => None,
+    };
+    let is_web = web_cmd_ref.is_some();
     #[cfg(not(feature = "web"))]
     if is_web {
-        bail!("meerai web requires a build with the `web` feature enabled");
+        bail!("meerai web/daemon requires a build with the `web` feature enabled");
     }
 
     if let Some(CliSubcommand::Sessions(command)) = cli.subcommand.as_ref() {
         return run_sessions(command).await;
     }
 
-    let workspace_root = std::env::current_dir()?;
-    let project_root = find_project_root(&workspace_root);
     let paths = RuntimePaths::resolve(RuntimeProfile::Agent);
     let config_dir = paths.config_dir.clone().or_else(default_config_dir);
     let data_dir = paths.data_dir.clone().or_else(default_data_dir);
+    let workspace_root = resolve_launch_workspace(web_cmd_ref, config_dir.as_deref())?;
+    let project_root = find_project_root(&workspace_root);
 
     if let Some(CliSubcommand::Acp(command)) = cli.subcommand.as_ref() {
         return acp_cmd::run(*command, &workspace_root).await;
@@ -908,7 +930,9 @@ async fn main() -> Result<()> {
 
     #[cfg(feature = "web")]
     if let Some(web_cmd) = match cli.subcommand {
-        Some(CliSubcommand::Web(cmd)) => Some(cmd),
+        Some(CliSubcommand::Web(cmd)) | Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => {
+            Some(cmd)
+        }
         _ => None,
     } {
         let opened = (!web_without_session).then_some(opened);
@@ -999,6 +1023,65 @@ async fn main() -> Result<()> {
         let _ = sandbox_warning;
         Ok(())
     }
+}
+
+fn resolve_launch_workspace(
+    web_cmd: Option<&WebStartCommand>,
+    config_dir: Option<&Path>,
+) -> Result<std::path::PathBuf> {
+    if let Some(cmd) = web_cmd {
+        if let Some(explicit) = &cmd.workspace {
+            if !explicit.is_dir() {
+                bail!("workspace directory does not exist: {}", explicit.display());
+            }
+            return Ok(explicit.clone());
+        }
+        if cmd.is_daemon
+            && let Some(dir) = config_dir
+            && let Some(cfg) = load_server_config(dir)?
+            && let Some(default_ws) = cfg.default_workspace
+        {
+            if !default_ws.is_dir() {
+                bail!(
+                    "configured default_workspace does not exist: {}",
+                    default_ws.display()
+                );
+            }
+            return Ok(default_ws);
+        }
+    }
+    Ok(std::env::current_dir()?)
+}
+
+fn run_daemon_config(json: bool) -> Result<()> {
+    let paths = RuntimePaths::resolve(RuntimeProfile::Agent);
+    let config_dir = paths.config_dir.or_else(default_config_dir);
+    let (path_display, cfg, exists) = match config_dir.as_deref() {
+        Some(dir) => {
+            let path = server_config_path(dir);
+            let loaded = load_server_config(dir)?;
+            (
+                Some(path.display().to_string()),
+                loaded.clone().unwrap_or_default(),
+                loaded.is_some(),
+            )
+        }
+        None => (None, ServerConfig::default(), false),
+    };
+    if json {
+        let payload = serde_json::json!({
+            "path": path_display,
+            "exists": exists,
+            "config": cfg,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        if let Some(path) = path_display {
+            println!("# path: {path} (exists: {exists})");
+        }
+        print!("{}", serde_yaml::to_string(&cfg)?);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tui")]

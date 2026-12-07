@@ -5,5 +5,6 @@ pub mod packs;
 pub mod profile;
 pub mod providers;
 pub mod secrets;
+pub mod server_config;
 pub mod settings;
 pub mod workspace_tools;

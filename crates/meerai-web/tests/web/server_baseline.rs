@@ -387,15 +387,13 @@ async fn spawn_test_server(
     registry: Arc<SessionRegistry>,
     opener: Arc<FakeOpener>,
 ) -> meerai_web::RunningServer {
-    let config = ServeConfig {
-        bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-        lock_dir: None,
-        hub: None,
-        auth: ServeAuth::from_parts(
+    let config = ServeConfig::local_loopback(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        ServeAuth::from_parts(
             Some("meerai".to_string()),
             Some(ServeSecret::validate(TEST_SECRET).unwrap()),
         ),
-    };
+    );
     start_server(config, opener, registry).await.unwrap()
 }
 
@@ -419,12 +417,10 @@ fn serve_secret_validation_and_debug_redaction() {
 async fn refuses_non_loopback_bind_addr() {
     let registry = SessionRegistry::new();
     let opener = Arc::new(FakeOpener::new());
-    let config = ServeConfig {
-        bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-        lock_dir: None,
-        hub: None,
-        auth: ServeAuth::None,
-    };
+    let config = ServeConfig::local_loopback(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        ServeAuth::None,
+    );
     let err = start_server(config, opener, registry).await.err().unwrap();
     assert!(err.to_string().contains("non-loopback"));
 }
@@ -435,12 +431,10 @@ async fn optional_auth_allows_loopback_without_credentials_while_enforcing_host_
     let opener = Arc::new(FakeOpener::new());
     let _worker = register_fake_session(&registry, "ses-no-auth", Vec::new());
     let server = start_server(
-        ServeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            lock_dir: None,
-            hub: None,
-            auth: ServeAuth::None,
-        },
+        ServeConfig::local_loopback(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            ServeAuth::None,
+        ),
         opener,
         registry,
     )
@@ -1055,12 +1049,10 @@ async fn a_session_cwd_outside_the_workspace_needs_auth() {
     let registry = SessionRegistry::new();
     let opener = Arc::new(FakeOpener::new().with_root(root.clone()));
     let server = start_server(
-        ServeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            lock_dir: None,
-            hub: None,
-            auth: ServeAuth::None,
-        },
+        ServeConfig::local_loopback(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            ServeAuth::None,
+        ),
         opener,
         Arc::clone(&registry),
     )

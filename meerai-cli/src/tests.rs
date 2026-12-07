@@ -2825,12 +2825,7 @@ fn parses_tui_and_web_subcommands_and_flags() {
     let bare_web = parse_args(["web".to_string()]).unwrap();
     assert_eq!(
         bare_web.subcommand,
-        Some(CliSubcommand::Web(WebStartCommand {
-            port: None,
-            username: None,
-            password: None,
-            auth: false,
-        }))
+        Some(CliSubcommand::Web(WebStartCommand::default()))
     );
 
     let full = parse_args(
@@ -2838,6 +2833,10 @@ fn parses_tui_and_web_subcommands_and_flags() {
             "web",
             "--port",
             "29000",
+            "--exposure",
+            "local_tunnel",
+            "--public-origin",
+            "https://hub.example.com",
             "--user",
             "admin",
             "--password",
@@ -2851,10 +2850,67 @@ fn parses_tui_and_web_subcommands_and_flags() {
         full.subcommand,
         Some(CliSubcommand::Web(WebStartCommand {
             port: Some(29000),
+            exposure: Some(meerai_common::server_config::ExposureMode::LocalTunnel),
+            public_origins: vec![
+                meerai_common::server_config::PublicOrigin::parse("https://hub.example.com")
+                    .unwrap()
+            ],
             username: Some("admin".to_string()),
             password: Some("secretpass".to_string()),
             auth: true,
+            ..WebStartCommand::default()
         }))
+    );
+
+    let daemon_start = parse_args(
+        [
+            "daemon",
+            "start",
+            "--port=29100",
+            "--cf-team-domain",
+            "team.cloudflareaccess.com",
+            "--cf-audience",
+            "aud-1",
+            "--cf-allowed-email",
+            "ops@example.com",
+            "--workspace",
+            "/tmp/ws",
+        ]
+        .map(str::to_string),
+    )
+    .unwrap();
+    assert_eq!(
+        daemon_start.subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(
+            WebStartCommand {
+                port: Some(29100),
+                cf_team_domain: Some("team.cloudflareaccess.com".to_string()),
+                cf_audience: Some("aud-1".to_string()),
+                cf_allowed_emails: vec!["ops@example.com".to_string()],
+                workspace: Some(PathBuf::from("/tmp/ws")),
+                is_daemon: true,
+                ..WebStartCommand::default()
+            }
+        )))
+    );
+
+    assert_eq!(
+        parse_args(["daemon", "status", "--json"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Status { json: true }))
+    );
+    assert_eq!(
+        parse_args(["daemon", "stop"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Stop))
+    );
+    assert_eq!(
+        parse_args(["daemon", "config", "--json"].map(str::to_string))
+            .unwrap()
+            .subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Config { json: true }))
     );
 
     assert!(parse_args(["web", "--bogus"].map(str::to_string)).is_err());

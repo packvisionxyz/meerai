@@ -518,6 +518,18 @@ async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_u
     assert_eq!(pending.redirect_uri, fixed_redirect);
     assert!(pending.authorize_url.contains("client_id=meta-app-999"));
     assert!(pending.authorize_url.contains("%2Fcustom%2Fcb"));
+    assert!(
+        pending
+            .authorize_url
+            .contains("scope=ads_read%2Cads_mcp_management"),
+        "Facebook Login dialog takes a comma-separated scope list: {}",
+        pending.authorize_url
+    );
+    assert!(
+        !pending.authorize_url.contains("resource="),
+        "Facebook Login dialog rejects the RFC 8707 resource parameter: {}",
+        pending.authorize_url
+    );
 
     let cb_listener = pending.listener.expect("loopback redirect listener");
     let expected_state = pending.state.clone();
@@ -539,4 +551,69 @@ async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_u
     assert_eq!(cb.code, "meta-code-1");
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn configured_and_probe_scopes_merge_and_follow_the_provider_scope_dialect() {
+    let meta_pending = start_oauth_flow_with_probe_scopes(
+        "https://mcp.facebook.com/ads",
+        &McpAuthConfig::OAuth {
+            client_id: Some("meta-app-1".to_string()),
+            redirect_uri: Some("https://hub.example.com/cb".to_string()),
+            scopes: vec!["ads_management".to_string(), "ads_read".to_string()],
+            authorization_url: Some("https://www.facebook.com/v27.0/dialog/oauth".to_string()),
+            token_url: Some("https://graph.facebook.com/v27.0/oauth/access_token".to_string()),
+        },
+        None,
+        Some("ads_read ads_mcp_management"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        meta_pending.scopes,
+        vec![
+            "ads_management".to_string(),
+            "ads_read".to_string(),
+            "ads_mcp_management".to_string()
+        ]
+    );
+    assert!(
+        meta_pending
+            .authorize_url
+            .contains("scope=ads_management%2Cads_read%2Cads_mcp_management"),
+        "{}",
+        meta_pending.authorize_url
+    );
+    assert!(
+        !meta_pending.authorize_url.contains("resource="),
+        "{}",
+        meta_pending.authorize_url
+    );
+
+    let generic_pending = start_oauth_flow_with_probe_scopes(
+        "https://mcp.example.com/mcp",
+        &McpAuthConfig::OAuth {
+            client_id: Some("app-1".to_string()),
+            redirect_uri: Some("https://hub.example.com/cb".to_string()),
+            scopes: vec!["ads_management".to_string(), "ads_read".to_string()],
+            authorization_url: Some("https://auth.example.com/authorize".to_string()),
+            token_url: Some("https://auth.example.com/token".to_string()),
+        },
+        None,
+        Some("ads_read,ads_mcp_management"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        generic_pending
+            .authorize_url
+            .contains("scope=ads_management+ads_read+ads_mcp_management"),
+        "{}",
+        generic_pending.authorize_url
+    );
+    assert!(
+        generic_pending.authorize_url.contains("resource="),
+        "{}",
+        generic_pending.authorize_url
+    );
 }
