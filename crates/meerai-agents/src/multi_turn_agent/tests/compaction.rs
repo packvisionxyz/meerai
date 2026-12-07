@@ -271,6 +271,7 @@ async fn pressure_compaction_brackets_and_shrinks_history() {
         prune_reasoning: true,
         verbatim_window_turns: 1,
         clear_old_tool_results: false,
+        clear_epoch_turns: 1,
         include_system_messages: false,
         pinned_turns: Vec::new(),
     };

@@ -1148,3 +1148,61 @@ async fn mid_turn_rewind_is_deferred_and_runs_after_turn_finishes() {
     assert!(rewind_seen);
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
+
+#[tokio::test]
+async fn reload_config_keeps_prompt_generation_and_policy_when_prompt_unchanged() {
+    use meerai_policy::{DirAccessLevel, DirPermissionRule, ToolPermissionRule};
+
+    let dir = std::env::temp_dir().join(format!("meerai-reload-stable-{}", std::process::id()));
+    let ro = dir.join("readonly");
+    let _ = std::fs::create_dir_all(&ro);
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(text_end("one"))],
+        vec![ChatStreamEvent::End(text_end("two"))],
+    ]));
+    let session = memory_session();
+    let policy = PolicyEngine::new(ApprovalMode::Auto)
+        .with_workspace_root(&dir)
+        .with_dir_rules(vec![DirPermissionRule {
+            path: ro.clone(),
+            level: DirAccessLevel::Read,
+        }])
+        .with_tool_rules(vec![ToolPermissionRule {
+            pattern: "echo-say".to_string(),
+            effect: Effect::Deny,
+        }]);
+    let mut agent = harness_agent(
+        streamer,
+        vec![],
+        "stable prompt",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("first", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    agent.reload_config(None, None, None, "stable prompt".to_string());
+    agent
+        .prompt_streaming("second", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let system_msgs: Vec<_> = session_events(&session)
+        .into_iter()
+        .filter(|ev| matches!(ev, SessionEvent::SystemMessage { .. }))
+        .collect();
+    assert_eq!(
+        system_msgs.len(),
+        1,
+        "unchanged prompt reload must not re-log SystemMessage: {system_msgs:?}"
+    );
+    let reloaded_policy = &agent.harness().unwrap().policy;
+    assert_eq!(reloaded_policy.dir_rules().len(), 1);
+    assert_eq!(reloaded_policy.tool_rules().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

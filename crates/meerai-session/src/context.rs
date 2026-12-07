@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::blob::estimate_tokens;
 use crate::event::{ContentBlock, InputSource, LoggedEvent, SessionEvent};
 use crate::ids::TurnId;
-use crate::projection::{ProjectionPolicy, shadowed_ranges};
+use crate::projection::{ProjectionPolicy, shadowed_ranges, should_clear_tool_result};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,11 +171,12 @@ pub fn context_breakdown(
                 }
             }
             SessionEvent::ToolResult { output, .. } => {
-                let clears = policy.clear_old_tool_results
-                    && !turn_is_pinned(&turn_id, &pinned_set)
-                    && turn_index.is_some_and(|index| {
-                        turn_count.saturating_sub(index) > policy.verbatim_window_turns.max(1)
-                    });
+                let clears = should_clear_tool_result(
+                    policy,
+                    turn_index,
+                    turn_count,
+                    turn_is_pinned(&turn_id, &pinned_set),
+                );
                 if clears {
                     breakdown.cleared_tool_results_count += 1;
                     breakdown.tool_results_tokens += cleared_stub_tokens(output);

@@ -9,12 +9,18 @@ use crate::context::{pinned_turns, turn_is_pinned};
 use crate::event::{ContentBlock, InputSource, LoggedEvent, SeqRange, SessionEvent};
 use crate::ids::{CallId, TurnId};
 
+fn default_clear_epoch_turns() -> usize {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectionPolicy {
     pub strip_ephemera: bool,
     pub prune_reasoning: bool,
     pub verbatim_window_turns: usize,
     pub clear_old_tool_results: bool,
+    #[serde(default = "default_clear_epoch_turns")]
+    pub clear_epoch_turns: usize,
     pub include_system_messages: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_turns: Vec<TurnId>,
@@ -27,10 +33,34 @@ impl Default for ProjectionPolicy {
             prune_reasoning: true,
             verbatim_window_turns: 4,
             clear_old_tool_results: true,
+            clear_epoch_turns: default_clear_epoch_turns(),
             include_system_messages: true,
             pinned_turns: Vec::new(),
         }
     }
+}
+
+pub(crate) fn should_clear_tool_result(
+    policy: &ProjectionPolicy,
+    turn_index: Option<usize>,
+    turn_count: usize,
+    pinned: bool,
+) -> bool {
+    if !policy.clear_old_tool_results || pinned {
+        return false;
+    }
+    let Some(index) = turn_index else {
+        return false;
+    };
+    let keep = policy.verbatim_window_turns.max(1);
+    let raw_cutoff = turn_count.saturating_sub(keep);
+    let epoch = if policy.verbatim_window_turns == 0 {
+        1
+    } else {
+        policy.clear_epoch_turns.max(1)
+    };
+    let cutoff = (raw_cutoff / epoch) * epoch;
+    index < cutoff
 }
 
 pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec<ChatMessage> {
@@ -226,11 +256,7 @@ fn tool_result_content(
     call_id: &CallId,
     output: &ToolObservation,
 ) -> String {
-    let clears = policy.clear_old_tool_results
-        && !pinned
-        && turn_index.is_some_and(|index| {
-            turn_count.saturating_sub(index) > policy.verbatim_window_turns.max(1)
-        });
+    let clears = should_clear_tool_result(policy, turn_index, turn_count, pinned);
     if !clears {
         return output.render();
     }
@@ -711,6 +737,33 @@ mod tests {
         assert!(responses[0].contains("cleared"));
         assert!(responses[2].contains("cleared"));
         assert_eq!(responses[3], "output-3");
+    }
+
+    #[test]
+    fn epoch_clearing_stabilizes_prefix_across_turns_within_epoch() {
+        let policy = ProjectionPolicy {
+            verbatim_window_turns: 4,
+            clear_epoch_turns: 4,
+            ..ProjectionPolicy::default()
+        };
+
+        let at_7 = tool_response_contents(&derive_messages(&multi_turn_results(7), &policy));
+        assert!(at_7.iter().all(|content| !content.contains("cleared")));
+
+        let at_8 = tool_response_contents(&derive_messages(&multi_turn_results(8), &policy));
+        let at_9 = tool_response_contents(&derive_messages(&multi_turn_results(9), &policy));
+        let at_11 = tool_response_contents(&derive_messages(&multi_turn_results(11), &policy));
+        assert_eq!(&at_8[..4], &at_9[..4]);
+        assert_eq!(&at_8[..8], &at_11[..8]);
+        assert!(at_8[0].contains("cleared"));
+        assert!(at_8[3].contains("cleared"));
+        assert_eq!(at_8[4], "output-4");
+        assert_eq!(at_11[7], "output-7");
+
+        let at_12 = tool_response_contents(&derive_messages(&multi_turn_results(12), &policy));
+        assert!(at_12[4].contains("cleared"));
+        assert!(at_12[7].contains("cleared"));
+        assert_eq!(at_12[8], "output-8");
     }
 
     #[test]

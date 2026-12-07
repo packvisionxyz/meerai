@@ -194,7 +194,14 @@ impl MultiTurnAgent {
             );
             ChatRequest::new(vec![ChatMessage::user(transcript)]).with_system(instruction.clone())
         } else {
+            let caching = self
+                .harness
+                .as_ref()
+                .is_none_or(|harness| !harness.config.plan_usage && harness.config.prompt_caching);
             let mut messages = self.request_messages();
+            if caching {
+                super::turn::apply_rolling_cache_breakpoints(&mut messages);
+            }
             messages.push(ChatMessage::user(instruction.clone()));
             let tools: Vec<Tool> = self
                 .tools

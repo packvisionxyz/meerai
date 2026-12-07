@@ -1417,7 +1417,11 @@ impl MultiTurnAgent {
         let mut transient_failures = 0usize;
 
         loop {
-            let mut request = ChatRequest::new(self.request_messages());
+            let mut messages = self.request_messages();
+            if options.cache_control.is_some() {
+                apply_rolling_cache_breakpoints(&mut messages);
+            }
+            let mut request = ChatRequest::new(messages);
             let system_prompt = self.effective_system_prompt();
             if !system_prompt.is_empty() {
                 request = request.with_system(system_prompt);
@@ -1573,5 +1577,23 @@ impl MultiTurnAgent {
                 }
             }
         }
+    }
+}
+
+pub(super) fn apply_rolling_cache_breakpoints(messages: &mut [ChatMessage]) {
+    let candidate_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, msg)| matches!(msg.role, ChatRole::User | ChatRole::Tool))
+        .map(|(idx, _)| idx)
+        .collect();
+    let start = candidate_indices.len().saturating_sub(2);
+    for &idx in &candidate_indices[start..] {
+        let options = messages[idx]
+            .options
+            .clone()
+            .unwrap_or_default()
+            .with_cache_control(CacheControl::Ephemeral);
+        messages[idx].options = Some(options);
     }
 }

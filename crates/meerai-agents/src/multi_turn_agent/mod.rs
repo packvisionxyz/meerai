@@ -1289,9 +1289,24 @@ impl MultiTurnAgent {
         if let Some(harness) = self.harness.as_mut() {
             let mode = harness.policy.mode();
             let workspace = harness.policy.workspace_root().to_path_buf();
-            let mut policy = PolicyEngine::new(mode).with_workspace_root(workspace);
+            let extra_roots = harness.policy.extra_workspace_roots().to_vec();
+            let default_sensitive = harness.policy.default_sensitive_rules_enabled();
+            let dir_rules = harness.policy.dir_rules().to_vec();
+            let tool_rules = harness.policy.tool_rules().to_vec();
+            let capability_allows = harness.policy.capability_allows().to_vec();
+            let agent_rules = harness.policy.agent_rules().to_vec();
+            let mut policy = PolicyEngine::new(mode)
+                .with_workspace_root(workspace)
+                .with_extra_workspace_roots(extra_roots)
+                .with_default_sensitive_rules(default_sensitive)
+                .with_dir_rules(dir_rules)
+                .with_tool_rules(tool_rules)
+                .with_capability_allows(capability_allows);
             if let Some(rules) = rules {
                 policy = policy.with_rules(rules);
+            }
+            if !agent_rules.is_empty() {
+                policy = policy.with_agent_rules(agent_rules);
             }
             harness.policy = policy;
             let token_pricing = harness.config.token_pricing;
@@ -1327,10 +1342,12 @@ impl MultiTurnAgent {
             .as_ref()
             .and_then(|context| context.post_edit_diagnostics)
             .unwrap_or(false);
-        self.system_prompt = system_prompt;
-        self.system_prompt_generation = self.system_prompt_generation.wrapping_add(1);
-        self.logged_system_prompt = None;
-        self.projection_cache = None;
+        if system_prompt != self.system_prompt {
+            self.system_prompt = system_prompt;
+            self.system_prompt_generation = self.system_prompt_generation.wrapping_add(1);
+            self.logged_system_prompt = None;
+            self.projection_cache = None;
+        }
     }
 
     pub async fn rewind(&mut self, turn_id: &TurnId, scope: RewindScope) -> Result<Vec<String>> {
@@ -1460,6 +1477,7 @@ impl MultiTurnAgent {
     }
 
     pub(super) fn projection_policy(&self) -> ProjectionPolicy {
+        const CACHE_CLEAR_EPOCH_TURNS: usize = 4;
         match &self.harness {
             Some(harness) => ProjectionPolicy {
                 strip_ephemera: true,
@@ -1475,6 +1493,11 @@ impl MultiTurnAgent {
                     .projection_overrides
                     .clear_old_tool_results
                     .unwrap_or(true),
+                clear_epoch_turns: if harness.config.prompt_caching && !harness.config.plan_usage {
+                    CACHE_CLEAR_EPOCH_TURNS
+                } else {
+                    1
+                },
                 include_system_messages: false,
                 pinned_turns: self
                     .projection_overrides
@@ -1490,6 +1513,7 @@ impl MultiTurnAgent {
                     .projection_overrides
                     .clear_old_tool_results
                     .unwrap_or(true),
+                clear_epoch_turns: 1,
                 include_system_messages: true,
                 pinned_turns: self
                     .projection_overrides
