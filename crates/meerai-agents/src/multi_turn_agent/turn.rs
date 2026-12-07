@@ -806,6 +806,10 @@ impl MultiTurnAgent {
                 .map(Usage::from)
                 .unwrap_or_default();
             if end.captured_usage.is_some() {
+                self.last_prompt_tokens = step_usage
+                    .prompt_tokens
+                    .and_then(|v| u64::try_from(v).ok())
+                    .filter(|&v| v > 0);
                 self.cumulative_usage.add(step_usage);
                 let est_cost_usd = self.estimated_cost(self.cumulative_usage);
                 self.note_routing_cost(est_cost_usd);

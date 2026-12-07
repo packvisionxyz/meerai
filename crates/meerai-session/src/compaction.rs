@@ -1,5 +1,6 @@
 use crate::event::{LoggedEvent, Seq, SeqRange, SessionEvent};
 use crate::ids::{CompactionId, TurnId};
+use crate::projection::shadowed_ranges;
 
 pub const COMPACTED_MARKER: &str = "[compacted-history]";
 pub const COMPACTION_INTERRUPTED: &str = "compaction interrupted by process exit";
@@ -12,15 +13,28 @@ const STATE_BLOCK_HEADINGS: [&str; 5] = [
     "Open blockers",
 ];
 
+fn live_compactable_events(events: &[LoggedEvent]) -> Vec<&LoggedEvent> {
+    let shadowed = shadowed_ranges(events);
+    let mut live: Vec<&LoggedEvent> = events
+        .iter()
+        .filter(|logged| !shadowed.iter().any(|range| range.contains(logged.seq)))
+        .collect();
+    while live
+        .first()
+        .is_some_and(|logged| matches!(logged.event, SessionEvent::SystemMessage { .. }))
+    {
+        live.remove(0);
+    }
+    live
+}
+
 pub fn plan_compaction_boundary(
     events: &[LoggedEvent],
     verbatim_window_turns: usize,
 ) -> Option<SeqRange> {
-    if events.is_empty() {
-        return None;
-    }
-    let first = events.first()?;
-    let turn_starts: Vec<usize> = events
+    let live = live_compactable_events(events);
+    let first = *live.first()?;
+    let turn_starts: Vec<usize> = live
         .iter()
         .enumerate()
         .filter(|(_, logged)| matches!(logged.event, SessionEvent::TurnStarted { .. }))
@@ -29,12 +43,12 @@ pub fn plan_compaction_boundary(
     let step_fallback = turn_starts.len() <= verbatim_window_turns;
     let window_start = if !step_fallback {
         if verbatim_window_turns == 0 {
-            events.len()
+            live.len()
         } else {
             turn_starts[turn_starts.len() - verbatim_window_turns]
         }
     } else {
-        let step_ends: Vec<usize> = events
+        let step_ends: Vec<usize> = live
             .iter()
             .enumerate()
             .filter(|(_, logged)| matches!(logged.event, SessionEvent::StepEnded { .. }))
@@ -46,7 +60,7 @@ pub fn plan_compaction_boundary(
         }
         step_ends[step_ends.len() - keep_steps]
     };
-    let candidates: Vec<usize> = events
+    let candidates: Vec<usize> = live
         .iter()
         .enumerate()
         .take(window_start)
@@ -58,10 +72,10 @@ pub fn plan_compaction_boundary(
         .collect();
 
     for index in candidates.into_iter().rev() {
-        if tool_pairing_balanced(&events[..=index]) {
+        if tool_pairing_balanced(&live[..=index]) {
             return Some(SeqRange {
                 start: first.seq,
-                end_inclusive: events[index].seq,
+                end_inclusive: live[index].seq,
             });
         }
     }
@@ -71,8 +85,9 @@ pub fn plan_compaction_boundary(
 
 /// Compacts everything before `turn_id` and keeps that turn and later turns verbatim.
 pub fn plan_compaction_boundary_from(events: &[LoggedEvent], turn_id: &TurnId) -> Option<SeqRange> {
-    let first = events.first()?;
-    let window_start = events.iter().position(|logged| {
+    let live = live_compactable_events(events);
+    let first = *live.first()?;
+    let window_start = live.iter().position(|logged| {
         matches!(
             &logged.event,
             SessionEvent::TurnStarted { turn_id: started, .. } if started == turn_id
@@ -81,7 +96,7 @@ pub fn plan_compaction_boundary_from(events: &[LoggedEvent], turn_id: &TurnId) -
     if window_start == 0 {
         return None;
     }
-    let candidates: Vec<usize> = events
+    let candidates: Vec<usize> = live
         .iter()
         .enumerate()
         .take(window_start)
@@ -94,10 +109,10 @@ pub fn plan_compaction_boundary_from(events: &[LoggedEvent], turn_id: &TurnId) -
         .map(|(index, _)| index)
         .collect();
     for index in candidates.into_iter().rev() {
-        if tool_pairing_balanced(&events[..=index]) {
+        if tool_pairing_balanced(&live[..=index]) {
             return Some(SeqRange {
                 start: first.seq,
-                end_inclusive: events[index].seq,
+                end_inclusive: live[index].seq,
             });
         }
     }
@@ -136,7 +151,7 @@ pub(crate) fn open_compactions(events: &[LoggedEvent]) -> Vec<CompactionId> {
     open
 }
 
-fn tool_pairing_balanced(prefix: &[LoggedEvent]) -> bool {
+fn tool_pairing_balanced(prefix: &[&LoggedEvent]) -> bool {
     let mut pending: Vec<String> = Vec::new();
     for logged in prefix {
         match &logged.event {
@@ -461,5 +476,120 @@ mod tests {
         ];
 
         assert_eq!(turn_start(&events, &turn_a), Some(Seq(1)));
+    }
+
+    #[test]
+    fn multi_compaction_skips_shadowed_history_and_preserves_leading_system_message() {
+        use crate::event::PromptSection;
+        use crate::projection::{ProjectionPolicy, derive_messages};
+
+        let mut events = vec![logged(
+            0,
+            SessionEvent::SystemMessage {
+                sections: vec![PromptSection {
+                    label: "instructions".to_string(),
+                    content: "system prompt".to_string(),
+                }],
+                generation: 0,
+            },
+        )];
+        let turn_a = TurnId::from("a");
+        let turn_b = TurnId::from("b");
+        let (a_s, a_e) = turn(1, &turn_a);
+        let (b_s, b_e) = turn(3, &turn_b);
+        events.extend([a_s, a_e, b_s, b_e]);
+
+        let first_range = plan_compaction_boundary(&events, 1).unwrap();
+        assert_eq!(first_range.start, Seq(1));
+        assert_eq!(first_range.end_inclusive, Seq(2));
+
+        events.push(logged(
+            5,
+            SessionEvent::CompactionSummary {
+                compaction_id: CompactionId::from("cmp-1"),
+                replaced: first_range,
+                summary: summary_message("first summary"),
+            },
+        ));
+        assert!(plan_compaction_boundary(&events, 1).is_none());
+
+        let turn_c = TurnId::from("c");
+        events.extend([
+            logged(
+                6,
+                SessionEvent::TurnStarted {
+                    turn_id: turn_c.clone(),
+                    trigger: crate::event::TurnTrigger::UserPrompt,
+                },
+            ),
+            user(7, "keep c"),
+            logged(
+                8,
+                SessionEvent::TurnEnded {
+                    turn_id: turn_c,
+                    reason: TurnEndReason::Completed,
+                },
+            ),
+        ]);
+
+        let second_range = plan_compaction_boundary(&events, 1).unwrap();
+        assert_eq!(second_range.start, Seq(3));
+        assert_eq!(second_range.end_inclusive, Seq(4));
+
+        events.push(logged(
+            9,
+            SessionEvent::CompactionSummary {
+                compaction_id: CompactionId::from("cmp-2"),
+                replaced: second_range,
+                summary: summary_message("second summary"),
+            },
+        ));
+        let turn_d = TurnId::from("d");
+        events.extend([
+            logged(
+                10,
+                SessionEvent::TurnStarted {
+                    turn_id: turn_d.clone(),
+                    trigger: crate::event::TurnTrigger::UserPrompt,
+                },
+            ),
+            user(11, "keep d"),
+            logged(
+                12,
+                SessionEvent::TurnEnded {
+                    turn_id: turn_d,
+                    reason: TurnEndReason::Completed,
+                },
+            ),
+        ]);
+
+        let third_range = plan_compaction_boundary(&events, 1).unwrap();
+        assert_eq!(third_range.start, Seq(5));
+        assert_eq!(third_range.end_inclusive, Seq(8));
+
+        events.push(logged(
+            13,
+            SessionEvent::CompactionSummary {
+                compaction_id: CompactionId::from("cmp-3"),
+                replaced: third_range,
+                summary: summary_message("third summary"),
+            },
+        ));
+        let messages = derive_messages(&events, &ProjectionPolicy::default());
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].content.first_text(), Some("system prompt"));
+        assert!(
+            messages[1]
+                .content
+                .first_text()
+                .is_some_and(|t| t.contains("second summary"))
+        );
+        assert!(
+            messages[2]
+                .content
+                .first_text()
+                .is_some_and(|t| t.contains("third summary"))
+        );
+        assert_eq!(messages[3].content.first_text(), Some("keep d"));
     }
 }

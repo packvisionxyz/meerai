@@ -442,6 +442,7 @@ pub struct MultiTurnAgent {
     pub(super) system_prompt_generation: u64,
     pub(super) logged_system_prompt: Option<String>,
     pub(super) tool_schema_tokens: u64,
+    pub(super) last_prompt_tokens: Option<u64>,
     pub(super) file_changes_this_step: usize,
     projection_cache: Option<ProjectionCache>,
     pub(super) pressure_wasted: bool,
@@ -507,6 +508,7 @@ impl MultiTurnAgent {
             system_prompt_generation: 0,
             logged_system_prompt: None,
             tool_schema_tokens: 0,
+            last_prompt_tokens: None,
             file_changes_this_step: 0,
             projection_cache: None,
             pressure_wasted: false,
@@ -1398,6 +1400,7 @@ impl MultiTurnAgent {
         self.chat_history.clear();
         self.pending_steers.clear();
         self.pending_compact = None;
+        self.last_prompt_tokens = None;
         self.projection_cache = None;
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
@@ -1441,6 +1444,7 @@ impl MultiTurnAgent {
         self.outside_write_grants.clear();
         self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
+        self.last_prompt_tokens = None;
         self.session_started = false;
         self.projection_cache = None;
     }

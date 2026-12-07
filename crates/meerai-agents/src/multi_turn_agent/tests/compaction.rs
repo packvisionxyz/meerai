@@ -1167,3 +1167,103 @@ async fn plan_usage_compaction_sends_no_cache_control() {
     let cached = streamer.options.lock().unwrap();
     assert_eq!(cached[summary_index].cache_control, None);
 }
+
+#[tokio::test]
+async fn context_overflow_compaction_uses_bounded_transcript_without_tools() {
+    let summary = "Goal: overflow summary";
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("one"))]),
+        ScriptedStream::Error("maximum context length exceeded".to_string()),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end(summary))]),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("recovered"))]),
+    ]));
+    let session = memory_session();
+    let config = HarnessConfig {
+        verbatim_window_turns: 1,
+        context_window_tokens: 4_000,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(EchoToolset)],
+        "system prompt",
+        &session,
+        auto_mode(),
+        config,
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("first", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    let out = agent
+        .prompt_streaming("second", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "recovered");
+
+    let reqs = streamer.requests.lock().unwrap();
+    let compaction_req = reqs
+        .iter()
+        .find(|req| {
+            req.system
+                .as_deref()
+                .is_some_and(|s| s.contains("Summarize the transcript"))
+        })
+        .expect("context overflow must use bounded transcript system prompt");
+    assert!(
+        compaction_req.tools.is_none(),
+        "overflow compaction request must omit tool definitions"
+    );
+    assert_eq!(compaction_req.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn last_prompt_tokens_triggers_pressure_compaction_past_watermark() {
+    let mut first_end = text_end("short reply");
+    first_end.captured_usage = Some(genai::chat::Usage {
+        prompt_tokens: Some(9_000),
+        completion_tokens: Some(50),
+        total_tokens: Some(9_050),
+        ..Default::default()
+    });
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(first_end)],
+        vec![ChatStreamEvent::End(text_end("Goal: pressure summary"))],
+        vec![ChatStreamEvent::End(text_end("second reply"))],
+    ]));
+    let session = memory_session();
+    let config = HarnessConfig {
+        context_window_tokens: 10_000,
+        high_watermark_pct: 80,
+        verbatim_window_turns: 1,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![],
+        "system",
+        &session,
+        auto_mode(),
+        config,
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    agent
+        .prompt_streaming("next", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert!(session_events(&session).iter().any(|ev| matches!(
+        ev,
+        SessionEvent::CompactionStarted {
+            trigger: CompactionTrigger::Pressure,
+            ..
+        }
+    )));
+}

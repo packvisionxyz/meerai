@@ -44,30 +44,60 @@ fn role_label(role: &ChatRole) -> &'static str {
     }
 }
 
-fn render_transcript(messages: &[ChatMessage], max_tokens: u64) -> String {
-    let mut out = String::new();
+fn render_transcript(messages: &[ChatMessage], max_tokens: u64, total_budget: u64) -> String {
+    let mut entries = Vec::with_capacity(messages.len());
     for message in messages {
+        let mut entry = String::new();
         let label = role_label(&message.role);
         let text = message_text(message);
         if !text.is_empty() {
-            out.push_str(label);
-            out.push_str(": ");
-            out.push_str(&truncate_tokens(&text, max_tokens));
-            out.push('\n');
+            entry.push_str(label);
+            entry.push_str(": ");
+            entry.push_str(&truncate_tokens(&text, max_tokens));
+            entry.push('\n');
         }
         for call in message.content.tool_calls() {
-            out.push_str(&format!(
+            entry.push_str(&format!(
                 "{label} tool_call {} {}\n",
                 call.fn_name,
                 truncate_tokens(&call.fn_arguments.to_string(), max_tokens)
             ));
         }
         for response in message.content.tool_responses() {
-            out.push_str(&format!(
+            entry.push_str(&format!(
                 "{label} tool_result {}\n",
                 truncate_tokens(&response.content, max_tokens)
             ));
         }
+        if !entry.is_empty() {
+            entries.push(entry);
+        }
+    }
+
+    let mut total_tokens = 0u64;
+    let mut kept_rev = Vec::new();
+    let mut omitted = false;
+    for entry in entries.into_iter().rev() {
+        let tokens = estimate_tokens(&entry);
+        if !kept_rev.is_empty() && total_tokens.saturating_add(tokens) > total_budget {
+            omitted = true;
+            break;
+        }
+        total_tokens = total_tokens.saturating_add(tokens);
+        if tokens > total_budget {
+            kept_rev.push(truncate_tokens(&entry, total_budget));
+            omitted = true;
+            break;
+        }
+        kept_rev.push(entry);
+    }
+
+    let mut out = String::new();
+    if omitted {
+        out.push_str("...[earlier messages omitted for compaction budget]\n");
+    }
+    for entry in kept_rev.into_iter().rev() {
+        out.push_str(&entry);
     }
     out
 }
@@ -185,12 +215,18 @@ impl MultiTurnAgent {
             }
             _ => SUMMARY_INSTRUCTION.to_string(),
         };
-        let request = if distinct_model {
+        let request = if distinct_model || trigger == CompactionTrigger::ContextOverflow {
             let mut transcript_policy = projection_policy.clone();
             transcript_policy.clear_old_tool_results = false;
+            let context_window = self
+                .harness
+                .as_ref()
+                .map_or(100_000, |harness| harness.config.context_window_tokens);
+            let transcript_budget = (context_window / 2).clamp(2_000, 32_000);
             let transcript = render_transcript(
                 &derive_messages(&events[..end_index], &transcript_policy),
-                SUMMARY_MESSAGE_TOKEN_LIMIT,
+                SUMMARY_MESSAGE_TOKEN_LIMIT.min(transcript_budget),
+                transcript_budget,
             );
             ChatRequest::new(vec![ChatMessage::user(transcript)]).with_system(instruction.clone())
         } else {
@@ -263,6 +299,8 @@ impl MultiTurnAgent {
                 )
                 .await;
 
+                self.last_prompt_tokens = None;
+                self.projection_cache = None;
                 let after = estimate_context_tokens(&self.request_messages());
                 let freed_tokens = before.saturating_sub(after);
                 if trigger == CompactionTrigger::Pressure {
@@ -469,7 +507,7 @@ impl MultiTurnAgent {
         let messages = self.request_messages();
         let estimated =
             estimate_context_tokens(&messages) + system_tokens + self.tool_schema_tokens;
-        estimated > threshold
+        estimated.max(self.last_prompt_tokens.unwrap_or(0)) > threshold
     }
 
     pub(super) async fn enforce_spend_cap(
