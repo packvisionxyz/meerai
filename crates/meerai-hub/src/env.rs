@@ -18,7 +18,8 @@ use crate::dto::{
 };
 use crate::error::HubError;
 use crate::permissions::{
-    OrchestratorCeiling, clamp_worker_capabilities, match_env_permission, upsert_env_grant,
+    OrchestratorCeiling, clamp_worker_capabilities_with_workspace_network, match_env_permission,
+    upsert_env_grant,
 };
 use crate::runner::HubRunner;
 
@@ -847,10 +848,12 @@ impl HubRunner {
         let final_caps = if agent.role == HubAgentRole::Worker {
             if let Some(orch) = hub.active_orchestrator_for_workspace(workspace)? {
                 let ws_dirs = self.workspace_dirs_for(workspace);
-                clamp_worker_capabilities(
+                let ws_net = self.workspace_network_for(workspace);
+                clamp_worker_capabilities_with_workspace_network(
                     &caps,
                     &orch,
                     &ws_dirs,
+                    ws_net,
                     agent.tool_profile,
                     &agent.approval_mode,
                 )

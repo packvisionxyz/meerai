@@ -93,8 +93,9 @@ pub use env::{
 pub use error::HubError;
 pub use permissions::{
     OrchestratorCeiling, apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
-    clamp_worker_capabilities, default_capabilities_for_template, format_capabilities_brief,
-    is_manager_only_tool, is_read_only_subagent, validate_hub_network_policy,
+    clamp_worker_capabilities, clamp_worker_capabilities_with_workspace_network,
+    default_capabilities_for_template, format_capabilities_brief, is_manager_only_tool,
+    is_read_only_subagent, validate_hub_network_policy,
 };
 pub use profile::{
     ORCHESTRATOR_DELEGATE_ONLY_TOOLS, ToolProfileSpec, allowed_code_tools,

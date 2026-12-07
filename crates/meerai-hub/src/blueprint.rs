@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::discovery::{canonicalize_workspace, file_sha256};
 use crate::dto::BlueprintImportResponse;
 use crate::error::HubError;
-use crate::permissions::{clamp_worker_capabilities, clamp_worker_capabilities_for_workspace};
+use crate::permissions::{
+    clamp_worker_capabilities_for_workspace_with_network,
+    clamp_worker_capabilities_with_workspace_network,
+};
 use crate::profile::{ORCHESTRATOR_DELEGATE_ONLY_TOOLS, is_non_writing_tool_pattern};
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::workspace_config::atomic_write;
@@ -267,23 +270,31 @@ pub fn import_workspace_blueprint(
     }
 
     let active_orch = hub.active_orchestrator_for_workspace(&canonical)?;
-    let ws_dirs = hub
-        .get_workspace_by_path(&canonical)?
-        .map(|ws| ws.dirs)
+    let ws_record = hub.get_workspace_by_path(&canonical)?;
+    let ws_dirs = ws_record
+        .as_ref()
+        .map(|ws| ws.dirs.clone())
         .unwrap_or_default();
+    let ws_net = ws_record.and_then(|ws| ws.network_policy);
     let existing_agents = hub.list_agents(Some(&canonical))?;
     let mut workers_created = 0usize;
     let mut workers_updated = 0usize;
     for worker in blueprint.workers {
         let mode = clamp_imported_mode(worker.approval_mode.as_deref(), worker.tool_profile);
         let clamped_caps = worker.capabilities.map(|caps| match active_orch.as_ref() {
-            Some(orch) => {
-                clamp_worker_capabilities(&caps, orch, &ws_dirs, worker.tool_profile, &mode)
-            }
-            None => clamp_worker_capabilities_for_workspace(
+            Some(orch) => clamp_worker_capabilities_with_workspace_network(
+                &caps,
+                orch,
+                &ws_dirs,
+                ws_net.clone(),
+                worker.tool_profile,
+                &mode,
+            ),
+            None => clamp_worker_capabilities_for_workspace_with_network(
                 &caps,
                 &canonical,
                 &ws_dirs,
+                ws_net.clone(),
                 worker.tool_profile,
                 &mode,
             ),

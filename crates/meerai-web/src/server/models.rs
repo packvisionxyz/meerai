@@ -104,6 +104,33 @@ pub(super) async fn handle_set_mode(
         Err(resp) => return resp,
     };
     let mode = mapper::unmap_approval_mode(body.mode);
+    if let Some(hub) = &state.hub
+        && hub.engine.runner().owns_session(session_id.as_str())
+    {
+        return match hub
+            .engine
+            .runner()
+            .set_session_mode(session_id.as_str(), mode.label())
+            .await
+        {
+            Ok(()) => {
+                let summary = hub
+                    .registry
+                    .session_summary(&session_id)
+                    .or_else(|| state.registry.session_summary(&session_id));
+                let Some(summary) = summary else {
+                    return not_found();
+                };
+                json_response(
+                    StatusCode::OK,
+                    &SetModelResponse {
+                        session: mapper::map_summary(summary),
+                    },
+                )
+            }
+            Err(err) => hub::hub_err_response(err),
+        };
+    }
     match state.registry.set_approval_mode(&session_id, mode) {
         Ok(()) => {
             let Some(summary) = state.registry.session_summary(&session_id) else {

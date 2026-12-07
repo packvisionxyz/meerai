@@ -23,7 +23,7 @@ use crate::dto::{
 };
 use crate::error::HubError;
 use crate::permissions::{
-    canonicalize_path_allowing_missing, clamp_worker_capabilities,
+    canonicalize_path_allowing_missing, clamp_worker_capabilities_with_workspace_network,
     default_capabilities_for_template_with_mode, path_to_clean_string,
 };
 use crate::runner::{HubRunner, clamp_approval_mode};
@@ -269,8 +269,16 @@ impl HubManagerToolset {
                 });
             }
         }
+        let ws_net = self.runner.workspace_network_for(&orch.workspace);
         let capabilities = requested_caps.map(|caps| {
-            clamp_worker_capabilities(&caps, orch, &workspace_dirs, tool_profile, &approval_mode)
+            clamp_worker_capabilities_with_workspace_network(
+                &caps,
+                orch,
+                &workspace_dirs,
+                ws_net,
+                tool_profile,
+                &approval_mode,
+            )
         });
 
         self.runner
@@ -388,12 +396,14 @@ impl HubManagerToolset {
             .unwrap_or(&target.approval_mode)
             .to_string();
         let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
+        let ws_net = self.runner.workspace_network_for(&orch.workspace);
         let clamped_caps = req.capabilities.map(|opt| {
             opt.map(|caps| {
-                clamp_worker_capabilities(
+                clamp_worker_capabilities_with_workspace_network(
                     &caps,
                     &orch,
                     &workspace_dirs,
+                    ws_net.clone(),
                     effective_profile,
                     &effective_mode,
                 )

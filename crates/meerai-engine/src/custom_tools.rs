@@ -19,6 +19,7 @@ const MAX_OUTPUT_CHARS: usize = 64 * 1024;
 pub struct CustomWorkspaceToolset {
     workspace_root: PathBuf,
     writable_roots: Vec<PathBuf>,
+    network_policy: meerai_tools::NetworkPolicy,
     execution_world: Arc<dyn ExecutionWorld>,
     sensitive_env_vars: Vec<String>,
     require_sandbox: bool,
@@ -31,16 +32,23 @@ impl CustomWorkspaceToolset {
     pub fn new(
         workspace_root: PathBuf,
         writable_roots: Vec<PathBuf>,
+        network_policy: meerai_tools::NetworkPolicy,
         execution_world: Arc<dyn ExecutionWorld>,
         sensitive_env_vars: Vec<String>,
         require_sandbox: bool,
         strict_env: bool,
         tools: Vec<CustomWorkspaceTool>,
     ) -> Self {
+        let canonical_ws = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
+        let canonical_roots = writable_roots
+            .into_iter()
+            .map(|root| std::fs::canonicalize(&root).unwrap_or(root))
+            .collect();
         let enabled = tools.into_iter().filter(|tool| tool.enabled).collect();
         Self {
-            workspace_root,
-            writable_roots,
+            workspace_root: canonical_ws,
+            writable_roots: canonical_roots,
+            network_policy,
             execution_world,
             sensitive_env_vars,
             require_sandbox,
@@ -104,8 +112,21 @@ impl Toolset for CustomWorkspaceToolset {
         })
     }
 
-    fn permission_resource(&self, fn_name: &str, _args: &str) -> Option<String> {
-        self.find_tool(fn_name).map(|tool| tool.command.clone())
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        self.find_tool(fn_name).map(|tool| {
+            let mut parts = Vec::with_capacity(1 + tool.args.len());
+            parts.push(tool.command.clone());
+            for arg in &tool.args {
+                if arg == "{args}" {
+                    if !args.is_empty() {
+                        parts.push(args.to_string());
+                    }
+                } else {
+                    parts.push(arg.clone());
+                }
+            }
+            parts.join(" ")
+        })
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
@@ -155,7 +176,7 @@ impl Toolset for CustomWorkspaceToolset {
             CustomToolEffect::External => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
                 writable_roots: self.writable_roots.clone(),
-                network: meerai_tools::NetworkPolicy::AllowAll,
+                network: self.network_policy.clone(),
             },
         };
 
@@ -241,11 +262,12 @@ mod tests {
         let toolset = CustomWorkspaceToolset::new(
             dir.path().to_path_buf(),
             vec![dir.path().to_path_buf()],
+            meerai_tools::NetworkPolicy::Deny,
             Arc::new(HostWorld::new()),
             Vec::new(),
             false,
             false,
-            vec![sample_tool(CustomToolEffect::Read, vec!["hi"])],
+            vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
         );
 
         assert_eq!(toolset.effect_of("custom-check"), EffectClass::Execute);
@@ -255,6 +277,10 @@ mod tests {
                 .map(|spec| spec.action),
             Some(PermissionAction::Shell)
         );
+        assert_eq!(
+            toolset.permission_resource("custom-check", "hi").as_deref(),
+            Some("echo hi")
+        );
     }
 
     #[tokio::test]
@@ -263,6 +289,7 @@ mod tests {
         let refused = CustomWorkspaceToolset::new(
             dir.path().to_path_buf(),
             vec![dir.path().to_path_buf()],
+            meerai_tools::NetworkPolicy::Deny,
             Arc::new(HostWorld::new()),
             Vec::new(),
             true,
@@ -275,6 +302,7 @@ mod tests {
         let allowed = CustomWorkspaceToolset::new(
             dir.path().to_path_buf(),
             vec![dir.path().to_path_buf()],
+            meerai_tools::NetworkPolicy::Deny,
             Arc::new(HostWorld::new()),
             Vec::new(),
             false,

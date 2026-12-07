@@ -505,6 +505,165 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
     }
 }
 
+#[tokio::test]
+async fn full_hub_worker_hides_untrusted_custom_tools_and_workspace_narrows_network() {
+    let dir = TempDir::new().unwrap();
+    let config_root = dir.path().join("config");
+    let sessions_root = dir.path().join("sessions");
+    let workspace_root = dir.path().join("workspace");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(workspace_root.join(".meerai").join("tools")).unwrap();
+    let canon_ws = workspace_root.canonicalize().unwrap();
+
+    std::fs::write(
+        canon_ws.join(".meerai").join("tools").join("ext.yml"),
+        "id: ext\ndescription: Ext check\ncommand: echo\nargs:\n  - ok\neffect: external\nenabled: true\n",
+    )
+    .unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let ws_str = canon_ws.to_string_lossy().to_string();
+    store
+        .hub()
+        .create_workspace(&meerai_store::NewHubWorkspace {
+            name: "net-ws".to_string(),
+            path: ws_str.clone(),
+            orchestrator_provider: None,
+            orchestrator_model: None,
+            default_effort: None,
+            default_temperature: None,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            network_policy: Some(meerai_store::HubNetworkPolicy::deny()),
+            dirs: Vec::new(),
+        })
+        .unwrap();
+    let full_worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "full-untrusted-worker".to_string(),
+            workspace: ws_str,
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "auto".to_string(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                network: Some(meerai_store::HubNetworkPolicy::allow_all()),
+                ..Default::default()
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::OnException,
+            run_deadline_secs: 300,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws.clone());
+    session_config.root = sessions_root;
+
+    let host = SessionHost {
+        script_runtime: None,
+        workspace_root: canon_ws.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        streamer,
+        approval_mode: ApprovalMode::Auto,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system: "Base system".to_string(),
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        mcp_runtime: Default::default(),
+        shared_routing: None,
+        hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
+    };
+
+    let s1 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_untrusted = host
+        .build_agent_with_options(
+            s1,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Auto,
+            Some(full_worker.id.clone()),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !built_untrusted
+            .registered_tool_names()
+            .contains(&"custom-ext".to_string())
+    );
+
+    trust_workspace_tools_in_store(&canon_ws, &store).unwrap();
+    let s2 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
+        .await
+        .unwrap();
+    let built_trusted = host
+        .build_agent_with_options(
+            s2,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Auto,
+            Some(full_worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        built_trusted
+            .registered_tool_names()
+            .contains(&"custom-ext".to_string())
+    );
+}
+
 fn uuid_like() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

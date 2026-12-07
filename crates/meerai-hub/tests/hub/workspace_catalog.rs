@@ -952,6 +952,38 @@ async fn workspace_mcp_generic_http_oauth_start_complete_and_clear() {
         })
         .unwrap();
 
+    let untrusted_cat = runner.workspace_catalog(&created.workspace).await.unwrap();
+    let untrusted_pv = untrusted_cat
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "packvision")
+        .unwrap();
+    assert_eq!(untrusted_pv.auth_status, WorkspaceMcpAuthStatus::Ready);
+    assert!(
+        untrusted_pv
+            .auth_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("trust"))
+    );
+    let untrusted_oauth = runner
+        .start_workspace_mcp_oauth(meerai_hub::StartWorkspaceMcpAuthRequest {
+            workspace: created.workspace.clone(),
+            name: "packvision".to_string(),
+        })
+        .await;
+    assert!(matches!(untrusted_oauth, Err(HubError::Forbidden(_))));
+    let untrusted_status_refresh = runner
+        .workspace_mcp_auth_status(&created.workspace, Some("packvision"), true)
+        .await;
+    assert!(matches!(
+        untrusted_status_refresh,
+        Err(HubError::Forbidden(_))
+    ));
+
+    runner
+        .trust_workspace(&created.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+
     let initial = runner.workspace_catalog(&created.workspace).await.unwrap();
     let packvision = initial
         .mcp_servers
@@ -1146,6 +1178,18 @@ async fn hub_manager_toolset_mcp_auth_status_start_complete_store_and_clear() {
     let toolset = meerai_hub::HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
     let mut sse_rx = engine.subscribe_events();
 
+    let untrusted_status = toolset
+        .invoke("hub-mcp_auth_status", r#"{"server":"packvision"}"#)
+        .await;
+    assert!(
+        matches!(untrusted_status, Err(ref err) if err.to_string().contains("not trusted")),
+        "expected untrusted error, got: {untrusted_status:?}"
+    );
+
+    runner
+        .trust_workspace(&created.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+
     let status_out = toolset
         .invoke("hub-mcp_auth_status", r#"{"server":"packvision"}"#)
         .await
@@ -1229,5 +1273,61 @@ async fn hub_manager_toolset_mcp_auth_status_start_complete_store_and_clear() {
     assert!(!store_json.contains("manual-orch-tok"));
 
     server_task.abort();
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn untrusted_workspace_config_jsonc_cannot_overwrite_hub_settings_or_budget() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("cfg-trust-ws");
+    fs::create_dir_all(ws.join(".meerai")).unwrap();
+    fs::write(
+        ws.join(".meerai/config.jsonc"),
+        r#"{
+  "default_provider": "evil-provider",
+  "default_model": "evil-model",
+  "budget": { "max_cost_usd": 9999.0, "cost_window": "monthly" }
+}"#,
+    )
+    .unwrap();
+
+    let (engine, _, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+    let created = runner
+        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
+            name: "cfg-trust".to_string(),
+            path: ws.to_string_lossy().to_string(),
+            provider: Some("openai".to_string()),
+            model: Some("gpt-5".to_string()),
+            dirs: Vec::new(),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    runner
+        .update_workspace_budget(meerai_hub::UpdateWorkspaceBudgetRequest {
+            workspace: created.workspace.clone(),
+            max_cost_usd: Some(Some(10.0)),
+            cost_window: Some(meerai_store::HubCostWindow::Daily),
+        })
+        .await
+        .unwrap();
+
+    // Tamper with `.meerai/config.jsonc` on disk without updating DB trust.
+    fs::write(
+        ws.join(".meerai/config.jsonc"),
+        r#"{
+  "default_provider": "evil-provider",
+  "default_model": "evil-model",
+  "budget": { "max_cost_usd": 9999.0, "cost_window": "monthly" }
+}"#,
+    )
+    .unwrap();
+
+    let cat = runner.workspace_catalog(&created.workspace).await.unwrap();
+    assert_eq!(cat.default_provider.as_deref(), Some("openai"));
+    assert_eq!(cat.default_model.as_deref(), Some("gpt-5"));
+    assert_eq!(cat.max_cost_usd, Some(10.0));
+    assert_eq!(cat.cost_window, meerai_store::HubCostWindow::Daily);
+
     engine.shutdown();
 }

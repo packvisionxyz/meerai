@@ -1541,7 +1541,7 @@ fn effort_dto_to_level(
     }
 }
 
-fn hub_err_response(err: HubError) -> Response<RespBody> {
+pub(super) fn hub_err_response(err: HubError) -> Response<RespBody> {
     let (status, code) = match &err {
         HubError::NotFound(_) => (StatusCode::NOT_FOUND, ApiErrorCode::NotFound),
         HubError::BadRequest(_) => (StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest),

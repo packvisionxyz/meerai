@@ -2145,3 +2145,72 @@ async fn phase_3b_trigger_update_board_and_blueprint_routes() {
 
     server.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn standard_session_mode_route_enforces_hub_rules_on_hub_sessions() {
+    let dir = TempDir::new().expect("tempdir");
+    let ws = dir.path().join("ws-mode-guard");
+    std::fs::create_dir_all(&ws).unwrap();
+    let (server, engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    let create_ws = serde_json::json!({
+        "name": "mode-guard",
+        "path": ws.to_string_lossy(),
+        "provider": "openai",
+        "model": "gpt-5"
+    })
+    .to_string();
+    let (s_ws, _, b_ws) = send_req(
+        addr,
+        "POST",
+        "/api/hub/workspaces",
+        Some(TEST_SECRET),
+        &[],
+        Some(&create_ws),
+    )
+    .await;
+    assert_eq!(s_ws, 201, "create ws: {b_ws}");
+    let ws_dto: meerai_web_protocol::hub::WorkspaceOverviewDto =
+        serde_json::from_str(&b_ws).unwrap();
+    let runner = engine.expect("hub engine").runner().clone();
+    let agents = runner
+        .store()
+        .hub()
+        .list_agents(Some(&ws_dto.workspace))
+        .unwrap();
+    let orch = agents
+        .iter()
+        .find(|a| a.role == meerai_store::HubAgentRole::Orchestrator)
+        .unwrap();
+    let hub_sid = "orch-mode-guard-ses";
+    runner
+        .store()
+        .immediate(|tx| {
+            tx.execute(
+                "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?2, 1, 1)",
+                [hub_sid, &ws_dto.workspace],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    runner
+        .store()
+        .hub()
+        .attach_session_to_agent(hub_sid, &orch.id, None)
+        .unwrap();
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        &format!("/api/sessions/{hub_sid}/mode"),
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"mode":"plan"}"#),
+    )
+    .await;
+    assert_eq!(status, 400, "expected hub mode guard rejection: {body}");
+
+    server.shutdown().await.expect("shutdown");
+}

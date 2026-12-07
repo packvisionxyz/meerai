@@ -9,8 +9,8 @@ use meerai_common::secrets::{Credential, McpCredential, SecretStore};
 use meerai_common::settings::{AppSettings, load_user_settings};
 use meerai_core::env::now_millis;
 use meerai_core::{
-    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, ToolRun, Toolset,
-    async_trait,
+    EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
+    ToolRun, Toolset, async_trait,
 };
 use meerai_mcp::{
     McpAuthConfig, McpAuthResolver, McpError, McpRegistry, McpServerConfig, McpSetupReport,
@@ -1698,6 +1698,28 @@ impl meerai_core::Toolset for McpSearchToolset {
         EffectClass::Read
     }
 
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        if fn_name != TOOL_MCP_SEARCH {
+            return EffectClass::Read;
+        }
+        let connect = serde_json::from_str::<serde_json::Value>(args)
+            .ok()
+            .and_then(|v| v.get("connect").and_then(|b| b.as_bool()))
+            .unwrap_or(true);
+        if connect {
+            EffectClass::External
+        } else {
+            EffectClass::Read
+        }
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        (fn_name == TOOL_MCP_SEARCH).then_some(ToolPermissionSpec {
+            action: PermissionAction::Mcp,
+            resource_arg: Some("server"),
+        })
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         false
     }
@@ -1840,6 +1862,29 @@ impl meerai_core::Toolset for McpAuthToolset {
             TOOL_MCP_AUTH_START => EffectClass::External,
             _ => EffectClass::Write,
         }
+    }
+
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        if fn_name == TOOL_MCP_AUTH_STATUS {
+            let refresh = serde_json::from_str::<serde_json::Value>(args)
+                .ok()
+                .and_then(|v| v.get("refresh").and_then(|b| b.as_bool()))
+                .unwrap_or(true);
+            if refresh {
+                EffectClass::External
+            } else {
+                EffectClass::Read
+            }
+        } else {
+            self.effect_of(fn_name)
+        }
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        self.contain(fn_name).then_some(ToolPermissionSpec {
+            action: PermissionAction::Mcp,
+            resource_arg: Some("server"),
+        })
     }
 
     fn should_spill_output(&self, _fn_name: &str) -> bool {
@@ -2470,6 +2515,60 @@ mod tests {
                 .instruction
                 .as_deref()
                 .is_some_and(|msg| msg.contains("packvision"))
+        );
+    }
+
+    #[test]
+    fn mcp_search_and_auth_declare_mcp_permission_spec_and_dynamic_effects() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = McpAuthService {
+            paths: RuntimePaths::for_dirs(
+                RuntimeProfile::Agent,
+                Some(dir.path().join("cfg")),
+                Some(dir.path().join("data")),
+                None,
+            ),
+            secrets: Arc::new(MemorySecretStore::new()),
+            mcp: Arc::new(Mutex::new(BTreeMap::new())),
+            runtime: Arc::new(McpAuthRuntime::default()),
+            fallback_settings: AppSettings::default(),
+        };
+        let search = McpSearchToolset::new(service.clone(), dir.path().to_path_buf(), None, false);
+        assert_eq!(
+            search.permission_spec(TOOL_MCP_SEARCH),
+            Some(ToolPermissionSpec {
+                action: PermissionAction::Mcp,
+                resource_arg: Some("server"),
+            })
+        );
+        assert_eq!(
+            search.effect_of_call(TOOL_MCP_SEARCH, r#"{"query":"issue"}"#),
+            EffectClass::External
+        );
+        assert_eq!(
+            search.effect_of_call(TOOL_MCP_SEARCH, r#"{"connect":false}"#),
+            EffectClass::Read
+        );
+
+        let auth = McpAuthToolset::new(service, dir.path().to_path_buf());
+        assert_eq!(
+            auth.permission_spec(TOOL_MCP_AUTH_STATUS),
+            Some(ToolPermissionSpec {
+                action: PermissionAction::Mcp,
+                resource_arg: Some("server"),
+            })
+        );
+        assert_eq!(
+            auth.effect_of_call(TOOL_MCP_AUTH_STATUS, r#"{}"#),
+            EffectClass::External
+        );
+        assert_eq!(
+            auth.effect_of_call(TOOL_MCP_AUTH_STATUS, r#"{"refresh":false}"#),
+            EffectClass::Read
+        );
+        assert_eq!(
+            auth.effect_of_call(TOOL_MCP_AUTH_STORE, r#"{"server":"github"}"#),
+            EffectClass::Write
         );
     }
 }

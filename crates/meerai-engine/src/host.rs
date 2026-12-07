@@ -497,14 +497,20 @@ impl SessionHost {
                     ApprovalMode::Ask => "ask",
                     ApprovalMode::Auto => "auto",
                 };
+                let ws_net = hub_workspace
+                    .as_ref()
+                    .and_then(|ws| ws.network_policy.clone());
                 if let Some(req) = agent.capabilities.as_ref().or(orch.capabilities.as_ref()) {
-                    return Some(meerai_hub::clamp_worker_capabilities(
-                        req,
-                        orch,
-                        ws_dirs,
-                        effective_profile,
-                        effective_mode,
-                    ));
+                    return Some(
+                        meerai_hub::clamp_worker_capabilities_with_workspace_network(
+                            req,
+                            orch,
+                            ws_dirs,
+                            ws_net,
+                            effective_profile,
+                            effective_mode,
+                        ),
+                    );
                 }
             }
             agent.capabilities.clone()
@@ -813,6 +819,12 @@ impl SessionHost {
                 })
                 .map(meerai_store::HubNetworkPolicy::to_network_policy)
                 .unwrap_or(meerai_tools::NetworkPolicy::Deny);
+            if let Some(ws_net) = hub_workspace
+                .as_ref()
+                .and_then(|ws| ws.network_policy.as_ref())
+            {
+                resolved = resolved.narrow(&ws_net.to_network_policy());
+            }
             if let Some(orch) = &hub_orchestrator
                 && let Some(orch_net) = orch.capabilities.as_ref().and_then(|c| c.network.as_ref())
             {
@@ -849,7 +861,7 @@ impl SessionHost {
             .with_execution_world(self.execution_world.clone())
             .with_require_sandbox(require_for_scripts)
             .with_strict_env(strict_env)
-            .with_network_policy(network_policy);
+            .with_network_policy(network_policy.clone());
         if let Some(resolver) = hub_env_resolver.clone() {
             sac = sac.with_env_resolver(resolver);
         }
@@ -901,20 +913,21 @@ impl SessionHost {
         }
         if is_hub_agent && !effective_read_only && mode != ApprovalMode::Plan {
             let allow_full = tool_profile.is_none_or(|p| p == HubToolProfile::Full);
+            let allow_scoped = matches!(
+                tool_profile,
+                Some(HubToolProfile::Content | HubToolProfile::Support)
+            );
             #[cfg(feature = "hub")]
-            let allow_scoped = {
+            let tools_trusted = {
                 let trust_root = std::fs::canonicalize(&policy_project_root)
                     .unwrap_or_else(|_| policy_project_root.clone());
-                matches!(
-                    tool_profile,
-                    Some(HubToolProfile::Content | HubToolProfile::Support)
-                ) && shared_store
+                shared_store
                     .as_ref()
                     .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
             };
             #[cfg(not(feature = "hub"))]
-            let allow_scoped = false;
-            if allow_full || allow_scoped {
+            let tools_trusted = false;
+            if tools_trusted && (allow_full || allow_scoped) {
                 let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
                 let allowed_custom: Vec<_> = custom_tools
                     .into_iter()
@@ -930,6 +943,7 @@ impl SessionHost {
                     let mut custom_toolset = CustomWorkspaceToolset::new(
                         workspace_root.clone(),
                         custom_writable_roots,
+                        network_policy.clone(),
                         self.execution_world.clone(),
                         self.sensitive_env_vars.clone(),
                         require_for_shell,

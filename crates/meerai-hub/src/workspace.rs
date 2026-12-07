@@ -186,9 +186,8 @@ impl HubRunner {
         let canonical_path = Path::new(&canonical);
         let preexisting_mcp = canonical_path.join(".mcp.json").is_file()
             || canonical_path.join(".meerai").join("mcp.json").is_file();
-        let disk_cfg = crate::workspace_config::load_workspace_config(canonical_path)
-            .ok()
-            .flatten();
+        let preexisting_config =
+            crate::workspace_config::workspace_config_path(canonical_path).is_file();
         if let Err(err) = scaffold_workspace_config_with_defaults(
             canonical_path,
             req.provider.as_deref(),
@@ -201,6 +200,22 @@ impl HubRunner {
         if !preexisting_mcp {
             let _ = trust_workspace_mcp_in_store(canonical_path, &self.store);
         }
+        if !preexisting_config {
+            let _ = crate::workspace_config::trust_workspace_config_settings_in_store(
+                canonical_path,
+                &self.store,
+            );
+        }
+        let disk_cfg = if crate::workspace_config::workspace_config_settings_is_trusted(
+            canonical_path,
+            &self.store,
+        ) {
+            crate::workspace_config::load_workspace_config(canonical_path)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let effective_provider = req
             .provider
             .clone()

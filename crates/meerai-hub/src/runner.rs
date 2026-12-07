@@ -59,8 +59,9 @@ use crate::dto::{
 use crate::error::HubError;
 use crate::permissions::{
     apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
-    clamp_worker_capabilities, clamp_worker_capabilities_for_workspace,
-    default_capabilities_for_template, promote_ask_grants_for_auto, validate_hub_network_policy,
+    clamp_worker_capabilities_for_workspace_with_network,
+    clamp_worker_capabilities_with_workspace_network, default_capabilities_for_template,
+    promote_ask_grants_for_auto, validate_hub_network_policy,
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::HubScheduler;
@@ -82,8 +83,8 @@ use crate::webhook::{
 use crate::workspace_config::{
     CronRuntimeState, WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow,
     WorkspaceCronConfig, cron_runtime_key, load_cron_runtime_map, load_workspace_config,
-    save_cron_runtime_map, save_workspace_config, trust_workspace_crons_in_store,
-    workspace_config_path,
+    save_cron_runtime_map, save_workspace_config, trust_workspace_config_settings_in_store,
+    trust_workspace_crons_in_store, workspace_config_path, workspace_config_settings_is_trusted,
 };
 use crate::worktree::remove_agent_worktree;
 
@@ -950,11 +951,8 @@ impl HubRunner {
                 dirs: Vec::new(),
             })?
         };
-        let _ = update_workspace_config_budget(
-            Path::new(&canonical),
-            updated.max_cost_usd,
-            updated.cost_window,
-        );
+        let _ = update_workspace_config_settings(Path::new(&canonical), &updated);
+        let _ = trust_workspace_config_settings_in_store(Path::new(&canonical), &self.store);
         self.supervisor.update_active_workspace_budget(
             &canonical,
             updated.max_cost_usd,
@@ -1237,19 +1235,22 @@ impl HubRunner {
         {
             caps.network = Some(validate_hub_network_policy(net).map_err(HubError::BadRequest)?);
         }
+        let ws_net = self.workspace_network_for(&canonical);
         let capabilities = match (req_caps, workspace_orch.as_ref()) {
-            (Some(caps), Some(orch)) => Some(clamp_worker_capabilities(
+            (Some(caps), Some(orch)) => Some(clamp_worker_capabilities_with_workspace_network(
                 &caps,
                 orch,
                 &workspace_dirs,
+                ws_net,
                 tool_profile,
                 &approval_mode,
             )),
             (Some(caps), None) if req.role == HubAgentRole::Worker => {
-                Some(clamp_worker_capabilities_for_workspace(
+                Some(clamp_worker_capabilities_for_workspace_with_network(
                     &caps,
                     &canonical,
                     &workspace_dirs,
+                    ws_net,
                     tool_profile,
                     &approval_mode,
                 ))
@@ -1344,19 +1345,22 @@ impl HubRunner {
                 .as_deref()
                 .unwrap_or(&existing.approval_mode)
                 .to_string();
+            let ws_net = self.workspace_network_for(&existing.workspace);
             let caps = match req_caps {
                 Some(opt) => Some(opt.map(|caps| match orch.as_ref() {
-                    Some(orch) => clamp_worker_capabilities(
+                    Some(orch) => clamp_worker_capabilities_with_workspace_network(
                         &caps,
                         orch,
                         &workspace_dirs,
+                        ws_net.clone(),
                         effective_profile,
                         &effective_mode,
                     ),
-                    None => clamp_worker_capabilities_for_workspace(
+                    None => clamp_worker_capabilities_for_workspace_with_network(
                         &caps,
                         &existing.workspace,
                         &workspace_dirs,
+                        ws_net.clone(),
                         effective_profile,
                         &effective_mode,
                     ),
@@ -1368,6 +1372,7 @@ impl HubRunner {
                         &existing,
                         orch.as_ref(),
                         &workspace_dirs,
+                        ws_net,
                         effective_profile,
                     )
                     .map(Some)
@@ -1745,8 +1750,15 @@ impl HubRunner {
                     .map_err(HubError::BadRequest)?;
                 let (next_profile, next_mode) =
                     adjust_worker_profile_for_grant(&worker, &orch, req.kind, effective_level);
-                let clamped =
-                    clamp_worker_capabilities(&caps, &orch, &ws_dirs, next_profile, &next_mode);
+                let ws_net = self.workspace_network_for(&orch.workspace);
+                let clamped = clamp_worker_capabilities_with_workspace_network(
+                    &caps,
+                    &orch,
+                    &ws_dirs,
+                    ws_net,
+                    next_profile,
+                    &next_mode,
+                );
                 self.update_agent(
                     &worker.id,
                     UpdateAgentRequest {
@@ -1969,11 +1981,13 @@ impl HubRunner {
             }
             let name = self.unique_agent_name(&expected_name)?;
             let base_caps = default_capabilities_for_template(template.id, &canonical);
+            let ws_net = self.workspace_network_for(&canonical);
             let capabilities = match orchestrator {
-                Some(orch) => Some(clamp_worker_capabilities(
+                Some(orch) => Some(clamp_worker_capabilities_with_workspace_network(
                     &base_caps,
                     orch,
                     &workspace_dirs,
+                    ws_net,
                     template.tool_profile,
                     template.approval_mode,
                 )),
@@ -3597,6 +3611,27 @@ impl HubRunner {
             .map_err(|err| HubError::Conflict(err.to_string()))
     }
 
+    pub fn owns_session(&self, session_id: &str) -> bool {
+        self.store
+            .hub()
+            .session_owner(session_id)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub(crate) fn workspace_network_for(
+        &self,
+        workspace: &str,
+    ) -> Option<meerai_store::HubNetworkPolicy> {
+        self.store
+            .hub()
+            .get_workspace_by_path(workspace)
+            .ok()
+            .flatten()
+            .and_then(|ws| ws.network_policy)
+    }
+
     fn open_live_thread(&self, session_id: &str) -> Result<(SessionId, String), HubError> {
         let hub = self.store.hub();
         let owner = hub
@@ -3734,10 +3769,12 @@ impl HubRunner {
                 .hub()
                 .active_orchestrator_for_workspace(&agent.workspace)?;
             let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
+            let ws_net = self.workspace_network_for(&agent.workspace);
             promote_capabilities_for_auto(
                 &agent,
                 orch.as_ref(),
                 &workspace_dirs,
+                ws_net,
                 agent.tool_profile,
             )
         } else {
@@ -3863,10 +3900,12 @@ impl HubRunner {
                     None => hub.active_orchestrator_for_workspace(&agent.workspace)?,
                 };
                 let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
+                let ws_net = self.workspace_network_for(&agent.workspace);
                 promote_capabilities_for_auto(
                     &agent,
                     orch.as_ref(),
                     &workspace_dirs,
+                    ws_net,
                     agent.tool_profile,
                 )
             } else {
@@ -4666,6 +4705,9 @@ pub(crate) fn sync_workspace_settings_from_config(
     if !workspace_config_path(ws_path).is_file() {
         return Ok(());
     }
+    if !workspace_config_settings_is_trusted(ws_path, store) {
+        return Ok(());
+    }
     let Ok(Some(cfg)) = load_workspace_config(ws_path) else {
         return Ok(());
     };
@@ -4673,7 +4715,12 @@ pub(crate) fn sync_workspace_settings_from_config(
     let Some(existing) = hub.get_workspace_by_path(workspace)? else {
         return Ok(());
     };
-    let budget_max = cfg.budget.as_ref().and_then(|b| b.max_cost_usd);
+    let cfg_budget = cfg.budget.as_ref().and_then(|b| b.max_cost_usd);
+    let budget_max = match (existing.max_cost_usd, cfg_budget) {
+        (Some(old), Some(new)) => Some(old.min(new)),
+        (Some(old), None) => Some(old),
+        (None, other) => other,
+    };
     let budget_window = cfg
         .budget
         .as_ref()
@@ -4702,37 +4749,26 @@ pub(crate) fn sync_workspace_settings_from_config(
     Ok(())
 }
 
-fn update_workspace_config_budget(
+pub(crate) fn update_workspace_config_settings(
     ws_path: &Path,
-    max_cost_usd: Option<f64>,
-    cost_window: HubCostWindow,
-) -> Result<(), HubError> {
-    let mut cfg = load_workspace_config(ws_path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    cfg.budget = Some(WorkspaceBudgetConfig {
-        max_cost_usd,
-        cost_window: WorkspaceCostWindow::from(cost_window),
-    });
-    save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)
-}
-
-pub(crate) fn update_workspace_config_models(
-    ws_path: &Path,
-    default_provider: Option<String>,
-    default_model: Option<String>,
-    default_effort: Option<String>,
-    default_temperature: Option<f32>,
+    ws: &meerai_store::HubWorkspace,
 ) -> Result<(), HubError> {
     let mut cfg: WorkspaceConfigFile = load_workspace_config(ws_path)
         .ok()
         .flatten()
         .unwrap_or_default();
-    cfg.default_provider = default_provider;
-    cfg.default_model = default_model;
-    cfg.default_effort = default_effort;
-    cfg.default_temperature = default_temperature;
+    cfg.default_provider = ws.orchestrator_provider.clone();
+    cfg.default_model = ws.orchestrator_model.clone();
+    cfg.default_effort = ws.default_effort.clone();
+    cfg.default_temperature = ws.default_temperature;
+    cfg.budget = if ws.max_cost_usd.is_some() || ws.cost_window != HubCostWindow::Lifetime {
+        Some(WorkspaceBudgetConfig {
+            max_cost_usd: ws.max_cost_usd,
+            cost_window: WorkspaceCostWindow::from(ws.cost_window),
+        })
+    } else {
+        None
+    };
     save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)
 }
 
@@ -4748,23 +4784,26 @@ fn promote_capabilities_for_auto(
     agent: &HubAgent,
     orch: Option<&HubAgent>,
     workspace_dirs: &[HubWorkspaceDir],
+    workspace_network: Option<meerai_store::HubNetworkPolicy>,
     effective_profile: HubToolProfile,
 ) -> Option<HubAgentCapabilities> {
     agent.capabilities.as_ref().map(|prev| {
         let mut promoted = prev.clone();
         promote_ask_grants_for_auto(&mut promoted);
         match orch {
-            Some(orch) => clamp_worker_capabilities(
+            Some(orch) => clamp_worker_capabilities_with_workspace_network(
                 &promoted,
                 orch,
                 workspace_dirs,
+                workspace_network,
                 effective_profile,
                 "auto",
             ),
-            None => clamp_worker_capabilities_for_workspace(
+            None => clamp_worker_capabilities_for_workspace_with_network(
                 &promoted,
                 &agent.workspace,
                 workspace_dirs,
+                workspace_network,
                 effective_profile,
                 "auto",
             ),
@@ -4839,12 +4878,24 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
             .as_ref()
             .map(|ws| ws.dirs.as_slice())
             .unwrap_or(&[]);
+        let ws_net = hub_workspace
+            .as_ref()
+            .and_then(|ws| ws.network_policy.clone());
         let effective_mode = mode.label();
         agent
             .capabilities
             .as_ref()
             .or(orch.capabilities.as_ref())
-            .map(|req| clamp_worker_capabilities(req, orch, ws_dirs, tool_profile, effective_mode))
+            .map(|req| {
+                clamp_worker_capabilities_with_workspace_network(
+                    req,
+                    orch,
+                    ws_dirs,
+                    ws_net,
+                    tool_profile,
+                    effective_mode,
+                )
+            })
     } else {
         agent.capabilities.clone()
     };

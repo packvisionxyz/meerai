@@ -29,6 +29,7 @@ pub struct OrchestratorCeiling {
     pub approval_mode: String,
     pub dirs: Vec<HubDirGrant>,
     pub capabilities: Option<HubAgentCapabilities>,
+    pub workspace_network: Option<HubNetworkPolicy>,
 }
 
 impl OrchestratorCeiling {
@@ -79,7 +80,13 @@ impl OrchestratorCeiling {
             approval_mode: orch.approval_mode.clone(),
             dirs,
             capabilities: orch.capabilities.clone(),
+            workspace_network: None,
         }
+    }
+
+    pub fn with_workspace_network(mut self, network: Option<HubNetworkPolicy>) -> Self {
+        self.workspace_network = network;
+        self
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -191,15 +198,18 @@ impl OrchestratorCeiling {
         if self.is_read_only() {
             return HubNetworkPolicy::deny();
         }
-        if let Some(caps) = &self.capabilities
+        let base = if let Some(caps) = &self.capabilities
             && let Some(network) = &caps.network
         {
-            return network.clone();
-        }
-        if self.approval_mode.eq_ignore_ascii_case("auto") {
+            network.clone()
+        } else if self.approval_mode.eq_ignore_ascii_case("auto") {
             HubNetworkPolicy::allow_all()
         } else {
             HubNetworkPolicy::deny()
+        };
+        match &self.workspace_network {
+            Some(ws_net) => clamp_network_policy(&base, ws_net),
+            None => base,
         }
     }
 }
@@ -227,7 +237,24 @@ fn clamp_network_policy(
             if requested.allowlist.is_empty() || ceiling.allowlist.is_empty() {
                 HubNetworkPolicy::deny()
             } else {
-                requested.clone()
+                let intersected: Vec<String> = requested
+                    .allowlist
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|req_pat| {
+                        !req_pat.is_empty()
+                            && ceiling
+                                .allowlist
+                                .iter()
+                                .any(|ceil_pat| ceil_pat.trim().eq_ignore_ascii_case(req_pat))
+                    })
+                    .map(ToOwned::to_owned)
+                    .collect();
+                if intersected.is_empty() {
+                    HubNetworkPolicy::deny()
+                } else {
+                    HubNetworkPolicy::allowlist(intersected)
+                }
             }
         }
     }
@@ -244,10 +271,41 @@ pub fn clamp_worker_capabilities(
     clamp_worker_capabilities_with_ceiling(requested, &ceiling, worker_profile, worker_mode)
 }
 
+pub fn clamp_worker_capabilities_with_workspace_network(
+    requested: &HubAgentCapabilities,
+    orch: &HubAgent,
+    workspace_dirs: &[HubWorkspaceDir],
+    workspace_network: Option<HubNetworkPolicy>,
+    worker_profile: HubToolProfile,
+    worker_mode: &str,
+) -> HubAgentCapabilities {
+    let ceiling = OrchestratorCeiling::from_agent(orch, workspace_dirs)
+        .with_workspace_network(workspace_network);
+    clamp_worker_capabilities_with_ceiling(requested, &ceiling, worker_profile, worker_mode)
+}
+
 pub fn clamp_worker_capabilities_for_workspace(
     requested: &HubAgentCapabilities,
     workspace: &str,
     workspace_dirs: &[HubWorkspaceDir],
+    worker_profile: HubToolProfile,
+    worker_mode: &str,
+) -> HubAgentCapabilities {
+    clamp_worker_capabilities_for_workspace_with_network(
+        requested,
+        workspace,
+        workspace_dirs,
+        None,
+        worker_profile,
+        worker_mode,
+    )
+}
+
+pub fn clamp_worker_capabilities_for_workspace_with_network(
+    requested: &HubAgentCapabilities,
+    workspace: &str,
+    workspace_dirs: &[HubWorkspaceDir],
+    workspace_network: Option<HubNetworkPolicy>,
     worker_profile: HubToolProfile,
     worker_mode: &str,
 ) -> HubAgentCapabilities {
@@ -277,11 +335,12 @@ pub fn clamp_worker_capabilities_for_workspace(
         approval_mode: worker_mode.to_string(),
         dirs,
         capabilities: None,
+        workspace_network,
     };
     clamp_worker_capabilities_with_ceiling(requested, &ceiling, worker_profile, worker_mode)
 }
 
-fn clamp_worker_capabilities_with_ceiling(
+pub fn clamp_worker_capabilities_with_ceiling(
     requested: &HubAgentCapabilities,
     ceiling: &OrchestratorCeiling,
     worker_profile: HubToolProfile,
@@ -304,6 +363,23 @@ fn clamp_worker_capabilities_with_ceiling(
         };
         let clamped = grant.permission.min(max_perm);
         upsert_mcp_grant(&mut mcp_servers, server.to_string(), clamped);
+        if (server.contains('*') || server.contains('?'))
+            && clamped > HubPermissionLevel::Deny
+            && let Some(orch_caps) = &ceiling.capabilities
+        {
+            for orch_grant in &orch_caps.mcp_servers {
+                if glob_matches(server, &orch_grant.server) {
+                    let orch_max = ceiling.mcp_ceiling(&orch_grant.server);
+                    if orch_max < clamped {
+                        mcp_servers.retain(|g| !g.server.eq_ignore_ascii_case(&orch_grant.server));
+                        mcp_servers.push(HubMcpGrant {
+                            server: orch_grant.server.clone(),
+                            permission: orch_max,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     let mut working_dirs = Vec::new();
@@ -337,6 +413,27 @@ fn clamp_worker_capabilities_with_ceiling(
         }
         let clamped = grant.permission.min(max_perm);
         upsert_subagent_grant(&mut subagents, agent_type.to_string(), clamped);
+        if (agent_type.contains('*') || agent_type.contains('?'))
+            && clamped > HubPermissionLevel::Deny
+            && let Some(orch_caps) = &ceiling.capabilities
+        {
+            for orch_grant in &orch_caps.subagents {
+                if glob_matches(agent_type, &orch_grant.agent_type) {
+                    let mut orch_max = ceiling.subagent_ceiling(&orch_grant.agent_type);
+                    if worker_ro && !is_read_only_subagent(&orch_grant.agent_type) {
+                        orch_max = HubPermissionLevel::Deny;
+                    }
+                    if orch_max < clamped {
+                        subagents
+                            .retain(|g| !g.agent_type.eq_ignore_ascii_case(&orch_grant.agent_type));
+                        subagents.push(HubSubagentGrant {
+                            agent_type: orch_grant.agent_type.clone(),
+                            permission: orch_max,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     let mut tools = Vec::new();
@@ -349,6 +446,29 @@ fn clamp_worker_capabilities_with_ceiling(
         let worker_max = tool_ceiling_for_profile_and_mode(tool, worker_profile, worker_mode);
         let clamped = grant.permission.min(orch_max).min(worker_max);
         upsert_tool_grant(&mut tools, tool.to_string(), clamped);
+        if (tool.contains('*') || tool.contains('?'))
+            && clamped > HubPermissionLevel::Deny
+            && let Some(orch_caps) = &ceiling.capabilities
+        {
+            for orch_grant in &orch_caps.tools {
+                if !is_manager_only_tool(&orch_grant.tool) && glob_matches(tool, &orch_grant.tool) {
+                    let orch_effective = ceiling.tool_ceiling(&orch_grant.tool).min(
+                        tool_ceiling_for_profile_and_mode(
+                            &orch_grant.tool,
+                            worker_profile,
+                            worker_mode,
+                        ),
+                    );
+                    if orch_effective < clamped {
+                        tools.retain(|g| !g.tool.eq_ignore_ascii_case(&orch_grant.tool));
+                        tools.push(HubToolGrant {
+                            tool: orch_grant.tool.clone(),
+                            permission: orch_effective,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     let mut env_vars = Vec::new();
@@ -581,6 +701,7 @@ pub fn default_capabilities_for_template_with_mode(
                 "code-edit_file",
                 "code-shell",
                 "acp-*",
+                "sac-*",
                 "search_as_code-*",
                 "memory-*",
             ] {
@@ -622,6 +743,7 @@ pub fn default_capabilities_for_template_with_mode(
                 "code-shell",
                 "web-fetch",
                 "web-search",
+                "sac-*",
                 "search_as_code-*",
                 "memory-*",
                 "custom-*",
@@ -810,7 +932,42 @@ fn tool_ceiling_for_profile_and_mode(
     let lower = tool.trim().to_ascii_lowercase();
     let is_auto = mode.eq_ignore_ascii_case("auto");
 
-    if lower.starts_with("mcp__") {
+    if lower == "*" || lower == "**" || lower.starts_with('*') || lower.starts_with('?') {
+        if ro || profile != HubToolProfile::Full {
+            return HubPermissionLevel::Deny;
+        }
+        return if is_auto {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        };
+    }
+    if lower == "code-*" {
+        if ro || !spec.allow_shell || !spec.allow_workspace_write {
+            return HubPermissionLevel::Deny;
+        }
+        return if is_auto {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        };
+    }
+    if lower.starts_with("custom-") {
+        if ro
+            || !matches!(
+                profile,
+                HubToolProfile::Full | HubToolProfile::Content | HubToolProfile::Support
+            )
+        {
+            return HubPermissionLevel::Deny;
+        }
+        return if is_auto {
+            HubPermissionLevel::Allow
+        } else {
+            HubPermissionLevel::Ask
+        };
+    }
+    if lower.starts_with("mcp__") || lower.starts_with("mcp-") {
         if ro || !spec.allow_mcp {
             return HubPermissionLevel::Deny;
         }
@@ -848,7 +1005,11 @@ fn tool_ceiling_for_profile_and_mode(
             HubPermissionLevel::Ask
         };
     }
-    if lower == "code-shell" || lower.starts_with("search_as_code") {
+    if lower == "code-shell"
+        || lower == "sac-run_script"
+        || lower.starts_with("sac-")
+        || lower.starts_with("search_as_code")
+    {
         if ro || !spec.allow_shell {
             return HubPermissionLevel::Deny;
         }
@@ -892,17 +1053,10 @@ fn tool_ceiling_for_profile_and_mode(
 }
 
 fn match_mcp_permission(grants: &[HubMcpGrant], server: &str) -> Option<HubPermissionLevel> {
-    if let Some(exact) = grants
-        .iter()
-        .rev()
-        .find(|g| g.server.eq_ignore_ascii_case(server))
-    {
-        return Some(exact.permission);
-    }
     grants
         .iter()
         .rev()
-        .find(|g| g.server == "*")
+        .find(|g| glob_matches(&g.server, server))
         .map(|g| g.permission)
 }
 
@@ -910,17 +1064,10 @@ fn match_subagent_permission(
     grants: &[HubSubagentGrant],
     agent_type: &str,
 ) -> Option<HubPermissionLevel> {
-    if let Some(exact) = grants
-        .iter()
-        .rev()
-        .find(|g| g.agent_type.eq_ignore_ascii_case(agent_type))
-    {
-        return Some(exact.permission);
-    }
     grants
         .iter()
         .rev()
-        .find(|g| g.agent_type == "*")
+        .find(|g| glob_matches(&g.agent_type, agent_type))
         .map(|g| g.permission)
 }
 
@@ -928,13 +1075,6 @@ pub(crate) fn match_tool_permission(
     grants: &[HubToolGrant],
     tool: &str,
 ) -> Option<HubPermissionLevel> {
-    if let Some(exact) = grants
-        .iter()
-        .rev()
-        .find(|g| g.tool.eq_ignore_ascii_case(tool))
-    {
-        return Some(exact.permission);
-    }
     grants
         .iter()
         .rev()
@@ -943,13 +1083,15 @@ pub(crate) fn match_tool_permission(
 }
 
 fn glob_matches(pattern: &str, value: &str) -> bool {
-    if pattern == "*" {
+    let pat = pattern.trim().to_ascii_lowercase();
+    let val = value.trim().to_ascii_lowercase();
+    if pat == "*" || pat == "**" {
         return true;
     }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        return value.starts_with(prefix);
+    if let Some(prefix) = pat.strip_suffix('*') {
+        return val.starts_with(prefix);
     }
-    pattern == value
+    pat == val
 }
 
 pub(crate) fn canonicalize_path_allowing_missing(raw: &str) -> PathBuf {
@@ -1074,17 +1216,10 @@ pub(crate) fn match_env_permission(
     grants: &[HubEnvGrant],
     name: &str,
 ) -> Option<HubPermissionLevel> {
-    if let Some(exact) = grants
-        .iter()
-        .rev()
-        .find(|g| g.name.eq_ignore_ascii_case(name))
-    {
-        return Some(exact.permission);
-    }
     grants
         .iter()
         .rev()
-        .find(|g| g.name == "*")
+        .find(|g| glob_matches(&g.name, name))
         .map(|g| g.permission)
 }
 
@@ -1421,5 +1556,106 @@ mod tests {
         let deny_clamped =
             clamp_worker_capabilities(&req_all, &orch, &[], HubToolProfile::Full, "auto");
         assert_eq!(deny_clamped.network, Some(HubNetworkPolicy::deny()));
+    }
+
+    #[test]
+    fn profile_clamps_sac_wildcards_network_intersection_and_last_match_wins() {
+        let mut orch = sample_orch("auto", HubToolProfile::Full);
+        orch.capabilities = Some(HubAgentCapabilities {
+            tools: vec![
+                HubToolGrant {
+                    tool: "*".into(),
+                    permission: HubPermissionLevel::Allow,
+                },
+                HubToolGrant {
+                    tool: "code-shell".into(),
+                    permission: HubPermissionLevel::Deny,
+                },
+            ],
+            network: Some(HubNetworkPolicy::allowlist(vec![
+                r"^api\.github\.com$".into(),
+                r"^pypi\.org$".into(),
+            ])),
+            ..Default::default()
+        });
+        let req = HubAgentCapabilities {
+            tools: vec![
+                HubToolGrant {
+                    tool: "*".into(),
+                    permission: HubPermissionLevel::Allow,
+                },
+                HubToolGrant {
+                    tool: "sac-run_script".into(),
+                    permission: HubPermissionLevel::Allow,
+                },
+                HubToolGrant {
+                    tool: "custom-*".into(),
+                    permission: HubPermissionLevel::Allow,
+                },
+            ],
+            network: Some(HubNetworkPolicy::allowlist(vec![
+                r"^api\.github\.com$".into(),
+                r"^evil\.example$".into(),
+            ])),
+            ..Default::default()
+        };
+
+        let clamped_content = clamp_worker_capabilities_with_workspace_network(
+            &req,
+            &orch,
+            &[],
+            Some(HubNetworkPolicy::allowlist(vec![r"^pypi\.org$".into()])),
+            HubToolProfile::Content,
+            "auto",
+        );
+        assert_eq!(
+            match_tool_permission(&clamped_content.tools, "custom-ping"),
+            Some(HubPermissionLevel::Allow)
+        );
+        assert_eq!(
+            match_tool_permission(&clamped_content.tools, "sac-run_script"),
+            Some(HubPermissionLevel::Deny)
+        );
+        assert_eq!(
+            match_tool_permission(&clamped_content.tools, "code-shell"),
+            Some(HubPermissionLevel::Deny)
+        );
+        assert_eq!(clamped_content.network, Some(HubNetworkPolicy::deny()));
+
+        let clamped_full = clamp_worker_capabilities_with_workspace_network(
+            &req,
+            &orch,
+            &[],
+            Some(HubNetworkPolicy::allowlist(vec![
+                r"^api\.github\.com$".into(),
+            ])),
+            HubToolProfile::Full,
+            "auto",
+        );
+        assert_eq!(
+            match_tool_permission(&clamped_full.tools, "code-shell"),
+            Some(HubPermissionLevel::Deny)
+        );
+        assert_eq!(
+            clamped_full.network,
+            Some(HubNetworkPolicy::allowlist(vec![
+                r"^api\.github\.com$".into(),
+            ]))
+        );
+
+        let trailing_deny = vec![
+            HubToolGrant {
+                tool: "code-read_file".into(),
+                permission: HubPermissionLevel::Allow,
+            },
+            HubToolGrant {
+                tool: "code-*".into(),
+                permission: HubPermissionLevel::Deny,
+            },
+        ];
+        assert_eq!(
+            match_tool_permission(&trailing_deny, "code-read_file"),
+            Some(HubPermissionLevel::Deny)
+        );
     }
 }
