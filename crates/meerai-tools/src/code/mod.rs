@@ -30,6 +30,15 @@ pub const TOOL_NAMES: [&str; 7] = [
 ];
 
 const TOOLSET_NAME: &str = "code";
+pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+pub(crate) fn cap_tool_output(text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        text
+    } else {
+        truncate_middle(&text, max_bytes)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct CodeTools {
@@ -483,6 +492,40 @@ mod permission_resource_tests {
                 .permission_resource("code-list_dir", r#"{"directory":"crates"}"#)
                 .as_deref(),
             Some("crates")
+        );
+    }
+
+    #[tokio::test]
+    async fn caps_minified_read_file_and_large_list_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let big_line = "a".repeat(10_000);
+        std::fs::write(dir.path().join("min.js"), &big_line).unwrap();
+        let many_dir = dir.path().join("many");
+        std::fs::create_dir_all(&many_dir).unwrap();
+        for i in 0..550 {
+            std::fs::write(many_dir.join(format!("f_{i:04}.txt")), "").unwrap();
+        }
+        let tools = CodeTools::new(dir.path());
+        let read_out = tools
+            .invoke("code-read_file", r#"{"path":"min.js"}"#)
+            .await
+            .unwrap();
+        let ToolOutput::Text(read_text) = read_out else {
+            panic!("expected text");
+        };
+        assert!(read_text.contains("[line truncated]"), "{read_text}");
+        assert!(read_text.len() < 3_000);
+
+        let list_out = tools
+            .invoke("code-list_dir", r#"{"path":"many"}"#)
+            .await
+            .unwrap();
+        let ToolOutput::Text(list_text) = list_out else {
+            panic!("expected text");
+        };
+        assert!(
+            list_text.contains("showing first 500 of 550 entries"),
+            "{list_text}"
         );
     }
 }

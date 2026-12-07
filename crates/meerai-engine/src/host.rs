@@ -958,12 +958,13 @@ impl SessionHost {
             }
         }
         let mcp_registry = self.mcp_registry(&policy_project_root).await;
+        let has_configured_mcp = !mcp_registry.servers().is_empty();
         let plan_mode = mode == ApprovalMode::Plan;
         let filter_mcp_by_caps = effective_caps
             .as_ref()
             .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
         let mcp_auth_service = self.mcp_auth_service();
-        if !is_hub_agent && !effective_read_only {
+        if has_configured_mcp && !is_hub_agent && !effective_read_only {
             initial_tools.push(Box::new(McpAuthToolset::new(
                 mcp_auth_service.clone(),
                 policy_project_root.clone(),
@@ -971,7 +972,7 @@ impl SessionHost {
         }
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
         let mut live_mcp: Vec<Arc<meerai_mcp::McpToolset>> = Vec::new();
-        if !plan_mode && !effective_read_only {
+        if has_configured_mcp && !plan_mode && !effective_read_only {
             for config in mcp_registry.servers() {
                 if !config.is_connectable() {
                     continue;
@@ -995,6 +996,7 @@ impl SessionHost {
                     )));
                 }
             }
+            live_mcp.sort_by(|left, right| left.server_name().cmp(right.server_name()));
             self.mcp_runtime
                 .update_live_toolsets(&policy_project_root, live_mcp);
             let grants_filter = if filter_mcp_by_caps {

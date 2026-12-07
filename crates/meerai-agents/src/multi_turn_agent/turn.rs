@@ -465,6 +465,7 @@ impl MultiTurnAgent {
             .harness
             .as_ref()
             .is_some_and(|harness| harness.policy.mode() == ApprovalMode::Plan);
+        let mut prev_plan_mode = plan_mode;
         let definitions: Vec<ToolDefinition> = self.tool_definitions(plan_mode);
         let mut genai_tools: Vec<Tool> = definitions.iter().map(ToolDefinition::to_genai).collect();
         self.tool_schema_tokens = definitions
@@ -757,16 +758,29 @@ impl MultiTurnAgent {
                 let refreshed = self.tool_definitions(plan_mode);
                 let refreshed_tools: Vec<Tool> =
                     refreshed.iter().map(ToolDefinition::to_genai).collect();
-                if !super::tools::same_tool_names(&genai_tools, &refreshed_tools) {
-                    self.tool_schema_tokens = refreshed
-                        .iter()
-                        .map(|definition| {
-                            estimate_tokens(&definition.name)
-                                + estimate_tokens(&definition.description)
-                                + estimate_tokens(&definition.parameters.to_string())
-                        })
-                        .sum();
+                if plan_mode != prev_plan_mode {
+                    prev_plan_mode = plan_mode;
+                    self.tool_schema_tokens = sum_tool_schema_tokens(&refreshed);
                     genai_tools = refreshed_tools;
+                } else if !super::tools::same_tool_names(&genai_tools, &refreshed_tools) {
+                    let all_kept = genai_tools.iter().all(|existing| {
+                        refreshed_tools
+                            .iter()
+                            .any(|candidate| candidate.name == existing.name)
+                    });
+                    if all_kept {
+                        for tool in refreshed_tools {
+                            if !genai_tools
+                                .iter()
+                                .any(|existing| existing.name == tool.name)
+                            {
+                                genai_tools.push(tool);
+                            }
+                        }
+                    } else {
+                        genai_tools = refreshed_tools;
+                    }
+                    self.tool_schema_tokens = sum_tool_schema_tokens(&refreshed);
                 }
             }
 
@@ -1582,6 +1596,17 @@ impl MultiTurnAgent {
             }
         }
     }
+}
+
+fn sum_tool_schema_tokens(definitions: &[ToolDefinition]) -> u64 {
+    definitions
+        .iter()
+        .map(|definition| {
+            estimate_tokens(&definition.name)
+                + estimate_tokens(&definition.description)
+                + estimate_tokens(&definition.parameters.to_string())
+        })
+        .sum()
 }
 
 pub(super) fn apply_rolling_cache_breakpoints(messages: &mut [ChatMessage]) {

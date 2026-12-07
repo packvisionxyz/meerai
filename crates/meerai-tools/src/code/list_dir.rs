@@ -4,7 +4,11 @@ use ignore::WalkBuilder;
 use meerai_core::ToolDefinition;
 
 use crate::code::paths::is_sensitive_path;
-use crate::code::{CodeTools, ToolRun, failure_run, success_run};
+use crate::code::{
+    CodeTools, MAX_OUTPUT_BYTES, ToolRun, cap_tool_output, failure_run, success_run,
+};
+
+const MAX_LIST_DIR_ENTRIES: usize = 500;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListDirArgs {
@@ -85,14 +89,20 @@ fn render(entries: Vec<(String, bool, u64)>) -> String {
         return "(empty directory)".to_string();
     }
 
+    let total = entries.len();
     let mut output = String::new();
-    for (name, is_dir, size) in entries {
+    for (name, is_dir, size) in entries.into_iter().take(MAX_LIST_DIR_ENTRIES) {
         if is_dir {
             output.push_str(&format!("d {name}/\n"));
         } else {
             output.push_str(&format!("f {name} ({size} bytes)\n"));
         }
     }
+    if total > MAX_LIST_DIR_ENTRIES {
+        output.push_str(&format!(
+            "(truncated: showing first {MAX_LIST_DIR_ENTRIES} of {total} entries)\n"
+        ));
+    }
 
-    output
+    cap_tool_output(output, MAX_OUTPUT_BYTES)
 }

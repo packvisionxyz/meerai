@@ -5,7 +5,9 @@ use ignore::WalkBuilder;
 use meerai_core::ToolDefinition;
 
 use crate::code::paths::{display_path, is_sensitive_path, relative_path};
-use crate::code::{CodeTools, ToolRun, failure_run, success_run};
+use crate::code::{
+    CodeTools, MAX_OUTPUT_BYTES, ToolRun, cap_tool_output, failure_run, success_run,
+};
 use crate::workspace_search::{build_searcher, build_smart_matcher, search_file_with_matcher};
 
 const MAX_MATCHES_PER_FILE: usize = 50;
@@ -154,7 +156,7 @@ fn search(
         ));
     }
 
-    Ok(output)
+    Ok(cap_tool_output(output, MAX_OUTPUT_BYTES))
 }
 
 fn collect_files(root: &Path, allow_sensitive: bool) -> Vec<PathBuf> {

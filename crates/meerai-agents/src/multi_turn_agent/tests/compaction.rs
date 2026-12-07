@@ -1267,3 +1267,87 @@ async fn last_prompt_tokens_triggers_pressure_compaction_past_watermark() {
         }
     )));
 }
+
+#[tokio::test]
+async fn large_failure_stderr_observation_is_spilled() {
+    let root = tempfile::tempdir().unwrap();
+    let session = persistent_session(root.path()).await;
+    let huge_err = format!("ERR_START\n{}\nERR_END", "z".repeat(4_000));
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+            call_id: "f1".to_string(),
+            fn_name: "fail-run".to_string(),
+            fn_arguments: serde_json::json!({}),
+            thought_signatures: None,
+        }]))],
+        vec![ChatStreamEvent::End(text_end("recovered"))],
+    ]));
+    struct FailingHugeTool;
+    #[async_trait]
+    impl meerai_core::Toolset for FailingHugeTool {
+        fn name(&self) -> String {
+            "fail".to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "fail-run".to_string(),
+                description: "fail huge".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "fail-run"
+        }
+        fn effect_of(&self, _fn_name: &str) -> meerai_core::EffectClass {
+            meerai_core::EffectClass::Read
+        }
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Err(ToolError::InvalidFunctionName("unused".to_string()))
+        }
+        async fn invoke_structured(
+            &self,
+            _fn_name: &str,
+            _args: &str,
+        ) -> Result<meerai_core::ToolRun, ToolError> {
+            Ok(meerai_core::ToolRun::from_output(ToolOutput::Fail(
+                format!("ERR_START\n{}\nERR_END", "z".repeat(4_000)),
+            )))
+        }
+    }
+
+    let config = HarnessConfig {
+        spill_max_inline_tokens: 120,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(FailingHugeTool)],
+        "",
+        &session,
+        auto_mode(),
+        config,
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("run", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let events = session_events(&session);
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, SessionEvent::SpillApplied { .. })),
+        "large Failure stderr must spill to BlobStore"
+    );
+    let logged_err = events
+        .iter()
+        .find_map(|ev| match ev {
+            SessionEvent::ToolResult { output, .. } => Some(output.stderr.as_str()),
+            _ => None,
+        })
+        .expect("logged tool result");
+    assert!(logged_err.len() < huge_err.len(), "{logged_err}");
+}

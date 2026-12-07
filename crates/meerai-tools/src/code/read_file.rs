@@ -1,10 +1,14 @@
 use std::fmt::Write as _;
 
 use meerai_core::ToolDefinition;
+use meerai_core::text::floor_char_boundary;
 
-use crate::code::{CodeTools, ToolRun, failure_run, success_run};
+use crate::code::{
+    CodeTools, MAX_OUTPUT_BYTES, ToolRun, cap_tool_output, failure_run, success_run,
+};
 
 const DEFAULT_LIMIT: usize = 2000;
+const MAX_LINE_BYTES: usize = 2_048;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ReadFileArgs {
@@ -73,7 +77,12 @@ fn render_lines(content: &str, offset: Option<usize>, limit: Option<usize>) -> S
     let mut output = String::new();
     for (index, line) in lines[start..end].iter().enumerate() {
         let line_number = start + index + 1;
-        let _ = writeln!(output, "{line_number}:{line}");
+        if line.len() > MAX_LINE_BYTES {
+            let cut = floor_char_boundary(line, MAX_LINE_BYTES);
+            let _ = writeln!(output, "{line_number}:{}... [line truncated]", &line[..cut]);
+        } else {
+            let _ = writeln!(output, "{line_number}:{line}");
+        }
     }
 
     if end < total {
@@ -84,5 +93,5 @@ fn render_lines(content: &str, offset: Option<usize>, limit: Option<usize>) -> S
         );
     }
 
-    output
+    cap_tool_output(output, MAX_OUTPUT_BYTES)
 }

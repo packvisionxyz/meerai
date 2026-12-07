@@ -5,7 +5,9 @@ use ignore::WalkBuilder;
 use meerai_core::ToolDefinition;
 
 use crate::code::paths::{display_path, is_sensitive_path, relative_path};
-use crate::code::{CodeTools, ToolRun, failure_run, success_run};
+use crate::code::{
+    CodeTools, MAX_OUTPUT_BYTES, ToolRun, cap_tool_output, failure_run, success_run,
+};
 
 const MAX_GLOB_RESULTS: usize = 500;
 
@@ -64,7 +66,7 @@ impl CodeTools {
                         "\n(truncated: showing first {MAX_GLOB_RESULTS} files)"
                     ));
                 }
-                success_run(output)
+                success_run(cap_tool_output(output, MAX_OUTPUT_BYTES))
             }
             Ok(Err(message)) => failure_run(message),
             Err(error) => failure_run(format!("glob task failed: {error}")),

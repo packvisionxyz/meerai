@@ -406,25 +406,27 @@ fn the_index_is_bounded_by_the_full_admission_budget() {
 }
 
 #[test]
-fn a_loaded_schema_leaves_the_index_listing() {
+fn loaded_schemas_keep_static_index_and_append_in_order() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     let set = large(generous());
+    let before_index = set.definition()[0].description.clone();
     runtime.block_on(async {
+        set.invoke(&loader(), r#"{"name":"mcp__github__tool_2"}"#)
+            .await
+            .unwrap();
         set.invoke(&loader(), r#"{"name":"mcp__github__tool_0"}"#)
             .await
             .unwrap();
     });
     let definition = set.definition();
-    let loader_description = &definition[0].description;
-    assert!(
-        !loader_description.contains("mcp__github__tool_0:"),
-        "a loaded tool must not stay in the index listing"
-    );
-    assert!(
-        loader_description.contains("mcp__github__tool_1:"),
-        "the remaining tools stay listed"
-    );
+    assert_eq!(definition[0].description, before_index);
+    assert_eq!(definition[1].name, "mcp__github__tool_2");
+    assert_eq!(definition[2].name, "mcp__github__tool_0");
+    let preview = set.index_preview();
+    assert!(!preview.contains("mcp__github__tool_0:"));
+    assert!(!preview.contains("mcp__github__tool_2:"));
+    assert!(preview.contains("mcp__github__tool_1:"));
 }

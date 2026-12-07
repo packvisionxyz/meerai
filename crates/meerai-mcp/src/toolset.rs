@@ -54,6 +54,7 @@ impl Default for AdmissionPolicy {
 
 #[derive(Debug, Default)]
 struct LoadedSchemas {
+    order: Vec<String>,
     names: BTreeSet<String>,
     tokens: usize,
 }
@@ -183,6 +184,7 @@ impl McpToolset {
         }
         loaded.tokens += cost;
         loaded.names.insert(name.clone());
+        loaded.order.push(name.clone());
         ToolObservation::success(format!(
             "Loaded {name}. Its parameters are now available; call it directly.\n\n{}",
             serde_json::json!({
@@ -206,19 +208,13 @@ impl McpToolset {
     }
 
     fn index_definition(&self) -> ToolDefinition {
-        let indexed: Vec<McpTool> = self
-            .tools
-            .iter()
-            .filter(|tool| !self.is_loaded(&tool.runtime_name()))
-            .cloned()
-            .collect();
         let server = self.caller.server_name();
         let prefix = format!(
             "Load the parameter schema for one tool from MCP server '{server}' before calling it.\n\nAvailable tools:\n"
         );
         let budget = index_char_budget(self.policy.full_budget_tokens)
             .saturating_sub(prefix.chars().count());
-        let listing = crate::budget::render_index(&indexed, budget);
+        let listing = crate::budget::render_index(&self.tools, budget);
         let description = format!("{prefix}{listing}");
         ToolDefinition {
             r#type: "function".to_string(),
@@ -246,9 +242,10 @@ impl McpToolset {
 
     fn loaded_definitions(&self) -> Vec<ToolDefinition> {
         let loaded = self.read_loaded();
-        self.tools
+        loaded
+            .order
             .iter()
-            .filter(|tool| loaded.names.contains(&tool.runtime_name()))
+            .filter_map(|name| self.tool(name))
             .map(|tool| ToolDefinition {
                 r#type: "function".to_string(),
                 name: tool.runtime_name(),

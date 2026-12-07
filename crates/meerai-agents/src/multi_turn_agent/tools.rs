@@ -1789,22 +1789,49 @@ impl MultiTurnAgent {
         if !should_spill {
             return observation;
         }
-        if !matches!(
-            observation.status,
-            ObservationStatus::Success | ObservationStatus::Stopped
-        ) {
-            return observation;
-        }
-
-        let text = observation.stdout.clone();
-        if estimate_tokens(&text) <= harness.config.spill_max_inline_tokens {
-            return observation;
-        }
         let Some(blobs) = harness.session.blob_store() else {
             return observation;
         };
+        let max_inline_tokens = harness.config.spill_max_inline_tokens;
 
-        let outcome = apply_spill(&text, harness.config.spill_max_inline_tokens, &blobs).await;
+        if estimate_tokens(&observation.stdout) > max_inline_tokens
+            && let Some(retained) = self
+                .spill_stream(
+                    &observation.stdout,
+                    max_inline_tokens,
+                    &blobs,
+                    call_id,
+                    event_tx,
+                )
+                .await
+        {
+            observation.stdout = retained;
+        }
+        if estimate_tokens(&observation.stderr) > max_inline_tokens
+            && let Some(retained) = self
+                .spill_stream(
+                    &observation.stderr,
+                    max_inline_tokens,
+                    &blobs,
+                    call_id,
+                    event_tx,
+                )
+                .await
+        {
+            observation.stderr = retained;
+        }
+        observation
+    }
+
+    async fn spill_stream(
+        &self,
+        text: &str,
+        max_inline_tokens: u64,
+        blobs: &meerai_session::BlobStore,
+        call_id: &CallId,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> Option<String> {
+        let outcome = apply_spill(text, max_inline_tokens, blobs).await;
         if let Some(warning) = outcome.warning {
             self.log_event(
                 event_tx,
@@ -1815,13 +1842,9 @@ impl MultiTurnAgent {
                 },
             )
             .await;
-            return observation;
+            return None;
         }
-        let Some(blob_key) = outcome.blob_key else {
-            return observation;
-        };
-
-        observation.stdout = outcome.retained;
+        let blob_key = outcome.blob_key?;
         self.log_event(
             event_tx,
             SessionEvent::SpillApplied {
@@ -1831,7 +1854,7 @@ impl MultiTurnAgent {
             },
         )
         .await;
-        observation
+        Some(outcome.retained)
     }
 }
 

@@ -213,7 +213,6 @@ impl McpAuthRuntime {
         } else {
             list.push(toolset);
         }
-        list.sort_by(|left, right| left.server_name().cmp(right.server_name()));
     }
 
     pub fn remove_live_toolsets(&self, project_root: &Path) {
@@ -1752,7 +1751,7 @@ impl meerai_core::Toolset for McpSearchToolset {
             include_schema: Option<bool>,
         }
         let parsed: Args = parse_args(args)?;
-        let res = self
+        let mut res = self
             .service
             .search_tools(
                 &self.project_root,
@@ -1765,7 +1764,34 @@ impl meerai_core::Toolset for McpSearchToolset {
             )
             .await
             .map_err(ToolError::Unknown)?;
+        cap_mcp_search_response(&mut res, meerai_mcp::client::MAX_INLINE_RESULT_CHARS);
         json_out(&res)
+    }
+}
+
+fn cap_mcp_search_response(res: &mut EngineMcpSearchResponse, max_bytes: usize) {
+    let fits = |resp: &EngineMcpSearchResponse| {
+        serde_json::to_string(resp).is_ok_and(|json| json.len() <= max_bytes)
+    };
+    if fits(res) {
+        return;
+    }
+    for m in &mut res.matches {
+        m.schema = None;
+    }
+    let mut trimmed = 0usize;
+    while !fits(res) && !res.matches.is_empty() {
+        res.matches.pop();
+        trimmed += 1;
+    }
+    if trimmed > 0 {
+        let note = format!(
+            "Results truncated ({trimmed} matches omitted to stay within output cap; narrow your query or filter by server)."
+        );
+        res.instruction = Some(match res.instruction.take() {
+            Some(existing) => format!("{existing} {note}"),
+            None => note,
+        });
     }
 }
 
