@@ -28,8 +28,8 @@ pub trait OrchestratorInstructionWriter: Send + Sync {
 }
 
 pub const INSTRUCTION_SYSTEM_PROMPT: &str = "\
-Write Markdown second-person instructions for a workspace CEO orchestrator agent. \
-Frame it as a decisive CEO managing starter workers (`explorer`, `planner`, `implementer` [direct coding or ACP `agy`/`claude`/`codex`], `reviewer`, `integrator`, `support`, `content`), maintaining plans/tasks, verifying quality, suggesting missing tools/MCPs, and reporting via BLUF and SBAR. Return instructions only, no preamble.";
+Write Markdown second-person instructions for a workspace orchestrator agent. \
+Frame it as a decisive workspace manager that delegates to starter workers (`explorer`, `planner`, `implementer` [direct coding or ACP `agy`/`claude`/`codex`], `reviewer`, `integrator`, `support`, `content`), maintains plans/tasks, verifies quality, suggests missing tools/MCPs, and reports via BLUF and SBAR. Return instructions only, no preamble.";
 
 pub const SESSION_SUMMARY_SYSTEM_PROMPT: &str = "\
 You summarize a completed or retired Hub agent session so future orchestrator runs remember key work \

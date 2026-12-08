@@ -178,7 +178,7 @@ const RUNS: HubRunDto[] = [
 ]
 
 describe("projection & org layout", () => {
-  it("projects CEO and workers by default and reveals per-worker subagents on demand", () => {
+  it("projects manager and workers by default and reveals per-worker subagents on demand", () => {
     const activities: Record<string, HubAgentActivityDto> = {
       "worker-1": {
         agent_id: "worker-1",
@@ -230,8 +230,8 @@ describe("projection & org layout", () => {
     expect(ids.has("subagent:builder:research")).toBe(false)
     expect(ids.has("env:DEPLOY_KEY")).toBe(false)
 
-    const ceoNode = graph.nodes.find((n) => n.id === "agent:orchestrator")
-    expect(ceoNode?.badge).toBe("CEO")
+    const managerNode = graph.nodes.find((n) => n.id === "agent:orchestrator")
+    expect(managerNode?.badge).toBe("Manager")
 
     const builderNode = graph.nodes.find((n) => n.id === "agent:builder")
     expect(builderNode?.status).toBe("running")
@@ -374,11 +374,11 @@ describe("projection & org layout", () => {
     ).toEqual({
       valid: false,
       reason:
-        "Hub is a 2-level org: workers report to the CEO and manage their own subagents.",
+        "Hub is a 2-level org: workers report to the manager and manage their own subagents.",
     })
   })
 
-  it("lays out CEO above workers and expanded subagents without horizontal overlap while preserving saved positions", () => {
+  it("lays out manager above workers and expanded subagents without horizontal overlap while preserving saved positions", () => {
     const multiSubWorker: HubAgentDto = {
       ...WORKER_A,
       capabilities: {

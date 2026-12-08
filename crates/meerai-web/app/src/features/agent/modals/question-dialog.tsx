@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog.tsx"
-import { Input } from "@/components/ui/input.tsx"
+import { Textarea } from "@/components/ui/textarea.tsx"
 import { cn } from "@/lib/utils.ts"
 import { answerQuestion } from "@/transport/agent-api.ts"
 
@@ -81,7 +81,7 @@ export function QuestionDialog({ sessionId, question }: QuestionDialogProps) {
         if (!open) void handleSubmit(true)
       }}
     >
-      <DialogContent className="sm:max-w-lg!" showCloseButton={false}>
+      <DialogContent className="sm:max-w-2xl!" showCloseButton={false}>
         <DialogHeader>
           <div className="flex items-center gap-2.5">
             <span className="bg-status-info-bg text-info flex size-7 shrink-0 items-center justify-center rounded-full">
@@ -104,7 +104,10 @@ export function QuestionDialog({ sessionId, question }: QuestionDialogProps) {
             const chosen = selectedByHeader[prompt.header] ?? []
             return (
               <div key={prompt.header} className="space-y-2.5">
-                <div className="text-foreground text-xs leading-relaxed font-medium">
+                <div className="text-faint text-2xs font-medium tracking-wide uppercase">
+                  {prompt.header}
+                </div>
+                <div className="text-foreground text-xs leading-relaxed font-medium whitespace-pre-wrap break-words">
                   {prompt.question}
                 </div>
                 <div className="space-y-1.5">
@@ -147,11 +150,11 @@ export function QuestionDialog({ sessionId, question }: QuestionDialogProps) {
                           )}
                         </span>
                         <span className="min-w-0 flex-1 space-y-0.5">
-                          <span className="text-foreground block font-medium">
+                          <span className="text-foreground block font-medium whitespace-pre-wrap break-words">
                             {opt.label}
                           </span>
                           {opt.description && (
-                            <span className="text-faint text-2xs block">
+                            <span className="text-faint text-2xs block whitespace-pre-wrap break-words">
                               {opt.description}
                             </span>
                           )}
@@ -160,7 +163,7 @@ export function QuestionDialog({ sessionId, question }: QuestionDialogProps) {
                     )
                   })}
                 </div>
-                <Input
+                <Textarea
                   aria-label={`Custom answer for ${prompt.header}`}
                   value={customByHeader[prompt.header] ?? ""}
                   onChange={(e) =>
@@ -170,6 +173,8 @@ export function QuestionDialog({ sessionId, question }: QuestionDialogProps) {
                     }))
                   }
                   placeholder="Or type a custom response…"
+                  rows={2}
+                  className="min-h-9 resize-y px-3 py-2 text-xs"
                 />
               </div>
             )

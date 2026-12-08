@@ -22,7 +22,7 @@ import type {
 } from "./projection.ts"
 
 const OUTLINE_LANES: ReadonlyArray<{ lane: FlowLane; label: string }> = [
-  { lane: "manager", label: "CEO" },
+  { lane: "manager", label: "Manager" },
   { lane: "workers", label: "Workers" },
   { lane: "subagents", label: "Managed Subagents" },
 ]

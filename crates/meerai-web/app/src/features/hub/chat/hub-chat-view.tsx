@@ -695,7 +695,7 @@ export function HubChatView({
                   variant={isOrchestrator ? "default" : "secondary"}
                   className="text-3xs shrink-0"
                 >
-                  {isOrchestrator ? "CEO" : "worker"}
+                  {isOrchestrator ? "manager" : "worker"}
                 </Badge>
                 {selectedEntry &&
                   (selectedEntry.status !== "idle" ||
@@ -883,7 +883,7 @@ export function HubChatView({
               title={`Start a chat with ${selectedAgent.name}`}
               description={
                 isOrchestrator
-                  ? "Give your CEO an order or review workspace progress below."
+                  ? "Give your manager an order or review workspace progress below."
                   : `Send a direct message below or start a new thread with ${selectedAgent.name}.`
               }
             />

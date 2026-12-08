@@ -357,7 +357,10 @@ are labeled as such; the decision is advisory ([acp.md](acp.md)).
 The model can call `question-ask` for a product or configuration choice.
 The overlay shows the header, the question, and a mode line: `Select one`
 (radio markers `( )`/`(•)`) or `Select all that apply` (checkbox markers
-`[ ]`/`[x]`). An `Other (type your own)` row is always last.
+`[ ]`/`[x]`). An `Other (type your own)` row is always last. The question
+text and each option label and description word-wrap, so long text stays
+readable, and the question block grows with the popup instead of a fixed
+four rows.
 
 - Up/Down move the focus, including the `Other` row. Space toggles
   (multiple) or selects (single). Typing on `Other` enters free text,

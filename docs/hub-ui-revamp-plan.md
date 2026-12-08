@@ -77,7 +77,7 @@ No Hub mutation shows a pending state. `hub-flow-board.tsx:214` holds one `busy`
 ### 2.5 Intuition
 
 - `hub-shell.tsx:45` fixes the classic tab order as Chat, Team, Work, Triggers, Ops, Workspace. `opsCount` at `:92` badges Ops only. The attention data — failed runs, stale sessions, pending trust — has no entry point, so an operator must visit Ops to discover whether anything needs them.
-- The board's default view is the full org graph. `flow/layout.ts:12-22` fixes the geometry, so the CEO is one card among many. There is no summary of "what is running right now" above the canvas.
+- The board's default view is the full org graph. `flow/layout.ts:12-22` fixes the geometry, so the manager is one card among many. There is no summary of "what is running right now" above the canvas.
 - `hub-flow-board.tsx:886` packs 13 controls into one wrap row with no grouping and no labels for the icon-only ones. The same file never reads `board.collapsed_lanes`, which the wire type already carries (`src/protocol/generated/WorkspaceBoard.ts`), so the only field the format offers for organising the view is dead.
 - `hub-work-view.tsx:333` switches between Active and History with counts baked into the label string (`Active (3)`), so the accessible name changes on every data update.
 

@@ -197,7 +197,7 @@ function WorkspaceBrainContent({
                 Orchestrator Brain
               </h3>
               <p className="text-muted-foreground text-xs">
-                Persistent workspace decisions, progress snapshots, and operational notices injected into CEO runs.
+                Persistent workspace decisions, progress snapshots, and operational notices injected into manager runs.
               </p>
             </div>
           </div>

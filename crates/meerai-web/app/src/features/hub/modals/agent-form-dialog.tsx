@@ -511,7 +511,7 @@ export function AgentFormDialog({
           </DialogTitle>
           <DialogDescription>
             {isOrchestrator
-              ? "Workspace CEO runs Auto mode: plans goals, delegates to workers, resolves questions, and verifies delivery."
+              ? "Workspace manager runs Auto mode: plans goals, delegates to workers, resolves questions, and verifies delivery."
               : "Configure worker identity, model override, isolation, budget, and resource grants."}
           </DialogDescription>
         </DialogHeader>
@@ -693,7 +693,7 @@ export function AgentFormDialog({
                   <FormField
                     label="Approval mode"
                     htmlFor="agent-form-approval"
-                    hint={isOrchestrator ? "Fixed for CEO" : undefined}
+                    hint={isOrchestrator ? "Fixed for manager" : undefined}
                   >
                     <Select
                       value={approvalMode}

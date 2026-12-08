@@ -328,12 +328,14 @@ pub(super) fn render_chat_modal(
             } else {
                 format!("Question — {}", prompt.header)
             };
-            let popup = cap_width(centered_rect(area, 72, 72, 48, 18), 76);
+            let popup = cap_width(centered_rect(area, 76, 84, 48, 20), 88);
             dim_backdrop(frame, area, popup);
             let inner = dialog_frame(frame, app, popup, &title, false);
 
             let q_width = inner.width.max(1) as usize;
-            let wrapped_q_lines = wrap_count(&prompt.question, q_width).clamp(1, 4) as u16;
+            let reserved = 5u16;
+            let wrapped_q_lines = (wrap_count(&prompt.question, q_width) as u16)
+                .clamp(1, inner.height.saturating_sub(reserved).max(1));
             let rows = Layout::vertical([
                 Constraint::Length(wrapped_q_lines),
                 Constraint::Length(1),
@@ -369,6 +371,7 @@ pub(super) fn render_chat_modal(
 
             let mut y = rows[2].y;
             let max_y = rows[2].y + rows[2].height;
+            let option_width = rows[2].width as usize;
             for (index, option) in prompt.options.iter().enumerate() {
                 if y >= max_y {
                     break;
@@ -408,46 +411,61 @@ pub(super) fn render_chat_modal(
                     .bg(row_bg)
                     .add_modifier(Modifier::BOLD);
 
-                let option_rect = Rect::new(rows[2].x, y, rows[2].width, 1);
-                if is_focused || is_hovered {
-                    frame.render_widget(
-                        Block::default().style(Style::default().bg(row_bg)),
-                        option_rect,
-                    );
+                let head = format!("{prefix}{marker} {}. {}", index + 1, option.label);
+                let head_prefix = format!("{prefix}{marker} ");
+                let head_prefix_chars = head_prefix.chars().count();
+                let row_top = y;
+                let mut row_count = 0u16;
+                for (row_idx, text) in wrap_rows(&head, option_width).into_iter().enumerate() {
+                    if y >= max_y {
+                        break;
+                    }
+                    let rect = Rect::new(rows[2].x, y, rows[2].width, 1);
+                    frame.render_widget(Block::default().style(Style::default().bg(row_bg)), rect);
+                    if row_idx == 0 && text.chars().count() >= head_prefix_chars {
+                        let rest: String = text.chars().skip(head_prefix_chars).collect();
+                        frame.render_widget(
+                            Paragraph::new(Line::from(vec![
+                                Span::styled(prefix, label_style),
+                                Span::styled(marker.to_string() + " ", marker_style),
+                                Span::styled(rest, label_style),
+                            ])),
+                            rect,
+                        );
+                    } else {
+                        frame.render_widget(Paragraph::new(Span::styled(text, label_style)), rect);
+                    }
+                    y += 1;
+                    row_count += 1;
                 }
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(prefix, label_style),
-                        Span::styled(format!("{marker} "), marker_style),
-                        Span::styled(format!("{}. {}", index + 1, option.label), label_style),
-                    ])),
-                    option_rect,
-                );
+                if let Some(description) = &option.description {
+                    for text in wrap_rows(&format!("      {description}"), option_width) {
+                        if y >= max_y {
+                            break;
+                        }
+                        let rect = Rect::new(rows[2].x, y, rows[2].width, 1);
+                        frame.render_widget(
+                            Block::default().style(Style::default().bg(row_bg)),
+                            rect,
+                        );
+                        frame.render_widget(
+                            Paragraph::new(Span::styled(
+                                text,
+                                Style::default().fg(theme::p().muted).bg(row_bg),
+                            )),
+                            rect,
+                        );
+                        y += 1;
+                        row_count += 1;
+                    }
+                }
+                if row_count == 0 {
+                    break;
+                }
                 app.modal_hit_zones.push(ModalHitZone {
-                    rect: option_rect,
+                    rect: Rect::new(rows[2].x, row_top, rows[2].width, row_count),
                     kind: ModalHitKind::ListItem(index),
                 });
-                y += 1;
-
-                if let Some(description) = &option.description
-                    && y < max_y
-                {
-                    let desc_rect = Rect::new(rows[2].x, y, rows[2].width, 1);
-                    frame.render_widget(
-                        Paragraph::new(Span::styled(
-                            format!(
-                                "      {}",
-                                truncate_single_line(
-                                    description,
-                                    (rows[2].width as usize).saturating_sub(6)
-                                )
-                            ),
-                            Style::default().fg(theme::p().muted),
-                        )),
-                        desc_rect,
-                    );
-                    y += 1;
-                }
             }
 
             let other = prompt.options.len();

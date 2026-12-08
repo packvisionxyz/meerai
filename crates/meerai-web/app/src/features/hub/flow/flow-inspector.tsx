@@ -369,7 +369,7 @@ function AgentInspector({
           </span>
           <div className="flex shrink-0 items-center gap-1">
             <Badge variant={agent.role === "orchestrator" ? "default" : "outline"}>
-              {agent.role === "orchestrator" ? "CEO" : "worker"}
+              {agent.role === "orchestrator" ? "Manager" : "worker"}
             </Badge>
             <StatusBadge tone={statusTone(node.status)}>
               {node.status}
@@ -428,14 +428,14 @@ function AgentInspector({
         <Input
           aria-label={
             agent.role === "orchestrator"
-              ? "Order or message CEO"
+              ? "Order or message manager"
               : `Delegate to ${agent.name}`
           }
           value={promptInput}
           onChange={(e) => setPromptInput(e.target.value)}
           placeholder={
             agent.role === "orchestrator"
-              ? "Give order or ask CEO…"
+              ? "Give order or ask manager…"
               : `Send task to ${agent.name}…`
           }
           disabled={agent.state === "paused"}
@@ -1175,7 +1175,7 @@ export function FlowInspector(props: FlowInspectorProps) {
             : selectedNode?.kind === "subagent"
               ? `Subagent · ${selectedNode.title}`
               : matchedAgent
-                ? `${matchedAgent.role === "orchestrator" ? "CEO" : "Worker"} · ${matchedAgent.name}`
+                ? `${matchedAgent.role === "orchestrator" ? "Manager" : "Worker"} · ${matchedAgent.name}`
                 : "Inspector"}
         </span>
         <Button

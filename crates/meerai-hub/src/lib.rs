@@ -120,7 +120,7 @@ pub use telegram_config::{
     workspace_telegram_trust_state,
 };
 pub use templates::{
-    DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, WorkerTemplate,
+    DEFAULT_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, WorkerTemplate,
     compose_template_instructions, default_worker_name, default_worker_templates,
     find_worker_template,
 };

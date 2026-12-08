@@ -323,7 +323,9 @@ the user to retype context. `question-ask` adds a real choice channel:
   `question-ask` (`EffectClass::Read`); the harness handles the call
   before dispatch. Up to four questions per call, two to eight options
   per question, `header` at most 24 characters; `multiple` allows several
-  labels.
+  labels. The tool description asks for short text: a question of one or
+  two sentences (about 200 characters), labels under about 60 characters,
+  and detail in `description` (about 140 characters).
 - **Protocol.** The harness emits `QuestionAsked`, logs
   `SessionEvent::QuestionAsked`, and awaits `AnswerQuestion`
   (`answers: None` = cancelled). The answer is logged as

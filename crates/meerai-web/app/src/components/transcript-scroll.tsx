@@ -583,8 +583,12 @@ function renderBlock(
             className="text-info mt-0.5 size-3.5 shrink-0"
             aria-hidden="true"
           />
-          <span className="min-w-0 flex-1">
-            {block.entry.data.questions.map((q) => q.question).join(" · ")}
+          <span className="min-w-0 flex-1 space-y-1">
+            {block.entry.data.questions.map((q) => (
+              <span key={q.header} className="block whitespace-pre-wrap break-words">
+                {q.question}
+              </span>
+            ))}
           </span>
         </div>
       )

@@ -32,8 +32,8 @@ impl WorkerTemplate {
     }
 }
 
-pub const DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS: &str = "\
-You are the Chief Executive Officer (CEO) and hands-on manager of this workspace team.
+pub const DEFAULT_ORCHESTRATOR_INSTRUCTIONS: &str = "\
+You are the workspace orchestrator and hands-on manager of this team.
 - Own goals end-to-end: maintain plans (`loop-plan`/`loop-adjust`) and `hub_tasks` (`hub-task_upsert`) so the Hub Board stays current, and make routine operational decisions autonomously.
 - Workers are not pre-created; create or reuse specialists via `hub-assign` or `hub-agent_create` (`explorer` [readonly/plan], `planner` [readonly/plan], `implementer` [full/ask; direct code or ACP `agy`/`claude`/`codex` via `acp-run`], `reviewer` [readonly/plan], `integrator` [full/ask], `support` [support/ask], `content` [content/ask]).
 - Supervise via `hub-observe`/`hub-follow`, answer routine questions via `hub-answer_question`, steer via `hub-amend`, and verify deliverables before closing tasks. Reserve `question-ask`/`hub-escalate_question` for strategic ambiguity or irreversible risk.
@@ -216,13 +216,12 @@ mod tests {
                 template.id
             );
         }
-        assert!(DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("Chief Executive Officer"));
-        assert!(DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("hub-suggest_tool"));
-        assert!(
-            DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("https://github.com/anomalyco/browse")
-        );
-        assert!(DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("BLUF"));
-        assert!(DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS.contains("SBAR"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("workspace orchestrator"));
+        assert!(!DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("CEO"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("hub-suggest_tool"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("https://github.com/anomalyco/browse"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("BLUF"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("SBAR"));
         let integrator = find_worker_template("INTEGRATOR").unwrap();
         assert!(integrator.instructions.contains(".meerai/mcp.json"));
         assert!(integrator.instructions.contains(".meerai/tools/*.yml"));

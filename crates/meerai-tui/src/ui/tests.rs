@@ -2775,6 +2775,57 @@ fn question_overlay_shows_mode_and_an_other_row() {
 }
 
 #[test]
+fn question_overlay_wraps_long_question_and_option_text() {
+    use meerai_agents::{QuestionOption, QuestionPrompt, QuestionRequest};
+
+    let long_question = "Which deployment target should the pipeline use for this service before the release window closes?";
+    let long_label =
+        "Keep the existing container image and patch the vulnerable dependency inside it";
+    let long_description =
+        "Safest option: no infrastructure change, but the upgrade work repeats next month.";
+    let mut app = test_app();
+    app.handle_agent_event(AgentEvent::QuestionAsked {
+        request: QuestionRequest {
+            request_id: RequestId::from_raw("q-long"),
+            turn_id: TurnId::from_raw("turn-q"),
+            questions: vec![QuestionPrompt {
+                header: "Deploy".to_string(),
+                question: long_question.to_string(),
+                options: vec![
+                    QuestionOption {
+                        label: long_label.to_string(),
+                        description: Some(long_description.to_string()),
+                    },
+                    QuestionOption {
+                        label: "Rebuild from scratch".to_string(),
+                        description: None,
+                    },
+                ],
+                multiple: false,
+            }],
+        },
+    });
+    let rows = render_rows_with_size(&mut app, 200, 40);
+    let has = |needle: &str| rows.iter().any(|row| row.contains(needle));
+    assert!(
+        has("Which deployment target should the pipeline use for this service"),
+        "rows: {rows:#?}"
+    );
+    assert!(has("window closes?"), "rows: {rows:#?}");
+    assert!(
+        has("Keep the existing container image and patch the vulnerable"),
+        "rows: {rows:#?}"
+    );
+    assert!(has("inside it"), "rows: {rows:#?}");
+    assert!(
+        has("Safest option: no infrastructure change"),
+        "rows: {rows:#?}"
+    );
+    assert!(has("month."), "rows: {rows:#?}");
+    assert!(has("Rebuild from scratch"), "rows: {rows:#?}");
+}
+
+#[test]
 fn statusline_agents_counter_opens_runs_and_detail() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 

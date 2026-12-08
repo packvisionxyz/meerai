@@ -621,7 +621,7 @@ impl SessionHost {
                 if !system.is_empty() {
                     system.push_str("\n\n");
                 }
-                system.push_str(meerai_hub::DEFAULT_CEO_ORCHESTRATOR_INSTRUCTIONS);
+                system.push_str(meerai_hub::DEFAULT_ORCHESTRATOR_INSTRUCTIONS);
             }
             if let (Some(def_id), Some(catalog)) =
                 (agent.agent_definition.as_deref(), ws_catalog.as_ref())

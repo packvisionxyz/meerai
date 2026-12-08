@@ -442,7 +442,7 @@ export function HubWorkspaceRail({
                               variant="secondary"
                               className="text-3xs shrink-0 px-1 py-0"
                             >
-                              CEO
+                              Manager
                             </Badge>
                           )}
                         </div>

@@ -9,7 +9,7 @@ export const DEFAULT_ENV_NOTE_POSITION: BoardNodePosition = {
   y: 36,
 }
 
-const CEO_Y = 36
+const MANAGER_Y = 36
 const WORKER_Y = 210
 const WORKER_X_STEP = 280
 const WORKER_ROW_GAP = 200
@@ -98,7 +98,7 @@ export function computeOrgBoardLayout(
     const saved = !forceTidy ? savedPositions[node.id] : undefined
     positions[node.id] = saved ?? {
       x: managerStartX + idx * WORKER_X_STEP + (WORKER_X_STEP - CARD_WIDTH) / 2,
-      y: CEO_Y,
+      y: MANAGER_Y,
     }
   })
 

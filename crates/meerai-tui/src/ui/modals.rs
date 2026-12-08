@@ -153,6 +153,37 @@ fn wrap_count(text: &str, width: usize) -> usize {
         .max(1)
 }
 
+fn wrap_rows(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut start = 0;
+        while start < chars.len() {
+            let mut end = (start + width).min(chars.len());
+            if end < chars.len()
+                && let Some(position) = (start..end).rev().find(|&idx| chars[idx] == ' ')
+                && position > start
+            {
+                end = position;
+            }
+            out.push(chars[start..end].iter().collect());
+            start = end;
+            while start < chars.len() && chars[start] == ' ' {
+                start += 1;
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 fn format_relative_age(now_ms: u64, updated_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(updated_ms) / 1000;
     if diff_secs < 60 {

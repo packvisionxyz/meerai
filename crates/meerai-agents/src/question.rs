@@ -23,7 +23,11 @@ impl meerai_core::Toolset for QuestionToolset {
             name: QUESTION_TOOL.to_string(),
             description: "Ask the user one or more single- or multiple-choice questions. Use this \
                           only when a product or configuration decision blocks progress; do not \
-                          use it for permission requests."
+                          use it for permission requests. Keep `header` short, one to three \
+                          words. Write `question` as one or two sentences (about 200 characters) \
+                          that state the decision and why it matters. Keep option `label` under \
+                          about 60 characters and put detail in `description` (about 140 \
+                          characters). Long text wraps in the client, but short text reads faster."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -37,9 +41,12 @@ impl meerai_core::Toolset for QuestionToolset {
                             "properties": {
                                 "header": {
                                     "type": "string",
-                                    "description": "Short label, at most 24 characters"
+                                    "description": "Short label, at most 24 characters; one to three words"
                                 },
-                                "question": { "type": "string" },
+                                "question": {
+                                    "type": "string",
+                                    "description": "One or two sentences (about 200 characters) stating the decision and why it matters"
+                                },
                                 "options": {
                                     "type": "array",
                                     "minItems": MIN_OPTIONS,
@@ -47,8 +54,14 @@ impl meerai_core::Toolset for QuestionToolset {
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "label": { "type": "string" },
-                                            "description": { "type": "string" }
+                                            "label": {
+                                                "type": "string",
+                                                "description": "Concise choice text, under about 60 characters"
+                                            },
+                                            "description": {
+                                                "type": "string",
+                                                "description": "Optional detail or trade-off, about 140 characters"
+                                            }
                                         },
                                         "required": ["label"]
                                     }

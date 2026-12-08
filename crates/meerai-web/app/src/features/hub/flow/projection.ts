@@ -297,7 +297,7 @@ export function projectHubGraph(input: ProjectHubGraphInput): FlowGraph {
       lane: agent.role === "orchestrator" ? "manager" : "workers",
       title: agent.name,
       subtitle: modelLabel,
-      badge: agent.role === "orchestrator" ? "CEO" : null,
+      badge: agent.role === "orchestrator" ? "Manager" : null,
       status,
       costUsd,
       pendingCount,
@@ -356,7 +356,7 @@ export function projectHubGraph(input: ProjectHubGraphInput): FlowGraph {
           bubbleKind = "inform"
           fromLabel = agent.name
           toLabel = primaryOrch.name
-          bubbleText = clipText(activity.summary, 56) || "Reporting to CEO"
+          bubbleText = clipText(activity.summary, 56) || "Reporting to manager"
         } else if (activity.kind === "working") {
           direction = "forward"
           bubbleKind = "working"
@@ -518,7 +518,7 @@ export function validateFlowConnection(
     return {
       valid: false,
       reason:
-        "Hub is a 2-level org: workers report to the CEO and manage their own subagents.",
+        "Hub is a 2-level org: workers report to the manager and manage their own subagents.",
     }
   }
   if (

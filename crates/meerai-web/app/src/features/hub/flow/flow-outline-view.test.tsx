@@ -18,7 +18,7 @@ const GRAPH: FlowGraph = {
       lane: "manager",
       title: "orchestrator",
       subtitle: "anthropic/claude-sonnet-4",
-      badge: "CEO",
+      badge: "Manager",
       status: "idle",
       costUsd: 0,
       pendingCount: 0,
@@ -110,7 +110,7 @@ describe("FlowOutlineView", () => {
   it("exposes a named tree with grouped lanes", () => {
     mount()
     expect(screen.getByRole("tree", { name: "Workflow outline" })).toBeTruthy()
-    expect(screen.getByRole("group", { name: "CEO" })).toBeTruthy()
+    expect(screen.getByRole("group", { name: "Manager" })).toBeTruthy()
     expect(screen.getByRole("group", { name: "Workers" })).toBeTruthy()
     expect(screen.getByRole("group", { name: "Managed Subagents" })).toBeTruthy()
     expect(screen.getAllByRole("treeitem")).toHaveLength(3)
