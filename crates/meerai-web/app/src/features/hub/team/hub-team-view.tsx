@@ -45,8 +45,9 @@ export function HubTeamView({
 }: HubTeamViewProps) {
   const [runPromptById, setRunPromptById] = useState<Record<string, string>>({})
   const [deleteTarget, setDeleteTarget] = useState<HubAgentDto | null>(null)
-  const [seeding, setSeeding] = useState(false)
   const actions = useHubActionMap()
+  const seeding = actions.statusOf("seed") === "pending"
+  const seedError = actions.errorOf("seed")
 
   const wsAgents = agents.filter((a) => a.workspace === workspace)
   const orchestrator = wsAgents.find((a) => a.role === "orchestrator") ?? null
@@ -249,16 +250,14 @@ export function HubTeamView({
               type="button"
               size="sm"
               variant="outline"
-              disabled={seeding || actions.statusOf("seed") === "pending"}
+              disabled={seeding}
               onClick={() => {
-                setSeeding(true)
-                void actions
-                  .run(
-                    "seed",
-                    () => hubApi.seedStarterWorkers({ workspace }),
-                    "Seed workers failed",
-                  )
-                  .finally(() => setSeeding(false))
+                void actions.run(
+                  "seed",
+                  () => hubApi.seedStarterWorkers({ workspace }),
+                  "Seed workers failed",
+                  onError,
+                )
               }}
             >
               <HugeiconsIcon
@@ -281,6 +280,8 @@ export function HubTeamView({
           </>
         }
       >
+        {seedError && <Pending status="error" label={seedError} />}
+
         {orchestrator && (
           <section className="space-y-2.5">
             <h3 className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
@@ -335,17 +336,12 @@ export function HubTeamView({
           if (!deleteTarget) return
           const target = deleteTarget
           setDeleteTarget(null)
-          void actions
-            .run(
-              `delete:${target.id}`,
-              () => hubApi.deleteHubAgent(target.id),
-              "Delete failed",
-            )
-            .then((ok) => {
-              if (ok === undefined) {
-                onError(actions.errorOf(`delete:${target.id}`) ?? "Delete failed")
-              }
-            })
+          void actions.run(
+            `delete:${target.id}`,
+            () => hubApi.deleteHubAgent(target.id),
+            "Delete failed",
+            onError,
+          )
         }}
       />
     </>

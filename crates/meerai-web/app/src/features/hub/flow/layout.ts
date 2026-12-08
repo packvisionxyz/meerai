@@ -41,7 +41,17 @@ export function computeOrgBoardLayout(
   const collapsed = options.collapsedLanes ?? new Set<string>()
   const positions: Record<string, BoardNodePosition> = {}
 
-  const shown = nodes.filter((node) => !collapsed.has(node.lane))
+  const rawShown = nodes.filter((node) => !collapsed.has(node.lane))
+  const visibleOwnerNames = new Set(
+    rawShown
+      .filter((n) => n.kind === "orchestrator" || n.kind === "worker")
+      .map((n) => n.title),
+  )
+  const shown = rawShown.filter(
+    (node) =>
+      node.kind !== "subagent" ||
+      (node.parentAgentName ? visibleOwnerNames.has(node.parentAgentName) : true),
+  )
   const managers = shown.filter((n) => n.kind === "orchestrator")
   const workers = shown
     .filter((n) => n.kind === "worker")

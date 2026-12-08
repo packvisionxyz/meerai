@@ -2711,6 +2711,11 @@ impl HubRunner {
                     {
                         return Err(HubError::BadRequest("invalid thread_key".to_string()));
                     }
+                    if trimmed.eq_ignore_ascii_case(crate::threads::INTERNAL_OPS_THREAD_KEY) {
+                        return Err(HubError::BadRequest(
+                            "thread_key is reserved for internal operations".to_string(),
+                        ));
+                    }
                     Some(trimmed.to_string())
                 }
             }
@@ -2752,6 +2757,28 @@ impl HubRunner {
         };
 
         let result = async {
+            if let Some(key) = idempotency_key.as_deref()
+                && let Some(existing) =
+                    hub.check_ingress(INGRESS_KIND_WEBHOOK, &trigger.id, key, &payload_hash)?
+            {
+                match existing.outcome {
+                    IngressOutcome::KeyReused { .. } => {
+                        return Err(HubError::Conflict(
+                            "idempotency_key was already used with a different payload".to_string(),
+                        ));
+                    }
+                    IngressOutcome::Duplicate { .. } => {
+                        let run = existing.run.ok_or_else(|| {
+                            HubError::NotFound(format!(
+                                "accepted webhook run for key {key} is missing"
+                            ))
+                        })?;
+                        let existing_sid = run.session_id.clone();
+                        return Ok((run, existing_sid));
+                    }
+                    IngressOutcome::Accepted { .. } => {}
+                }
+            }
             let agent = hub.get_agent(&trigger.agent_id)?.ok_or_else(|| {
                 HubError::NotFound(format!("agent {} not found", trigger.agent_id))
             })?;
@@ -2800,7 +2827,8 @@ impl HubRunner {
                                     "accepted webhook run for key {key} is missing"
                                 ))
                             })?;
-                            return Ok((run, session_id.to_string()));
+                            let existing_sid = run.session_id.clone();
+                            return Ok((run, existing_sid));
                         }
                         IngressOutcome::Accepted { ingress_id, .. } => {
                             let run = acceptance.run.ok_or_else(|| {
@@ -4078,7 +4106,7 @@ impl HubRunner {
             Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
             None => prompt,
         };
-        self.supervisor.enqueue_run_with_details(
+        let next_run = self.supervisor.enqueue_run_with_details(
             &agent,
             sid,
             full_prompt,
@@ -4088,7 +4116,20 @@ impl HubRunner {
             run.task_id.clone(),
             Some(run.id),
             next_depth,
-        )
+        )?;
+        if let Some(tid) = next_run.task_id.as_deref() {
+            self.upsert_task(UpsertTaskRequest {
+                id: Some(tid.to_string()),
+                workspace: agent.workspace.clone(),
+                title: String::new(),
+                goal: String::new(),
+                status: Some(HubTaskStatus::InProgress),
+                assigned_agent_id: None,
+                active_run_id: Some(Some(next_run.id.clone())),
+                summary: None,
+            })?;
+        }
+        Ok(next_run)
     }
 
     pub async fn follow_worker(
@@ -4110,12 +4151,36 @@ impl HubRunner {
             ),
             None => None,
         };
-        let runs = hub.list_runs(None, Some(&agent.id), 1)?;
+        let runs = hub.list_runs(None, Some(&agent.id), 200)?;
         let latest_run = requested_run.as_ref().or(runs.first());
         let session_id = latest_run
             .map(|r| r.session_id.clone())
             .or_else(|| hub.default_thread_for_agent(&agent.id).ok().flatten())
             .ok_or_else(|| HubError::NotFound(format!("no thread for agent {agent_id}")))?;
+
+        let (session_moved_on, next_started_ms) = match requested_run.as_ref() {
+            Some(target) => {
+                let target_pos = runs.iter().position(|r| r.id == target.id);
+                let mut moved = false;
+                let mut earliest_next: Option<u64> = None;
+                for (idx, candidate) in runs.iter().enumerate() {
+                    if candidate.id == target.id || candidate.session_id != target.session_id {
+                        continue;
+                    }
+                    let is_newer = candidate.started_at_ms > target.started_at_ms
+                        || target_pos.is_some_and(|pos| idx < pos);
+                    if is_newer {
+                        moved = true;
+                        earliest_next = Some(match earliest_next {
+                            Some(prev) => prev.min(candidate.started_at_ms),
+                            None => candidate.started_at_ms,
+                        });
+                    }
+                }
+                (moved, earliest_next)
+            }
+            None => (false, None),
+        };
 
         let sid = SessionId::from(session_id.as_str());
         let mut full_text = String::new();
@@ -4125,7 +4190,17 @@ impl HubRunner {
             .await
             .unwrap_or_default();
         if !logged.is_empty() {
-            let replayed = replay_from_events(&logged);
+            let scoped_events: Vec<_> =
+                if session_moved_on && let Some(target) = requested_run.as_ref() {
+                    let upper = target.ended_at_ms.or(next_started_ms).unwrap_or(u64::MAX);
+                    logged
+                        .into_iter()
+                        .filter(|ev| ev.ts_ms >= target.started_at_ms && ev.ts_ms <= upper)
+                        .collect()
+                } else {
+                    logged
+                };
+            let replayed = replay_from_events(&scoped_events);
             if let Some(last) = replayed.iter().rev().find_map(|entry| match entry {
                 ReplayEntry::Assistant { text, .. } if !text.trim().is_empty() => {
                     Some(text.as_str())
@@ -4135,7 +4210,8 @@ impl HubRunner {
                 full_text = last.to_string();
             }
         }
-        if full_text.is_empty()
+        if !session_moved_on
+            && full_text.is_empty()
             && let Some(detail) = self.registry.session_detail(&sid)
         {
             full_text = detail
@@ -4165,6 +4241,8 @@ impl HubRunner {
             "agent_id": agent.id,
             "session_id": session_id,
             "run_id": latest_run.map(|r| r.id.clone()),
+            "run_state": latest_run.map(|r| r.state.as_str()),
+            "session_moved_on": session_moved_on,
             "total_chars": total_chars,
             "truncated": truncated,
             "tail": tail,

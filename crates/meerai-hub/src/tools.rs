@@ -725,43 +725,18 @@ impl HubManagerToolset {
                 .active_run_id(&SessionId::from(sid))
         });
         let caller_depth = self.runner.supervisor().active_chain_depth(&orch.id);
-        if let Some(tid) = req.task_id.as_deref() {
-            let task = hub
-                .get_task(tid)
-                .map_err(|e| tool_err(e.to_string()))?
-                .ok_or_else(|| tool_err(format!("task {tid} not found")))?;
-            if task.workspace != orch.workspace {
-                return Err(tool_err(format!(
-                    "task {tid} does not belong to this workspace"
-                )));
-            }
-        }
         let run = self
             .runner
             .run_delegated_with_depth(
                 &target.id,
                 req.prompt,
-                req.task_id.clone(),
+                req.task_id,
                 parent_run_id,
                 Some(orch.id),
                 caller_depth,
             )
             .await
             .map_err(hub_err)?;
-        if let Some(tid) = req.task_id.as_deref() {
-            self.runner
-                .upsert_task(UpsertTaskRequest {
-                    id: Some(tid.to_string()),
-                    workspace: orch.workspace.clone(),
-                    title: String::new(),
-                    goal: String::new(),
-                    status: Some(HubTaskStatus::InProgress),
-                    assigned_agent_id: Some(Some(target.id.clone())),
-                    active_run_id: Some(Some(run.id.clone())),
-                    summary: None,
-                })
-                .map_err(hub_err)?;
-        }
         json_out(&serde_json::json!({
             "agent_id": target.id,
             "run_id": run.id,
@@ -1554,7 +1529,7 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_FOLLOW,
                 "Read bounded tail output of a worker thread.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"]}),
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"run_id":{"type":"string"}},"required":["agent_id"]}),
             ),
             def(
                 TOOL_AMEND,

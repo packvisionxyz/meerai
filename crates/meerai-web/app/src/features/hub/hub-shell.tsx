@@ -9,7 +9,7 @@ import {
   WorkflowSquareIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import type { HubSessionEventsResponse } from "@/protocol/generated/HubSessionEventsResponse.ts"
 import type { HubThreadSummaryDto } from "@/protocol/generated/HubThreadSummaryDto.ts"
@@ -48,7 +48,7 @@ import { TrustReviewDialog } from "./modals/trust-review-dialog.tsx"
 import { HubOpsView } from "./ops/hub-ops-view.tsx"
 import { HubTeamView } from "./team/hub-team-view.tsx"
 import { HubTriggersView } from "./triggers/hub-triggers-view.tsx"
-import { useHubActionMap } from "./use-hub-action.ts"
+import { useAttentionActions } from "./use-attention-actions.ts"
 import { HubWorkView } from "./work/hub-work-view.tsx"
 import { HubWorkspaceView } from "./workspace/hub-workspace-view.tsx"
 
@@ -65,10 +65,6 @@ export function HubShell() {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
   const streamRef = useRef<HubStreamManager | null>(null)
-  const actions = useHubActionMap()
-  const [envDraftByKey, setEnvDraftByKey] = useState<Record<string, string>>(
-    {},
-  )
 
   useEffect(() => {
     const stream = new HubStreamManager({
@@ -134,151 +130,25 @@ export function HubShell() {
     [hub.inbox],
   )
 
-  const busyKeys = useMemo(() => {
-    const set = new Set<string>()
-    for (const item of attention) {
-      if (actions.statusOf(item.id) === "pending") set.add(item.id)
-    }
-    return set
-  }, [actions, attention])
-
-  const errorByKey = useMemo(() => {
-    const map: Record<string, string> = {}
-    for (const item of attention) {
-      const error = actions.errorOf(item.id)
-      if (error) map[item.id] = error
-    }
-    return map
-  }, [actions, attention])
-
-  const handleAttentionApprove = useCallback(
-    (item: AttentionItem) => {
-      if (!item.sessionId || !item.requestId) return
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
-              decision:
-                item.kind === "permission"
-                  ? { type: "accept" }
-                  : { type: "accept" },
-              scope: item.kind === "permission" ? "session" : "turn",
-              rerun: false,
-              prompt: null,
-            }),
-          "Approval failed",
-        )
-        .then((ok) => {
-          if (ok) void streamRef.current?.refreshInbox()
-        })
-    },
-    [actions],
+  const refreshInbox = useCallback(
+    () => void streamRef.current?.refreshInbox(),
+    [],
   )
 
-  const handleAttentionAllowSession = useCallback(
-    (item: AttentionItem) => {
-      if (!item.sessionId || !item.requestId) return
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
-              decision: { type: "accept_for_session" },
-              scope: "session",
-              rerun: false,
-              prompt: null,
-            }),
-          "Approval failed",
-        )
-        .then((ok) => {
-          if (ok) void streamRef.current?.refreshInbox()
-        })
-    },
-    [actions],
-  )
-
-  const handleAttentionDecline = useCallback(
-    (item: AttentionItem) => {
-      if (!item.requestId) return
-      if (item.kind === "permission") {
-        void actions
-          .run(
-            item.id,
-            () =>
-              hubApi.decidePermissionRequest(item.requestId as string, {
-                approve: false,
-                note: null,
-                resume_worker: false,
-              }),
-            "Permission decision failed",
-          )
-          .then((ok) => {
-            if (ok) void streamRef.current?.refreshInbox()
-          })
-        return
-      }
-      if (item.kind === "env") {
-        void actions
-          .run(
-            item.id,
-            () =>
-              hubApi.decideEnvRequest(item.requestId as string, {
-                approve: false,
-              }),
-            "Env decision failed",
-          )
-          .then((ok) => {
-            if (ok) void streamRef.current?.refreshInbox()
-          })
-        return
-      }
-      if (!item.sessionId || !item.requestId) return
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
-              decision: { type: "decline" },
-              scope: null,
-              rerun: false,
-              prompt: null,
-            }),
-          "Decline failed",
-        )
-        .then((ok) => {
-          if (ok) void streamRef.current?.refreshInbox()
-        })
-    },
-    [actions],
-  )
-
-  const handleAttentionProvideEnv = useCallback(
-    (item: AttentionItem, value: string) => {
-      if (!item.requestId || !value) return
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.provideEnvRequest(item.requestId as string, {
-              value,
-              is_secret: true,
-              grant_to_worker: true,
-            }),
-          "Failed to provide env",
-        )
-        .then((ok) => {
-          if (!ok) return
-          setEnvDraftByKey((prev) => {
-            const next = { ...prev }
-            delete next[item.id]
-            return next
-          })
-          void streamRef.current?.refreshInbox()
-        })
-    },
-    [actions],
-  )
+  const {
+    busyKeys,
+    errorByKey,
+    envDraftByKey,
+    onEnvDraftChange,
+    onApprove: handleAttentionApprove,
+    onAllowSession: handleAttentionAllowSession,
+    onDecline: handleAttentionDecline,
+    onProvideEnv: handleAttentionProvideEnv,
+  } = useAttentionActions({
+    items: attention,
+    scopeKey: hub.attentionOpen ? wsPath : null,
+    onRefresh: refreshInbox,
+  })
 
   const handleAttentionTrust = useCallback(
     (item: AttentionItem) => {
@@ -298,6 +168,7 @@ export function HubShell() {
       dispatchHub({ type: "openChatSession", sessionId: item.sessionId })
       dispatchHub({ type: "setDisplayMode", mode: "classic" })
       dispatchHub({ type: "setActiveTab", tab: "chat" })
+      dispatchHub({ type: "toggleAttention", open: false })
     },
     [dispatchHub],
   )
@@ -309,6 +180,22 @@ export function HubShell() {
         modal: { kind: "sessionRecovery", item },
       }),
     [dispatchHub],
+  )
+
+  const handleAttentionAnswer = useCallback(
+    (item: AttentionItem) => {
+      if (item.sessionId) {
+        handleAttentionOpenSession(item)
+        return
+      }
+      const match = hub.inbox.find(
+        (candidate) =>
+          candidate.session_id === item.sessionId &&
+          candidate.request_id === item.requestId,
+      )
+      if (match) handleAttentionRecovery(match)
+    },
+    [handleAttentionOpenSession, handleAttentionRecovery, hub.inbox],
   )
 
   const unreadNotifCount = wsPath
@@ -485,6 +372,7 @@ export function HubShell() {
                 type="button"
                 size="xs"
                 variant="outline"
+                aria-label="Trust"
                 onClick={() =>
                   dispatchHub({
                     type: "openModal",
@@ -505,6 +393,7 @@ export function HubShell() {
               type="button"
               size="xs"
               variant="outline"
+              aria-label="Hub Vault"
               onClick={() =>
                 dispatchHub({ type: "openModal", modal: { kind: "providers" } })
               }
@@ -742,7 +631,7 @@ export function HubShell() {
               dispatchHub({ type: "setActiveTab", tab: "workspace" })
               dispatchHub({
                 type: "setWorkspaceSection",
-                section: "extensions",
+                section: "integrations",
               })
             }}
           />
@@ -878,13 +767,12 @@ export function HubShell() {
         busyKeys={busyKeys}
         errorByKey={errorByKey}
         envDraftByKey={envDraftByKey}
-        onEnvDraftChange={(key, value) =>
-          setEnvDraftByKey((prev) => ({ ...prev, [key]: value }))
-        }
+        onEnvDraftChange={onEnvDraftChange}
         onApprove={handleAttentionApprove}
         onAllowSession={handleAttentionAllowSession}
         onDecline={handleAttentionDecline}
         onProvideEnv={handleAttentionProvideEnv}
+        onAnswer={handleAttentionAnswer}
         onTrust={handleAttentionTrust}
         onOpenSession={handleAttentionOpenSession}
       />

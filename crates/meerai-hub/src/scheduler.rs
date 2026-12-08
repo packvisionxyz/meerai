@@ -24,6 +24,8 @@ use crate::workspace_config::{
 };
 
 const INGRESS_KIND_SCHEDULE: &str = "schedule";
+const INGRESS_PRUNE_INTERVAL_MS: u64 = 60 * 60 * 1000;
+const INGRESS_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 const SCHEDULER_TICK_SECS: u64 = 1;
 const SCHEDULE_RUN_MAX_TURN_SECS: u64 = 0;
@@ -36,6 +38,7 @@ pub struct HubScheduler {
     sse_tx: broadcast::Sender<HubSseEvent>,
     data_dir: Option<PathBuf>,
     task: Mutex<Option<JoinHandle<()>>>,
+    last_ingress_prune_ms: Mutex<u64>,
 }
 
 impl HubScheduler {
@@ -55,6 +58,7 @@ impl HubScheduler {
             sse_tx,
             data_dir,
             task: Mutex::new(None),
+            last_ingress_prune_ms: Mutex::new(0),
         })
     }
 
@@ -189,11 +193,15 @@ impl HubScheduler {
                     }
                 };
                 let cron_id = cron.id.clone();
+                let payload_hash = crate::webhook::compute_hmac_sha256_hex(
+                    b"meerai-hub-ingress",
+                    cron.prompt.as_bytes(),
+                );
                 let acceptance = hub.accept_ingress(&NewHubIngress {
                     kind: INGRESS_KIND_SCHEDULE.to_string(),
                     source_id: cron_id.clone(),
                     event_key: expected_due_ms.to_string(),
-                    payload_hash: cron.prompt.clone(),
+                    payload_hash,
                     run: NewHubRun {
                         agent_id: agent.id.clone(),
                         trigger_id: Some(cron_id.clone()),
@@ -235,8 +243,9 @@ impl HubScheduler {
                                 "accepted schedule run {ingress_id} vanished"
                             ))
                         })?;
+                        let adopted = self.supervisor.adopt_persisted_run(run)?;
                         let _ = hub.mark_ingress_dispatched(&ingress_id);
-                        dispatched.push(self.supervisor.adopt_persisted_run(run)?);
+                        dispatched.push(adopted);
                     }
                     IngressOutcome::Duplicate { .. } => {}
                     IngressOutcome::KeyReused { .. } => {
@@ -253,6 +262,12 @@ impl HubScheduler {
 
         if runtime_dirty {
             save_cron_runtime_map(&self.store, &runtime_map)?;
+        }
+        if let Ok(mut last_prune) = self.last_ingress_prune_ms.lock()
+            && now_ms.saturating_sub(*last_prune) >= INGRESS_PRUNE_INTERVAL_MS
+        {
+            *last_prune = now_ms;
+            let _ = hub.prune_ingress_before(now_ms.saturating_sub(INGRESS_RETENTION_MS));
         }
 
         match first_error {

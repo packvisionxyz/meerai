@@ -1,6 +1,6 @@
 import { Key01Icon, ShieldAlertIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 
 import type {
   HubAgentDto,
@@ -18,8 +18,7 @@ import {
 import { AttentionItemCard } from "@/components/attention-item.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
-import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
-import * as hubApi from "@/transport/hub-api.ts"
+import { useAttentionActions } from "@/features/hub/use-attention-actions.ts"
 
 export interface HubOpsViewProps {
   workspace: string
@@ -50,9 +49,6 @@ export function HubOpsView({
   onTrust,
   onOpenSession,
 }: HubOpsViewProps) {
-  const actions = useHubActionMap()
-  const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({})
-
   const items = useMemo(
     () =>
       buildAttention(
@@ -77,11 +73,24 @@ export function HubOpsView({
     ],
   )
 
+  const {
+    busyKeys,
+    errorByKey,
+    envDraftByKey,
+    onEnvDraftChange,
+    onApprove,
+    onAllowSession,
+    onDecline,
+    onProvideEnv,
+  } = useAttentionActions({
+    items,
+    scopeKey: workspace,
+    onRefresh,
+    onError,
+  })
+
   const recoveryItems = useMemo(
-    () =>
-      items.filter(
-        (item) => item.kind === "stale_session" && item.sessionId,
-      ),
+    () => items.filter((item) => item.kind === "stale_session"),
     [items],
   )
   const liveItems = useMemo(
@@ -111,96 +120,27 @@ export function HubOpsView({
         candidate.request_id === item.requestId,
     ) ?? null
 
-  const decide = (item: AttentionItem, approve: boolean) => {
-    if (!item.requestId) return
-    if (item.kind === "permission") {
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.decidePermissionRequest(item.requestId as string, {
-              approve,
-              note: null,
-              resume_worker: approve,
-            }),
-          approve ? "Permission approval failed" : "Permission denial failed",
-        )
-        .then((ok) => {
-          if (ok) onRefresh()
-        })
-      return
-    }
-    if (item.kind === "env") {
-      void actions
-        .run(
-          item.id,
-          () =>
-            hubApi.decideEnvRequest(item.requestId as string, { approve }),
-          "Env decision failed",
-        )
-        .then((ok) => {
-          if (ok) onRefresh()
-        })
-      return
-    }
-    if (!item.sessionId) return
-    void actions
-      .run(
-        item.id,
-        () =>
-          hubApi.decideHubApproval(item.sessionId as string, item.requestId as string, {
-            decision: approve ? { type: "accept" } : { type: "decline" },
-            scope: approve ? "turn" : null,
-            rerun: false,
-            prompt: null,
-          }),
-        "Approval failed",
-      )
-      .then((ok) => {
-        if (ok) onRefresh()
-      })
-  }
-
   const renderItem = (item: AttentionItem) => (
     <AttentionItemCard
       key={item.id}
       item={item}
-      busy={actions.statusOf(item.id) === "pending"}
-      error={actions.errorOf(item.id)}
-      envDraft={envDrafts[item.id] ?? ""}
-      onEnvDraftChange={(value) =>
-        setEnvDrafts((prev) => ({ ...prev, [item.id]: value }))
-      }
-      onApprove={(target) => decide(target, true)}
-      onDecline={(target) => decide(target, false)}
-      onProvideEnv={(target, value) => {
-        if (!target.requestId) return
-        void actions
-          .run(
-            target.id,
-            () =>
-              hubApi.provideEnvRequest(target.requestId as string, {
-                value,
-                is_secret: true,
-                grant_to_worker: true,
-              }),
-            "Failed to provide env",
-          )
-          .then((ok) => {
-            if (!ok) return
-            setEnvDrafts((prev) => {
-              const next = { ...prev }
-              delete next[target.id]
-              return next
-            })
-            onRefresh()
-          })
-      }}
+      busy={busyKeys.has(item.id)}
+      error={errorByKey[item.id] ?? null}
+      envDraft={envDraftByKey[item.id] ?? ""}
+      onEnvDraftChange={(value) => onEnvDraftChange(item.id, value)}
+      onApprove={onApprove}
+      onAllowSession={onAllowSession}
+      onDecline={onDecline}
+      onProvideEnv={onProvideEnv}
       onRecover={(target) => {
         const recovery = findRecovery(target)
         if (recovery) onOpenRecovery(recovery)
       }}
       onAnswer={(target) => {
+        if (target.sessionId && onOpenSession) {
+          onOpenSession(target.sessionId)
+          return
+        }
         const recovery = findRecovery(target)
         if (recovery) onOpenRecovery(recovery)
       }}
@@ -209,9 +149,13 @@ export function HubOpsView({
         if (ws && onTrust) onTrust(ws)
         else if (!onTrust) onError("Trust review is not available here.")
       }}
-      onOpenSession={(target) => {
-        if (target.sessionId && onOpenSession) onOpenSession(target.sessionId)
-      }}
+      onOpenSession={
+        onOpenSession
+          ? (target) => {
+              if (target.sessionId) onOpenSession(target.sessionId)
+            }
+          : undefined
+      }
     />
   )
 

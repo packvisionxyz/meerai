@@ -761,4 +761,53 @@ describe("TranscriptScroll session scroll retention", () => {
     fireEvent.click(rewind)
     expect(onRewind).not.toHaveBeenCalled()
   })
+
+  it("ignores horizontal wheel events and stays pinned through smooth scroll frames after button click", () => {
+    const tab = makeTab("sess-horiz", true)
+    const { rerender } = render(
+      <TranscriptScroll
+        sessionId="sess-horiz"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    const viewport = screen.getByRole("log", {
+      name: "Conversation transcript",
+    })
+    const metrics = mockViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 400,
+    })
+    flushRaf()
+    expect(viewport.scrollTop).toBe(800)
+
+    fireEvent.wheel(viewport, { deltaX: 120, deltaY: 0 })
+    expect(getSavedSessionScrollPosition("sess-horiz")?.atBottom).toBe(true)
+
+    fireEvent.wheel(viewport, { deltaY: -120 })
+    viewport.scrollTop = 200
+    fireEvent.scroll(viewport)
+    expect(getSavedSessionScrollPosition("sess-horiz")?.atBottom).toBe(false)
+
+    fireEvent.click(screen.getByLabelText("Scroll to bottom"))
+    viewport.scrollTop = 500
+    fireEvent.scroll(viewport)
+    expect(getSavedSessionScrollPosition("sess-horiz")?.atBottom).toBe(true)
+
+    metrics.setScrollHeight(1400)
+    rerender(
+      <TranscriptScroll
+        sessionId="sess-horiz"
+        tab={{
+          ...tab,
+          entriesVersion: tab.entriesVersion + 1,
+        }}
+        connection="connected"
+        onToggleExpand={() => {}}
+      />,
+    )
+    flushRaf()
+    expect(viewport.scrollTop).toBe(1000)
+  })
 })

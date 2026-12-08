@@ -1,14 +1,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use meerai_agents::{AgentCommand, AgentEvent, TurnId};
-use meerai_hub::{AmendRunRequest, CreateAgentRequest, HubError};
-use meerai_store::{HubNotifyMode, HubRunState, HubToolProfile, Store};
+use meerai_agents::{AgentCommand, AgentEvent, TurnEndReason, TurnId};
+use meerai_core::Toolset;
+use meerai_hub::{
+    AmendRunRequest, CreateAgentRequest, CreateTriggerRequest, HubError, HubManagerToolset,
+};
+use meerai_store::{
+    HubNotifyMode, HubRunState, HubTaskStatus, HubToolProfile, HubTriggerKind, HubWebhookAuthMode,
+    Store,
+};
 use tempfile::TempDir;
 
 use super::common::{
-    FakeOpener, create_worker_with, default_runtime, next_cmd, register_ws, start_engine,
-    trigger_manual_run, wait_for_run_state, wait_for_worker, worker_req,
+    FakeOpener, create_worker_with, default_runtime, memory_vault, next_cmd, register_ws,
+    start_engine, start_engine_with_secrets, trigger_manual_run, wait_for_run_state,
+    wait_for_worker, worker_req,
 };
 
 async fn wait_for_append_wait(opener: &FakeOpener) {
@@ -274,6 +281,13 @@ async fn continuation_keeps_the_task_link_of_the_original_attempt() {
         Some(task.id.as_str()),
         "a continuation must stay attached to its task"
     );
+    let updated_task = store.hub().get_task(&task.id).unwrap().unwrap();
+    assert_eq!(
+        updated_task.active_run_id.as_deref(),
+        Some(resumed.id.as_str()),
+        "continue_run must update task active_run_id"
+    );
+    assert_eq!(updated_task.status, HubTaskStatus::InProgress);
     engine.shutdown();
 }
 
@@ -340,9 +354,31 @@ async fn pilot_saas_and_non_saas_workflows_share_one_delegation_path() {
         .orchestrator
         .unwrap();
 
+    let customer_chat = engine
+        .runner()
+        .run_new_thread(&support_orch.id, "customer ticket question".into())
+        .await
+        .unwrap();
+    let customer_handle = wait_for_worker(&opener, customer_chat.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&customer_handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    customer_handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-customer"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &customer_chat.id, HubRunState::Done).await;
+
     let support_worker = create_worker_with(
         &engine,
         CreateAgentRequest {
+            notify_manager: HubNotifyMode::Always,
             tool_profile: HubToolProfile::Support,
             ..worker_req(&support_ws, "ticket-drafter")
         },
@@ -459,14 +495,44 @@ async fn pilot_saas_and_non_saas_workflows_share_one_delegation_path() {
         );
     }
 
-    let support_threads = store.hub().list_agent_threads(&support_orch.id).unwrap();
-    let research_threads = store.hub().list_agent_threads(&research_orch.id).unwrap();
-    assert!(
-        support_threads
-            .iter()
-            .all(|thread| thread.external_thread_key.is_none()),
-        "internal manager activity must not land in a keyed conversation"
+    let support_ops_sid = store
+        .hub()
+        .find_thread_by_key(
+            &support_orch.id,
+            meerai_hub::threads::INTERNAL_OPS_THREAD_KEY,
+        )
+        .unwrap()
+        .expect("support orchestrator must receive internal ops wakeup thread");
+    assert_ne!(
+        support_ops_sid, customer_chat.session_id,
+        "internal wakeups must use hub-ops instead of customer chat"
     );
+    let wakeup_handle = wait_for_worker(&opener, support_ops_sid.as_str()).await;
+    assert!(matches!(
+        next_cmd(&wakeup_handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+
+    let support_threads = store.hub().list_agent_threads(&support_orch.id).unwrap();
+    assert!(
+        support_threads.iter().any(|t| {
+            t.session_id == customer_chat.session_id && t.external_thread_key.is_some()
+        }),
+        "customer chat thread must preserve its keyed identity"
+    );
+    let customer_runs: Vec<_> = store
+        .hub()
+        .list_runs(None, Some(&support_orch.id), 20)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.session_id == customer_chat.session_id)
+        .collect();
+    assert_eq!(
+        customer_runs.len(),
+        1,
+        "internal wakeups must not append runs to the customer thread"
+    );
+    let research_threads = store.hub().list_agent_threads(&research_orch.id).unwrap();
     assert!(
         research_threads
             .iter()
@@ -474,5 +540,316 @@ async fn pilot_saas_and_non_saas_workflows_share_one_delegation_path() {
         "internal manager activity must not land in a keyed conversation"
     );
 
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn webhook_rejects_reserved_hub_ops_thread_key() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-wh-ops");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-wh-ops.db")).unwrap();
+    let secrets = memory_vault(store.clone());
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine_with_secrets(dir.path(), default_runtime(), store, opener, secrets);
+
+    let orch = register_ws(&engine, &ws, "orch-wh-ops")
+        .orchestrator
+        .unwrap();
+    let created = engine
+        .runner()
+        .create_trigger(CreateTriggerRequest {
+            agent_id: orch.id.clone(),
+            kind: HubTriggerKind::Webhook,
+            spec: "webhook".into(),
+            timezone: None,
+            prompt: "Inbound:".into(),
+            enabled: true,
+            auth_mode: Some(HubWebhookAuthMode::Bearer),
+        })
+        .unwrap();
+    let auth = format!("Bearer {}", created.webhook_token.unwrap());
+
+    for bad_key in ["hub-ops", "Hub-Ops", "  HUB-OPS  "] {
+        let body = serde_json::json!({
+            "prompt": "hello",
+            "thread_key": bad_key,
+        })
+        .to_string();
+        let err = engine
+            .ingest_webhook(&created.trigger.id, Some(&auth), None, body.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HubError::BadRequest(_)),
+            "expected BadRequest for {bad_key}, got {err:?}"
+        );
+    }
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn amend_policy_marks_session_dirty_and_reopens_next_run_from_roster_defaults() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-amend-dirty");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-amend-dirty.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    register_ws(&engine, &ws, "orch-amend-dirty");
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-dirty"));
+
+    let run1 = trigger_manual_run(&engine, &worker.id, "run 1").await;
+    let handle1 = wait_for_worker(&opener, run1.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&handle1).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    let opens_after_run1 = opener.open_hub_max_turn_secs.lock().unwrap().len();
+    handle1
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("t-dirty-1"),
+            model: "gpt-4o".into(),
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+
+    engine
+        .runner()
+        .amend_run(
+            &run1.id,
+            AmendRunRequest {
+                steer: None,
+                approval_mode: Some("auto".into()),
+                max_session_tokens: Some(42_000),
+                max_cost_usd: Some(2.5),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        next_cmd(&handle1).await,
+        AgentCommand::SetPermissionMode(meerai_policy::ApprovalMode::Auto)
+    );
+    assert!(matches!(
+        next_cmd(&handle1).await,
+        AgentCommand::SetBudget { .. }
+    ));
+
+    handle1
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-dirty-1"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Done).await;
+
+    let run2 = trigger_manual_run(&engine, &worker.id, "run 2").await;
+    assert_eq!(run2.session_id, run1.session_id);
+    let handle2 = wait_for_worker(&opener, run2.session_id.as_str()).await;
+    assert!(
+        opener.open_hub_max_turn_secs.lock().unwrap().len() > opens_after_run1,
+        "amended policy must mark session dirty so run 2 reopens fresh from roster defaults"
+    );
+    assert!(matches!(
+        next_cmd(&handle2).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn follow_worker_with_older_run_id_slices_output_without_leaking_newer_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-follow-moved");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-follow-moved.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    register_ws(&engine, &ws, "orch-follow-moved");
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-moved"));
+
+    let run1 = trigger_manual_run(&engine, &worker.id, "first task").await;
+    let handle = wait_for_worker(&opener, run1.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("t-1"),
+            model: "gpt-4o".into(),
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+    let run1_running = store.hub().get_run(&run1.id).unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let ts1 = run1_running.started_at_ms + 5;
+    opener.push_event(
+        run1.session_id.as_str(),
+        ts1,
+        meerai_session::SessionEvent::AssistantMessage {
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+            content: vec![meerai_session::ContentBlock::Text(
+                "first run output".into(),
+            )],
+            tool_calls: Vec::new(),
+            call_signatures: Vec::new(),
+            usage: Default::default(),
+            stream_digest: Default::default(),
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-1"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Done).await;
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let run2 = trigger_manual_run(&engine, &worker.id, "second task").await;
+    assert!(matches!(
+        next_cmd(&handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("t-2"),
+            model: "gpt-4o".into(),
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run2.id, HubRunState::Running).await;
+    let run2_running = store.hub().get_run(&run2.id).unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    opener.push_event(
+        run2.session_id.as_str(),
+        run2_running.started_at_ms + 5,
+        meerai_session::SessionEvent::AssistantMessage {
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+            content: vec![meerai_session::ContentBlock::Text(
+                "second run output should stay isolated".into(),
+            )],
+            tool_calls: Vec::new(),
+            call_signatures: Vec::new(),
+            usage: Default::default(),
+            stream_digest: Default::default(),
+        },
+    );
+
+    let report = engine
+        .runner()
+        .follow_worker(&worker.id, Some(&run1.id))
+        .await
+        .unwrap();
+    assert_eq!(report["run_id"], run1.id);
+    assert_eq!(report["run_state"], "done");
+    assert_eq!(report["session_moved_on"], true);
+    assert_eq!(report["tail"], "first run output");
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn tool_follow_schema_exposes_run_id() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-schema");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-schema.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store, opener);
+    let orch = register_ws(&engine, &ws, "orch-schema")
+        .orchestrator
+        .unwrap();
+    let tools = HubManagerToolset::new(Arc::clone(engine.runner()), orch.id);
+    let follow_def = tools
+        .definition()
+        .into_iter()
+        .find(|d| d.name == "hub-follow")
+        .expect("hub-follow definition");
+    assert_eq!(
+        follow_def.parameters["properties"]["run_id"]["type"],
+        "string"
+    );
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn monotonic_child_usage_cost_rolls_through_registry_into_hub_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-child-cost");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-child-cost.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+    register_ws(&engine, &ws, "orch-child-cost");
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-child-cost"));
+
+    let run = trigger_manual_run(&engine, &worker.id, "delegate child steps").await;
+    let handle = wait_for_worker(&opener, run.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    let tx = handle.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t-cost"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    for cumulative in [0.10, 0.15, 0.22, 0.30] {
+        tx.send(AgentEvent::UsageUpdated {
+            usage: Default::default(),
+            cumulative: Default::default(),
+            est_cost_usd: Some(cumulative),
+        })
+        .unwrap();
+    }
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from("t-cost"),
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    let done = wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    assert!(
+        (done.est_cost_usd.unwrap_or(0.0) - 0.30).abs() < 1e-9,
+        "monotonic cumulative parent + child updates must total 0.30, got {:?}",
+        done.est_cost_usd
+    );
     engine.shutdown();
 }

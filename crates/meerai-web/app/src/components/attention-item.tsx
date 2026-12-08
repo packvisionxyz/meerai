@@ -180,35 +180,49 @@ export function AttentionItemCard({
         </Button>
       </div>
     )
-  } else if (canProvideEnv) {
+  } else if (item.kind === "env") {
     actions = (
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Input
-          type="password"
-          aria-label={envInputLabel(item)}
-          value={envDraft}
-          onChange={(e) => onEnvDraftChange?.(e.target.value)}
-          placeholder="Value…"
-          className="min-w-40 flex-1"
-        />
-        <Button
-          type="button"
-          size="xs"
-          disabled={busy || !envDraft.trim()}
-          onClick={() => onProvideEnv?.(item, envDraft.trim())}
-        >
-          Provide &amp; grant
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="destructive"
-          disabled={busy}
-          onClick={() => onDecline?.(item)}
-        >
-          Deny
-        </Button>
-      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const trimmed = envDraft.trim()
+          if (canProvideEnv && trimmed && !busy) {
+            onProvideEnv?.(item, trimmed)
+          }
+        }}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {canProvideEnv && (
+          <>
+            <Input
+              type={item.isSecret === false ? "text" : "password"}
+              aria-label={envInputLabel(item)}
+              value={envDraft}
+              onChange={(e) => onEnvDraftChange?.(e.target.value)}
+              placeholder="Value…"
+              className="min-w-40 flex-1"
+            />
+            <Button
+              type="submit"
+              size="xs"
+              disabled={busy || !envDraft.trim()}
+            >
+              Provide &amp; grant
+            </Button>
+          </>
+        )}
+        {onDecline && (
+          <Button
+            type="button"
+            size="xs"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => onDecline(item)}
+          >
+            Deny
+          </Button>
+        )}
+      </form>
     )
   } else if (item.kind === "trust") {
     actions = (
@@ -250,9 +264,6 @@ export function AttentionItemCard({
           <span className="text-foreground font-medium">{item.agentName}</span>
         )}
         <KindChip kind={item.kind} />
-        {item.severity === "error" && (
-          <StatusBadge tone="destructive">failed</StatusBadge>
-        )}
       </div>
 
       <div className="space-y-0.5">
@@ -280,5 +291,3 @@ export function AttentionItemCard({
     </article>
   )
 }
-
-export { KIND_ICON as ATTENTION_KIND_ICON, KIND_TONE as ATTENTION_KIND_TONE }

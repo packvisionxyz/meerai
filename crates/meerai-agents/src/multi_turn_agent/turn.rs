@@ -843,7 +843,8 @@ impl MultiTurnAgent {
                     .used()
                     .fetch_add(step_tokens, std::sync::atomic::Ordering::Relaxed);
                 let step_cost_usd = self.estimated_cost(step_usage);
-                let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
+                let cumulative_cost_usd =
+                    super::accumulate_cost(&mut self.cumulative_cost_usd, step_cost_usd);
                 self.note_routing_cost(step_cost_usd);
                 self.record_usage_row(Some(turn_id), &step_usage, step_cost_usd)
                     .await;

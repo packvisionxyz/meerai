@@ -4,10 +4,10 @@
 | --- | --- |
 | **Status** | Implemented. All seven phases landed in `crates/meerai-web/app`. |
 | **Scope** | `crates/meerai-web/app` only. No Rust change, no wire-contract change, no `src/protocol/generated` edit. |
-| **Verified result** | `npx tsc --noEmit` exit 0, `npx oxlint` 0 errors / 34 warnings (baseline was 35), `npx vitest run --pool=threads` 49 files / 244 tests pass (baseline was 46 / 198). |
+| **Verified result** | `npx tsc --noEmit` exit 0, `npx oxlint` 0 errors, `npx vitest run --pool=threads` 51 files / 263 tests pass (initial baseline was 46 / 198). |
 | **Goal** | Make Hub classic and Hub board more intuitive, accessible, consistent, and reactive, and add URL-addressable Hub surfaces. |
 
-Constraint discovered during the work: `src/components/ui/` holds generated shadcn primitives and is not edited. The `Button` height and radius normalization that Phase 2 originally placed in `button.tsx` was reverted and reimplemented as an app-owned `@layer base` rule in `src/index.css`.
+Constraint discovered during the work: `src/components/ui/` holds generated shadcn primitives and is not edited. The `Button` height and radius normalization that Phase 2 originally placed in `button.tsx` was reverted and reimplemented in `src/index.css` via unlayered `[data-slot="button"].h-9` and `[data-slot="button"].rounded-4xl` rules (so custom sizes/radii stripped by `twMerge` remain unaffected).
 
 ## 1. Decisions taken before planning
 
@@ -221,19 +221,19 @@ All five checkpoints passed without a stop request.
 
 | Phase | What landed |
 | --- | --- |
-| 1 | `src/state/hub-attention.ts` (`buildAttention`, `countAttention`, `filterAttention`, predicates), `src/features/hub/use-hub-action.ts` (`useHubAction`, `useHubActionMap`), and four new reducer fields with three new actions. `countPendingRequests` now delegates to the shared derivation. |
-| 2 | `attention-item.tsx` and `stat-strip.tsx`. Hub migrated to `IconButton`, `EmptyState`, `Pending`, and a label-associating `FieldLabel`. The `index.css` button `:not()` chains replaced with one `@layer base` rule. |
+| 1 | `src/state/hub-attention.ts` (`buildAttention`, `countAttention`, predicates), `src/features/hub/use-hub-action.ts` (`useHubActionMap` with per-key sequence guards and error callbacks), `src/features/hub/use-attention-actions.ts` (`useAttentionActions` shared across Drawer, Ops, and Chat), and `attentionOpen`/`attentionFilter` reducer fields with `toggleAttention`/`setAttentionFilter`. `countPendingRequests` delegates to `countAttention`. |
+| 2 | `attention-item.tsx` and `stat-strip.tsx`. Hub migrated to `IconButton`, `EmptyState`, `Pending`, and a label-associating `FieldLabel` (also supporting `SelectTrigger` IDs). `src/index.css` replaces `:not()` chains with unlayered `[data-slot="button"].h-9` / `[data-slot="button"].rounded-4xl` rules. |
 | 3 | Hub header split into `Hub display` / `Hub views` / `Hub actions` groups with one attention entry point. `attention/attention-drawer.tsx`. `Ops`, the Chat requests sidebar, and the notifications dialog all render the shared card with pending and error state. |
 | 4 | `collapsed_lanes` support in `computeOrgBoardLayout` and the board lane toggles. Board status strip. Honest save state with a flush on unmount. Named canvas and named node cards. 24 px node actions. Real outline tree. |
 | 5 | Work, team, triggers, and workspace views gained stable accessible names, list semantics, and pending/error on every mutation. One planned test rename: `History (2)` → `History` plus an `aria-hidden` count badge. |
 | 6 | `/hub/attention` and `/hub/attention/{kind}` with full URL round-trip and an unknown-kind fallback. |
 | 7 | `docs/browser-ui.md` §2.9, §2.10, §2.11 and `docs/hub.md` `Ops` / `Flow Board`. |
 
-Tests added: `state/hub-attention.test.ts` (16), `attention/attention-drawer.test.tsx` (13), `flow/flow-outline-view.test.tsx` (6), plus 11 cases across `hub-shell.test.tsx`, `hub-flow-board.test.tsx`, `hub-work-view.test.tsx`, `projection.test.ts`, and `route-sync.test.tsx`.
+Tests added: `state/hub-attention.test.ts` (16), `attention/attention-drawer.test.tsx` (14), `flow/flow-outline-view.test.tsx` (8), `features/hub/use-hub-action.test.ts` (3), plus cases across `hub-shell.test.tsx`, `hub-flow-board.test.tsx`, `hub-work-view.test.tsx`, `projection.test.ts`, and `route-sync.test.tsx`.
 
 ## 9. File inventory
 
-All paths are under `crates/meerai-web/app/src` unless marked.
+All paths are under `crates/meerai-web/app/src` unless marked as repo-root paths.
 
 **New**
 
@@ -242,12 +242,14 @@ All paths are under `crates/meerai-web/app/src` unless marked.
 | `state/hub-attention.ts` | 1 |
 | `state/hub-attention.test.ts` | 1 |
 | `features/hub/use-hub-action.ts` | 1 |
+| `features/hub/use-hub-action.test.ts` | 1 |
+| `features/hub/use-attention-actions.ts` | 3 |
 | `components/attention-item.tsx` | 2 |
 | `components/stat-strip.tsx` | 2 |
 | `features/hub/attention/attention-drawer.tsx` | 3 |
 | `features/hub/attention/attention-drawer.test.tsx` | 3 |
 | `features/hub/flow/flow-outline-view.test.tsx` | 4 |
-| `../docs/hub-ui-revamp-plan.md` (this file) | — |
+| `docs/hub-ui-revamp-plan.md` (repo root; this file) | — |
 
 **Changed**
 
@@ -278,8 +280,8 @@ All paths are under `crates/meerai-web/app/src` unless marked.
 | `features/hub/flow/layout.ts` | 4 |
 | `features/hub/flow/projection.test.ts` | 4 |
 | `index.css` | 2 |
-| `../docs/browser-ui.md` | 7 |
-| `../docs/hub.md` | 7 |
+| `docs/browser-ui.md` (repo root) | 7 |
+| `docs/hub.md` (repo root) | 7 |
 
 **Not touched**: any `*.rs`, `src/protocol/generated/*`, `src/transport/hub-api.ts`, `src/lib/theme.ts`, `src/state/hub-store.ts`, `src/features/agent/*`, and **every file under `src/components/ui/`** (generated shadcn primitives). Also untouched: `src/features/hub/flow/flow-inspector.tsx`, `flow/blueprint-export-dialog.tsx`, `flow/flow-node-palette.tsx`, and the Hub dialogs other than the notifications dialog.
 

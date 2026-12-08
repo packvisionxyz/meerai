@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { IconButton } from "@/components/icon-button.tsx"
 import { Input } from "@/components/ui/input.tsx"
+import { Pending } from "@/components/pending.tsx"
 import { cn } from "@/lib/utils.ts"
 
 export interface EnvNoteNodeData extends Record<string, unknown> {
@@ -55,6 +56,7 @@ export const FlowEnvNote = memo(function FlowEnvNote({
   const [valueInput, setValueInput] = useState("")
   const [isSecret, setIsSecret] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const pendingCount = envRequests.filter(
     (r) =>
@@ -68,6 +70,7 @@ export const FlowEnvNote = memo(function FlowEnvNote({
     const key = keyInput.trim().toUpperCase()
     if (!key || !valueInput || saving) return
     setSaving(true)
+    setSaveError(null)
     try {
       await onSetEnv({
         key,
@@ -78,6 +81,10 @@ export const FlowEnvNote = memo(function FlowEnvNote({
       setKeyInput("")
       setValueInput("")
       setAdding(false)
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Failed to save env variable",
+      )
     } finally {
       setSaving(false)
     }
@@ -215,6 +222,7 @@ export const FlowEnvNote = memo(function FlowEnvNote({
               {saving ? "Saving…" : "Save"}
             </Button>
           </div>
+          {saveError && <Pending status="error" label={saveError} />}
         </form>
       )}
     </div>

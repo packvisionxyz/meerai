@@ -1826,3 +1826,109 @@ async fn subagent_inherits_parent_dir_and_tool_rules_and_readonly_enforces_call_
         "read-only child must block code-grep when effect_of_call is External: {seen_msgs}"
     );
 }
+
+#[tokio::test]
+async fn subagent_child_usage_emits_monotonically_increasing_cumulative_costs() {
+    use crate::subagent::SubagentToolset;
+
+    let step_usage = |prompt: i32, completion: i32| Usage {
+        prompt_tokens: Some(prompt),
+        completion_tokens: Some(completion),
+        total_tokens: Some(prompt + completion),
+        ..Default::default()
+    };
+
+    let parent_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(StreamEnd {
+            captured_content: Some(MessageContent::from_tool_calls(vec![subagent_call(
+                "call-sub", "explore", "inspect",
+            )])),
+            captured_usage: Some(step_usage(100, 10)),
+            ..Default::default()
+        })],
+        vec![ChatStreamEvent::End(StreamEnd {
+            captured_content: Some(MessageContent::from_text("parent done")),
+            captured_usage: Some(step_usage(150, 20)),
+            ..Default::default()
+        })],
+    ]));
+
+    let child_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(StreamEnd {
+            captured_content: Some(MessageContent::from_tool_calls(vec![ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "code-read_file".to_string(),
+                fn_arguments: serde_json::json!({ "path": "a.rs" }),
+                thought_signatures: None,
+            }])),
+            captured_usage: Some(step_usage(20, 5)),
+            ..Default::default()
+        })],
+        vec![ChatStreamEvent::End(StreamEnd {
+            captured_content: Some(MessageContent::from_text("child done")),
+            captured_usage: Some(step_usage(30, 10)),
+            ..Default::default()
+        })],
+    ]));
+
+    let pricing = crate::harness::TokenPricing {
+        input_per_mtok: 3.0,
+        output_per_mtok: 15.0,
+    };
+    let config = HarnessConfig {
+        token_pricing: Some(pricing),
+        ..HarnessConfig::default()
+    };
+    let session = memory_session();
+    let model = Arc::new(std::sync::RwLock::new("gpt-4o-mini".to_string()));
+    let subagent = SubagentToolset::new(child_streamer, model, mock_tool_factory());
+    let mut agent = harness_agent(
+        parent_streamer,
+        vec![Box::new(subagent)],
+        "",
+        &session,
+        auto_mode(),
+        config,
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "parent done");
+
+    let mut costs = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UsageUpdated {
+            est_cost_usd: Some(cost),
+            ..
+        } = event
+        {
+            costs.push(cost);
+        }
+    }
+
+    assert_eq!(
+        costs.len(),
+        4,
+        "expected 2 parent + 2 child usage updates: {costs:?}"
+    );
+    for pair in costs.windows(2) {
+        assert!(
+            pair[1] > pair[0],
+            "cumulative est_cost_usd must strictly increase: {costs:?}"
+        );
+    }
+
+    let step_cost = |p: f64, c: f64| p / 1_000_000.0 * 3.0 + c / 1_000_000.0 * 15.0;
+    let expected_total = step_cost(100.0, 10.0)
+        + step_cost(20.0, 5.0)
+        + step_cost(30.0, 10.0)
+        + step_cost(150.0, 20.0);
+    assert!(
+        (costs[3] - expected_total).abs() < 1e-12,
+        "final cumulative cost {0} must equal parent + child steps {expected_total}",
+        costs[3]
+    );
+}

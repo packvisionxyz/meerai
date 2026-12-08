@@ -10,7 +10,7 @@ import {
   WebhookIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import type {
   HubAgentDto,
@@ -47,11 +47,22 @@ export function HubTriggersView({
   onError,
 }: HubTriggersViewProps) {
   const [deleteTarget, setDeleteTarget] = useState<HubTriggerDto | null>(null)
+  const [tokenAction, setTokenAction] = useState<{
+    kind: "rotate" | "revoke"
+    trigger: HubTriggerDto
+  } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const actions = useHubActionMap()
   const wsAgents = agents.filter((a) => a.workspace === workspace)
   const agentMap = new Map(wsAgents.map((a) => [a.id, a]))
   const wsTriggers = triggers.filter((t) => agentMap.has(t.agent_id))
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const copyWebhookUrl = (id: string) => {
     const path = `/api/hub/hooks/${id}`
@@ -63,7 +74,11 @@ export function HubTriggersView({
       void navigator.clipboard.writeText(url).catch(() => {})
     }
     setCopiedId(id)
-    window.setTimeout(() => setCopiedId(null), 1500)
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null
+      setCopiedId(null)
+    }, 1500)
   }
 
   return (
@@ -185,15 +200,7 @@ export function HubTriggersView({
                             variant="outline"
                             disabled={busy}
                             onClick={() =>
-                              void actions
-                                .run(
-                                  rotateKey,
-                                  () => hubApi.rotateWebhookToken(trig.id),
-                                  "Rotate failed",
-                                )
-                                .then((res) => {
-                                  if (res) onTokenRotated(res)
-                                })
+                              setTokenAction({ kind: "rotate", trigger: trig })
                             }
                           >
                             <HugeiconsIcon
@@ -210,11 +217,7 @@ export function HubTriggersView({
                             variant="outline"
                             disabled={busy}
                             onClick={() =>
-                              void actions.run(
-                                revokeKey,
-                                () => hubApi.revokeWebhookToken(trig.id),
-                                "Revoke failed",
-                              )
+                              setTokenAction({ kind: "revoke", trigger: trig })
                             }
                           >
                             <HugeiconsIcon
@@ -267,6 +270,53 @@ export function HubTriggersView({
         )}
       </HubPage>
 
+      <div role="status" aria-live="polite" className="sr-only">
+        {copiedId ? `Webhook URL copied for ${copiedId}` : ""}
+      </div>
+
+      <ConfirmDialog
+        open={tokenAction !== null}
+        title={
+          tokenAction?.kind === "rotate"
+            ? "Rotate webhook token?"
+            : "Revoke webhook token?"
+        }
+        description={
+          tokenAction?.kind === "rotate"
+            ? "Generate a new webhook secret and invalidate the current token immediately."
+            : "Invalidate the current webhook token so future calls are rejected."
+        }
+        confirmLabel={
+          tokenAction?.kind === "rotate" ? "Rotate token" : "Revoke token"
+        }
+        destructive
+        onCancel={() => setTokenAction(null)}
+        onConfirm={() => {
+          if (!tokenAction) return
+          const { kind, trigger } = tokenAction
+          setTokenAction(null)
+          if (kind === "rotate") {
+            void actions
+              .run(
+                `rotate:${trigger.id}`,
+                () => hubApi.rotateWebhookToken(trigger.id),
+                "Rotate failed",
+                onError,
+              )
+              .then((res) => {
+                if (res) onTokenRotated(res)
+              })
+          } else {
+            void actions.run(
+              `revoke:${trigger.id}`,
+              () => hubApi.revokeWebhookToken(trigger.id),
+              "Revoke failed",
+              onError,
+            )
+          }
+        }}
+      />
+
       <ConfirmDialog
         open={deleteTarget !== null}
         title="Delete trigger?"
@@ -278,19 +328,12 @@ export function HubTriggersView({
           if (!deleteTarget) return
           const target = deleteTarget
           setDeleteTarget(null)
-          void actions
-            .run(
-              `delete:${target.id}`,
-              () => hubApi.deleteHubTrigger(target.id),
-              "Delete failed",
-            )
-            .then((ok) => {
-              if (ok === undefined) {
-                onError(
-                  actions.errorOf(`delete:${target.id}`) ?? "Delete failed",
-                )
-              }
-            })
+          void actions.run(
+            `delete:${target.id}`,
+            () => hubApi.deleteHubTrigger(target.id),
+            "Delete failed",
+            onError,
+          )
         }}
       />
     </>

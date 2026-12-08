@@ -139,7 +139,8 @@ Each fact has one owning document. Others link to it.
 | [harness-internals.md](harness-internals.md) | Implementation reference: macro conventions, configuration mechanics, loop internals, traps and invariants, security posture summary. |
 | [tui-design.md](tui-design.md) | TUI behavior: layout, modes, keybindings, overlays, rendering invariants, planned UX. |
 | [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
-| [browser-ui-react-plan.md](browser-ui-react-plan.md) | Browser rewrite plan: target architecture, parity inventory, Hub Flow board, phases and exit gates. |
+| [hub-ui-revamp-plan.md](hub-ui-revamp-plan.md) | Hub UI revamp record: unified attention model, shared primitives, collapsible board lanes, and routes. |
+| [hub-delegation-hardening-plan.md](hub-delegation-hardening-plan.md) | Hub delegation hardening: run controls, `hub-ops` manager thread, child permissions/cost, and atomic `hub_ingress`. |
 | [desktop-and-remote-access.md](desktop-and-remote-access.md) | Planned desktop tray/app shell, persistent server/daemon lifecycle, and single-operator remote URL / Cloudflare Access exposure. |
 | [agent-vs-hub.md](agent-vs-hub.md) | Agent and Hub profile split: shared components, isolated stores and vaults, `<workspace>/.meerai/` behavior per mode, profile invariants. |
 | [hub.md](hub.md) | Hub engine: data model, daemon lifecycle, inbox, budgets, orchestrator/worker org, `hub-*` toolset, requirements, phases. |
@@ -148,9 +149,7 @@ Each fact has one owning document. Others link to it.
 | [acp.md](acp.md) | ACP: protocol reference, the implemented `agy` client, `acp-run`, trust boundary, planned presets and M14. |
 | [threat-model.md](threat-model.md) | Security: assets, trust boundaries, untrusted inputs, implemented controls, residual risks. |
 | [token-efficiency.md](token-efficiency.md) | Token-cost and self-healing initiative: implemented phases with evidence, decisions, planned phases. |
-| [openai-chatgpt-plan-usage.md](openai-chatgpt-plan-usage.md) | OpenAI ChatGPT plan usage: credential model, Sign in with ChatGPT flow, plan request profile, error map, phases. |
 | [sqlite-vault-control-plane-plan.md](sqlite-vault-control-plane-plan.md) | Security vault, embedded SQLite store, and harness control plane: crate changes, phased execution, verification. |
-| [refactor-review.md](refactor-review.md) | Refactor review record: findings, applied changes, remaining work. |
 
 Cross-cutting facts:
 

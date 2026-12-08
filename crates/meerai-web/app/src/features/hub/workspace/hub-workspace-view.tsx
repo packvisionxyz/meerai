@@ -91,20 +91,24 @@ function SettingsRow({
 
 function FieldLabel({
   label,
+  htmlFor,
   children,
   className,
 }: {
   label: string
+  htmlFor?: string
   children: ReactNode
   className?: string
 }) {
-  const id = useId()
-  const child = isValidElement(children)
-    ? cloneElement(
-        children as ReactElement<{ id?: string; "aria-label"?: string }>,
-        { id, "aria-label": label },
-      )
-    : children
+  const generatedId = useId()
+  const id = htmlFor ?? generatedId
+  const child =
+    !htmlFor && isValidElement(children)
+      ? cloneElement(
+          children as ReactElement<{ id?: string; "aria-label"?: string }>,
+          { id, "aria-label": label },
+        )
+      : children
   return (
     <div className={cn("space-y-1", className)}>
       <label
@@ -166,11 +170,13 @@ export function HubWorkspaceView({
   const [browseDir, setBrowseDir] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [linkTarget, setLinkTarget] = useState("")
-  const [confirmAction, setConfirmAction] = useState<"reset" | "delete" | null>(
-    null,
-  )
+  const [confirmAction, setConfirmAction] = useState<
+    "reset" | "delete" | "unregister" | null
+  >(null)
   const [statusNote, setStatusNote] = useState<string | null>(null)
   const actions = useHubActionMap()
+  const costWindowSelectId = useId()
+  const networkSelectId = useId()
 
   useEffect(() => {
     if (!catalog) {
@@ -343,14 +349,18 @@ export function HubWorkspaceView({
                     placeholder="Unlimited"
                   />
                 </FieldLabel>
-                <FieldLabel label="Window">
+                <FieldLabel label="Window" htmlFor={costWindowSelectId}>
                   <Select
                     value={costWindow}
                     onValueChange={(v) => {
                       if (v) setCostWindow(v as HubCostWindow)
                     }}
                   >
-                    <SelectTrigger aria-label="Cost window" className="w-full">
+                    <SelectTrigger
+                      id={costWindowSelectId}
+                      aria-label="Cost window"
+                      className="w-full"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent alignItemWithTrigger={false}>
@@ -364,23 +374,37 @@ export function HubWorkspaceView({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() =>
+                  onClick={() => {
+                    const raw = maxCost.trim()
+                    const parsed = raw ? Number(raw) : null
+                    if (
+                      parsed !== null &&
+                      (!Number.isFinite(parsed) || parsed < 0)
+                    ) {
+                      onError("Max USD budget must be a non-negative number")
+                      return
+                    }
                     void hubApi
                       .updateWorkspaceBudget({
                         workspace: wsPath,
-                        max_cost_usd: maxCost.trim()
-                          ? Number(maxCost.trim())
-                          : null,
+                        max_cost_usd: parsed,
                         cost_window: costWindow,
                       })
                       .then(onCatalogUpdated)
-                  }
+                      .catch((e) =>
+                        onError(
+                          e instanceof Error
+                            ? e.message
+                            : "Failed to save budget",
+                        ),
+                      )
+                  }}
                 >
                   Save budget
                 </Button>
               </div>
 
-              <FieldLabel label="Network access">
+              <FieldLabel label="Network access" htmlFor={networkSelectId}>
                 <Select
                   value={networkMode}
                   items={{
@@ -390,6 +414,7 @@ export function HubWorkspaceView({
                   }}
                   onValueChange={(v) => {
                     if (!v) return
+                    const prev = networkMode
                     const mode = v as NetworkAccessMode
                     setNetworkMode(mode)
                     void hubApi
@@ -401,9 +426,18 @@ export function HubWorkspaceView({
                         },
                       })
                       .then(onCatalogUpdated)
+                      .catch((e) => {
+                        setNetworkMode(prev)
+                        onError(
+                          e instanceof Error
+                            ? e.message
+                            : "Failed to update network policy",
+                        )
+                      })
                   }}
                 >
                   <SelectTrigger
+                    id={networkSelectId}
                     aria-label="Network policy"
                     className="w-full sm:w-64"
                   >
@@ -427,30 +461,31 @@ export function HubWorkspaceView({
               description="Start, stop, unregister, or reset Hub records for this workspace."
             >
               <div className="flex flex-wrap items-center gap-2">
-                {(["lifecycle:start", "lifecycle:stop", "lifecycle:remove"] as const).map(
-                  (key) =>
-                    actions.statusOf(key) === "pending" ? (
-                      <Pending key={key} status="pending" label="Working…" />
-                    ) : null,
+                {(
+                  [
+                    "lifecycle:start",
+                    "lifecycle:stop",
+                    "lifecycle:remove",
+                    "lifecycle:delete",
+                    "lifecycle:reset",
+                  ] as const
+                ).map((key) =>
+                  actions.statusOf(key) === "pending" ? (
+                    <Pending key={key} status="pending" label="Working…" />
+                  ) : null,
                 )}
-                {actions.errorOf("lifecycle:start") && (
-                  <Pending
-                    status="error"
-                    label={actions.errorOf("lifecycle:start") ?? undefined}
-                  />
-                )}
-                {actions.errorOf("lifecycle:stop") && (
-                  <Pending
-                    status="error"
-                    label={actions.errorOf("lifecycle:stop") ?? undefined}
-                  />
-                )}
-                {actions.errorOf("lifecycle:remove") && (
-                  <Pending
-                    status="error"
-                    label={actions.errorOf("lifecycle:remove") ?? undefined}
-                  />
-                )}
+                {(
+                  [
+                    "lifecycle:start",
+                    "lifecycle:stop",
+                    "lifecycle:remove",
+                    "lifecycle:delete",
+                    "lifecycle:reset",
+                  ] as const
+                ).map((key) => {
+                  const err = actions.errorOf(key)
+                  return err ? <Pending key={key} status="error" label={err} /> : null
+                })}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -458,11 +493,15 @@ export function HubWorkspaceView({
                   size="sm"
                   disabled={actions.statusOf("lifecycle:start") === "pending"}
                   onClick={() =>
-                    void actions.run(
-                      "lifecycle:start",
-                      () => hubApi.startWorkspace(wsPath),
-                      "Failed to start workspace",
-                    ).then(onRefresh)
+                    void actions
+                      .run(
+                        "lifecycle:start",
+                        () => hubApi.startWorkspace(wsPath),
+                        "Failed to start workspace",
+                      )
+                      .then((ok) => {
+                        if (ok !== undefined) onRefresh()
+                      })
                   }
                 >
                   <HugeiconsIcon
@@ -479,11 +518,15 @@ export function HubWorkspaceView({
                   variant="outline"
                   disabled={actions.statusOf("lifecycle:stop") === "pending"}
                   onClick={() =>
-                    void actions.run(
-                      "lifecycle:stop",
-                      () => hubApi.stopWorkspace(wsPath),
-                      "Failed to stop workspace",
-                    ).then(onRefresh)
+                    void actions
+                      .run(
+                        "lifecycle:stop",
+                        () => hubApi.stopWorkspace(wsPath),
+                        "Failed to stop workspace",
+                      )
+                      .then((ok) => {
+                        if (ok !== undefined) onRefresh()
+                      })
                   }
                 >
                   <HugeiconsIcon
@@ -499,13 +542,7 @@ export function HubWorkspaceView({
                   size="sm"
                   variant="outline"
                   disabled={actions.statusOf("lifecycle:remove") === "pending"}
-                  onClick={() =>
-                    void actions.run(
-                      "lifecycle:remove",
-                      () => hubApi.removeWorkspace(wsPath),
-                      "Failed to remove workspace",
-                    ).then(onRefresh)
-                  }
+                  onClick={() => setConfirmAction("unregister")}
                 >
                   Unregister
                 </Button>
@@ -613,18 +650,31 @@ export function HubWorkspaceView({
                         bot_token: tgBotToken.trim() || null,
                         token_env: catalog?.telegram.token_env ?? null,
                         api_base_url: catalog?.telegram.api_base_url ?? null,
-                        notify_approvals: true,
-                        notify_permissions: true,
-                        notify_questions: true,
-                        notify_failures: true,
-                        notify_completions: true,
-                        allow_chat: true,
-                        poll_timeout_secs: 25,
+                        notify_approvals:
+                          catalog?.telegram.notify_approvals ?? true,
+                        notify_permissions:
+                          catalog?.telegram.notify_permissions ?? true,
+                        notify_questions:
+                          catalog?.telegram.notify_questions ?? true,
+                        notify_failures:
+                          catalog?.telegram.notify_failures ?? true,
+                        notify_completions:
+                          catalog?.telegram.notify_completions ?? true,
+                        allow_chat: catalog?.telegram.allow_chat ?? true,
+                        poll_timeout_secs:
+                          catalog?.telegram.poll_timeout_secs ?? 25,
                       })
                       .then((cat) => {
                         setTgBotToken("")
                         onCatalogUpdated(cat)
                       })
+                      .catch((e) =>
+                        onError(
+                          e instanceof Error
+                            ? e.message
+                            : "Failed to save Telegram settings",
+                        ),
+                      )
                   }
                 >
                   Save Telegram
@@ -1108,33 +1158,59 @@ export function HubWorkspaceView({
         title={
           confirmAction === "delete"
             ? "Delete workspace from Hub?"
-            : "Reset workspace state?"
+            : confirmAction === "unregister"
+              ? "Unregister workspace?"
+              : "Reset workspace state?"
         }
         description={
           confirmAction === "delete"
             ? "Remove workspace registration and Hub records. Repository files on disk are not deleted."
-            : "Clear Hub runs, tasks, and sessions for this workspace."
+            : confirmAction === "unregister"
+              ? "Unregister this workspace from Hub without deleting repository files on disk."
+              : "Clear Hub runs, tasks, and sessions for this workspace."
         }
         confirmLabel={
-          confirmAction === "delete" ? "Delete workspace" : "Reset state"
+          confirmAction === "delete"
+            ? "Delete workspace"
+            : confirmAction === "unregister"
+              ? "Unregister"
+              : "Reset state"
         }
         destructive
         onCancel={() => setConfirmAction(null)}
         onConfirm={() => {
           const act = confirmAction
           setConfirmAction(null)
+          if (act === "unregister")
+            void actions
+              .run(
+                "lifecycle:remove",
+                () => hubApi.removeWorkspace(wsPath),
+                "Failed to remove workspace",
+              )
+              .then((ok) => {
+                if (ok !== undefined) onRefresh()
+              })
           if (act === "delete")
-            void actions.run(
-              "lifecycle:delete",
-              () => hubApi.deleteWorkspace(wsPath),
-              "Failed to delete workspace",
-            ).then(onRefresh)
+            void actions
+              .run(
+                "lifecycle:delete",
+                () => hubApi.deleteWorkspace(wsPath),
+                "Failed to delete workspace",
+              )
+              .then((ok) => {
+                if (ok !== undefined) onRefresh()
+              })
           if (act === "reset")
-            void actions.run(
-              "lifecycle:reset",
-              () => hubApi.resetWorkspace(wsPath),
-              "Failed to reset workspace",
-            ).then(onRefresh)
+            void actions
+              .run(
+                "lifecycle:reset",
+                () => hubApi.resetWorkspace(wsPath),
+                "Failed to reset workspace",
+              )
+              .then((ok) => {
+                if (ok !== undefined) onRefresh()
+              })
         }}
       />
     </>

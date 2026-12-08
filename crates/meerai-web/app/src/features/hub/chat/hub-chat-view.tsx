@@ -41,7 +41,7 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
-import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
+import { useAttentionActions } from "@/features/hub/use-attention-actions.ts"
 import { collectPromptAttachments } from "@/lib/mentions.ts"
 import { cn } from "@/lib/utils.ts"
 import { buildAttention } from "@/state/hub-attention.ts"
@@ -159,16 +159,13 @@ export function HubChatView({
 }: HubChatViewProps) {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
-  const chatActions = useHubActionMap()
 
   const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null)
   const [editingQueueRun, setEditingQueueRun] = useState<HubRunDto | null>(null)
   const [editingQueuePrompt, setEditingQueuePrompt] = useState("")
-  const [envSecretInputs, setEnvSecretInputs] = useState<
-    Record<string, string>
-  >({})
   const [mcpBusyServer, setMcpBusyServer] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [creatingThread, setCreatingThread] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false)
   const [submitScrollSeq, setSubmitScrollSeq] = useState(0)
@@ -419,6 +416,37 @@ export function HubChatView({
   )
   const requestCount = attentionItems.length
 
+  const reportHubError = useCallback(
+    (err: unknown, fallback: string) => {
+      dispatchHub({
+        type: "setError",
+        message: err instanceof Error ? err.message : fallback,
+      })
+    },
+    [dispatchHub],
+  )
+
+  const handleAttentionError = useCallback(
+    (message: string) => dispatchHub({ type: "setError", message }),
+    [dispatchHub],
+  )
+
+  const {
+    busyKeys,
+    errorByKey,
+    envDraftByKey,
+    onEnvDraftChange,
+    onApprove,
+    onAllowSession,
+    onDecline,
+    onProvideEnv,
+  } = useAttentionActions({
+    items: attentionItems,
+    scopeKey: workspace,
+    onRefresh: onRefreshInbox,
+    onError: handleAttentionError,
+  })
+
   const draftKey =
     activeSessionId ?? (selectedAgentId ? `__agent__:${selectedAgentId}` : null)
   const draft = draftKey ? (hub.draftsBySession[draftKey] ?? "") : ""
@@ -545,7 +573,8 @@ export function HubChatView({
   }
 
   const handleStartNewThread = async () => {
-    if (!selectedAgentId) return
+    if (!selectedAgentId || creatingThread) return
+    setCreatingThread(true)
     setSubmitScrollSeq((n) => n + 1)
     try {
       const started = await hubApi.runHubAgent(selectedAgentId, {
@@ -564,10 +593,9 @@ export function HubChatView({
         threads: threads.threads,
       })
     } catch (err) {
-      dispatchHub({
-        type: "setError",
-        message: err instanceof Error ? err.message : "Failed to create thread",
-      })
+      reportHubError(err, "Failed to create thread")
+    } finally {
+      setCreatingThread(false)
     }
   }
 
@@ -691,9 +719,9 @@ export function HubChatView({
                   variant="ghost"
                   className="text-muted-foreground hover:text-foreground shrink-0"
                   onClick={() =>
-                    void hubApi.compactHubSession(activeSessionId, {
-                      focus: null,
-                    })
+                    void hubApi
+                      .compactHubSession(activeSessionId, { focus: null })
+                      .catch((err) => reportHubError(err, "Compact failed"))
                   }
                 >
                   Compact
@@ -833,6 +861,7 @@ export function HubChatView({
                   prompt: editingQueuePrompt.trim(),
                 })
                 .then(() => setEditingQueueRun(null))
+                .catch((err) => reportHubError(err, "Failed to update prompt"))
             }}
             className="mx-auto mb-1.5 flex w-full max-w-[var(--thread-max)] gap-2 px-3 text-xs sm:px-5"
           >
@@ -893,7 +922,10 @@ export function HubChatView({
           onSubmit={(text) => void handleSubmit(text)}
           onStop={
             activeSessionId
-              ? () => void hubApi.cancelHubSession(activeSessionId)
+              ? () =>
+                  void hubApi
+                    .cancelHubSession(activeSessionId)
+                    .catch((err) => reportHubError(err, "Failed to cancel run"))
               : undefined
           }
           isBusy={isBusy}
@@ -916,7 +948,11 @@ export function HubChatView({
           queue={queuedRuns.map((r) => ({ id: r.id, label: r.prompt }))}
           onSteerQueued={(idx) => {
             const target = queuedRuns[idx]
-            if (target) void hubApi.steerQueuedHubRun(target.id)
+            if (target) {
+              void hubApi
+                .steerQueuedHubRun(target.id)
+                .catch((err) => reportHubError(err, "Failed to steer run"))
+            }
           }}
           onEditQueued={(idx) => {
             const target = queuedRuns[idx]
@@ -927,7 +963,11 @@ export function HubChatView({
           }}
           onRemoveQueued={(idx) => {
             const target = queuedRuns[idx]
-            if (target) void hubApi.stopHubRun(target.id)
+            if (target) {
+              void hubApi
+                .stopHubRun(target.id)
+                .catch((err) => reportHubError(err, "Failed to remove run"))
+            }
           }}
           inputId="hub-composer-input"
           tools={
@@ -969,7 +1009,7 @@ export function HubChatView({
         />
       </div>
 
-      {hub.requestsPanelOpen && (
+      {hub.requestsPanelOpen && !hub.attentionOpen && (
         <aside
           aria-label="Inline Hub requests"
           className="border-border bg-sidebar hidden w-[var(--rail-w)] shrink-0 flex-col border-l text-xs lg:flex"
@@ -997,9 +1037,10 @@ export function HubChatView({
             </div>
             <div className="max-h-60 space-y-1 overflow-y-auto px-2.5 pb-2.5">
               {(catalog?.mcp_servers ?? []).length === 0 ? (
-                <p className="text-faint text-2xs px-1 py-0.5">
-                  No MCP servers configured.
-                </p>
+                <EmptyState
+                  variant="inline"
+                  title="No MCP servers configured."
+                />
               ) : (
                 (catalog?.mcp_servers ?? []).map((srv) => {
                   const pendingKey = `${workspace}::${srv.name}`
@@ -1154,94 +1195,34 @@ export function HubChatView({
                 <AttentionItemCard
                   key={item.id}
                   item={item}
-                  busy={chatActions.statusOf(item.id) === "pending"}
-                  error={chatActions.errorOf(item.id)}
-                  envDraft={envSecretInputs[item.id] ?? ""}
-                  onEnvDraftChange={(value) =>
-                    setEnvSecretInputs((prev) => ({
-                      ...prev,
-                      [item.id]: value,
-                    }))
-                  }
-                  onApprove={(target) => {
-                    void chatActions
-                      .run<unknown>(
-                        target.id,
-                        () =>
-                          target.kind === "permission"
-                            ? hubApi.decidePermissionRequest(
-                                target.requestId as string,
-                                { approve: true, resume_worker: true },
-                              )
-                            : hubApi.decideHubApproval(
-                                target.sessionId as string,
-                                target.requestId as string,
-                                {
-                                  decision: { type: "accept" },
-                                  scope: "turn",
-                                  rerun: false,
-                                  prompt: null,
-                                },
-                              ),
-                        "Approval failed",
-                      )
-                      .then((ok) => {
-                        if (ok) onRefreshInbox()
-                      })
-                  }}
-                  onDecline={(target) => {
-                    void chatActions
-                      .run<unknown>(
-                        target.id,
-                        () =>
-                          target.kind === "permission"
-                            ? hubApi.decidePermissionRequest(
-                                target.requestId as string,
-                                { approve: false, resume_worker: false },
-                              )
-                            : hubApi.decideHubApproval(
-                                target.sessionId as string,
-                                target.requestId as string,
-                                {
-                                  decision: { type: "decline" },
-                                  scope: null,
-                                  rerun: false,
-                                  prompt: null,
-                                },
-                              ),
-                        "Decline failed",
-                      )
-                      .then((ok) => {
-                        if (ok) onRefreshInbox()
-                      })
-                  }}
-                  onProvideEnv={(target, value) => {
-                    void chatActions
-                      .run(
-                        target.id,
-                        () =>
-                          hubApi.provideEnvRequest(target.requestId as string, {
-                            value,
-                            is_secret: true,
-                            grant_to_worker: true,
-                          }),
-                        "Failed to provide env",
-                      )
-                      .then((ok) => {
-                        if (!ok) return
-                        setEnvSecretInputs((prev) => {
-                          const copy = { ...prev }
-                          delete copy[target.id]
-                          return copy
-                        })
-                        onRefreshInbox()
-                      })
-                  }}
+                  busy={busyKeys.has(item.id)}
+                  error={errorByKey[item.id] ?? null}
+                  envDraft={envDraftByKey[item.id] ?? ""}
+                  onEnvDraftChange={(value) => onEnvDraftChange(item.id, value)}
+                  onApprove={onApprove}
+                  onAllowSession={onAllowSession}
+                  onDecline={onDecline}
+                  onProvideEnv={onProvideEnv}
                   onRecover={() => {
                     if (recovery) onOpenRecovery(recovery)
                   }}
-                  onAnswer={() => {
+                  onAnswer={(target) => {
+                    if (target.sessionId) {
+                      dispatchHub({
+                        type: "openChatSession",
+                        sessionId: target.sessionId,
+                      })
+                      return
+                    }
                     if (recovery) onOpenRecovery(recovery)
+                  }}
+                  onOpenSession={(target) => {
+                    if (target.sessionId) {
+                      dispatchHub({
+                        type: "openChatSession",
+                        sessionId: target.sessionId,
+                      })
+                    }
                   }}
                 />
               )
@@ -1303,19 +1284,23 @@ export function HubChatView({
           if (!deleteThreadId) return
           const target = deleteThreadId
           setDeleteThreadId(null)
-          void hubApi.deleteHubSession(target).then(() => {
-            clearSessionScrollPosition(target)
-            dispatchHub({ type: "closeChatSession", sessionId: target })
-            if (selectedAgentId) {
-              void hubApi.fetchAgentThreads(selectedAgentId).then((res) =>
-                dispatchHub({
-                  type: "setAgentThreads",
-                  agentId: selectedAgentId,
-                  threads: res.threads,
-                }),
-              )
-            }
-          })
+          void hubApi
+            .deleteHubSession(target)
+            .then(() => {
+              clearSessionScrollPosition(target)
+              dispatchHub({ type: "closeChatSession", sessionId: target })
+              if (selectedAgentId) {
+                return hubApi.fetchAgentThreads(selectedAgentId).then((res) =>
+                  dispatchHub({
+                    type: "setAgentThreads",
+                    agentId: selectedAgentId,
+                    threads: res.threads,
+                  }),
+                )
+              }
+              return undefined
+            })
+            .catch((err) => reportHubError(err, "Failed to delete thread"))
         }}
       />
     </div>

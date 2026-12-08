@@ -1,6 +1,6 @@
 import { Cancel01Icon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type { InboxItemDto } from "@/protocol/generated"
 import {
@@ -19,6 +19,7 @@ import { EmptyState } from "@/components/empty-state.tsx"
 import { IconButton } from "@/components/icon-button.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
+import { Button } from "@/components/ui/button.tsx"
 
 export interface AttentionDrawerProps extends AttentionItemActions {
   open: boolean
@@ -50,7 +51,21 @@ export function AttentionDrawer({
   onEnvDraftChange,
   ...actions
 }: AttentionDrawerProps) {
-  const [showAll, setShowAll] = useState(false)
+  const [showAllScope, setShowAllScope] = useState<string | null>(null)
+  const currentScope = `${workspace ?? ""}:${filter ?? "all"}:${open ? "1" : "0"}`
+  const showAll = showAllScope === currentScope
+
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [onClose, open])
 
   const counts = useMemo(() => {
     const map = new Map<AttentionKind, number>()
@@ -66,14 +81,14 @@ export function AttentionDrawer({
   const options = useMemo(
     () => [
       { value: "all", label: `All (${items.length})` },
-      ...ATTENTION_KINDS.filter((kind) => (counts.get(kind) ?? 0) > 0).map(
-        (kind) => ({
-          value: kind,
-          label: `${ATTENTION_LABELS[kind]} (${counts.get(kind) ?? 0})`,
-        }),
-      ),
+      ...ATTENTION_KINDS.filter(
+        (kind) => (counts.get(kind) ?? 0) > 0 || kind === filter,
+      ).map((kind) => ({
+        value: kind,
+        label: `${ATTENTION_LABELS[kind]} (${counts.get(kind) ?? 0})`,
+      })),
     ],
-    [counts, items.length],
+    [counts, filter, items.length],
   )
 
   if (!open) return null
@@ -157,6 +172,18 @@ export function AttentionDrawer({
               variant="inline"
               title="No items of this kind"
               description="Clear the filter to see the other items."
+              actions={
+                filter ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onFilterChange(null)}
+                  >
+                    Clear filter
+                  </Button>
+                ) : undefined
+              }
             />
           ) : (
             shown.map((item) => {
@@ -177,10 +204,13 @@ export function AttentionDrawer({
                   onApprove={actions.onApprove}
                   onAllowSession={actions.onAllowSession}
                   onDecline={actions.onDecline}
-                  onAnswer={(target) => {
-                    const recovery = resolveRecovery(target)
-                    if (recovery) onOpenRecovery(recovery)
-                  }}
+                  onAnswer={
+                    actions.onAnswer ??
+                    ((target) => {
+                      const recovery = resolveRecovery(target)
+                      if (recovery) onOpenRecovery(recovery)
+                    })
+                  }
                   onProvideEnv={actions.onProvideEnv}
                   onTrust={actions.onTrust}
                   onOpenSession={actions.onOpenSession}
@@ -192,7 +222,7 @@ export function AttentionDrawer({
           {!showAll && visible.length > shown.length && (
             <button
               type="button"
-              onClick={() => setShowAll(true)}
+              onClick={() => setShowAllScope(currentScope)}
               className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/40 w-full rounded-lg py-2 text-2xs font-medium transition-colors outline-none focus-visible:ring-2"
             >
               Show {visible.length - shown.length} more

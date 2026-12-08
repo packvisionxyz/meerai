@@ -35,7 +35,6 @@ import {
 
 export type HubDisplayMode = "classic" | "board"
 export type HubTab = "chat" | "team" | "work" | "triggers" | "ops" | "workspace"
-export type BoardSaveState = "idle" | "pending" | "saved" | "error"
 export type HubWorkTab = "active" | "history"
 export type HubWorkspaceSection =
   | "general"
@@ -142,8 +141,6 @@ export interface HubState {
   errorBanner: string | null
   attentionOpen: boolean
   attentionFilter: AttentionKind | null
-  boardSaving: BoardSaveState
-  boardDirty: boolean
   mcpOAuthPending: Record<
     string,
     {
@@ -237,7 +234,6 @@ export type HubAction =
   | { type: "setError"; message: string | null }
   | { type: "toggleAttention"; open?: boolean }
   | { type: "setAttentionFilter"; filter: AttentionKind | null }
-  | { type: "setBoardSaveState"; state: BoardSaveState; dirty?: boolean }
   | { type: "clearMcpOAuthPending"; workspace: string; server: string }
   | { type: "applyHubEvent"; event: HubSseEvent }
 
@@ -287,8 +283,6 @@ export function createInitialHubState(): HubState {
     errorBanner: null,
     attentionOpen: false,
     attentionFilter: null,
-    boardSaving: "idle",
-    boardDirty: false,
     mcpOAuthPending: {},
   }
 }
@@ -829,6 +823,7 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return {
         ...state,
         selectedWorkspace: action.workspace,
+        attentionFilter: null,
         activeChatAgentId: nextAgentId,
         activeChatSessionId: nextSessionId,
         inspectedSessionId: null,
@@ -980,12 +975,6 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       }
     case "setAttentionFilter":
       return { ...state, attentionFilter: action.filter }
-    case "setBoardSaveState":
-      return {
-        ...state,
-        boardSaving: action.state,
-        boardDirty: action.dirty ?? state.boardDirty,
-      }
     case "clearMcpOAuthPending": {
       const key = `${action.workspace}::${action.server}`
       if (!(key in state.mcpOAuthPending)) return state

@@ -221,4 +221,17 @@ describe("AttentionDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close attention panel" }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it("keeps a zero-count active filter visible with a Clear filter button and closes on Escape", () => {
+    const { onFilterChange, onClose } = mount({
+      items: [item()],
+      filter: "env",
+    })
+    expect(screen.getByRole("radio", { name: "Env requests (0)" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }))
+    expect(onFilterChange).toHaveBeenCalledWith(null)
+
+    fireEvent.keyDown(document, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

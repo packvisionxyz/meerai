@@ -494,6 +494,7 @@ pub struct MultiTurnAgent {
     pub(super) system_prompt: String,
     pub(super) config: MultiTurnAgentConfig,
     pub(super) cumulative_usage: Usage,
+    pub(super) cumulative_cost_usd: Option<f64>,
     pub(super) harness: Option<AgentHarness>,
     pub(super) system_prompt_generation: u64,
     pub(super) logged_system_prompt: Option<String>,
@@ -564,6 +565,7 @@ impl MultiTurnAgent {
             system_prompt: system_prompt.into(),
             config,
             cumulative_usage: Usage::default(),
+            cumulative_cost_usd: None,
             harness: None,
             system_prompt_generation: 0,
             logged_system_prompt: None,
@@ -970,11 +972,13 @@ impl MultiTurnAgent {
                 }
                 Some((usage, step_cost)) = usage_rx.recv() => {
                     self.cumulative_usage.add(usage);
-                    let cumulative_cost_usd = self.estimated_cost(self.cumulative_usage);
+                    let delta = step_cost.or_else(|| self.estimated_cost(usage));
+                    let cumulative_cost_usd =
+                        accumulate_cost(&mut self.cumulative_cost_usd, delta);
                     let _ = event_tx.send(AgentEvent::UsageUpdated {
                         usage,
                         cumulative: self.cumulative_usage,
-                        est_cost_usd: cumulative_cost_usd.or(step_cost),
+                        est_cost_usd: cumulative_cost_usd,
                     });
                 }
                 Some(grant) = grant_rx.recv() => {
@@ -1235,7 +1239,16 @@ impl MultiTurnAgent {
                 + completion / 1_000_000.0 * pricing.output_per_mtok,
         )
     }
+}
 
+pub(super) fn accumulate_cost(total: &mut Option<f64>, delta: Option<f64>) -> Option<f64> {
+    if let Some(step) = delta.filter(|value| value.is_finite() && *value >= 0.0) {
+        *total = Some(total.unwrap_or(0.0) + step);
+    }
+    *total
+}
+
+impl MultiTurnAgent {
     pub fn streamer(&self) -> Arc<dyn ChatStreamer> {
         self.streamer.clone()
     }
@@ -1359,6 +1372,9 @@ impl MultiTurnAgent {
             used.store(self.cumulative_usage_tokens(), Ordering::Relaxed);
         }
         self.harness = Some(harness);
+        if let Some(usage) = seeded {
+            self.cumulative_cost_usd = self.estimated_cost(usage);
+        }
         self.projection_cache = None;
     }
 
@@ -1557,6 +1573,7 @@ impl MultiTurnAgent {
         self.chat_history.clear();
         self.session_id = generate_opencode_session_id();
         self.cumulative_usage = Usage::default();
+        self.cumulative_cost_usd = None;
         if let TokenBudgetCounter::Local(used) = &self.token_counter {
             used.store(0, Ordering::Relaxed);
         }

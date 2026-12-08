@@ -456,6 +456,10 @@ describe("projection & org layout", () => {
     })
     expect(noWorkers.visibleNodes.every((n) => n.lane !== "workers")).toBe(true)
     expect(noWorkers.positions["agent:builder"]).toBeUndefined()
+    expect(noWorkers.positions["subagent:builder:research"]).toBeUndefined()
+    expect(
+      noWorkers.visibleNodes.some((n) => n.id === "subagent:builder:research"),
+    ).toBe(false)
     expect(noWorkers.positions["agent:orchestrator"]).toBeDefined()
 
     const empty = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {

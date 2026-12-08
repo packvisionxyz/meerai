@@ -640,6 +640,7 @@ function TranscriptScrollContainer({
   const initializedRef = useRef(false)
   const pinnedToBottomRef = useRef(!savedOnMount || savedOnMount.atBottom)
   const userScrollGestureRef = useRef(false)
+  const programmaticScrollRef = useRef(false)
   const handledSignalRef = useRef(signal)
   const prevLayoutRef = useRef<{
     firstBlockKey: string | null
@@ -799,6 +800,7 @@ function TranscriptScrollContainer({
   }, [sessionId, hasContent, pinViewportToBottom])
 
   const unpinFromGesture = () => {
+    programmaticScrollRef.current = false
     userScrollGestureRef.current = true
     pinnedToBottomRef.current = false
     const viewport = viewportRef.current
@@ -813,16 +815,18 @@ function TranscriptScrollContainer({
   }
 
   const handleViewportWheel = (e: WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY > 0) return
+    if (e.deltaY >= 0) return
     unpinFromGesture()
   }
 
   const handleViewportTouchMove = () => {
+    programmaticScrollRef.current = false
     userScrollGestureRef.current = true
   }
 
   const handleViewportPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.target === viewportRef.current) {
+      programmaticScrollRef.current = false
       userScrollGestureRef.current = true
     }
   }
@@ -844,6 +848,7 @@ function TranscriptScrollContainer({
     const atBottom = distance <= AT_BOTTOM_EPSILON_PX
     prevLayoutRef.current.scrollHeight = viewport.scrollHeight
     if (atBottom) {
+      programmaticScrollRef.current = false
       pinnedToBottomRef.current = true
       userScrollGestureRef.current = false
       setShowScrollButton(false)
@@ -851,7 +856,7 @@ function TranscriptScrollContainer({
         scrollTop: viewport.scrollTop,
         atBottom: true,
       })
-    } else {
+    } else if (!programmaticScrollRef.current || userScrollGestureRef.current) {
       pinnedToBottomRef.current = false
       setShowScrollButton(distance > NEAR_BOTTOM_THRESHOLD_PX)
       sessionScrollPositions.set(sessionId, {
@@ -865,6 +870,7 @@ function TranscriptScrollContainer({
     const viewport = viewportRef.current
     if (!viewport) return
     userScrollGestureRef.current = false
+    programmaticScrollRef.current = true
     setShowScrollButton(false)
     pinViewportToBottom(viewport, "smooth")
   }

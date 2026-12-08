@@ -31,6 +31,7 @@ export interface AttentionItem {
   sessionId: string | null
   requestId: string | null
   runId: string | null
+  isSecret?: boolean
 }
 
 export interface AttentionInput {
@@ -214,6 +215,7 @@ export function buildAttention(
       sessionId: req.session_id,
       requestId: req.id,
       runId: null,
+      isSecret: req.is_secret,
     })
   }
 
@@ -286,12 +288,4 @@ export function filterAttention(
 ): AttentionItem[] {
   if (kind === null) return [...items]
   return items.filter((item) => item.kind === kind)
-}
-
-export function attentionSeverityTone(
-  severity: AttentionSeverity,
-): "warning" | "destructive" | "info" {
-  if (severity === "error") return "destructive"
-  if (severity === "warning") return "warning"
-  return "info"
 }

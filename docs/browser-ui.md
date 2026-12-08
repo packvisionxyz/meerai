@@ -1,10 +1,10 @@
 # Local browser UI for meerai
 
-This document defines the loopback browser companion: the implemented host, protocol, server, `meerai-web-core` Wasm library, and the React + TypeScript browser UI (`meerai-web/app`), plus the active rewrite plan in [browser-ui-react-plan.md](browser-ui-react-plan.md).
+This document defines the loopback browser companion: the implemented host, protocol, server, `meerai-web-core` Wasm library, and the React + TypeScript browser UI (`meerai-web/app`), including Hub classic and Flow views ([hub-ui-revamp-plan.md](hub-ui-revamp-plan.md)).
 
 | | |
 | --- | --- |
-| **Status** | Host, protocol, server, `meerai-web-core`, and the React client are implemented. Full Agent, Hub, and Flow parity are tracked in [browser-ui-react-plan.md](browser-ui-react-plan.md). |
+| **Status** | Host, protocol, server, `meerai-web-core`, and the React client (including Agent, Hub classic, and Flow board) are implemented; remaining automation/polish gates are in §3. |
 | **Audience** | Terminal developers, tech lead, security reviewers, contributors |
 | **Scope** | `meerai web` (Agent + Hub modes, single-instance `web.lock`); `meerai-engine`; `meerai-host`; `meerai-web-protocol`; `meerai-web` (`meerai-web/app` + `meerai-web/assets`); `meerai-web-core`; `scripts/build-web.py` |
 | **Related** | [Architecture](architecture.md) · [Harness spec](harness-spec.md) · [TUI design](tui-design.md) · [Threat model](threat-model.md) · [AGENTS.md](../AGENTS.md) |
@@ -66,7 +66,7 @@ The browser frontend lives in [`meerai-web/app`](../meerai-web/app/package.json)
 | `src/wasm/` | Loads `meerai_web_core` Wasm with plain-text fallback and non-fatal degradation notice when Wasm cannot initialize. |
 | `src/index.css` | Base stylesheet defining `--m-*` palette tokens and mapping them to Tailwind/shadcn theme variables. |
 
-Target feature parity (Phases 2–4 in [browser-ui-react-plan.md](browser-ui-react-plan.md)) covers the complete Agent and Hub surface set:
+Implemented feature parity covers the complete Agent and Hub surface set:
 
 - Snapshot-first state, SSE cursor resume, resync, a manual Reconnect control, and dismissible notice/error banners.
 - Draggable tabs with `+` session creation, status dots, `ACP` tags, unread markers, a workspace inspector sidebar (MCP servers, cost/metrics, a collapsible session diagnostics block, collapsible changed files, subagents), a mobile drawer, and a numbered turn rail with conditional near-bottom (`80px`) auto-follow and a floating `↓ Latest` pill when scrolled up to read earlier messages. The tab title truncates with an ellipsis and the close control keeps its fixed size. The inspector lists no built-in tool names: the harness toolset is not workspace state, so only MCP servers appear. Each MCP server row shows its transport, status badge, tool count, and the connection error beneath it when a server failed. A server reads `configured` until a client connects it, then `connected` or `failed`; the sidebar fills from the host snapshot at load, so servers appear before any `/mcp` command. A server that needs trust shows a `warn` badge and `run /mcp trust` beneath it, matching the TUI, so an unaccepted `.mcp.json` is never invisible. The statusline shows a `mcp <connected>/<total>` chip (with `· <n> failed` when any server failed) that opens the MCP servers modal; `/mcp` opens the same modal, and `/mcp trust|untrust|reload` runs the host action. In the modal, `↑↓` move, `r` reloads, and `t` trusts the project.
@@ -190,7 +190,7 @@ The browser client targets WCAG 2.2 AA. These rules are enforced by tests, not b
 
 Shared primitives live in `src/components/`: `icon-button.tsx`, `pending.tsx`, `empty-state.tsx`, `field.tsx`, `attention-item.tsx`, and `stat-strip.tsx`. Prefer them over ad-hoc markup so a new screen inherits the contract.
 
-Hub mutations go through `useHubAction` / `useHubActionMap` in `src/features/hub/use-hub-action.ts`. A mutation that can fail must expose `pending` and `error`, not fire and forget. `src/state/hub-attention.ts` is the single derivation of "what needs the operator", consumed by `countPendingRequests` and by every attention surface.
+Hub mutations go through `useHubActionMap` in `src/features/hub/use-hub-action.ts` (and shared attention card handlers in `src/features/hub/use-attention-actions.ts`). A mutation that can fail must expose `pending` and `error`, not fire and forget. `src/state/hub-attention.ts` is the single derivation of "what needs the operator", consumed by `countPendingRequests` and by every attention surface.
 
 ### 2.11 Hub routes
 
@@ -221,7 +221,7 @@ The remaining work is automation, bundle gating, and manual accessibility sign-o
 | Bundle budget | `scripts/build-web.py` enforces release gzip budgets (`200 KiB` for `meerai_web_core_bg.wasm` and `750 KiB` total JS/CSS/Wasm) in CI. | Release check |
 | CI bundle build | CI runs `python3 scripts/build-web.py` before `cargo test --workspace` so the embedded React + Wasm bundle is built and tested in `meerai-web`. | CI time budget |
 | Transcript click-to-open | The TUI opens a clicked transcript path through `HostAction::OpenInEditor`. The browser has the action (`/open`, `POST /api/actions`) but no click handler on rendered paths. | Parity with `docs/tui-design.md` §2.3 |
-| React rewrite and Hub Flow board | Active React + `meerai-web-core` implementation (Phases 0–1 complete; Phases 2–4 pending); see [browser-ui-react-plan.md](browser-ui-react-plan.md) | Release gates in that plan |
+| Accessibility & layout polish | Completed Hub revamp documented in [hub-ui-revamp-plan.md](hub-ui-revamp-plan.md) | Release gates in §3 above |
 
 ## 4. Reference
 

@@ -165,4 +165,28 @@ describe("FlowOutlineView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open chat for builder" }))
     expect(onOpenChat).toHaveBeenCalledWith("w-1")
   })
+
+  it("sets tabIndex 0 on the first item when nothing is selected and selects it on ArrowDown", () => {
+    render(<Harness initial={null} />)
+    const buttons = screen
+      .getAllByRole("treeitem")
+      .map((item) => item.querySelector("button"))
+    expect(buttons[0]?.tabIndex).toBe(0)
+    expect(buttons[1]?.tabIndex).toBe(-1)
+
+    const tree = screen.getByRole("tree", { name: "Workflow outline" })
+    fireEvent.keyDown(tree, { key: "ArrowDown" })
+    expect(
+      screen.getByRole("treeitem", { selected: true }).textContent,
+    ).toContain("orchestrator")
+  })
+
+  it("collapses the lane on ArrowLeft and focuses its lane toggle button", () => {
+    render(<Harness initial="agent:builder" />)
+    const tree = screen.getByRole("tree", { name: "Workflow outline" })
+    fireEvent.keyDown(tree, { key: "ArrowLeft" })
+    const toggle = screen.getByRole("button", { name: "Workers" })
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(document.activeElement).toBe(toggle)
+  })
 })

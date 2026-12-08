@@ -225,10 +225,16 @@ function HubFlowBoardInner({
   } | null>(null)
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingBoardRef = useRef<WorkspaceBoard | null>(null)
-  const persistRef = useRef<
-    ((board: WorkspaceBoard, sha?: string | null) => Promise<void>) | null
-  >(null)
+  const pendingSaveRef = useRef<{
+    workspace: string
+    board: WorkspaceBoard
+    baseSha: string | null
+  } | null>(null)
+  const boardRef = useRef(board)
+  boardRef.current = board
+  const activeWorkspaceRef = useRef(wsPath)
+  activeWorkspaceRef.current = wsPath
+  const loadSeqRef = useRef(0)
   const boardShaRef = useRef<string | null>(null)
   const onInspectSessionRef = useRef(onInspectSession)
   useEffect(() => {
@@ -238,17 +244,42 @@ function HubFlowBoardInner({
     onInspectSessionRef.current = onInspectSession
   }, [onInspectSession])
 
+  const clearPendingSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    pendingSaveRef.current = null
+  }, [])
+
   const loadBoard = useCallback(async () => {
+    clearPendingSave()
+    const targetWs = wsPath
+    const reqSeq = ++loadSeqRef.current
     try {
-      const resp = await hubApi.fetchWorkspaceBoard(wsPath)
+      const resp = await hubApi.fetchWorkspaceBoard(targetWs)
+      if (
+        activeWorkspaceRef.current !== targetWs ||
+        loadSeqRef.current !== reqSeq
+      ) {
+        return
+      }
       setBoard(resp.board)
       setBoardSha(resp.sha256 ?? null)
       setConflictBoard(null)
+      setSaveState("idle")
+      setSaveError(null)
     } catch {
+      if (
+        activeWorkspaceRef.current !== targetWs ||
+        loadSeqRef.current !== reqSeq
+      ) {
+        return
+      }
       setBoard(EMPTY_BOARD)
       setBoardSha(null)
     }
-  }, [wsPath])
+  }, [clearPendingSave, wsPath])
 
   useEffect(() => {
     setSelectedNodeId(null)
@@ -258,7 +289,7 @@ function HubFlowBoardInner({
     setNotice(null)
     setSaveState("idle")
     setSaveError(null)
-    pendingBoardRef.current = null
+    pendingSaveRef.current = null
     onInspectSessionRef.current(null)
     void loadBoard()
     return () => {
@@ -266,25 +297,37 @@ function HubFlowBoardInner({
         clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
       }
-      const pending = pendingBoardRef.current
+      const pending = pendingSaveRef.current
       if (pending) {
-        pendingBoardRef.current = null
-        void persistRef.current?.(pending)
+        pendingSaveRef.current = null
+        void hubApi
+          .saveWorkspaceBoard({
+            workspace: pending.workspace,
+            board: pending.board,
+            base_sha256: pending.baseSha,
+          })
+          .catch(() => {})
       }
     }
   }, [loadBoard])
 
   const persistBoard = useCallback(
-    async (nextBoard: WorkspaceBoard, overrideSha?: string | null) => {
+    async (
+      nextBoard: WorkspaceBoard,
+      overrideSha?: string | null,
+      targetWs = wsPath,
+    ) => {
+      clearPendingSave()
       setSaveState("pending")
       setSaveError(null)
       try {
         const res = await hubApi.saveWorkspaceBoard({
-          workspace: wsPath,
+          workspace: targetWs,
           board: nextBoard,
           base_sha256:
             overrideSha !== undefined ? overrideSha : boardShaRef.current,
         })
+        if (activeWorkspaceRef.current !== targetWs) return
         if (!res.ok) {
           setConflictBoard({
             board: res.conflict.board,
@@ -299,6 +342,7 @@ function HubFlowBoardInner({
         setSaveState("saved")
         setSaveError(null)
       } catch (e) {
+        if (activeWorkspaceRef.current !== targetWs) return
         const message =
           e instanceof Error ? e.message : "Failed to save workflow board"
         setSaveState("error")
@@ -306,29 +350,42 @@ function HubFlowBoardInner({
         onError(message)
       }
     },
-    [onError, wsPath],
+    [clearPendingSave, onError, wsPath],
   )
 
-  useEffect(() => {
-    persistRef.current = persistBoard
-  }, [persistBoard])
-
   const scheduleBoardSave = useCallback(
-    (nextBoard: WorkspaceBoard) => {
+    (updater: WorkspaceBoard | ((prev: WorkspaceBoard) => WorkspaceBoard)) => {
+      const nextBoard =
+        typeof updater === "function" ? updater(boardRef.current) : updater
+      boardRef.current = nextBoard
       setBoard(nextBoard)
-      pendingBoardRef.current = nextBoard
+      const targetWs = wsPath
+      pendingSaveRef.current = {
+        workspace: targetWs,
+        board: nextBoard,
+        baseSha: boardShaRef.current,
+      }
       setSaveState("pending")
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null
-        const pending = pendingBoardRef.current
+        const pending = pendingSaveRef.current
         if (!pending) return
-        pendingBoardRef.current = null
-        void persistBoard(pending)
+        pendingSaveRef.current = null
+        void persistBoard(pending.board, pending.baseSha, pending.workspace)
       }, 600)
     },
-    [persistBoard],
+    [persistBoard, wsPath],
   )
+
+  useEffect(() => {
+    if (saveState !== "pending") return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [saveState])
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -410,6 +467,15 @@ function HubFlowBoardInner({
         )
         return
       }
+      const willExpand = !expandedSubagentOwners.has(agentId)
+      if (willExpand && boardRef.current.collapsed_lanes.includes("subagents")) {
+        scheduleBoardSave((prev) => ({
+          ...prev,
+          collapsed_lanes: prev.collapsed_lanes.filter(
+            (id) => id !== "subagents",
+          ),
+        }))
+      }
       setExpandedSubagentOwners((prev) => {
         const next = new Set(prev)
         if (next.has(agentId)) {
@@ -420,7 +486,7 @@ function HubFlowBoardInner({
         return next
       })
     },
-    [graph.nodes, showAllSubagents],
+    [expandedSubagentOwners, graph.nodes, scheduleBoardSave, showAllSubagents],
   )
 
   const handleOpenWorkerSetup = useCallback(
@@ -558,15 +624,52 @@ function HubFlowBoardInner({
 
   const toggleLane = useCallback(
     (lane: string) => {
-      const has = board.collapsed_lanes.includes(lane)
-      scheduleBoardSave({
-        ...board,
-        collapsed_lanes: has
-          ? board.collapsed_lanes.filter((id) => id !== lane)
-          : [...board.collapsed_lanes, lane],
-      })
+      const current = boardRef.current
+      const collapsing = !current.collapsed_lanes.includes(lane)
+      const nextCollapsed = collapsing
+        ? [...current.collapsed_lanes, lane]
+        : current.collapsed_lanes.filter((id) => id !== lane)
+      if (collapsing) {
+        const nextSet = new Set(nextCollapsed)
+        const nextLayout = computeOrgBoardLayout(
+          graph.nodes,
+          graph.edges,
+          current.nodes as Record<string, BoardNodePosition>,
+          { collapsedLanes: nextSet },
+        )
+        const nextIds = new Set(nextLayout.visibleNodes.map((n) => n.id))
+        if (
+          selectedNodeId &&
+          !selectedNodeId.startsWith("note:") &&
+          !selectedNodeId.startsWith("group:") &&
+          selectedNodeId !== WORKSPACE_ENV_NOTE_NODE_ID &&
+          !nextIds.has(selectedNodeId)
+        ) {
+          setSelectedNodeId(null)
+          onInspectSession(null)
+        }
+        if (selectedEdgeId) {
+          const edge = graph.edges.find((e) => e.id === selectedEdgeId)
+          if (!edge || !nextIds.has(edge.source) || !nextIds.has(edge.target)) {
+            setSelectedEdgeId(null)
+          }
+        }
+      }
+      scheduleBoardSave((prev) => ({
+        ...prev,
+        collapsed_lanes: prev.collapsed_lanes.includes(lane)
+          ? prev.collapsed_lanes.filter((id) => id !== lane)
+          : [...prev.collapsed_lanes, lane],
+      }))
     },
-    [board, scheduleBoardSave],
+    [
+      graph.edges,
+      graph.nodes,
+      onInspectSession,
+      scheduleBoardSave,
+      selectedEdgeId,
+      selectedNodeId,
+    ],
   )
 
   const canvasNodes = useMemo<BoardCanvasNode[]>(() => {
@@ -926,12 +1029,18 @@ function HubFlowBoardInner({
   }
 
   const selectedNode = useMemo(
-    () => graph.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [graph.nodes, selectedNodeId],
+    () => layout.visibleNodes.find((n) => n.id === selectedNodeId) ?? null,
+    [layout.visibleNodes, selectedNodeId],
   )
   const selectedEdge = useMemo(
-    () => graph.edges.find((e) => e.id === selectedEdgeId) ?? null,
-    [graph.edges, selectedEdgeId],
+    () =>
+      graph.edges.find(
+        (e) =>
+          e.id === selectedEdgeId &&
+          visibleIds.has(e.source) &&
+          visibleIds.has(e.target),
+      ) ?? null,
+    [graph.edges, selectedEdgeId, visibleIds],
   )
 
   const laneStats = useMemo(() => {
@@ -1007,7 +1116,14 @@ function HubFlowBoardInner({
             onClick={() => {
               const next = !showAllSubagents
               setShowAllSubagents(next)
-              if (!next) {
+              if (next && board.collapsed_lanes.includes("subagents")) {
+                scheduleBoardSave((prev) => ({
+                  ...prev,
+                  collapsed_lanes: prev.collapsed_lanes.filter(
+                    (id) => id !== "subagents",
+                  ),
+                }))
+              } else if (!next) {
                 setExpandedSubagentOwners(new Set())
               }
             }}
@@ -1244,6 +1360,8 @@ function HubFlowBoardInner({
             envVars={catalog?.env_vars ?? []}
             selectedNodeId={selectedNodeId}
             selectedEdgeId={selectedEdgeId}
+            collapsedLanes={new Set(board.collapsed_lanes as FlowLane[])}
+            onToggleLane={(lane) => toggleLane(lane)}
             onSelectNode={(id) => {
               setSelectedNodeId(id)
               setSelectedEdgeId(null)

@@ -1,70 +1,11 @@
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 
 export type HubActionStatus = "idle" | "pending" | "ok" | "error"
-
-export interface HubActionResult<T> {
-  status: HubActionStatus
-  message: string | null
-  error: string | null
-  value: T | null
-}
-
-export interface HubAction<T> extends HubActionResult<T> {
-  run: (task: () => Promise<T>) => Promise<T | undefined>
-  reset: () => void
-}
-
-const IDLE: HubActionResult<never> = {
-  status: "idle",
-  message: null,
-  error: null,
-  value: null,
-}
 
 function messageOf(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message.trim()) return cause.message
   if (typeof cause === "string" && cause.trim()) return cause
   return fallback
-}
-
-export function useHubAction<T = unknown>(
-  fallbackError = "Hub action failed",
-): HubAction<T> {
-  const [state, setState] = useState<HubActionResult<T>>(IDLE)
-  const seq = useRef(0)
-
-  const run = useCallback(
-    async (task: () => Promise<T>): Promise<T | undefined> => {
-      const ticket = seq.current + 1
-      seq.current = ticket
-      setState({ status: "pending", message: null, error: null, value: null })
-      try {
-        const value = await task()
-        if (seq.current === ticket) {
-          setState({ status: "ok", message: null, error: null, value })
-        }
-        return value
-      } catch (cause) {
-        if (seq.current === ticket) {
-          setState({
-            status: "error",
-            message: null,
-            error: messageOf(cause, fallbackError),
-            value: null,
-          })
-        }
-        return undefined
-      }
-    },
-    [fallbackError],
-  )
-
-  const reset = useCallback(() => {
-    seq.current += 1
-    setState(IDLE)
-  }, [])
-
-  return { ...state, run, reset }
 }
 
 export interface HubActionMap {
@@ -74,6 +15,7 @@ export interface HubActionMap {
     key: string,
     task: () => Promise<T>,
     fallbackError?: string,
+    onError?: (message: string) => void,
   ) => Promise<T | undefined>
   clear: (key: string) => void
 }
@@ -85,6 +27,7 @@ interface Entry {
 
 export function useHubActionMap(): HubActionMap {
   const [entries, setEntries] = useState<Record<string, Entry>>({})
+  const seqRef = useRef(new Map<string, number>())
 
   const patch = useCallback((key: string, next: Entry | null) => {
     setEntries((prev) => {
@@ -108,26 +51,44 @@ export function useHubActionMap(): HubActionMap {
     [entries],
   )
 
-  const clear = useCallback((key: string) => patch(key, null), [patch])
+  const clear = useCallback(
+    (key: string) => {
+      seqRef.current.set(key, (seqRef.current.get(key) ?? 0) + 1)
+      patch(key, null)
+    },
+    [patch],
+  )
 
   const run = useCallback(
     async <T>(
       key: string,
       task: () => Promise<T>,
       fallbackError = "Hub action failed",
+      onError?: (message: string) => void,
     ): Promise<T | undefined> => {
+      const ticket = (seqRef.current.get(key) ?? 0) + 1
+      seqRef.current.set(key, ticket)
       patch(key, { status: "pending", error: null })
       try {
         const value = await task()
-        patch(key, { status: "ok", error: null })
+        if (seqRef.current.get(key) === ticket) {
+          patch(key, { status: "ok", error: null })
+        }
         return value
       } catch (cause) {
-        patch(key, { status: "error", error: messageOf(cause, fallbackError) })
+        const message = messageOf(cause, fallbackError)
+        if (seqRef.current.get(key) === ticket) {
+          patch(key, { status: "error", error: message })
+        }
+        onError?.(message)
         return undefined
       }
     },
     [patch],
   )
 
-  return { statusOf, errorOf, run, clear }
+  return useMemo(
+    () => ({ statusOf, errorOf, run, clear }),
+    [clear, errorOf, run, statusOf],
+  )
 }

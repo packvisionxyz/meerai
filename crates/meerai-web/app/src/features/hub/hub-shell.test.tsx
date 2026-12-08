@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createInitialHubState } from "@/state/hub-reducer.ts"
@@ -211,5 +218,184 @@ describe("HubShell", () => {
     expect(
       screen.getByRole("button", { name: "Needs attention: 2 pending" }),
     ).toBeTruthy()
+  })
+
+  it("decides a null-session permission request via the permission endpoint", async () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        attentionOpen: true,
+        permissionRequests: [
+          {
+            id: "perm-null-ses",
+            workspace: WORKSPACE.workspace,
+            worker_id: "w-1",
+            worker_name: "builder",
+            session_id: null,
+            kind: "mcp",
+            target: "github",
+            requested_level: "allow",
+            reason: "Need repo access",
+            status: "pending_orchestrator",
+            decision_note: null,
+            decided_by: null,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+          },
+        ] as never,
+      },
+    })
+    render(<HubShell />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve & resume" }))
+
+    await waitFor(() => {
+      const fetchMock = vi.mocked(fetch)
+      const hit = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes("/api/hub/permission-requests/perm-null-ses/decide"),
+      )
+      expect(hit).toBeTruthy()
+    })
+  })
+
+  it("opens the question session in chat and closes the attention drawer on Answer question", () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        activeTab: "ops",
+        attentionOpen: true,
+        inbox: [
+          {
+            kind: "question",
+            workspace: WORKSPACE.workspace,
+            agent_id: "w-1",
+            agent_name: "builder",
+            session_id: "ses-q-1",
+            request_id: "req-q-1",
+            created_at_ms: 20,
+            stale: false,
+            interrupted: false,
+            preview: { title: "Which port?", detail: "Pick 3000 or 8080" },
+            questions: [
+              {
+                id: "q1",
+                header: "Port",
+                question: "Which port?",
+                options: [],
+              },
+            ],
+          },
+        ] as never,
+      },
+    })
+    render(<HubShell />)
+
+    const drawer = screen.getByRole("region", { name: "Needs attention" })
+    fireEvent.click(within(drawer).getByRole("button", { name: "Answer question" }))
+    const next = useHubStore.getState().hub
+    expect(next.activeTab).toBe("chat")
+    expect(next.activeChatSessionId).toBe("ses-q-1")
+    expect(next.attentionOpen).toBe(false)
+  })
+
+  it("handles rail overflow Review trust and Pause orchestrator clicks", async () => {
+    const untrustedWs = {
+      ...WORKSPACE,
+      orchestrator: {
+        id: "orch-1",
+        workspace: WORKSPACE.workspace,
+        name: "orchestrator",
+        role: "orchestrator",
+        state: "active",
+      },
+      discovery: {
+        ...WORKSPACE.discovery,
+        mcp_trust: "needs_trust",
+      },
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : String(input)
+        const payload = url.includes("/api/hub/workspaces") && !url.includes("/catalog") && !url.includes("/stop")
+          ? [untrustedWs]
+          : bodyFor(url)
+        return new Response(JSON.stringify(payload), { status: 200 })
+      }),
+    )
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [untrustedWs] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+      },
+    })
+    render(<HubShell />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for hub-demo" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Review trust" }))
+    expect(useHubStore.getState().hub.activeModal?.kind).toBe("trustReview")
+
+    useHubStore.getState().dispatch({ type: "closeModal" })
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Actions for hub-demo" }),
+    )
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Pause orchestrator" }),
+    )
+    await waitFor(() => {
+      const fetchMock = vi.mocked(fetch)
+      const hit = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes("/api/hub/workspaces/stop"),
+      )
+      expect(hit).toBeTruthy()
+    })
+  })
+
+  it("denies an env request from HubChatView inline Requests sidebar", async () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        activeTab: "chat",
+        attentionOpen: false,
+        envRequests: [
+          {
+            id: "env-1",
+            workspace: WORKSPACE.workspace,
+            worker_id: "w-1",
+            worker_name: "builder",
+            session_id: "ses-1",
+            key: "API_TOKEN",
+            reason: "Auth",
+            is_secret: true,
+            status: "escalated",
+            decision_note: null,
+            decided_by: null,
+            created_at_ms: 30,
+            updated_at_ms: 30,
+          },
+        ] as never,
+      },
+    })
+    render(<HubShell />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }))
+    await waitFor(() => {
+      const fetchMock = vi.mocked(fetch)
+      const hit = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes("/api/hub/env-requests/env-1/decide"),
+      )
+      expect(hit).toBeTruthy()
+      const init = hit?.[1] as RequestInit | undefined
+      expect(JSON.parse(String(init?.body ?? "{}"))).toMatchObject({
+        approve: false,
+      })
+    })
   })
 })

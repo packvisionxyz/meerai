@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync, statSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 
 const ALLOWED = new Set([
@@ -13,7 +13,6 @@ const SOURCE_FILES = [
 ]
 
 function readAll(dir: string): Array<[string, string]> {
-  const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs")
   const out: Array<[string, string]> = []
   for (const name of readdirSync(dir)) {
     const path = `${dir}/${name}`
@@ -45,7 +44,9 @@ describe("display text", () => {
 
   it("keeps the blocked-link class from striking text out", () => {
     const css = readFileSync("src/index.css", "utf8")
-    const block = css.slice(css.indexOf(".md-link-blocked"))
+    const idx = css.indexOf(".md-link-blocked")
+    expect(idx).not.toBe(-1)
+    const block = css.slice(idx)
     const body = block.slice(0, block.indexOf("}"))
     expect(body).not.toContain("line-through")
   })

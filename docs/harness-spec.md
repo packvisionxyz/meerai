@@ -947,7 +947,7 @@ and trust boundary: [acp.md](acp.md).
 | Definition mapping | Map definition `tools`/`permissions` to toolsets | Security review |
 | M14 — `meerai acp` | meerai as an ACP agent for editors | [acp.md](acp.md) §3.1 |
 | ACP presets | User-config preset catalog (`acp.yml`), OpenCode/Gemini/Claude/Codex adapters | [acp.md](acp.md) §3 |
-| M15 — OpenAI plan usage | In-TUI sign-in modal, multi-account switching, live provider spike | [openai-chatgpt-plan-usage.md](openai-chatgpt-plan-usage.md) |
+| M15 — OpenAI plan usage | In-TUI sign-in modal, multi-account switching, live provider spike | Provider sign-in design |
 | Browser client polish | Delta coalescing, definition chips, ACP badge, browser automation, and an accessibility audit; the host, protocol, server, and React client are implemented | [Browser UI](browser-ui.md) §3 |
 | Incremental projection | Tail-incremental `derive_messages`, frozen/shared messages, stable multi-section prefix | Projection purity |
 | Recovery depth | Per-turn recovery budget, model escalation, verifier-gated retry ladder | [token-efficiency.md](token-efficiency.md) §3 |

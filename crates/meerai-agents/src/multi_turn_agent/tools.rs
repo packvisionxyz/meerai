@@ -844,6 +844,7 @@ impl MultiTurnAgent {
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
+            cumulative_cost_usd: &mut self.cumulative_cost_usd,
             shared_used_tokens: self.token_counter.used().clone(),
         };
         let mut halted = false;
@@ -1915,6 +1916,7 @@ impl MultiTurnAgent {
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
+            cumulative_cost_usd: &mut self.cumulative_cost_usd,
             shared_used_tokens: self.token_counter.used().clone(),
         }
     }
@@ -2017,6 +2019,7 @@ struct DecisionCtx<'a> {
     model: &'a mut String,
     shared_model: &'a Arc<std::sync::RwLock<String>>,
     cumulative_usage: &'a mut Usage,
+    cumulative_cost_usd: &'a mut Option<f64>,
     shared_used_tokens: Arc<AtomicU64>,
 }
 
@@ -2502,23 +2505,32 @@ fn record_child_usage(
     usage: Usage,
     est_cost_usd: Option<f64>,
     cumulative_usage: &mut Usage,
+    cumulative_cost_usd: &mut Option<f64>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
     cumulative_usage.add(usage);
+    let total = super::accumulate_cost(cumulative_cost_usd, est_cost_usd);
     let _ = event_tx.send(AgentEvent::UsageUpdated {
         usage,
         cumulative: *cumulative_usage,
-        est_cost_usd,
+        est_cost_usd: total,
     });
 }
 
 fn drain_child_usage(
     usage_rx: &mut mpsc::UnboundedReceiver<(Usage, Option<f64>)>,
     cumulative_usage: &mut Usage,
+    cumulative_cost_usd: &mut Option<f64>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
     while let Ok((usage, est_cost_usd)) = usage_rx.try_recv() {
-        record_child_usage(usage, est_cost_usd, cumulative_usage, event_tx);
+        record_child_usage(
+            usage,
+            est_cost_usd,
+            cumulative_usage,
+            cumulative_cost_usd,
+            event_tx,
+        );
     }
 }
 
@@ -2695,7 +2707,12 @@ where
                             )
                             .await;
                         let _ = req.reply.send((outcome.decision, outcome.scope));
-                        drain_child_usage(&mut usage_rx, ctx.cumulative_usage, event_tx);
+                        drain_child_usage(
+                            &mut usage_rx,
+                            ctx.cumulative_usage,
+                            ctx.cumulative_cost_usd,
+                            event_tx,
+                        );
                     }
                     None => approval_open = false,
                 }
@@ -2703,7 +2720,13 @@ where
             maybe_usage = usage_rx.recv(), if usage_open => {
                 match maybe_usage {
                     Some((usage, est_cost_usd)) => {
-                        record_child_usage(usage, est_cost_usd, ctx.cumulative_usage, event_tx)
+                        record_child_usage(
+                            usage,
+                            est_cost_usd,
+                            ctx.cumulative_usage,
+                            ctx.cumulative_cost_usd,
+                            event_tx,
+                        )
                     }
                     None => usage_open = false,
                 }
@@ -2711,7 +2734,12 @@ where
         }
     };
 
-    drain_child_usage(&mut usage_rx, ctx.cumulative_usage, event_tx);
+    drain_child_usage(
+        &mut usage_rx,
+        ctx.cumulative_usage,
+        ctx.cumulative_cost_usd,
+        event_tx,
+    );
     drain_child_harness_updates(&mut grant_rx, &mut budget_rx, ctx.harness.as_mut());
     result
 }

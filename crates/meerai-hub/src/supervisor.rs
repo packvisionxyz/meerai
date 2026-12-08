@@ -2028,6 +2028,9 @@ impl HubSupervisor {
                 .steer_prompt(&sid, steer.to_string(), None)
                 .map_err(|err| HubError::Conflict(err.to_string()))?;
         }
+        if mode.is_some() || max_session_tokens.is_some() || max_cost_usd.is_some() {
+            self.mark_session_policy_dirty(&sid);
+        }
         if let Some(cap) = max_cost_usd
             && let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(&sid)
@@ -2175,19 +2178,23 @@ impl HubSupervisor {
     }
 
     pub fn cancel_run(&self, run_id: &str) -> Result<HubRun, HubError> {
-        let (live_sid, starting) = {
-            let state = self
+        let (live_sid, removed_local) = {
+            let mut state = self
                 .state
                 .lock()
                 .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
-            (
-                state
-                    .active
-                    .iter()
-                    .find(|(_, active)| active.run_id == run_id)
-                    .map(|(sid, _)| sid.clone()),
-                state.starting.contains(run_id),
-            )
+            if let Some((sid, _)) = state
+                .active
+                .iter()
+                .find(|(_, active)| active.run_id == run_id)
+            {
+                (Some(sid.clone()), false)
+            } else {
+                let removed_starting = state.starting.remove(run_id);
+                let before = state.queue.len();
+                state.queue.retain(|queued| queued.run_id != run_id);
+                (None, removed_starting || state.queue.len() < before)
+            }
         };
         if let Some(sid) = live_sid {
             self.registry
@@ -2205,7 +2212,12 @@ impl HubSupervisor {
             .hub()
             .get_run(run_id)?
             .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
-        if starting || matches!(existing.state, HubRunState::Queued) {
+        if removed_local
+            || matches!(
+                existing.state,
+                HubRunState::Queued | HubRunState::Running | HubRunState::Parked
+            )
+        {
             let updated = self
                 .store
                 .hub()
@@ -2217,12 +2229,6 @@ impl HubSupervisor {
                     Some("cancelled by operator or orchestrator"),
                 )?
                 .unwrap_or(existing);
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
-            state.starting.remove(run_id);
-            state.queue.retain(|queued| queued.run_id != run_id);
             self.emit_sse(HubSseEvent::RunUpdated {
                 run: updated.clone(),
             });

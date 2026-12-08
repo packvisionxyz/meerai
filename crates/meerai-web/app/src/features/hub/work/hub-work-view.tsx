@@ -89,6 +89,7 @@ export function HubWorkView({
     null,
   )
   const [deleteRunTarget, setDeleteRunTarget] = useState<HubRunDto | null>(null)
+  const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleanupScope, setCleanupScope] =
     useState<HubCleanupScope>("idle_sessions")
   const actions = useHubActionMap()
@@ -214,14 +215,18 @@ export function HubWorkView({
 
   const renderRunRow = (run: HubRunDto) => {
     const agent = agentMap.get(run.agent_id)
-    const isRunning = run.state === "running" || run.state === "queued"
+    const isActive =
+      run.state === "running" ||
+      run.state === "queued" ||
+      run.state === "parked"
     const canAmend = run.state === "running" || run.state === "parked"
     const stopKey = `run-stop:${run.id}`
     const continueKey = `run-continue:${run.id}`
     const deleteKey = `run-delete:${run.id}`
     const busy =
       actions.statusOf(stopKey) === "pending" ||
-      actions.statusOf(continueKey) === "pending"
+      actions.statusOf(continueKey) === "pending" ||
+      actions.statusOf(deleteKey) === "pending"
     const error =
       actions.errorOf(stopKey) ??
       actions.errorOf(continueKey) ??
@@ -264,7 +269,7 @@ export function HubWorkView({
             >
               Amend
             </Button>
-            {!isRunning && (
+            {!isActive && (
               <Button
                 type="button"
                 size="xs"
@@ -292,7 +297,7 @@ export function HubWorkView({
                 <span>Continue</span>
               </Button>
             )}
-            {isRunning ? (
+            {isActive ? (
               <Button
                 type="button"
                 size="xs"
@@ -514,15 +519,8 @@ export function HubWorkView({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    void hubApi
-                      .cleanupWorkspace({ workspace, scope: cleanupScope })
-                      .catch((e) =>
-                        onError(
-                          e instanceof Error ? e.message : "Cleanup failed",
-                        ),
-                      )
-                  }
+                  disabled={actions.statusOf("cleanup") === "pending"}
+                  onClick={() => setConfirmCleanup(true)}
                 >
                   <HugeiconsIcon
                     icon={Wrench01Icon}
@@ -530,7 +528,11 @@ export function HubWorkView({
                     className="size-3.5"
                     aria-hidden="true"
                   />
-                  <span>Cleanup</span>
+                  <span>
+                    {actions.statusOf("cleanup") === "pending"
+                      ? "Cleaning…"
+                      : "Cleanup"}
+                  </span>
                 </Button>
               </div>
             </div>
@@ -576,6 +578,24 @@ export function HubWorkView({
       </HubPage>
 
       <ConfirmDialog
+        open={confirmCleanup}
+        title="Clean up workspace history?"
+        description="Delete finished runs and idle sessions in the selected cleanup scope."
+        confirmLabel="Cleanup"
+        destructive
+        onCancel={() => setConfirmCleanup(false)}
+        onConfirm={() => {
+          setConfirmCleanup(false)
+          void actions.run(
+            "cleanup",
+            () => hubApi.cleanupWorkspace({ workspace, scope: cleanupScope }),
+            "Cleanup failed",
+            onError,
+          )
+        }}
+      />
+
+      <ConfirmDialog
         open={deleteTaskTarget !== null}
         title="Delete Hub task?"
         description={`Remove task "${deleteTaskTarget?.title ?? ""}"?`}
@@ -586,7 +606,12 @@ export function HubWorkView({
           if (!deleteTaskTarget) return
           const id = deleteTaskTarget.id
           setDeleteTaskTarget(null)
-          void hubApi.deleteHubTask(id)
+          void actions.run(
+            `task-delete:${id}`,
+            () => hubApi.deleteHubTask(id),
+            "Failed to delete task",
+            onError,
+          )
         }}
       />
 
@@ -601,7 +626,12 @@ export function HubWorkView({
           if (!deleteRunTarget) return
           const id = deleteRunTarget.id
           setDeleteRunTarget(null)
-          void hubApi.deleteHubRun(id)
+          void actions.run(
+            `run-delete:${id}`,
+            () => hubApi.deleteHubRun(id),
+            "Failed to delete run",
+            onError,
+          )
         }}
       />
     </>

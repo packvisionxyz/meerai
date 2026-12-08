@@ -576,11 +576,12 @@ ol.md-list {
   line-height: 1rem;
 }
 
-@layer base {
-  [data-slot="button"] {
-    height: 2rem;
-    border-radius: var(--radius-lg);
-  }
+[data-slot="button"].h-9 {
+  height: 2rem;
+}
+
+[data-slot="button"].rounded-4xl {
+  border-radius: var(--radius-lg);
 }
 
 [data-slot="input"] {

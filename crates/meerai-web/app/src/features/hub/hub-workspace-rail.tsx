@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { basename } from "@/lib/path.ts"
+import { workspaceNeedsTrust } from "@/state/hub-attention.ts"
 import { cn } from "@/lib/utils.ts"
 import { startWorkspace, stopWorkspace } from "@/transport/hub-api.ts"
 
@@ -70,17 +71,6 @@ const STATUS_DOT: Record<AgentChatStatus, string> = {
   error: "bg-destructive",
 }
 
-function hasPendingTrust(ws: WorkspaceOverviewDto): boolean {
-  const d = ws.discovery
-  return (
-    d.mcp_trust === "needs_trust" ||
-    d.hooks_trust === "needs_trust" ||
-    d.tools_trust === "needs_trust" ||
-    d.telegram_trust === "needs_trust" ||
-    d.crons_trust === "needs_trust"
-  )
-}
-
 export function HubWorkspaceRail({
   open,
   workspaces,
@@ -101,7 +91,12 @@ export function HubWorkspaceRail({
   onRefresh,
   onCloseRail,
 }: HubWorkspaceRailProps) {
-  const [teamFilter, setTeamFilter] = useState("")
+  const [filterState, setFilterState] = useState<{
+    workspace: string | null
+    query: string
+  }>({ workspace: selectedWorkspace, query: "" })
+  const teamFilter =
+    filterState.workspace === selectedWorkspace ? filterState.query : ""
   const actions = useHubActionMap()
 
   const roster = useMemo(
@@ -201,7 +196,7 @@ export function HubWorkspaceRail({
           ) : (
             workspaces.map((ws) => {
               const active = ws.workspace === selectedWorkspace
-              const trustWarn = hasPendingTrust(ws)
+              const trustWarn = workspaceNeedsTrust(ws)
               const orchPaused = ws.orchestrator?.state === "paused"
               const name = basename(ws.workspace)
               const lifecycleKey = `lifecycle:${ws.workspace}`
@@ -238,7 +233,7 @@ export function HubWorkspaceRail({
                           <IconButton
                             label={`Actions for ${name}`}
                             tooltip={false}
-                            className="opacity-100 data-[state=open]:bg-surface-active"
+                            className="opacity-100 data-popup-open:bg-surface-active"
                             icon={
                               <HugeiconsIcon
                                 icon={MoreHorizontalIcon}
@@ -252,7 +247,7 @@ export function HubWorkspaceRail({
                       />
                       <DropdownMenuContent align="end" className="w-48">
                         <DropdownMenuItem
-                          onSelect={() => onOpenTrust(ws)}
+                          onClick={() => onOpenTrust(ws)}
                           disabled={!trustWarn}
                         >
                           <HugeiconsIcon
@@ -270,15 +265,19 @@ export function HubWorkspaceRail({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           disabled={lifecycleBusy}
-                          onSelect={() => {
-                            void actions.run(
-                              lifecycleKey,
-                              () =>
-                                orchPaused
-                                  ? startWorkspace(ws.workspace)
-                                  : stopWorkspace(ws.workspace),
-                              "Workspace lifecycle change failed",
-                            ).then(onRefresh)
+                          onClick={() => {
+                            void actions
+                              .run(
+                                lifecycleKey,
+                                () =>
+                                  orchPaused
+                                    ? startWorkspace(ws.workspace)
+                                    : stopWorkspace(ws.workspace),
+                                "Workspace lifecycle change failed",
+                              )
+                              .then((ok) => {
+                                if (ok !== undefined) onRefresh()
+                              })
                           }}
                         >
                           <HugeiconsIcon
@@ -344,7 +343,9 @@ export function HubWorkspaceRail({
                                     : stopWorkspace(ws.workspace),
                                 "Workspace lifecycle change failed",
                               )
-                              .then(onRefresh)
+                              .then((ok) => {
+                                if (ok !== undefined) onRefresh()
+                              })
                           }}
                           icon={
                             <HugeiconsIcon
@@ -381,12 +382,17 @@ export function HubWorkspaceRail({
                 {roster.length}
               </Badge>
             </div>
-            {roster.length > 6 && (
+            {(roster.length > 6 || teamFilter.length > 0) && (
               <div className="px-2.5 pb-1.5">
                 <Input
                   aria-label="Filter team agents"
                   value={teamFilter}
-                  onChange={(e) => setTeamFilter(e.target.value)}
+                  onChange={(e) =>
+                    setFilterState({
+                      workspace: selectedWorkspace,
+                      query: e.target.value,
+                    })
+                  }
                   placeholder="Filter team…"
                   className="h-7 text-xs"
                 />

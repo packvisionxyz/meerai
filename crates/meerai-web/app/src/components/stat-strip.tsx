@@ -1,5 +1,3 @@
-import type { ReactNode } from "react"
-
 import { cn } from "@/lib/utils.ts"
 
 export type StatTone = "neutral" | "info" | "success" | "warning" | "error"
@@ -15,7 +13,7 @@ const TONE_CLASS: Record<StatTone, string> = {
 export interface StatItem {
   id: string
   label: string
-  value: ReactNode
+  value: string | number
   tone?: StatTone
   title?: string
 }
@@ -37,7 +35,6 @@ export function StatStrip({ items, ariaLabel, className }: StatStripProps) {
         <li
           key={item.id}
           title={item.title}
-          aria-label={`${item.label}: ${String(item.value)}`}
           className={cn(
             "text-3xs inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium tabular-nums",
             TONE_CLASS[item.tone ?? "neutral"],

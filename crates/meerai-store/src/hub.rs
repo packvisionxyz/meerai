@@ -1809,6 +1809,47 @@ impl HubRepo {
         })
     }
 
+    pub fn check_ingress(
+        &self,
+        kind: &str,
+        source_id: &str,
+        event_key: &str,
+        payload_hash: &str,
+    ) -> Result<Option<IngressAcceptance>> {
+        let existing: Option<(String, String, Option<String>, String)> =
+            self.store.read(|conn| {
+                conn.query_row(
+                    "SELECT payload_hash, state, run_id, id FROM hub_ingress
+                 WHERE kind = ?1 AND source_id = ?2 AND event_key = ?3",
+                    params![kind, source_id, event_key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(Into::into)
+            })?;
+        let Some((stored_hash, state, run_id, ingress_id)) = existing else {
+            return Ok(None);
+        };
+        if stored_hash != payload_hash {
+            return Ok(Some(IngressAcceptance {
+                outcome: IngressOutcome::KeyReused { ingress_id },
+                run: None,
+            }));
+        }
+        let run = match &run_id {
+            Some(id) => self.get_run(id)?,
+            None => None,
+        };
+        Ok(Some(IngressAcceptance {
+            outcome: IngressOutcome::Duplicate {
+                ingress_id,
+                state,
+                run_id,
+            },
+            run,
+        }))
+    }
+
     pub fn accept_ingress(&self, draft: &NewHubIngress) -> Result<IngressAcceptance> {
         let now = now_millis();
         let ts = i64::try_from(now)?;
