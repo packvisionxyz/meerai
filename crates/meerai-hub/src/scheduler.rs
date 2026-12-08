@@ -26,9 +26,17 @@ use crate::workspace_config::{
 const INGRESS_KIND_SCHEDULE: &str = "schedule";
 const INGRESS_PRUNE_INTERVAL_MS: u64 = 60 * 60 * 1000;
 const INGRESS_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_PRUNE_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
+const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
 
 const SCHEDULER_TICK_SECS: u64 = 1;
 const SCHEDULE_RUN_MAX_TURN_SECS: u64 = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub run_days: u32,
+    pub audit_days: u32,
+}
 
 pub struct HubScheduler {
     store: Store,
@@ -39,6 +47,8 @@ pub struct HubScheduler {
     data_dir: Option<PathBuf>,
     task: Mutex<Option<JoinHandle<()>>>,
     last_ingress_prune_ms: Mutex<u64>,
+    last_retention_prune_ms: Mutex<u64>,
+    retention: RetentionPolicy,
 }
 
 impl HubScheduler {
@@ -49,6 +59,7 @@ impl HubScheduler {
         supervisor: Arc<HubSupervisor>,
         sse_tx: broadcast::Sender<HubSseEvent>,
         data_dir: Option<PathBuf>,
+        retention: RetentionPolicy,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -59,6 +70,8 @@ impl HubScheduler {
             data_dir,
             task: Mutex::new(None),
             last_ingress_prune_ms: Mutex::new(0),
+            last_retention_prune_ms: Mutex::new(0),
+            retention,
         })
     }
 
@@ -269,10 +282,33 @@ impl HubScheduler {
             *last_prune = now_ms;
             let _ = hub.prune_ingress_before(now_ms.saturating_sub(INGRESS_RETENTION_MS));
         }
+        self.prune_retention(now_ms);
 
         match first_error {
             Some(err) => Err(err),
             None => Ok(dispatched),
+        }
+    }
+
+    pub fn prune_retention(&self, now_ms: u64) {
+        let Ok(mut last_prune) = self.last_retention_prune_ms.lock() else {
+            return;
+        };
+        if now_ms.saturating_sub(*last_prune) < RETENTION_PRUNE_INTERVAL_MS {
+            return;
+        }
+        *last_prune = now_ms;
+        if self.retention.run_days > 0 {
+            let cutoff = now_ms.saturating_sub(u64::from(self.retention.run_days) * MS_PER_DAY);
+            if let Err(err) = self.store.hub().prune_finished_runs_before(cutoff) {
+                eprintln!("meerai-hub: failed to prune finished runs: {err}");
+            }
+        }
+        if self.retention.audit_days > 0 {
+            let cutoff = now_ms.saturating_sub(u64::from(self.retention.audit_days) * MS_PER_DAY);
+            if let Err(err) = self.store.hub_audit().prune_before(cutoff) {
+                eprintln!("meerai-hub: failed to prune audit entries: {err}");
+            }
         }
     }
 

@@ -383,6 +383,7 @@ pub enum AgentCommand {
         system_prompt: String,
     },
     SetHooks(Vec<HookEntry>),
+    ResumeLoop,
     Cancel,
     Reset,
     Quit,

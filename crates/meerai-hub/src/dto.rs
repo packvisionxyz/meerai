@@ -43,6 +43,12 @@ pub struct HubRuntimeConfig {
     pub notifications_enabled: bool,
     #[serde(default)]
     pub telegram_enabled: bool,
+    #[serde(default = "default_run_retention_days")]
+    pub run_retention_days: u32,
+    #[serde(default = "default_audit_retention_days")]
+    pub audit_retention_days: u32,
+    #[serde(default)]
+    pub mcp_server_enabled: bool,
 }
 
 impl Default for HubRuntimeConfig {
@@ -62,6 +68,9 @@ impl Default for HubRuntimeConfig {
             scheduler_enabled: true,
             notifications_enabled: true,
             telegram_enabled: false,
+            run_retention_days: default_run_retention_days(),
+            audit_retention_days: default_audit_retention_days(),
+            mcp_server_enabled: false,
         }
     }
 }
@@ -196,7 +205,7 @@ pub struct RegisterWorkspaceRequest {
     pub provider: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustTargetKind {
     Mcp,
@@ -204,6 +213,18 @@ pub enum TrustTargetKind {
     Tools,
     Telegram,
     Crons,
+}
+
+impl TrustTargetKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Hooks => "hooks",
+            Self::Tools => "tools",
+            Self::Telegram => "telegram",
+            Self::Crons => "crons",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1295,6 +1316,14 @@ fn default_context_window_tokens() -> u64 {
 
 fn default_live_window_entries() -> usize {
     500
+}
+
+fn default_run_retention_days() -> u32 {
+    0
+}
+
+fn default_audit_retention_days() -> u32 {
+    0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

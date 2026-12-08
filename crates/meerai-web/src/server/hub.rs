@@ -85,6 +85,32 @@ pub(super) async fn handle_webhook_ingest(
     }
 }
 
+pub(super) async fn handle_mcp_request(
+    mount: &HubMount,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let server = meerai_hub::mcp_server::McpServer::new(Arc::clone(mount.engine.runner()));
+    if !server.enabled() {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "mcp endpoint is disabled; set mcp_server_enabled in the hub runtime config",
+        );
+    }
+    let body = match read_json_body(req).await {
+        Ok(bytes) => bytes,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest, msg),
+    };
+    let response = server.handle(&body).await;
+    if meerai_hub::mcp_server::is_notification(&body) {
+        return Response::builder()
+            .status(StatusCode::ACCEPTED)
+            .body(Full::new(Bytes::new()).boxed())
+            .unwrap_or_else(|_| internal_error("failed to build mcp response"));
+    }
+    json_response(StatusCode::OK, &response)
+}
+
 pub(super) async fn dispatch_hub_api(
     state: &Arc<AppState>,
     mount: &Arc<HubMount>,
@@ -226,16 +252,37 @@ async fn dispatch_hub_get(
             };
         }
         "/api/hub/runs" => {
-            let ws = params.get("workspace").map(String::as_str);
-            let agent = params.get("agent_id").map(String::as_str);
-            let limit = params
-                .get("limit")
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(200)
-                .clamp(1, 500);
-            return match runner.store().hub().list_runs(ws, agent, limit) {
+            let query = match parse_run_query(&params) {
+                Ok(query) => query,
+                Err(err) => return hub_err_response(err),
+            };
+            let query = meerai_store::HubRunQuery {
+                limit: query.limit.or(Some(200)),
+                ..query
+            };
+            return match runner.search_runs(query) {
                 Ok(list) => json_response(StatusCode::OK, &list),
-                Err(err) => hub_err_response(HubError::Internal(err)),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/runs/summary" => {
+            let query = match parse_run_query(&params) {
+                Ok(query) => query,
+                Err(err) => return hub_err_response(err),
+            };
+            return match runner.summarize_runs(&query) {
+                Ok(summary) => json_response(StatusCode::OK, &summary),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/audit" => {
+            let query = match parse_audit_query(&params) {
+                Ok(query) => query,
+                Err(err) => return hub_err_response(err),
+            };
+            return match runner.list_audit(query) {
+                Ok(list) => json_response(StatusCode::OK, &list),
+                Err(err) => hub_err_response(err),
             };
         }
         "/api/hub/tasks" => {
@@ -1505,6 +1552,92 @@ fn list_all_tasks(runner: &HubRunner) -> Result<Vec<meerai_store::HubTask>, HubE
         out.extend(hub.list_tasks(&ws)?);
     }
     Ok(out)
+}
+
+fn parse_run_query(
+    params: &std::collections::HashMap<String, String>,
+) -> Result<meerai_store::HubRunQuery, HubError> {
+    let state = match params.get("state").map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => Some(
+            meerai_store::HubRunState::parse(raw)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?,
+        ),
+        _ => None,
+    };
+    let origin = match params.get("origin").map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => Some(
+            meerai_store::HubRunOrigin::parse(raw)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?,
+        ),
+        _ => None,
+    };
+    Ok(meerai_store::HubRunQuery {
+        workspace: params.get("workspace").cloned(),
+        agent_id: params.get("agent_id").cloned(),
+        state,
+        origin,
+        since_ms: parse_u64_param(params, "since_ms")?,
+        until_ms: parse_u64_param(params, "until_ms")?,
+        include_dismissed: params
+            .get("include_dismissed")
+            .is_none_or(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+        limit: parse_usize_param(params, "limit")?,
+        offset: parse_usize_param(params, "offset")?,
+    })
+}
+
+fn parse_audit_query(
+    params: &std::collections::HashMap<String, String>,
+) -> Result<meerai_store::HubAuditQuery, HubError> {
+    let actor_kind = match params.get("actor_kind").map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => Some(
+            meerai_store::HubAuditActorKind::parse(raw)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?,
+        ),
+        _ => None,
+    };
+    let outcome = match params.get("outcome").map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => Some(
+            meerai_store::HubAuditOutcome::parse(raw)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?,
+        ),
+        _ => None,
+    };
+    Ok(meerai_store::HubAuditQuery {
+        workspace: params.get("workspace").cloned(),
+        action: params.get("action").cloned(),
+        actor_kind,
+        outcome,
+        since_ms: parse_u64_param(params, "since_ms")?,
+        until_ms: parse_u64_param(params, "until_ms")?,
+        limit: parse_usize_param(params, "limit")?,
+    })
+}
+
+fn parse_u64_param(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<u64>, HubError> {
+    match params.get(key).map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => raw
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| HubError::BadRequest(format!("invalid {key}"))),
+        _ => Ok(None),
+    }
+}
+
+fn parse_usize_param(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<usize>, HubError> {
+    match params.get(key).map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => raw
+            .parse::<usize>()
+            .map(Some)
+            .map_err(|_| HubError::BadRequest(format!("invalid {key}"))),
+        _ => Ok(None),
+    }
 }
 
 fn handle_hub_events(state: &AppState, mount: &HubMount) -> Response<RespBody> {

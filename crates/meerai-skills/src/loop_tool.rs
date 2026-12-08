@@ -205,7 +205,14 @@ impl LoopToolset {
                     .to_string(),
             );
         }
-        ToolOutput::Text(render(&state))
+        let mut text = render(&state);
+        if crate::loop_engine::exhausted(&state) {
+            text.push_str(
+                "\nThe automatic loop budget is spent. Finish the open items in this turn, \
+                 or start a new session for a fresh budget. Replanning does not reset it.\n",
+            );
+        }
+        ToolOutput::Text(text)
     }
 }
 

@@ -547,6 +547,33 @@ processes cannot write or delete the same live session concurrently;
   CWD in both `open_or_create_thread` and `open_or_create_latest_thread`. Hub
   agent run chains enforce bounded chain depth alongside per-window cost limits.
 
+### 2.17 Hub audit log, run retention, and the MCP endpoint
+
+- **Audit log is append-only and secret-free.** `hub_audit` (schema v15) records
+  `actor_kind`, `actor_id`, `action`, `target_kind`, `target_id`, `outcome`,
+  `detail`, and `source_ip` for every operator, orchestrator, scheduler, and
+  webhook action. Refusals are recorded as `denied`, so probing leaves a trace.
+  `detail` is truncated to 2 000 characters, and webhook tokens are recorded only
+  as `rotated` or `revoked` — never the token text. A failed audit write logs to
+  stderr and never fails the caller, so audit cannot become a denial-of-service
+  path.
+- **Retention prunes projections, not history.** `prune_finished_runs_before`
+  deletes only terminal `hub_runs` rows (`done`, `failed`, `cancelled`,
+  `interrupted`) older than the cutoff, plus their `hub_webhook_dedup` rows. It
+  never touches `session_events`, so the session log stays authoritative and a
+  pruned run remains readable in its thread. `run_retention_days` defaults to `0`
+  (pruning disabled) and a positive value enables it; `audit_retention_days` defaults
+  to `0` too.
+- **MCP endpoint is off by default and adds no authority.** `POST /mcp`
+  (`crates/meerai-hub/src/mcp_server.rs`) answers MCP JSON-RPC only when
+  `mcp_server_enabled` is `true`; otherwise it answers `404`. It is dispatched
+  after `authenticate_operator`, so it inherits the same Basic auth, `Host`, and
+  `Origin` checks as every other route, and it binds no second listener. Its six
+  tools read hub state and one (`hub_run_agent`) starts a run through
+  `run_manual_with_attachments`, which means `PolicyEngine`, spend caps,
+  workspace scoping, and approval gates apply unchanged. Every tool call and every
+  refusal writes an audit row. Tool results are capped at 32 000 characters.
+
 ## 3. Planned controls
 
 | Item | Description | Gate |

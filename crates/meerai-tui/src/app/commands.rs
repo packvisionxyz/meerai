@@ -530,8 +530,12 @@ impl AppState {
                 let _ = self.tab().cmd_tx.send(AgentCommand::InspectContext);
             }
             "/loop" => {
-                let state = self.tab().loop_state.clone();
-                self.modal = Some(ActiveModal::Loop { state, scroll: 0 });
+                if arg.trim() == "resume" {
+                    let _ = self.tab().cmd_tx.send(AgentCommand::ResumeLoop);
+                } else {
+                    let state = self.tab().loop_state.clone();
+                    self.modal = Some(ActiveModal::Loop { state, scroll: 0 });
+                }
             }
             "/memory" => {
                 self.modal = Some(ActiveModal::Memory {
@@ -868,7 +872,7 @@ fn format_help_text() -> String {
             "/effort" => "/effort [low|medium|high|xhigh|max] (no arg opens sampling)".to_string(),
             "/agent" => "/agent <id> (or @agent/<id>)".to_string(),
             "/skill" => "/skill <id> (or @skill/<id>)".to_string(),
-            "/loop" => "/loop (or @goal / @orchestrate <instruction>)".to_string(),
+            "/loop" => "/loop [resume] (or @goal / @orchestrate <instruction>)".to_string(),
             "/btw" => "/btw [question] (read-only side session with this history)".to_string(),
             "/routing" => {
                 "/routing [set <task> <provider::model> [max_cost] [max_tokens] [concurrency]]"

@@ -347,7 +347,7 @@ non-goal:
   marketing workers put high-impact MCP actions (`publish`, `budget`, `refund`, `discount`) behind
   `ask` approvals.
 
-### D4 — Database. One `Store`, schema version 13.
+### D4 — Database. One `Store`, schema version 15.
 
 The hub's tables join `meerai.db`. `meerai-store/src/schema.rs` holds a `MIGRATIONS` table that maps
 each target version to its SQL file, so a schema change is one entry plus one `.sql` file: version 1
@@ -360,8 +360,9 @@ version 6 adds `hub_agents.capabilities_json` and the `hub_permission_requests` 
 `hub_triggers`, plus `hub_escalated_questions`, `hub_webhook_dedup`, `hub_telegram_state`, and
 `hub_telegram_items`, version 9 moves run notifications out of SQLite into
 `<workspace>/.meerai/notifications.jsonc`, version 10 adds the workspace env vault tables,
-version 11 adds `hub_workspaces.network_policy_json`, version 12 adds `mcp_tool_cache`, and
-version 13 adds `hub_runs.chain_depth` and the `hub_ingress` table. No second database file, because the hub's
+version 11 adds `hub_workspaces.network_policy_json`, version 12 adds `mcp_tool_cache`,
+version 13 adds `hub_runs.chain_depth` and the `hub_ingress` table, version 14 adds
+`hub_runs.dismissed_at_ms`, and version 15 adds the `hub_audit` table. No second database file, because the hub's
 cost, task, and identity rows must join `sessions` and `usage_ledger` for FK and for one read path.
 
 The database always lives in the app data directory, never inside a workspace. A workspace keeps its
@@ -1174,6 +1175,42 @@ orchestrator ping-pong loops indefinitely.
 | Rollout | Behind a dedicated `hub` feature on `meerai-cli` (independent of `tui` and `web`). No flag gates it beyond the subcommand; on-disk schema v3 migrates forward only, and nothing downgrades. |
 | Support | The Hub UI shows the workspace overview, task board, run list with live telemetry and error text, `Continue` / `Rewind` recovery controls, compaction markers, and global inbox with `interrupted` / `stale` flags. |
 
+### D11 — Audit log, run retention, and the MCP endpoint.
+
+Three operational surfaces sit beside the supervisor loop. Each one narrows authority; none widens it.
+
+**Audit log (`hub_audit`, schema v15).** An append-only table records who did what, where, and with
+what outcome. Columns are `id`, `at_ms`, `workspace`, `actor_kind` (`operator | orchestrator | worker
+| scheduler | webhook | system`), `actor_id`, `action`, `target_kind`, `target_id`, `outcome`
+(`allowed | denied | failed`), `detail`, and `source_ip`. Actions are dotted names such as
+`run.start`, `approval.decide`, `agent.create`, `trigger.token`, `webhook.ingest`, `workspace.trust`,
+and `mcp.tool_call`. `crates/meerai-hub/src/audit.rs` holds the action constants and the
+`AuditEvent` builder; `HubRunner::record_audit` writes one row and never fails the caller. Refusals
+are recorded as `denied`, so a probe leaves a trace. Secrets never enter `detail`: webhook tokens
+appear only as `rotated` or `revoked`, and `detail` is truncated to 2 000 characters. Read it at
+`GET /api/hub/audit` with `workspace`, `action`, `actor_kind`, `outcome`, `since_ms`, `until_ms`, and
+`limit` filters.
+
+**Run retention and run search.** `hub_runs` is the durable run record and it used to grow without
+bound. `HubRunQuery` adds `state`, `origin`, `since_ms`, `until_ms`, `include_dismissed`, `limit`,
+and `offset` to the existing workspace and agent filters. `GET /api/hub/runs` uses it, and
+`GET /api/hub/runs/summary` returns totals by state, by origin, and by agent with cost.
+`prune_finished_runs_before` deletes only terminal rows (`done`, `failed`, `cancelled`,
+`interrupted`) older than the cutoff, together with their `hub_webhook_dedup` rows. The scheduler
+runs it every six hours under `run_retention_days` (default `0`, which disables pruning; set a
+positive day count to enable it). The session log is
+never touched: pruning removes the projection, not the history.
+
+**MCP endpoint (`POST /mcp`).** `crates/meerai-hub/src/mcp_server.rs` answers MCP JSON-RPC
+(`initialize`, `ping`, `tools/list`, `tools/call`) over the same listener, so an external agent can
+read hub state. Six tools exist: `hub_list_workspaces`, `hub_list_agents`, `hub_list_runs`,
+`hub_run_summary`, `hub_list_audit`, and `hub_run_agent`. The endpoint is **disabled by default**
+(`mcp_server_enabled: false`); when disabled it answers `404`. When enabled it sits behind the same
+operator Basic auth, `Host`, and `Origin` checks as every other route, because it is dispatched after
+`authenticate_operator`. It grants no new authority: `hub_run_agent` goes through
+`run_manual_with_attachments`, so `PolicyEngine`, spend caps, and approvals apply unchanged, and every
+tool call writes an audit row.
+
 ## 8. Non-goals
 
 | Non-goal | Why |
@@ -1199,6 +1236,9 @@ orchestrator ping-pong loops indefinitely.
 | Auto-trusting or auto-importing `.meerai/hub.yml` or `.meerai/hooks.json` on hub startup | D10, R33. Project blueprints and hooks require explicit operator trust. Workspace MCP (`.meerai/mcp.json` / `.mcp.json`) is auto-trusted for Hub workspaces, and MCP credentials/OAuth tokens live encrypted in SQLite `vault_secrets` (`kind = 'mcp'`). |
 | A pushed full worker report | R21. Reports are pulled via `hub-follow` and capped; full text stays in the worker's thread. |
 | Cross-workspace file, roster, trigger, or worker control — or unlinked cross-workspace messaging | R19, Q6, R34. Enforced by SQLite partial unique index, `403` workspace gate, and deny-by-default `hub_workspace_links` (allowing only explicit `hub-message_orchestrator` links). |
+| An MCP endpoint that is on by default, or that grants authority beyond the operator's own | D11. `mcp_server_enabled` defaults to `false`, the route sits behind operator auth, and `hub_run_agent` reuses `run_manual_with_attachments` so `PolicyEngine`, spend caps, and approvals still apply. |
+| Pruning `session_events`, or pruning a non-terminal `hub_runs` row | D11. Retention deletes only terminal run projections; the session log stays authoritative. |
+| An audit row that carries a secret | D11. `detail` is truncated and webhook tokens are recorded only as `rotated` or `revoked`. |
 
 ## 9. Phases
 

@@ -359,10 +359,11 @@ impl MultiTurnAgent {
             let _ = harness.session.set_title(title).await;
         }
 
-        let outcome = match self
+        let outcome = self
             .stream_turn(prompt, images, &turn_id, event_tx, cancel, inbox)
-            .await
-        {
+            .await;
+        self.emit_loop_updated(event_tx).await;
+        let outcome = match outcome {
             Ok((text, reason)) => {
                 self.heal_before_turn_end(event_tx).await;
                 self.log_event(
@@ -1110,7 +1111,7 @@ impl MultiTurnAgent {
             };
             self.log_step_ended(event_tx, &step_id, finish).await;
             self.emit_context_updated(event_tx);
-            self.emit_loop_updated(event_tx);
+            self.emit_loop_updated(event_tx).await;
 
             if cancel.is_cancelled() {
                 return Ok(aborted(event_tx, turn_id));
@@ -1256,6 +1257,7 @@ impl MultiTurnAgent {
                 }
                 if reason.is_none() {
                     reason = self.run_turn_stopping(turn_id, step_index);
+                    self.emit_loop_updated(event_tx).await;
                 }
                 if let Some(reason) = reason.as_mut() {
                     if blocked {

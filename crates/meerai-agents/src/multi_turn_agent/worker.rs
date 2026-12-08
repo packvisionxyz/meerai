@@ -1,5 +1,7 @@
 use super::*;
 
+use super::tools::LOOP_RESUME_BUSY;
+
 struct QueuedPrompt {
     text: String,
     images: Vec<PromptImage>,
@@ -31,7 +33,8 @@ impl MultiTurnAgent {
                 | AgentCommand::ApplyAgent { .. }
                 | AgentCommand::ApplySkill { .. }
                 | AgentCommand::SetSampling { .. }
-                | AgentCommand::Reload { .. } => {
+                | AgentCommand::Reload { .. }
+                | AgentCommand::ResumeLoop => {
                     self.handle_live_command(command, event_tx).await;
                 }
                 AgentCommand::SetHooks(entries) => {
@@ -81,7 +84,8 @@ pub fn spawn_worker(
             match cmd {
                 cmd @ (AgentCommand::SubmitPrompt(_)
                 | AgentCommand::SubmitPromptWithImages { .. }
-                | AgentCommand::Steer(_)) => {
+                | AgentCommand::Steer(_)
+                | AgentCommand::ResumeLoop) => {
                     let initial = match cmd {
                         AgentCommand::SubmitPrompt(prompt) | AgentCommand::Steer(prompt) => {
                             QueuedPrompt {
@@ -97,6 +101,34 @@ pub fn spawn_worker(
                             model: None,
                             is_auto_continuation: false,
                         },
+                        AgentCommand::ResumeLoop => {
+                            let planned = agent
+                                .loop_handle()
+                                .ok_or(meerai_skills::LoopExhausted::Inactive)
+                                .and_then(|handle| meerai_skills::resume_turn(&mut handle.lock()));
+                            match planned {
+                                Ok((turn, prompt)) => {
+                                    agent.emit_loop_updated(&event_tx).await;
+                                    let _ = event_tx.send(AgentEvent::LoopContinued {
+                                        turn,
+                                        max_turns: meerai_skills::MAX_LOOP_TURNS,
+                                    });
+                                    QueuedPrompt {
+                                        text: prompt,
+                                        images: Vec::new(),
+                                        model: None,
+                                        is_auto_continuation: false,
+                                    }
+                                }
+                                Err(reason) => {
+                                    let _ = event_tx.send(AgentEvent::Error {
+                                        code: ErrorCode::Internal,
+                                        message: reason.message().to_string(),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
                         _ => unreachable!(),
                     };
                     queued.push_back(initial);
@@ -217,6 +249,12 @@ pub fn spawn_worker(
                                                     maybe_cmd = cmd_rx.recv() => {
                                                         match maybe_cmd {
                                                             Some(AgentCommand::Cancel) => cancel.cancel(),
+                                                            Some(AgentCommand::ResumeLoop) => {
+                                                                let _ = event_tx.send(AgentEvent::Error {
+                                                                    code: ErrorCode::Internal,
+                                                                    message: LOOP_RESUME_BUSY.to_string(),
+                                                                });
+                                                            }
                                                             Some(AgentCommand::Quit) | None => {
                                                                 cancel.cancel();
                                                                 pending_quit = true;
@@ -355,20 +393,6 @@ pub fn spawn_worker(
                         {
                             queued.push_front(recovery);
                         }
-                        if let Some(state) = agent.loop_handle() {
-                            let state = state.snapshot();
-                            if state.active() {
-                                agent
-                                    .log_event(
-                                        &event_tx,
-                                        SessionEvent::LoopUpdated {
-                                            state: state.clone(),
-                                        },
-                                    )
-                                    .await;
-                                let _ = event_tx.send(AgentEvent::LoopUpdated { state });
-                            }
-                        }
                         if !pending_quit
                             && !pending_reset
                             && !cancel.is_cancelled()
@@ -383,24 +407,14 @@ pub fn spawn_worker(
                         {
                             let planned = {
                                 let mut state = state.lock();
-                                let next = meerai_skills::follow_up_turn(
-                                    &mut state,
-                                    budget_ended,
-                                    turn_ok,
-                                );
-                                next.map(|(turn, prompt)| (turn, prompt, state.clone()))
+                                meerai_skills::follow_up_turn(&mut state, budget_ended, turn_ok)
                             };
-                            if let Some((turn, prompt, snapshot)) = planned {
+                            if let Some((turn, prompt)) = planned {
+                                agent.emit_loop_updated(&event_tx).await;
                                 let _ = event_tx.send(AgentEvent::LoopContinued {
                                     turn,
                                     max_turns: meerai_skills::MAX_LOOP_TURNS,
                                 });
-                                agent
-                                    .log_event(
-                                        &event_tx,
-                                        SessionEvent::LoopUpdated { state: snapshot },
-                                    )
-                                    .await;
                                 queued.push_front(QueuedPrompt {
                                     text: prompt,
                                     images: Vec::new(),

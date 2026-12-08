@@ -600,6 +600,17 @@ fn loop_command_opens_the_read_only_panel() {
 }
 
 #[test]
+fn loop_resume_sends_the_command_without_opening_the_panel() {
+    let (mut app, mut rx, _secrets) = test_app();
+
+    type_text(&mut app, "/loop resume");
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert!(matches!(rx.try_recv().unwrap(), AgentCommand::ResumeLoop));
+}
+
+#[test]
 fn host_action_commands_queue_and_context_is_local() {
     let (mut app, mut rx, _secrets) = test_app();
 

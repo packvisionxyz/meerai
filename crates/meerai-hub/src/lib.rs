@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod blueprint;
 pub mod board;
 pub mod brain;
@@ -8,6 +9,7 @@ pub mod dto;
 pub mod engine;
 pub mod env;
 pub mod error;
+pub mod mcp_server;
 pub mod permissions;
 pub mod profile;
 pub mod runner;

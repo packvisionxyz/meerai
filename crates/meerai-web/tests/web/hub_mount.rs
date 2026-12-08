@@ -261,6 +261,24 @@ async fn spawn_unified(
     lock_dir: Option<&Path>,
     with_hub: bool,
 ) -> (meerai_web::RunningServer, Option<HubEngine>) {
+    spawn_unified_with_runtime(
+        dir,
+        lock_dir,
+        with_hub,
+        HubRuntimeConfig {
+            scheduler_enabled: false,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn spawn_unified_with_runtime(
+    dir: &TempDir,
+    lock_dir: Option<&Path>,
+    with_hub: bool,
+    hub_runtime: HubRuntimeConfig,
+) -> (meerai_web::RunningServer, Option<HubEngine>) {
     let (hub_mount, engine_out) = if with_hub {
         let store = Store::open(dir.path().join("hub.db")).expect("hub store");
         let hub_opener: Arc<dyn SessionOpener> =
@@ -270,10 +288,7 @@ async fn spawn_unified(
             HubEngineConfig {
                 config_dir: None,
                 data_dir: Some(dir.path().to_path_buf()),
-                runtime: HubRuntimeConfig {
-                    scheduler_enabled: false,
-                    ..Default::default()
-                },
+                runtime: hub_runtime,
             },
             store,
             Arc::clone(&hub_opener),
@@ -2145,6 +2160,87 @@ async fn phase_3b_trigger_update_board_and_blueprint_routes() {
         serde_json::from_str(&b_ws_files).unwrap();
     assert!(ws_files.files.contains(&"src/lib.rs".to_string()));
     assert!(ws_files.dirs.contains(&"src".to_string()));
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn mcp_endpoint_is_disabled_by_default_and_rejects_get() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _engine) = spawn_unified(&dir, None, true).await;
+    let addr = server.addr;
+
+    let (status, _, _) = send_req(
+        addr,
+        "POST",
+        "/mcp",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(status, 404, "a disabled endpoint must not answer");
+
+    let (status, _, _) = send_req(addr, "GET", "/mcp", Some(TEST_SECRET), &[], None).await;
+    assert_eq!(status, 404, "a disabled endpoint must not answer GET");
+
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn mcp_endpoint_accepts_notifications_and_rejects_get_when_enabled() {
+    let dir = TempDir::new().expect("tempdir");
+    let (server, _engine) = spawn_unified_with_runtime(
+        &dir,
+        None,
+        true,
+        HubRuntimeConfig {
+            scheduler_enabled: false,
+            mcp_server_enabled: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let addr = server.addr;
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/mcp",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "initialize: {body}");
+    let init: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "meerai-hub");
+
+    let (status, _, body) = send_req(
+        addr,
+        "POST",
+        "/mcp",
+        Some(TEST_SECRET),
+        &[],
+        Some(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+    )
+    .await;
+    assert_eq!(status, 202, "a notification must return 202: {body}");
+    assert!(body.is_empty(), "a notification must return no body");
+
+    let (status, _, _) = send_req(addr, "GET", "/mcp", Some(TEST_SECRET), &[], None).await;
+    assert_eq!(status, 405, "the endpoint offers no SSE stream");
+
+    let (status, _, _) = send_req(
+        addr,
+        "POST",
+        "/mcp",
+        None,
+        &[],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    )
+    .await;
+    assert_eq!(status, 401, "the endpoint keeps operator auth");
 
     server.shutdown().await.expect("shutdown");
 }

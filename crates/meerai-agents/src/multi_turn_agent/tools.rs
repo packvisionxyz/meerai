@@ -6,6 +6,8 @@ use crate::workspace::WORKSPACE_CD_TOOL;
 use std::sync::atomic::AtomicU64;
 
 const FAILURE_WINDOW_LEN: usize = 16;
+pub(super) const LOOP_RESUME_BUSY: &str =
+    "Wait for the current turn to end before resuming the loop.";
 const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
     "loop-status",
     "hub-observe",
@@ -2089,7 +2091,8 @@ impl DecisionCtx<'_> {
                 | AgentCommand::ApplySkill { .. }
                 | AgentCommand::SetSampling { .. }
                 | AgentCommand::Reload { .. }
-                | AgentCommand::SetHooks(_) => {
+                | AgentCommand::SetHooks(_)
+                | AgentCommand::ResumeLoop => {
                     self.handle_live_command(command, event_tx).await;
                 }
                 AgentCommand::AnswerQuestion { .. }
@@ -2158,6 +2161,7 @@ impl DecisionCtx<'_> {
                 | AgentCommand::ApplySkill { .. }
                 | AgentCommand::SetSampling { .. }
                 | AgentCommand::Reload { .. }
+                | AgentCommand::ResumeLoop
                 | AgentCommand::SetHooks(_) => {
                     self.handle_live_command(command, event_tx).await;
                 }
@@ -2410,6 +2414,12 @@ impl DecisionCtx<'_> {
                         meerai_common::settings::Temperature::new(value).effective()
                     });
                 }
+            }
+            AgentCommand::ResumeLoop => {
+                let _ = event_tx.send(AgentEvent::Error {
+                    code: ErrorCode::Internal,
+                    message: LOOP_RESUME_BUSY.to_string(),
+                });
             }
             AgentCommand::Approve { .. }
             | AgentCommand::AnswerQuestion { .. }

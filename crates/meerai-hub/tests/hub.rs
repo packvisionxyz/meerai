@@ -1,6 +1,8 @@
 #[path = "hub/common.rs"]
 mod common;
 
+#[path = "hub/audit_and_mcp.rs"]
+mod audit_and_mcp;
 #[path = "hub/checkpoints.rs"]
 mod checkpoints;
 #[path = "hub/delegation.rs"]

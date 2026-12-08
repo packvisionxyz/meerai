@@ -22,15 +22,24 @@ use meerai_session::{
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
     HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
-    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState,
-    HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind, HubTelegramItemStatus,
-    HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode,
-    HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink, HubWorkspacePatch, IngressOutcome,
-    NewHubAgent, NewHubIngress, NewHubPermissionRequest, NewHubRun, NewHubTask, NewHubTrigger,
-    NewHubWorkspace, Store,
+    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunQuery,
+    HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus, HubTelegramItemKind,
+    HubTelegramItemStatus, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
+    HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink,
+    HubWorkspacePatch, IngressOutcome, NewHubAgent, NewHubIngress, NewHubPermissionRequest,
+    NewHubRun, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
 
+use crate::audit::{
+    ACTION_AGENT_CREATE, ACTION_AGENT_DELETE, ACTION_AGENT_STATE, ACTION_AGENT_UPDATE,
+    ACTION_APPROVAL_DECIDE, ACTION_PERMISSION_DECIDE, ACTION_QUESTION_ANSWER, ACTION_RUN_AMEND,
+    ACTION_RUN_CONTINUE, ACTION_RUN_DELETE, ACTION_RUN_DISMISS, ACTION_RUN_START, ACTION_RUN_STOP,
+    ACTION_TRIGGER_CREATE, ACTION_TRIGGER_DELETE, ACTION_TRIGGER_TOKEN, ACTION_TRIGGER_UPDATE,
+    ACTION_WEBHOOK_INGEST, ACTION_WORKSPACE_LINK, ACTION_WORKSPACE_REGISTER,
+    ACTION_WORKSPACE_REMOVE, ACTION_WORKSPACE_TRUST, AuditEvent, TARGET_AGENT, TARGET_RUN,
+    TARGET_SESSION, TARGET_TRIGGER, TARGET_WORKSPACE,
+};
 use crate::blueprint::{
     ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
     import_workspace_blueprint, preview_workspace_blueprint,
@@ -65,7 +74,7 @@ use crate::permissions::{
     promote_ask_grants_for_auto, validate_hub_network_policy,
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
-use crate::scheduler::HubScheduler;
+use crate::scheduler::{HubScheduler, RetentionPolicy};
 use crate::supervisor::{
     HubSupervisor, ParkedInput, check_agent_and_workspace_budget, collapse_snippet,
 };
@@ -99,6 +108,16 @@ const INGRESS_KIND_WEBHOOK: &str = "webhook";
 
 type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
 type WebhookDedupLockMap = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
+fn approval_decision_label(decision: &ApprovalDecision) -> &'static str {
+    match decision {
+        ApprovalDecision::Accept => "accept",
+        ApprovalDecision::AcceptForSession => "accept_for_session",
+        ApprovalDecision::Decline => "decline",
+        ApprovalDecision::DeclineWithReason(_) => "decline_with_reason",
+        ApprovalDecision::Cancel => "cancel",
+    }
+}
 
 pub struct HubRunner {
     pub(crate) store: Store,
@@ -201,6 +220,10 @@ impl HubRunner {
             Arc::clone(&supervisor),
             sse_tx.clone(),
             data_dir.clone(),
+            RetentionPolicy {
+                run_days: runtime.run_retention_days,
+                audit_days: runtime.audit_retention_days,
+            },
         );
         scheduler.start_background(runtime.scheduler_enabled);
         if let Ok(agents) = store.hub().list_agents(None) {
@@ -264,6 +287,12 @@ impl HubRunner {
             reason.as_str()
         );
         eprintln!("meerai-hub: {line}");
+        self.record_audit(
+            AuditEvent::webhook(ACTION_WEBHOOK_INGEST)
+                .target(TARGET_TRIGGER, sanitized_id)
+                .denied()
+                .detail(format!("auth failed: {}", reason.as_str())),
+        );
         if let Ok(mut log) = self.webhook_auth_failures.lock() {
             if log.len() >= MAX_AUTH_FAILURE_LOG {
                 log.pop_front();
@@ -426,6 +455,40 @@ impl HubRunner {
         let mut out: Vec<HubAgentActivityDto> = items.into_values().collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
         Ok(out)
+    }
+
+    pub fn search_runs(&self, query: HubRunQuery) -> Result<Vec<HubRun>, HubError> {
+        Ok(self.store.hub().search_runs(&query)?)
+    }
+
+    pub fn count_runs(&self, query: &HubRunQuery) -> Result<usize, HubError> {
+        Ok(self.store.hub().count_runs(query)?)
+    }
+
+    pub fn summarize_runs(&self, query: &HubRunQuery) -> Result<HubRunSummary, HubError> {
+        Ok(self.store.hub().summarize_runs(query)?)
+    }
+
+    pub fn prune_retention_now(&self) -> (usize, usize) {
+        let now = now_millis();
+        let runs = if self.runtime.run_retention_days > 0 {
+            let cutoff =
+                now.saturating_sub(u64::from(self.runtime.run_retention_days) * 86_400_000);
+            self.store
+                .hub()
+                .prune_finished_runs_before(cutoff)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let audit = if self.runtime.audit_retention_days > 0 {
+            let cutoff =
+                now.saturating_sub(u64::from(self.runtime.audit_retention_days) * 86_400_000);
+            self.store.hub_audit().prune_before(cutoff).unwrap_or(0)
+        } else {
+            0
+        };
+        (runs, audit)
     }
 
     fn spawn_registry_forwarder(self: &Arc<Self>) {
@@ -834,6 +897,11 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_WORKSPACE_REGISTER)
+                .workspace(canonical.clone())
+                .target(TARGET_WORKSPACE, canonical.clone()),
+        );
         self.list_workspaces()?
             .into_iter()
             .find(|item| item.workspace == canonical)
@@ -852,6 +920,13 @@ impl HubRunner {
             workspace: canonical.clone(),
         });
         self.stop_telegram_workspace(&canonical);
+        if removed {
+            self.record_audit(
+                AuditEvent::operator(ACTION_WORKSPACE_REMOVE)
+                    .workspace(canonical.clone())
+                    .target(TARGET_WORKSPACE, canonical.clone()),
+            );
+        }
         Ok(removed)
     }
 
@@ -906,6 +981,12 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_WORKSPACE_TRUST)
+                .workspace(canonical.clone())
+                .target(TARGET_WORKSPACE, canonical.clone())
+                .detail(kind.as_str()),
+        );
         self.list_workspaces()?
             .into_iter()
             .find(|item| item.workspace == canonical)
@@ -1292,6 +1373,12 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: agent.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_AGENT_CREATE)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_AGENT, agent.id.clone())
+                .detail(format!("{} ({})", agent.name, agent.role.as_str())),
+        );
         Ok(agent)
     }
 
@@ -1459,6 +1546,12 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: updated.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_AGENT_UPDATE)
+                .workspace(updated.workspace.clone())
+                .target(TARGET_AGENT, updated.id.clone())
+                .detail(updated.name.clone()),
+        );
         Ok(updated)
     }
 
@@ -1927,6 +2020,17 @@ impl HubRunner {
                 let _ = self.run_manual(&worker.id, prompt).await;
             }
             self.emit_sse(HubSseEvent::InboxUpdated);
+            self.record_audit(
+                AuditEvent::operator(ACTION_PERMISSION_DECIDE)
+                    .workspace(worker.workspace.clone())
+                    .target(TARGET_AGENT, worker.id.clone())
+                    .detail(format!(
+                        "{request_id}: {} {} -> {}",
+                        req.kind.as_str(),
+                        req.target,
+                        effective_level
+                    )),
+            );
             Ok(updated)
         }
     }
@@ -2110,6 +2214,12 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::AgentUpdated {
             agent: updated.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_AGENT_STATE)
+                .workspace(updated.workspace.clone())
+                .target(TARGET_AGENT, updated.id.clone())
+                .detail(format!("{} -> {}", updated.name, state.as_str())),
+        );
         Ok(updated)
     }
 
@@ -2156,6 +2266,11 @@ impl HubRunner {
         if let Some(workspace) = workspace {
             self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
         }
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_DISMISS)
+                .target(TARGET_RUN, updated.id.clone())
+                .detail(updated.state.as_str()),
+        );
         Ok(updated)
     }
 
@@ -2180,6 +2295,11 @@ impl HubRunner {
         if let Some(workspace) = workspace {
             self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
         }
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_DELETE)
+                .target(TARGET_RUN, run.id.clone())
+                .detail(run.state.as_str()),
+        );
         Ok(())
     }
 
@@ -2216,9 +2336,15 @@ impl HubRunner {
             remove_agent_worktree(&base, Path::new(&agent.workspace), id);
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
-            workspace: agent.workspace,
+            workspace: agent.workspace.clone(),
         });
         self.emit_sse(HubSseEvent::InboxUpdated);
+        self.record_audit(
+            AuditEvent::operator(ACTION_AGENT_DELETE)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_AGENT, agent.id.clone())
+                .detail(agent.name.clone()),
+        );
         Ok(())
     }
 
@@ -2273,6 +2399,12 @@ impl HubRunner {
             self.emit_sse(HubSseEvent::TriggerUpdated {
                 trigger: trigger.clone(),
             });
+            self.record_audit(
+                AuditEvent::operator(ACTION_TRIGGER_CREATE)
+                    .workspace(agent.workspace.clone())
+                    .target(TARGET_TRIGGER, trigger.id.clone())
+                    .detail(format!("{} {}", trigger.kind.as_str(), trigger.spec)),
+            );
             return Ok(TriggerCreatedResponse {
                 trigger,
                 webhook_token: None,
@@ -2311,6 +2443,11 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::TriggerUpdated {
             trigger: trigger.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_TRIGGER_CREATE)
+                .target(TARGET_TRIGGER, trigger.id.clone())
+                .detail(format!("{} {}", trigger.kind.as_str(), trigger.spec)),
+        );
         Ok(TriggerCreatedResponse {
             trigger,
             webhook_token: Some(token),
@@ -2336,6 +2473,11 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::TriggerUpdated {
             trigger: trigger.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_TRIGGER_TOKEN)
+                .target(TARGET_TRIGGER, trigger.id.clone())
+                .detail("rotated"),
+        );
         Ok(WebhookTokenResponse {
             trigger_id: trigger.id.clone(),
             auth_mode: trigger.auth_mode,
@@ -2358,6 +2500,11 @@ impl HubRunner {
         self.secrets
             .delete_credential(&webhook_vault_key(id))
             .map_err(HubError::Internal)?;
+        self.record_audit(
+            AuditEvent::operator(ACTION_TRIGGER_TOKEN)
+                .target(TARGET_TRIGGER, trigger.id.clone())
+                .detail("revoked"),
+        );
         self.emit_sse(HubSseEvent::TriggerUpdated { trigger });
         Ok(())
     }
@@ -2460,6 +2607,11 @@ impl HubRunner {
         self.emit_sse(HubSseEvent::TriggerUpdated {
             trigger: updated.clone(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_TRIGGER_UPDATE)
+                .target(TARGET_TRIGGER, updated.id.clone())
+                .detail(format!("{} {}", updated.kind.as_str(), updated.spec)),
+        );
         Ok(updated)
     }
 
@@ -2469,12 +2621,18 @@ impl HubRunner {
             self.emit_sse(HubSseEvent::TriggerDeleted {
                 trigger_id: id.to_string(),
             });
+            self.record_audit(
+                AuditEvent::operator(ACTION_TRIGGER_DELETE).target(TARGET_TRIGGER, id.to_string()),
+            );
             return Ok(());
         }
         if delete_cron_trigger_across_workspaces(&self.store, id)? {
             self.emit_sse(HubSseEvent::TriggerDeleted {
                 trigger_id: id.to_string(),
             });
+            self.record_audit(
+                AuditEvent::operator(ACTION_TRIGGER_DELETE).target(TARGET_TRIGGER, id.to_string()),
+            );
             return Ok(());
         }
         Err(HubError::NotFound(format!("trigger {id} not found")))
@@ -2894,6 +3052,20 @@ impl HubRunner {
         {
             map.remove(&(tid, key));
         }
+        match &result {
+            Ok((run, _)) => self.record_audit(
+                AuditEvent::webhook(ACTION_WEBHOOK_INGEST)
+                    .target(TARGET_TRIGGER, trigger_id.to_string())
+                    .target(TARGET_RUN, run.id.clone())
+                    .detail(format!("run {} accepted", run.id)),
+            ),
+            Err(err) => self.record_audit(
+                AuditEvent::webhook(ACTION_WEBHOOK_INGEST)
+                    .target(TARGET_TRIGGER, trigger_id.to_string())
+                    .denied()
+                    .detail(err.to_string()),
+            ),
+        }
         result
     }
 
@@ -2971,13 +3143,20 @@ impl HubRunner {
             let title = title_from_prompt(&prompt);
             let _ = hub_store.set_thread_title_if_empty(session_id.as_str(), &title);
         }
-        self.supervisor.enqueue_run_with_images(
+        let run = self.supervisor.enqueue_run_with_images(
             &agent,
             session_id,
             prompt,
             images,
             HubRunOrigin::Manual,
-        )
+        )?;
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_START)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_RUN, run.id.clone())
+                .detail(format!("{} via {}", agent.name, run.origin.as_str())),
+        );
+        Ok(run)
     }
 
     pub async fn run_manual(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
@@ -3067,8 +3246,8 @@ impl HubRunner {
             })?;
         }
         self.supervisor.emit_activity(HubAgentActivityDto {
-            agent_id: agent.id,
-            workspace: agent.workspace,
+            agent_id: agent.id.clone(),
+            workspace: agent.workspace.clone(),
             session_id: session_id.to_string(),
             kind: HubActivityKind::Working,
             summary: collapse_snippet(&prompt, 120),
@@ -3078,6 +3257,12 @@ impl HubRunner {
             direction: Some(HubMessageDirection::ToWorker),
             updated_at_ms: now_millis(),
         });
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_START)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_RUN, run.id.clone())
+                .detail(format!("delegated to {}", agent.name)),
+        );
         Ok(run)
     }
 
@@ -3139,8 +3324,20 @@ impl HubRunner {
         } else {
             self.sync_live_agent(&agent, false);
         }
-        self.supervisor
-            .enqueue_run_with_images(&agent, sid, prompt, images, HubRunOrigin::Manual)
+        let run = self.supervisor.enqueue_run_with_images(
+            &agent,
+            sid,
+            prompt,
+            images,
+            HubRunOrigin::Manual,
+        )?;
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_START)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_RUN, run.id.clone())
+                .detail(format!("{} via {}", agent.name, run.origin.as_str())),
+        );
+        Ok(run)
     }
 
     pub async fn list_inbox(
@@ -3344,6 +3541,18 @@ impl HubRunner {
                         request_id,
                         HubTelegramItemStatus::Resolved,
                     );
+                    self.record_audit(
+                        AuditEvent::operator(ACTION_APPROVAL_DECIDE)
+                            .target(TARGET_SESSION, session_id.to_string())
+                            .detail(format!(
+                                "{request_id}: {} ({})",
+                                approval_decision_label(&req.decision),
+                                live_pending
+                                    .as_ref()
+                                    .map(|item| item.preview.title.as_str())
+                                    .unwrap_or("pending approval")
+                            )),
+                    );
                     return Ok(InboxActionResponse {
                         resolved: false,
                         rerun: None,
@@ -3411,6 +3620,14 @@ impl HubRunner {
             HubTelegramItemStatus::Resolved,
         );
         self.emit_sse(HubSseEvent::InboxUpdated);
+        self.record_audit(
+            AuditEvent::operator(ACTION_APPROVAL_DECIDE)
+                .target(TARGET_SESSION, session_id.to_string())
+                .detail(format!(
+                    "{request_id}: {} ({preview_title})",
+                    approval_decision_label(&req.decision)
+                )),
+        );
         Ok(InboxActionResponse {
             resolved: true,
             rerun,
@@ -3514,6 +3731,11 @@ impl HubRunner {
             HubTelegramItemStatus::Resolved,
         );
         self.emit_sse(HubSseEvent::InboxUpdated);
+        self.record_audit(
+            AuditEvent::operator(ACTION_QUESTION_ANSWER)
+                .target(TARGET_SESSION, session_id.to_string())
+                .detail(request_id.to_string()),
+        );
         Ok(InboxActionResponse {
             resolved: true,
             rerun,
@@ -3693,6 +3915,12 @@ impl HubRunner {
             .hub()
             .set_workspace_link(&from_ws, &to_ws, req.enabled)?;
         self.emit_sse(HubSseEvent::WorkspaceLinksUpdated);
+        self.record_audit(
+            AuditEvent::operator(ACTION_WORKSPACE_LINK)
+                .workspace(from_ws.clone())
+                .target(TARGET_WORKSPACE, to_ws.clone())
+                .detail(if req.enabled { "enabled" } else { "disabled" }),
+        );
         Ok(link)
     }
 
@@ -3701,6 +3929,14 @@ impl HubRunner {
         let to_ws = canonicalize_or_normalize(&req.to_workspace)?;
         let deleted = self.store.hub().delete_workspace_link(&from_ws, &to_ws)?;
         self.emit_sse(HubSseEvent::WorkspaceLinksUpdated);
+        if deleted {
+            self.record_audit(
+                AuditEvent::operator(ACTION_WORKSPACE_LINK)
+                    .workspace(from_ws.clone())
+                    .target(TARGET_WORKSPACE, to_ws.clone())
+                    .detail("deleted"),
+            );
+        }
         Ok(deleted)
     }
 
@@ -3962,7 +4198,13 @@ impl HubRunner {
             .hub()
             .get_run(run_id)?
             .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
-        self.supervisor.cancel_run(run_id)
+        let run = self.supervisor.cancel_run(run_id)?;
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_STOP)
+                .target(TARGET_RUN, run.id.clone())
+                .detail(run.state.as_str()),
+        );
+        Ok(run)
     }
 
     pub fn edit_queued_run(&self, run_id: &str, prompt: &str) -> Result<HubRun, HubError> {
@@ -4056,8 +4298,16 @@ impl HubRunner {
             req.max_session_tokens,
             req.max_cost_usd,
         )?;
-        hub.get_run(run_id)?
-            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))
+        let updated = hub
+            .get_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_AMEND)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_RUN, updated.id.clone())
+                .detail(format!("{} {}", agent.name, updated.state.as_str())),
+        );
+        Ok(updated)
     }
 
     pub async fn continue_run(
@@ -4147,7 +4397,7 @@ impl HubRunner {
             HubRunOrigin::Manual,
             None,
             run.task_id.clone(),
-            Some(run.id),
+            Some(run.id.clone()),
             next_depth,
         )?;
         if let Some(tid) = next_run.task_id.as_deref() {
@@ -4162,6 +4412,12 @@ impl HubRunner {
                 summary: None,
             })?;
         }
+        self.record_audit(
+            AuditEvent::operator(ACTION_RUN_CONTINUE)
+                .workspace(agent.workspace.clone())
+                .target(TARGET_RUN, next_run.id.clone())
+                .detail(format!("continued from {}", run.id)),
+        );
         Ok(next_run)
     }
 

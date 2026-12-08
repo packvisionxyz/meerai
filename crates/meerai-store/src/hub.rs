@@ -330,6 +330,128 @@ pub struct HubRun {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct HubRunQuery {
+    pub workspace: Option<String>,
+    pub agent_id: Option<String>,
+    pub state: Option<HubRunState>,
+    pub origin: Option<HubRunOrigin>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub include_dismissed: bool,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+impl Default for HubRunQuery {
+    fn default() -> Self {
+        Self {
+            workspace: None,
+            agent_id: None,
+            state: None,
+            origin: None,
+            since_ms: None,
+            until_ms: None,
+            include_dismissed: true,
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubRunCount {
+    pub key: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HubRunAgentSummary {
+    pub agent_id: String,
+    pub runs: usize,
+    pub failed: usize,
+    pub cost_usd: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HubRunSummary {
+    pub total: usize,
+    pub sampled: usize,
+    pub cost_usd: f64,
+    pub by_state: Vec<HubRunCount>,
+    pub by_origin: Vec<HubRunCount>,
+    pub by_agent: Vec<HubRunAgentSummary>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct HubRunSummaryBucket {
+    runs: usize,
+    failed: usize,
+    cost_usd: f64,
+}
+
+const MAX_RUN_LIMIT: usize = 500;
+
+fn build_run_query(
+    query: &HubRunQuery,
+    with_limit: bool,
+) -> Result<(String, Vec<rusqlite::types::Value>)> {
+    let workspace = query
+        .workspace
+        .as_deref()
+        .map(normalize_workspace)
+        .transpose()?;
+    let mut sql = if workspace.is_some() {
+        format!(
+            "SELECT {RUN_PREFIXED_COLUMNS} FROM hub_runs r \
+             JOIN hub_agents a ON a.id = r.agent_id WHERE 1 = 1"
+        )
+    } else {
+        format!("SELECT {RUN_COLUMNS} FROM hub_runs WHERE 1 = 1")
+    };
+    let prefix = if workspace.is_some() { "r." } else { "" };
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(workspace) = workspace {
+        sql.push_str(" AND a.workspace = ?");
+        args.push(workspace.into());
+    }
+    if let Some(agent_id) = query.agent_id.as_deref() {
+        sql.push_str(&format!(" AND {prefix}agent_id = ?"));
+        args.push(agent_id.to_string().into());
+    }
+    if let Some(state) = query.state {
+        sql.push_str(&format!(" AND {prefix}state = ?"));
+        args.push(state.as_str().to_string().into());
+    }
+    if let Some(origin) = query.origin {
+        sql.push_str(&format!(" AND {prefix}origin = ?"));
+        args.push(origin.as_str().to_string().into());
+    }
+    if let Some(since_ms) = query.since_ms {
+        sql.push_str(&format!(" AND {prefix}started_at_ms >= ?"));
+        args.push(i64::try_from(since_ms)?.into());
+    }
+    if let Some(until_ms) = query.until_ms {
+        sql.push_str(&format!(" AND {prefix}started_at_ms <= ?"));
+        args.push(i64::try_from(until_ms)?.into());
+    }
+    if !query.include_dismissed {
+        sql.push_str(&format!(" AND {prefix}dismissed_at_ms IS NULL"));
+    }
+    if !with_limit {
+        return Ok((sql, args));
+    }
+    sql.push_str(&format!(" ORDER BY {prefix}started_at_ms DESC, {prefix}id"));
+    let limit = i64::try_from(query.limit.unwrap_or(MAX_RUN_LIMIT).clamp(1, MAX_RUN_LIMIT))?;
+    sql.push_str(" LIMIT ?");
+    args.push(limit.into());
+    if let Some(offset) = query.offset {
+        sql.push_str(" OFFSET ?");
+        args.push(i64::try_from(offset)?.into());
+    }
+    Ok((sql, args))
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct NewHubRun {
     pub agent_id: String,
     pub trigger_id: Option<String>,
@@ -1253,6 +1375,114 @@ impl HubRepo {
                 }
             }
             Ok(out)
+        })
+    }
+
+    pub fn search_runs(&self, query: &HubRunQuery) -> Result<Vec<HubRun>> {
+        let (sql, args) = build_run_query(query, true)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), run_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn count_runs(&self, query: &HubRunQuery) -> Result<usize> {
+        let (sql, args) = build_run_query(query, false)?;
+        let sql = format!("SELECT COUNT(*) FROM ({sql})");
+        self.store.read(|conn| {
+            let count: i64 =
+                conn.query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
+                    row.get(0)
+                })?;
+            Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
+    pub fn summarize_runs(&self, query: &HubRunQuery) -> Result<HubRunSummary> {
+        let (sql, args) = build_run_query(query, false)?;
+        let mut by_state = std::collections::BTreeMap::<String, usize>::new();
+        let mut by_origin = std::collections::BTreeMap::<String, usize>::new();
+        let mut by_agent = std::collections::BTreeMap::<String, HubRunSummaryBucket>::new();
+        let mut total = 0;
+        let mut cost_total = 0.0;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT state, origin, agent_id, COUNT(*), COALESCE(SUM(est_cost_usd), 0.0)
+                 FROM ({sql}) GROUP BY state, origin, agent_id"
+            ))?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(args.iter()))?;
+            while let Some(row) = rows.next()? {
+                let state: String = row.get(0)?;
+                let count = usize::try_from(row.get::<_, i64>(3)?)?;
+                let cost: f64 = row.get(4)?;
+                let bucket = by_agent.entry(row.get(2)?).or_default();
+                if matches!(state.as_str(), "failed" | "interrupted" | "cancelled") {
+                    bucket.failed += count;
+                }
+                bucket.runs += count;
+                bucket.cost_usd += cost;
+                *by_state.entry(state).or_default() += count;
+                *by_origin.entry(row.get(1)?).or_default() += count;
+                total += count;
+                cost_total += cost;
+            }
+            Ok(())
+        })?;
+        Ok(HubRunSummary {
+            total,
+            sampled: total,
+            cost_usd: cost_total,
+            by_state: by_state
+                .into_iter()
+                .map(|(state, count)| HubRunCount {
+                    key: state.to_string(),
+                    count,
+                })
+                .collect(),
+            by_origin: by_origin
+                .into_iter()
+                .map(|(origin, count)| HubRunCount {
+                    key: origin.to_string(),
+                    count,
+                })
+                .collect(),
+            by_agent: by_agent
+                .into_iter()
+                .map(|(agent_id, bucket)| HubRunAgentSummary {
+                    agent_id,
+                    runs: bucket.runs,
+                    failed: bucket.failed,
+                    cost_usd: bucket.cost_usd,
+                })
+                .collect(),
+        })
+    }
+
+    pub fn prune_finished_runs_before(&self, cutoff_ms: u64) -> Result<usize> {
+        let cutoff = i64::try_from(cutoff_ms).unwrap_or(i64::MAX);
+        self.store.immediate(|tx| {
+            tx.execute(
+                "DELETE FROM hub_webhook_dedup
+                 WHERE run_id IN (
+                     SELECT id FROM hub_runs
+                     WHERE state IN ('done', 'failed', 'cancelled', 'interrupted')
+                       AND COALESCE(ended_at_ms, started_at_ms) < ?1
+                       AND id NOT IN (SELECT run_id FROM hub_ingress WHERE run_id IS NOT NULL)
+                 )",
+                [cutoff],
+            )?;
+            Ok(tx.execute(
+                "DELETE FROM hub_runs
+                 WHERE state IN ('done', 'failed', 'cancelled', 'interrupted')
+                   AND COALESCE(ended_at_ms, started_at_ms) < ?1
+                   AND id NOT IN (SELECT run_id FROM hub_ingress WHERE run_id IS NOT NULL)",
+                [cutoff],
+            )?)
         })
     }
 

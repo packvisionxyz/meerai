@@ -3,6 +3,7 @@ mod hub;
 mod config;
 mod db;
 mod files;
+mod hub_audit;
 mod hub_env;
 mod hub_permissions;
 mod hub_telegram;
@@ -18,10 +19,15 @@ pub use config::ConfigRepo;
 pub use db::Store;
 pub use hub::{
     HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
-    HubParkedReason, HubRepo, HubRun, HubRunOrigin, HubRunState, HubTask, HubTaskPatch,
-    HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
-    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome,
-    NewHubAgent, NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
+    HubParkedReason, HubRepo, HubRun, HubRunAgentSummary, HubRunCount, HubRunOrigin, HubRunQuery,
+    HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus, HubThreadSummary,
+    HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode,
+    HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome, NewHubAgent,
+    NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
+};
+pub use hub_audit::{
+    HubAuditActorKind, HubAuditEntry, HubAuditOutcome, HubAuditQuery, HubAuditRepo,
+    NewHubAuditEntry,
 };
 pub use hub_env::{
     HubEnvEntry, HubEnvRequest, HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry,

@@ -150,6 +150,11 @@ fn merge_hub_settings(
             .notifications_enabled
             .unwrap_or(base.notifications_enabled),
         telegram_enabled: base.telegram_enabled,
+        run_retention_days: hub.run_retention_days.unwrap_or(base.run_retention_days),
+        audit_retention_days: hub
+            .audit_retention_days
+            .unwrap_or(base.audit_retention_days),
+        mcp_server_enabled: hub.mcp_server_enabled.unwrap_or(base.mcp_server_enabled),
     }
 }
 

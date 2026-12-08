@@ -502,6 +502,24 @@ fn hub_not_mounted() -> Response<RespBody> {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum McpRoute {
+    Handle,
+    MethodNotAllowed,
+    Disabled,
+}
+
+fn mcp_route(method: Method, enabled: bool) -> McpRoute {
+    if !enabled {
+        return McpRoute::Disabled;
+    }
+    if method == Method::POST {
+        McpRoute::Handle
+    } else {
+        McpRoute::MethodNotAllowed
+    }
+}
+
 async fn dispatch_request(
     state: Arc<AppState>,
     req: Request<Incoming>,
@@ -575,6 +593,24 @@ async fn dispatch_request(
 
     if *method == Method::POST && path == "/api/auth/bootstrap" {
         return handle_issue_bootstrap(&state, &validated);
+    }
+
+    if path == "/mcp" {
+        let Some(mount) = state.hub.as_ref() else {
+            return hub_not_mounted();
+        };
+        return match mcp_route(
+            method.clone(),
+            mount.engine.runner().runtime().mcp_server_enabled,
+        ) {
+            McpRoute::Handle => hub::handle_mcp_request(mount, req).await,
+            McpRoute::MethodNotAllowed => method_not_allowed(),
+            McpRoute::Disabled => json_error(
+                StatusCode::NOT_FOUND,
+                ApiErrorCode::NotFound,
+                "mcp endpoint is disabled; set mcp_server_enabled in the hub runtime config",
+            ),
+        };
     }
 
     if is_hub_path(path) {
@@ -1216,6 +1252,15 @@ mod tests {
         assert_eq!(asset_content_type("favicon.svg"), "image/svg+xml");
         assert_eq!(asset_content_type("favicon.ico"), "image/x-icon");
         assert_eq!(asset_content_type("favicon-32x32.png"), "image/png");
+    }
+
+    #[test]
+    fn mcp_route_is_disabled_unless_enabled_and_only_accepts_post() {
+        assert_eq!(mcp_route(Method::POST, false), McpRoute::Disabled);
+        assert_eq!(mcp_route(Method::GET, false), McpRoute::Disabled);
+        assert_eq!(mcp_route(Method::POST, true), McpRoute::Handle);
+        assert_eq!(mcp_route(Method::GET, true), McpRoute::MethodNotAllowed);
+        assert_eq!(mcp_route(Method::DELETE, true), McpRoute::MethodNotAllowed);
     }
 
     #[test]

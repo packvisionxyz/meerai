@@ -1381,3 +1381,157 @@ async fn recovery_attempts_stay_bounded_across_loop_auto_continue() {
     assert_eq!(completed, 3);
     assert_eq!(recoveries, 1);
 }
+
+#[tokio::test]
+async fn idle_resume_loop_starts_a_turn() {
+    let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        text_end("resumed"),
+    )]]));
+    let session = memory_session();
+    let state = meerai_skills::new_loop_handle();
+    {
+        let mut state = state.lock();
+        state.objective = Some("Finish it".to_string());
+        state.items = vec![meerai_session::LoopItem {
+            id: 1,
+            text: "Item".to_string(),
+            status: meerai_session::LoopItemStatus::Open,
+            ..meerai_session::LoopItem::default()
+        }];
+        state.current = Some(1);
+        state.phase = meerai_session::LoopPhase::Act;
+    }
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(meerai_skills::LoopToolset::new(state.clone()))],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    agent.set_loop_handle(state.clone());
+
+    let (cmd_tx, mut event_rx) = spawn_worker(agent);
+    cmd_tx.send(AgentCommand::ResumeLoop).unwrap();
+
+    let mut started = false;
+    let mut completed = false;
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), async {
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                AgentEvent::TurnStarted { .. } => started = true,
+                AgentEvent::TurnCompleted { .. } => {
+                    completed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("resume must start a turn without another prompt");
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+    assert!(started, "resume must start a turn");
+    assert!(completed, "resume must finish the turn");
+    assert_eq!(state.lock().turns, 1);
+    assert!(
+        session_events(&session)
+            .iter()
+            .any(|event| matches!(event, SessionEvent::LoopUpdated { .. })),
+        "resume must persist the loop state"
+    );
+}
+
+#[tokio::test]
+async fn resume_loop_reports_an_exhausted_budget() {
+    let streamer = Arc::new(FakeStreamer::new(Vec::new()));
+    let session = memory_session();
+    let state = meerai_skills::new_loop_handle();
+    {
+        let mut state = state.lock();
+        state.objective = Some("Finish it".to_string());
+        state.items = vec![meerai_session::LoopItem {
+            id: 1,
+            text: "Item".to_string(),
+            status: meerai_session::LoopItemStatus::Open,
+            ..meerai_session::LoopItem::default()
+        }];
+        state.current = Some(1);
+        state.phase = meerai_session::LoopPhase::Act;
+        state.turns = meerai_skills::MAX_LOOP_TURNS;
+    }
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(meerai_skills::LoopToolset::new(state.clone()))],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    agent.set_loop_handle(state.clone());
+
+    let (cmd_tx, mut event_rx) = spawn_worker(agent);
+    cmd_tx.send(AgentCommand::ResumeLoop).unwrap();
+
+    let mut message = None;
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), async {
+        while let Some(event) = event_rx.recv().await {
+            if let AgentEvent::Error { message: text, .. } = event {
+                message = Some(text);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("an exhausted resume must report an error");
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+    assert!(message.unwrap_or_default().contains("automatic turns"));
+    assert_eq!(state.lock().turns, meerai_skills::MAX_LOOP_TURNS);
+}
+
+#[tokio::test]
+async fn loop_progress_is_durable_within_a_turn() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![loop_call(
+            "l1",
+            "loop-plan",
+            serde_json::json!({
+                "objective": "Fix the failing test",
+                "items": [{ "text": "Fix it", "expect": "cargo test passes" }]
+            }),
+        )]))],
+        vec![ChatStreamEvent::End(tool_end(vec![loop_call(
+            "l2",
+            "loop-act",
+            serde_json::json!({ "item_id": 1, "action": "changed the assertion" }),
+        )]))],
+        vec![ChatStreamEvent::End(text_end("stopped mid loop"))],
+    ]));
+    let session = memory_session();
+    let state = meerai_skills::new_loop_handle();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(meerai_skills::LoopToolset::new(state.clone()))],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    agent.set_loop_handle(state.clone());
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let _ = agent
+        .prompt_streaming("ship the fix", &tx, CancellationToken::new())
+        .await;
+
+    let logged = meerai_session::last_loop(&session.events())
+        .expect("loop state must be durable before the turn ends");
+    assert_eq!(logged.objective.as_deref(), Some("Fix the failing test"));
+    assert_eq!(logged.phase, meerai_session::LoopPhase::Observe);
+    assert_eq!(
+        logged.items[0].action.as_deref(),
+        Some("changed the assertion")
+    );
+}

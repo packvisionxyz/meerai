@@ -120,6 +120,12 @@ async fn run(
                         let _ = acp.shutdown().await;
                         break;
                     }
+                    AgentCommand::ResumeLoop => {
+                        let _ = events.send(AgentEvent::Error {
+                            code: ErrorCode::Internal,
+                            message: "Loop resume is not supported in ACP sessions.".to_string(),
+                        });
+                    }
                     AgentCommand::Steer(_)
                     | AgentCommand::SetModel { .. }
                     | AgentCommand::SetPlanUsage { .. }

@@ -11,6 +11,7 @@ use crate::session::{HostDefinitionsDiagnostics, HostMcpServerInfo, SessionOpene
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostAction {
     InspectContext,
+    ResumeLoop,
     PinTurn {
         turn_id: String,
         pinned: bool,
@@ -142,6 +143,7 @@ pub fn parse_host_action(raw: &str) -> Option<HostAction> {
         .map_or((trimmed, ""), |(command, rest)| (command, rest.trim()));
     match command {
         "/context" => Some(HostAction::InspectContext),
+        "/loop" => (rest == "resume").then_some(HostAction::ResumeLoop),
         "/pin-turn" => parse_pin_turn(rest),
         "/context-policy" => parse_context_policy(rest),
         "/summarize" => parse_summarize(rest),
@@ -451,6 +453,13 @@ pub async fn execute_host_action(ctx: HostActionContext<'_>, action: HostAction)
             let cmd_tx = ctx.cmd_tx.context("no active session for /context")?;
             let _ = cmd_tx.send(AgentCommand::InspectContext);
             Ok("Context inspection requested.".to_string())
+        }
+        HostAction::ResumeLoop => {
+            let cmd_tx = ctx.cmd_tx.context("no active session for /loop resume")?;
+            cmd_tx
+                .send(AgentCommand::ResumeLoop)
+                .map_err(|_| anyhow::anyhow!("the session is closed"))?;
+            Ok("Loop resume requested.".to_string())
         }
         HostAction::PinTurn { turn_id, pinned } => {
             let cmd_tx = ctx.cmd_tx.context("no active session for /pin-turn")?;

@@ -821,8 +821,9 @@ Review the current changes. List findings by severity with file:line references.
   count, and pushes one continuation prompt at the front of the queue. It caps
   the automatic turns at 4. `Cancel`, `Quit`, `Reset`, a queued recovery turn,
   and headless one-shots opt out.
-- `SessionEvent::LoopUpdated` is durable but not model-visible.
-  `meerai_session::last_loop` restores it in `build_agent` and in host
+- `SessionEvent::LoopUpdated` is durable but not model-visible. The agent logs
+  it after every step, so a killed runtime keeps the progress of the current
+  turn. `meerai_session::last_loop` restores it in `build_agent` and in host
   `register_opened`, so the model state and the panel survive `--resume`.
 - `AgentEvent::LoopUpdated` is the live signal. The TUI stores it on the tab;
   the host stores it on the session record, exposes it in the session detail,
@@ -830,6 +831,13 @@ Review the current changes. List findings by severity with file:line references.
   `ViewEvent::LoopUpdated`. `/loop` opens a read-only panel in
   both clients. The live loop state lives with the agent; the durable event is
   the only copy outside a running process.
+- A restart restores the state but not the driver. No turn runs, so no
+  continuation is queued. `AgentCommand::ResumeLoop` (`/loop resume` in the TUI
+  and the browser) calls `meerai_skills::resume_turn` and queues one
+  continuation prompt. It refuses an inactive loop, a finished loop, and a loop
+  that spent its 4 turns or 96 rounds; `loop-status` reports the same
+  exhaustion. A new `loop-plan` resets the round count but not the turn count, so
+  a fresh budget needs a new session.
 
 #### Subagent execution
 

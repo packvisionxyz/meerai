@@ -62,7 +62,9 @@ and report the open review item.
 
 ## Rules
 
-- Call `loop-status` first after compaction or a resumed session.
+- Call `loop-status` first after compaction or a resumed session. It reports
+  when the automatic turns are spent; then finish the open items in this turn or
+  start a new session for a fresh budget. Replanning does not reset the budget.
 - Never mark an item done without an observation.
 - A failed item stays open.
 - Never call `loop-act` outside the act phase, and never call `loop-adjust`

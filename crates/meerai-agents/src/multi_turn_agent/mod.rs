@@ -525,6 +525,7 @@ pub struct MultiTurnAgent {
     pub(super) active_subagents: HashMap<ItemId, CancellationToken>,
     pub(super) memory_capture: Option<crate::memory::MemoryCapture>,
     pub(super) loop_state: Option<meerai_skills::LoopHandle>,
+    last_logged_loop: Option<meerai_session::LoopState>,
     pub(super) token_counter: TokenBudgetCounter,
     pub(super) loop_auto_continue: bool,
     pub(super) auto_recovery: bool,
@@ -596,6 +597,7 @@ impl MultiTurnAgent {
             active_subagents: HashMap::new(),
             memory_capture: None,
             loop_state: None,
+            last_logged_loop: None,
             token_counter: TokenBudgetCounter::Local(Arc::new(AtomicU64::new(0))),
             loop_auto_continue: true,
             auto_recovery: true,
@@ -706,13 +708,34 @@ impl MultiTurnAgent {
         }
     }
 
-    pub fn emit_loop_updated(&self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
-        if let Some(state) = &self.loop_state {
-            let state = state.snapshot();
-            if state.active() {
-                let _ = event_tx.send(AgentEvent::LoopUpdated { state });
+    pub async fn emit_loop_updated(&mut self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
+        let Some(handle) = &self.loop_state else {
+            return;
+        };
+        let state = handle.snapshot();
+        if !state.active() {
+            return;
+        }
+        if self.last_logged_loop.as_ref() != Some(&state)
+            && let Some(harness) = &self.harness
+        {
+            match harness
+                .session
+                .append(SessionEvent::LoopUpdated {
+                    state: state.clone(),
+                })
+                .await
+            {
+                Ok(_) => self.last_logged_loop = Some(state.clone()),
+                Err(error) => {
+                    let _ = event_tx.send(AgentEvent::Error {
+                        code: ErrorCode::Internal,
+                        message: format!("failed to append session event: {error:#}"),
+                    });
+                }
             }
         }
+        let _ = event_tx.send(AgentEvent::LoopUpdated { state });
     }
 
     pub fn set_memory_capture(&mut self, capture: crate::memory::MemoryCapture) {
@@ -1038,7 +1061,7 @@ impl MultiTurnAgent {
             event_tx,
         )
         .await;
-        self.emit_loop_updated(event_tx);
+        self.emit_loop_updated(event_tx).await;
     }
 
     pub async fn end_session(&mut self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {

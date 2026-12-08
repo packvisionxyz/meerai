@@ -644,8 +644,14 @@ approvals, cancellation, and `quit` still apply.
 `/loop` opens a read-only Loop panel in the TUI and the browser. It
 shows the objective, done condition, constraints, phase, each item with its
 action and observation, and the round and turn counts. The last state is saved
-as a `LoopUpdated` session event, so the panel and the model state come back
-after `--resume`.
+as a `LoopUpdated` session event after every step, so the panel and the model
+state come back after `--resume`, including the progress of a killed turn.
+
+A restart restores the state but not the driver: no turn runs, so nothing
+continues the loop. `/loop resume` queues one continuation turn. It refuses a
+finished loop and a loop that spent its 4 automatic turns or 96 rounds;
+`loop-status` reports that exhaustion. Replanning keeps the spent budget, so a
+fresh budget needs a new session.
 
 `loop-status` re-reads the in-process state after compaction. A headless
 one-shot runs one turn only: use `--mode auto`. Steps are unlimited by default;

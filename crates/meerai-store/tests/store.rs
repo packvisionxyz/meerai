@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 14),
+            ("user_version", 15),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "14");
+        assert_eq!(version, "15");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -117,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -167,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -211,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -1072,7 +1072,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1586,6 +1586,246 @@ fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
         state: HubRunState::Queued,
     })?;
     assert_eq!(run.trigger_id.as_deref(), Some("cron-from-config-jsonc"));
+    Ok(())
+}
+
+#[test]
+fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("v14.db");
+    drop(Store::open(&path)?);
+
+    let conn = Connection::open(&path)?;
+    conn.execute_batch("DROP TABLE hub_audit;")?;
+    conn.pragma_update(None, "user_version", 14)?;
+    conn.execute(
+        "UPDATE meta SET value = '14' WHERE key = 'schema_version'",
+        [],
+    )?;
+    drop(conn);
+
+    let store = Store::open(&path)?;
+    store.read(|conn| {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, 15);
+        conn.execute("SELECT id FROM hub_audit LIMIT 0", [])?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn prune_finished_runs_keeps_runs_with_ingress_receipts() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubIngress, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("prune.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "prune-worker".to_string(),
+        workspace: "/tmp/biz-prune".to_string(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Never,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('sess-prune', '/tmp/biz-prune', '/tmp/biz-prune', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+
+    let draft = |key: &str| NewHubIngress {
+        kind: "webhook".to_string(),
+        source_id: "trig-prune".to_string(),
+        event_key: key.to_string(),
+        payload_hash: "hash".to_string(),
+        run: NewHubRun {
+            agent_id: agent.id.clone(),
+            trigger_id: Some("trig-prune".to_string()),
+            task_id: None,
+            parent_run_id: None,
+            chain_depth: 0,
+            session_id: "sess-prune".to_string(),
+            prompt: "handle event".to_string(),
+            origin: HubRunOrigin::Webhook,
+            state: HubRunState::Queued,
+        },
+    };
+    let receipted = hub.accept_ingress(&draft("evt-prune"))?.run.unwrap();
+    hub.update_run_state(&receipted.id, HubRunState::Done, None, None, None)?;
+
+    let plain = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        chain_depth: 0,
+        session_id: "sess-prune".to_string(),
+        prompt: "plain".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+
+    let pruned = hub.prune_finished_runs_before(u64::MAX)?;
+    assert_eq!(pruned, 1);
+    assert!(hub.get_run(&plain.id)?.is_none());
+    assert!(
+        hub.get_run(&receipted.id)?.is_some(),
+        "a run with an ingress receipt must survive so a retry can answer"
+    );
+    Ok(())
+}
+
+#[test]
+fn run_summary_counts_every_matching_run() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunQuery,
+        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("summary.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "summary-worker".to_string(),
+        workspace: "/tmp/biz-summary".to_string(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Never,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('sess-summary', '/tmp/biz-summary', '/tmp/biz-summary', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+
+    for index in 0..600 {
+        hub.create_run(&NewHubRun {
+            agent_id: agent.id.clone(),
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            chain_depth: 0,
+            session_id: "sess-summary".to_string(),
+            prompt: format!("run {index}"),
+            origin: HubRunOrigin::Manual,
+            state: HubRunState::Done,
+        })?;
+    }
+
+    let summary = hub.summarize_runs(&HubRunQuery::default())?;
+    assert_eq!(summary.total, 600);
+    assert_eq!(summary.sampled, 600);
+    assert_eq!(summary.by_state[0].count, 600);
+    assert_eq!(summary.by_agent[0].runs, 600);
+    Ok(())
+}
+
+#[test]
+fn run_search_includes_dismissed_runs_by_default() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunQuery,
+        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("dismissed.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "dismiss-worker".to_string(),
+        workspace: "/tmp/biz-dismiss".to_string(),
+        role: HubAgentRole::Worker,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Support,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Never,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms)
+             VALUES ('sess-dismiss', '/tmp/biz-dismiss', '/tmp/biz-dismiss', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        chain_depth: 0,
+        session_id: "sess-dismiss".to_string(),
+        prompt: "failed".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Failed,
+    })?;
+    hub.dismiss_failed_run(&run.id)?;
+
+    let listed = hub.search_runs(&HubRunQuery::default())?;
+    assert_eq!(listed.len(), 1, "work history must keep a dismissed run");
+    let hidden = hub.search_runs(&HubRunQuery {
+        include_dismissed: false,
+        ..HubRunQuery::default()
+    })?;
+    assert!(hidden.is_empty());
     Ok(())
 }
 

@@ -83,6 +83,54 @@ pub fn follow_up_turn(
     Some((turn, turn_prompt(state, turn, MAX_LOOP_TURNS)))
 }
 
+pub fn resume_turn(state: &mut LoopState) -> Result<(usize, String), LoopExhausted> {
+    if !state.active() {
+        return Err(LoopExhausted::Inactive);
+    }
+    if state.all_done() {
+        return Err(LoopExhausted::AllDone);
+    }
+    if state.turns >= MAX_LOOP_TURNS {
+        return Err(LoopExhausted::Turns);
+    }
+    if state.total_rounds >= MAX_TOTAL_LOOP_ROUNDS {
+        return Err(LoopExhausted::Rounds);
+    }
+    state.turns += 1;
+    state.reset_rounds();
+    let turn = state.turns;
+    Ok((turn, turn_prompt(state, turn, MAX_LOOP_TURNS)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopExhausted {
+    Inactive,
+    AllDone,
+    Turns,
+    Rounds,
+}
+
+impl LoopExhausted {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Inactive => "no active loop to resume",
+            Self::AllDone => "every loop item is done; nothing to resume",
+            Self::Turns => {
+                "the loop used all 4 automatic turns; finish in a normal turn or start a new session"
+            }
+            Self::Rounds => {
+                "the loop used all 96 automatic rounds; finish in a normal turn or start a new session"
+            }
+        }
+    }
+}
+
+pub fn exhausted(state: &LoopState) -> bool {
+    state.active()
+        && !state.all_done()
+        && (state.turns >= MAX_LOOP_TURNS || state.total_rounds >= MAX_TOTAL_LOOP_ROUNDS)
+}
+
 pub fn render(state: &LoopState) -> String {
     let mut out = String::new();
     match state.objective.as_deref().map(str::trim) {
@@ -354,5 +402,44 @@ mod tests {
         assert!(text.contains("Objective: Ship it"));
         assert!(text.contains("Phase: act"));
         assert!(text.contains("Current item: 1. Fix it"));
+    }
+
+    #[test]
+    fn resume_turn_continues_an_open_loop() {
+        let mut state = open_loop();
+        let (turn, prompt) = resume_turn(&mut state).expect("an open loop must resume");
+        assert_eq!(turn, 1);
+        assert_eq!(state.turns, 1);
+        assert!(prompt.contains("Loop turn 1/"));
+        assert!(prompt.contains("Current item 1"));
+    }
+
+    #[test]
+    fn resume_turn_rejects_a_spent_budget() {
+        let mut state = open_loop();
+        state.turns = MAX_LOOP_TURNS;
+        assert_eq!(resume_turn(&mut state), Err(LoopExhausted::Turns));
+
+        let mut state = open_loop();
+        state.total_rounds = MAX_TOTAL_LOOP_ROUNDS;
+        assert_eq!(resume_turn(&mut state), Err(LoopExhausted::Rounds));
+
+        let mut done = open_loop();
+        done.items[0].status = LoopItemStatus::Done;
+        assert_eq!(resume_turn(&mut done), Err(LoopExhausted::AllDone));
+
+        let mut empty = LoopState::default();
+        assert_eq!(resume_turn(&mut empty), Err(LoopExhausted::Inactive));
+    }
+
+    #[test]
+    fn exhausted_reports_only_an_active_unfinished_loop() {
+        let mut state = open_loop();
+        assert!(!exhausted(&state));
+        state.turns = MAX_LOOP_TURNS;
+        assert!(exhausted(&state));
+        state.items[0].status = LoopItemStatus::Done;
+        assert!(!exhausted(&state));
+        assert!(!exhausted(&LoopState::default()));
     }
 }
