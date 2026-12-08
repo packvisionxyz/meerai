@@ -2608,7 +2608,10 @@ impl HubRunner {
         Ok(updated)
     }
 
-    fn resolve_registered_workspace_path(&self, workspace: &str) -> Result<String, HubError> {
+    pub(crate) fn resolve_registered_workspace_path(
+        &self,
+        workspace: &str,
+    ) -> Result<String, HubError> {
         let resolved = resolve_stored_workspace_path(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         if self.store.hub().get_workspace_by_path(&resolved)?.is_none() {

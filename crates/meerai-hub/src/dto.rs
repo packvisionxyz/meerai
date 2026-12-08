@@ -1342,6 +1342,55 @@ pub struct DecideHubEnvRequest {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SaveHubMemoryRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PinHubMemoryRequest {
+    pub workspace: String,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SummarizeAndDeleteSessionRequest {
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSummaryInput {
+    pub session_id: String,
+    pub agent_id: String,
+    pub workspace: String,
+    pub agent_name: String,
+    pub thread_title: Option<String>,
+    pub focus: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub transcript: String,
+    pub fallback_summary: String,
+    pub has_content: bool,
+    pub ended_with_error: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SummarizeAndDeleteSessionOutcome {
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<meerai_store::ProjectMemory>,
+    pub summary: String,
+    pub used_model: bool,
+}
+
 pub(crate) fn deserialize_double_option<'de, T, D>(
     deserializer: D,
 ) -> Result<Option<Option<T>>, D::Error>

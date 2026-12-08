@@ -15,10 +15,17 @@ pub enum ProjectMemoryKind {
     Progress,
     Fact,
     Convention,
+    Notice,
 }
 
 impl ProjectMemoryKind {
-    pub const ALL: [Self; 4] = [Self::Decision, Self::Progress, Self::Fact, Self::Convention];
+    pub const ALL: [Self; 5] = [
+        Self::Decision,
+        Self::Progress,
+        Self::Fact,
+        Self::Convention,
+        Self::Notice,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -26,6 +33,7 @@ impl ProjectMemoryKind {
             Self::Progress => "progress",
             Self::Fact => "fact",
             Self::Convention => "convention",
+            Self::Notice => "notice",
         }
     }
 
@@ -35,6 +43,7 @@ impl ProjectMemoryKind {
             "progress" => Ok(Self::Progress),
             "fact" => Ok(Self::Fact),
             "convention" => Ok(Self::Convention),
+            "notice" => Ok(Self::Notice),
             other => anyhow::bail!("unknown memory kind: {other}"),
         }
     }
@@ -495,5 +504,29 @@ mod tests {
         assert!(block.len() <= DEFAULT_MEMORY_PROMPT_BYTES);
         assert!(repo.prompt_block("/work/repo", 0).unwrap().is_none());
         assert!(repo.prompt_block("/work/none", 4096).unwrap().is_none());
+    }
+
+    #[test]
+    fn notice_kind_round_trips_through_store_and_prompt_block() {
+        let (_dir, store) = repo();
+        let repo = store.memories();
+        let inserted = repo
+            .insert(&draft(
+                "/work/repo",
+                ProjectMemoryKind::Notice,
+                "Avoid double webhook retries",
+                "Always pass idempotency_key when calling webhook hooks.",
+            ))
+            .unwrap();
+        assert_eq!(inserted.kind, ProjectMemoryKind::Notice);
+        assert_eq!(
+            repo.search("/work/repo", "idempotency_key").unwrap(),
+            vec![inserted]
+        );
+        let block = repo
+            .prompt_block("/work/repo", DEFAULT_MEMORY_PROMPT_BYTES)
+            .unwrap()
+            .unwrap();
+        assert!(block.contains("- [notice] Avoid double webhook retries:"));
     }
 }

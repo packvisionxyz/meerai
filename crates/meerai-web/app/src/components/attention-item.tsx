@@ -46,6 +46,7 @@ export interface AttentionItemActions {
   onProvideEnv?: (item: AttentionItem, value: string) => void
   onTrust?: (item: AttentionItem) => void
   onOpenSession?: (item: AttentionItem) => void
+  onDismiss?: (item: AttentionItem) => void
 }
 
 export interface AttentionItemCardProps extends AttentionItemActions {
@@ -95,6 +96,7 @@ export function AttentionItemCard({
   onProvideEnv,
   onTrust,
   onOpenSession,
+  onDismiss,
   className,
 }: AttentionItemCardProps) {
   const recoverable = item.kind === "stale_session"
@@ -236,17 +238,35 @@ export function AttentionItemCard({
         Review trust
       </Button>
     )
-  } else if (item.kind === "failed_run" && item.sessionId) {
+  } else if (
+    item.kind === "failed_run" &&
+    (item.sessionId || (item.runId && onDismiss))
+  ) {
     actions = (
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={busy}
-        onClick={() => onOpenSession?.(item)}
-      >
-        Open session
-      </Button>
+      <div className="flex flex-wrap gap-1.5">
+        {item.sessionId && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onOpenSession?.(item)}
+          >
+            Open session
+          </Button>
+        )}
+        {item.runId && onDismiss && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => onDismiss(item)}
+          >
+            Dismiss
+          </Button>
+        )}
+      </div>
     )
   }
 

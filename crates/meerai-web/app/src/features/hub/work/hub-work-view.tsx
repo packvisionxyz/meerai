@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
+import { RemoveSessionDialog } from "@/features/hub/modals/remove-session-dialog.tsx"
 import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
@@ -45,6 +46,7 @@ export interface HubWorkViewProps {
   viewTab?: HubWorkTab
   onChangeViewTab?: (tab: HubWorkTab) => void
   onOpenSession: (sessionId: string) => void
+  onRefresh?: () => void
   onError: (msg: string) => void
 }
 
@@ -73,6 +75,7 @@ export function HubWorkView({
   viewTab: controlledViewTab,
   onChangeViewTab,
   onOpenSession,
+  onRefresh,
   onError,
 }: HubWorkViewProps) {
   const [localViewTab, setLocalViewTab] = useState<HubWorkTab>("active")
@@ -89,6 +92,11 @@ export function HubWorkView({
     null,
   )
   const [deleteRunTarget, setDeleteRunTarget] = useState<HubRunDto | null>(null)
+  const [removeSessionId, setRemoveSessionId] = useState<string | null>(null)
+  const [savedSummaryBanner, setSavedSummaryBanner] = useState<{
+    summary: string
+    usedFallback: boolean
+  } | null>(null)
   const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleanupScope, setCleanupScope] =
     useState<HubCleanupScope>("idle_sessions")
@@ -270,32 +278,43 @@ export function HubWorkView({
               Amend
             </Button>
             {!isActive && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void actions.run(
-                    continueKey,
-                    () =>
-                      hubApi.continueHubRun(run.id, {
-                        prompt: "",
-                        inspected: false,
-                        inspection_note: null,
-                      }),
-                    "Failed to continue run",
-                  )
-                }
-              >
-                <HugeiconsIcon
-                  icon={PlayIcon}
-                  strokeWidth={2}
-                  className="size-3"
-                  aria-hidden="true"
-                />
-                <span>Continue</span>
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void actions.run(
+                      continueKey,
+                      () =>
+                        hubApi.continueHubRun(run.id, {
+                          prompt: "",
+                          inspected: false,
+                          inspection_note: null,
+                        }),
+                      "Failed to continue run",
+                    )
+                  }
+                >
+                  <HugeiconsIcon
+                    icon={PlayIcon}
+                    strokeWidth={2}
+                    className="size-3"
+                    aria-hidden="true"
+                  />
+                  <span>Continue</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setRemoveSessionId(run.session_id)}
+                >
+                  Remove session
+                </Button>
+              </>
             )}
             {isActive ? (
               <Button
@@ -422,6 +441,30 @@ export function HubWorkView({
           />
         }
       >
+        {savedSummaryBanner && (
+          <div className="border-border bg-card flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-foreground font-medium">
+                {savedSummaryBanner.usedFallback
+                  ? "Saved fallback session summary to Brain"
+                  : "Saved session summary to Brain"}
+              </p>
+              <p className="text-muted-foreground line-clamp-2">
+                {savedSummaryBanner.summary}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label="Dismiss summary notice"
+              onClick={() => setSavedSummaryBanner(null)}
+            >
+              Dismiss
+            </Button>
+          </div>
+        )}
+
         {viewTab === "active" ? (
           <>
             <form
@@ -626,12 +669,32 @@ export function HubWorkView({
           if (!deleteRunTarget) return
           const id = deleteRunTarget.id
           setDeleteRunTarget(null)
-          void actions.run(
-            `run-delete:${id}`,
-            () => hubApi.deleteHubRun(id),
-            "Failed to delete run",
-            onError,
-          )
+          void actions
+            .run(
+              `run-delete:${id}`,
+              () => hubApi.deleteHubRun(id),
+              "Failed to delete run",
+              onError,
+            )
+            .then((ok) => {
+              if (ok !== undefined) onRefresh?.()
+            })
+        }}
+      />
+
+      <RemoveSessionDialog
+        open={removeSessionId !== null}
+        sessionId={removeSessionId}
+        onClose={() => setRemoveSessionId(null)}
+        onError={onError}
+        onRemoved={(result) => {
+          if (result.summarized && result.summary) {
+            setSavedSummaryBanner({
+              summary: result.summary,
+              usedFallback: result.usedFallback,
+            })
+          }
+          onRefresh?.()
         }}
       />
     </>

@@ -233,6 +233,23 @@ describe("route to store sync", () => {
     await waitFor(() => {
       expect(probe.state.location.pathname).toBe("/hub/workspace/access")
     })
+
+    act(() => {
+      useHubStore
+        .getState()
+        .dispatch({ type: "setWorkspaceSection", section: "brain" })
+    })
+
+    await waitFor(() => {
+      expect(probe.state.location.pathname).toBe("/hub/workspace/brain")
+    })
+
+    const brainProbe = await mountAt("/hub/workspace/brain")
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeTab).toBe("workspace")
+      expect(useHubStore.getState().hub.workspaceSection).toBe("brain")
+    })
+    expect(brainProbe.state.location.pathname).toBe("/hub/workspace/brain")
   })
 
   it("opens the attention panel from /hub/attention", async () => {

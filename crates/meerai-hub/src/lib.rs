@@ -1,5 +1,6 @@
 pub mod blueprint;
 pub mod board;
+pub mod brain;
 pub mod checkpoints;
 pub mod context;
 pub mod discovery;
@@ -85,6 +86,10 @@ pub use dto::{
 pub use dto::{
     DecideHubEnvRequest, DeleteWorkspaceEnvRequest, ProvideHubEnvRequest, SetWorkspaceEnvRequest,
     WorkspaceEnvEntryDto,
+};
+pub use dto::{
+    PinHubMemoryRequest, SaveHubMemoryRequest, SessionSummaryInput,
+    SummarizeAndDeleteSessionOutcome, SummarizeAndDeleteSessionRequest,
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use env::{

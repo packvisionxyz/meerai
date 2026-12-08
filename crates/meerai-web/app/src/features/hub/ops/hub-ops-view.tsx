@@ -30,6 +30,7 @@ export interface HubOpsViewProps {
   workspaces?: ReadonlyArray<WorkspaceOverviewDto>
   onOpenRecovery: (item: InboxItemDto) => void
   onRefresh: () => void
+  onRefreshRuns?: () => void
   onError: (msg: string) => void
   onTrust?: (workspace: WorkspaceOverviewDto) => void
   onOpenSession?: (sessionId: string) => void
@@ -45,6 +46,7 @@ export function HubOpsView({
   workspaces,
   onOpenRecovery,
   onRefresh,
+  onRefreshRuns,
   onError,
   onTrust,
   onOpenSession,
@@ -82,10 +84,12 @@ export function HubOpsView({
     onAllowSession,
     onDecline,
     onProvideEnv,
+    onDismiss,
   } = useAttentionActions({
     items,
     scopeKey: workspace,
     onRefresh,
+    onRefreshRuns,
     onError,
   })
 
@@ -156,6 +160,7 @@ export function HubOpsView({
             }
           : undefined
       }
+      onDismiss={onDismiss}
     />
   )
 

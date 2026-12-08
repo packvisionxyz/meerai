@@ -6,7 +6,8 @@ use meerai_core::genai::chat::{ChatMessage, ChatRequest};
 use meerai_providers::providers::build_genai_client_for;
 use meerai_web::server::hub_instructions::{
     INSTRUCTION_SYSTEM_PROMPT, InstructionFuture, InstructionPrompt, OrchestratorInstructionWriter,
-    instruction_user_message,
+    SESSION_SUMMARY_SYSTEM_PROMPT, SessionSummaryPrompt, instruction_user_message,
+    session_summary_user_message,
 };
 
 pub(crate) struct ProviderInstructionWriter {
@@ -84,6 +85,35 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .ok_or_else(|| "the model returned no instructions".to_string())?;
+            Ok(text.to_string())
+        })
+    }
+
+    fn summarize_session<'a>(&'a self, prompt: SessionSummaryPrompt<'a>) -> InstructionFuture<'a> {
+        let provider = prompt
+            .provider
+            .unwrap_or(&self.default_provider)
+            .to_string();
+        let model = prompt.model.unwrap_or(&self.default_model).to_string();
+        let user = session_summary_user_message(&prompt);
+        Box::pin(async move {
+            if model.trim().is_empty() {
+                return Err("no model is configured for session summarization".to_string());
+            }
+            let client = self.client(&provider)?;
+            let request = ChatRequest::new(vec![
+                ChatMessage::system(SESSION_SUMMARY_SYSTEM_PROMPT),
+                ChatMessage::user(user),
+            ]);
+            let response = client
+                .exec_chat(&model, request, None)
+                .await
+                .map_err(|err| err.to_string())?;
+            let text = response
+                .first_text()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| "the model returned no summary".to_string())?;
             Ok(text.to_string())
         })
     }

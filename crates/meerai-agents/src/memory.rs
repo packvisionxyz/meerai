@@ -154,11 +154,11 @@ impl Toolset for MemoryToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: MEMORY_SAVE.to_string(),
-                description: "Save or update a durable project memory: an architectural decision, a convention, a fact, or progress.".to_string(),
+                description: "Save or update a durable project memory: a decision, progress note, fact, convention, or operational notice/pitfall.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention"]},
+                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"]},
                         "title": {"type": "string"},
                         "body": {"type": "string"},
                         "id": {"type": "string", "description": "Optional existing memory id to update"},
@@ -280,6 +280,11 @@ impl MemoryCapture {
             .cloned()
             .unwrap_or_default();
         let decisions = sections.get("key decisions").cloned().unwrap_or_default();
+        let notices = sections
+            .get("notices")
+            .or_else(|| sections.get("notices & pitfalls"))
+            .cloned()
+            .unwrap_or_default();
         let blockers = sections.get("open blockers").cloned().unwrap_or_default();
         let files = sections.get("modified files").cloned().unwrap_or_default();
 
@@ -311,6 +316,20 @@ impl MemoryCapture {
             let _ = self.repo.insert(&NewProjectMemory {
                 project_root: self.project_root.clone(),
                 kind: ProjectMemoryKind::Decision,
+                title: normalize_title(&bullet),
+                body: truncate_bytes(&bullet, MAX_BODY_BYTES),
+                source_session_id: self.source_session_id.clone(),
+                pinned: false,
+            });
+        }
+
+        for bullet in bullets(&notices).into_iter().take(8) {
+            if bullet.is_empty() {
+                continue;
+            }
+            let _ = self.repo.insert(&NewProjectMemory {
+                project_root: self.project_root.clone(),
+                kind: ProjectMemoryKind::Notice,
                 title: normalize_title(&bullet),
                 body: truncate_bytes(&bullet, MAX_BODY_BYTES),
                 source_session_id: self.source_session_id.clone(),
@@ -355,6 +374,7 @@ fn kind_label(kind: ProjectMemoryKind) -> &'static str {
         ProjectMemoryKind::Progress => "progress",
         ProjectMemoryKind::Fact => "fact",
         ProjectMemoryKind::Convention => "convention",
+        ProjectMemoryKind::Notice => "notice",
     }
 }
 
@@ -377,12 +397,14 @@ fn truncate_bytes(text: &str, limit: usize) -> String {
 }
 
 fn summary_sections(summary: &str) -> std::collections::HashMap<String, String> {
-    const HEADINGS: [&str; 5] = [
+    const HEADINGS: [&str; 7] = [
         "goal",
         "completed progress",
         "modified files",
         "key decisions",
         "open blockers",
+        "notices",
+        "notices & pitfalls",
     ];
     let mut sections = std::collections::HashMap::new();
     let mut current: Option<String> = None;
@@ -510,13 +532,14 @@ mod tests {
         capture.capture_summary(
             "## Goal\nShip the store\n\n## Completed progress\n- schema\n- vault\n\n\
              ## Modified files\n- meerai-store/src/lib.rs\n\n## Key decisions\n\
-             - Use rusqlite bundled\n- Keep overlays file-based\n\n## Open blockers\n- none\n",
+             - Use rusqlite bundled\n- Keep overlays file-based\n\n## Notices\n\
+             - Never skip migration version checks\n\n## Open blockers\n- none\n",
         );
         let memories = store
             .memories()
             .list(&dir.path().display().to_string())
             .unwrap();
-        assert_eq!(memories.len(), 3, "one progress plus two decisions");
+        assert_eq!(memories.len(), 4, "one progress, two decisions, one notice");
         assert!(
             memories
                 .iter()
@@ -528,6 +551,13 @@ mod tests {
                 .filter(|memory| memory.kind == ProjectMemoryKind::Decision)
                 .count(),
             2
+        );
+        assert_eq!(
+            memories
+                .iter()
+                .filter(|memory| memory.kind == ProjectMemoryKind::Notice)
+                .count(),
+            1
         );
     }
 

@@ -38,6 +38,7 @@ export type HubTab = "chat" | "team" | "work" | "triggers" | "ops" | "workspace"
 export type HubWorkTab = "active" | "history"
 export type HubWorkspaceSection =
   | "general"
+  | "brain"
   | "integrations"
   | "extensions"
   | "access"

@@ -7,6 +7,8 @@ use crate::error::HubError;
 use crate::permissions::format_capabilities_brief;
 use crate::templates::default_worker_templates;
 
+pub const ORCHESTRATOR_BRAIN_PROMPT_BYTES: usize = 4 * 1024;
+
 pub fn format_question_request(request: &meerai_agents::QuestionRequest) -> String {
     let mut out = format!(
         "worker question request {} ({} question(s)):",
@@ -148,6 +150,18 @@ pub fn build_orchestrator_runtime_context(
         out,
         "- For MCP tools & auth: use `mcp-search` to lazily search cached or live MCP tools before calling them (cached tools stay searchable even before sign-in), and `hub-mcp_auth_status` to inspect readiness. If a needed MCP server is unauthorized (`needs_auth`), do NOT start OAuth or print URLs/steps in chat; only inform the user briefly that MCP server `<name>` requires authorization via the Authorize button in the sidebar."
     );
+    let _ = writeln!(
+        out,
+        "- Workspace Brain: memorize key work outcomes, architectural decisions, recurring worker failures, and operational notices detected while working via `memory-save` (kinds: `notice`, `decision`, `progress`, `fact`, `convention`; set `pinned: true` for critical invariants). Search past knowledge via `memory-search` and prune outdated entries via `memory-delete`."
+    );
+
+    if let Ok(Some(brain)) = store
+        .memories()
+        .prompt_block(workspace, ORCHESTRATOR_BRAIN_PROMPT_BYTES)
+    {
+        let _ = writeln!(out, "[Brain]");
+        let _ = write!(out, "{brain}");
+    }
 
     let _ = writeln!(out, "[Tasks]");
     if tasks.is_empty() {
@@ -360,5 +374,43 @@ mod tests {
         assert!(brief.contains("https://github.com/anomalyco/browse"));
         assert!(brief.contains("ACP"));
         assert!(brief.contains("title=Audit SEO"));
+    }
+
+    #[test]
+    fn runtime_context_includes_workspace_brain_and_prefers_pinned() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path().join("brain.db")).unwrap();
+        let memories = store.memories();
+        memories
+            .insert(&meerai_store::NewProjectMemory {
+                project_root: "/tmp/ws-brain".into(),
+                kind: meerai_store::ProjectMemoryKind::Progress,
+                title: "Recent note".into(),
+                body: "Worker completed initial draft".into(),
+                source_session_id: None,
+                pinned: false,
+            })
+            .unwrap();
+        memories
+            .insert(&meerai_store::NewProjectMemory {
+                project_root: "/tmp/ws-brain".into(),
+                kind: meerai_store::ProjectMemoryKind::Notice,
+                title: "API rate limit".into(),
+                body: "Always throttle retries".into(),
+                source_session_id: None,
+                pinned: true,
+            })
+            .unwrap();
+
+        let brief =
+            build_orchestrator_runtime_context(&store, "/tmp/ws-brain", 180, 1_000).unwrap();
+        assert!(brief.contains("[Brain]"));
+        let notice_pos = brief
+            .find("- [notice] API rate limit: Always throttle retries")
+            .unwrap();
+        let progress_pos = brief
+            .find("- [progress] Recent note: Worker completed initial draft")
+            .unwrap();
+        assert!(notice_pos < progress_pos);
     }
 }

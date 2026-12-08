@@ -6,16 +6,17 @@ use meerai_hub::{
     DecideApprovalRequest, DecideHubEnvRequest, DecidePermissionRequest, DeleteWorkspaceEnvRequest,
     DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
     DeleteWorkspaceToolRequest, EditQueuedRunRequest, ExportBlueprintOutcome, HubError, HubRunner,
-    HubSseEvent, ImportBlueprintRequest, ProvideHubEnvRequest, RegisterWorkspaceRequest,
-    RunNowRequest, RunStartedResponse, SaveWorkspaceBoardRequest,
-    SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest, SeedStarterWorkersRequest,
-    SeedStarterWorkersResponse, SetWorkspaceEnvRequest, StartWorkspaceMcpAuthRequest,
-    SubmitPromptRequest, TestWorkspaceTelegramRequest, ToggleTriggerRequest,
-    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
-    UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest, UpdateWorkspaceNetworkRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+    HubSseEvent, ImportBlueprintRequest, PinHubMemoryRequest, ProvideHubEnvRequest,
+    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse, SaveHubMemoryRequest,
+    SaveWorkspaceBoardRequest, SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest,
+    SeedStarterWorkersRequest, SeedStarterWorkersResponse, SetWorkspaceEnvRequest,
+    StartWorkspaceMcpAuthRequest, SubmitPromptRequest, TestWorkspaceTelegramRequest,
+    ToggleTriggerRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest,
+    UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    UpdateWorkspaceNetworkRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
+    WorkspaceLinkRequest,
 };
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
 use meerai_store::{HubAgentRole, HubEnvRequestStatus, HubPermissionRequestStatus};
@@ -100,7 +101,7 @@ pub(super) async fn dispatch_hub_api(
     match *method {
         Method::GET => dispatch_hub_get(state, mount, runner, &req, path).await,
         Method::POST => dispatch_hub_post(state, mount, runner, req, path).await,
-        Method::DELETE => dispatch_hub_delete(mount, path).await,
+        Method::DELETE => dispatch_hub_delete(mount, &req, path).await,
         _ => method_not_allowed(),
     }
 }
@@ -163,6 +164,27 @@ async fn dispatch_hub_get(
             };
             return match runner.list_workspace_env(ws) {
                 Ok(entries) => json_response(StatusCode::OK, &entries),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/memories" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let query = params.get("query").map(String::as_str);
+            return match runner.list_workspace_memories(ws, query) {
+                Ok(memories) => json_response(
+                    StatusCode::OK,
+                    &proto::HubMemoriesResponse {
+                        memories: memories.into_iter().map(map_hub_memory).collect(),
+                    },
+                ),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -448,6 +470,16 @@ async fn dispatch_hub_post(
             };
             return match runner.cleanup_workspace(body).await {
                 Ok(resp) => json_response(StatusCode::OK, &resp),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/memories" => {
+            let body: SaveHubMemoryRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.save_workspace_memory(body) {
+                Ok(memory) => json_response(StatusCode::OK, &map_hub_memory(memory)),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -1014,6 +1046,24 @@ async fn dispatch_hub_post(
             Err(err) => hub_err_response(err),
         };
     }
+    if let Some(memory_id) = extract_hub_segment(path, "/api/hub/workspaces/memories/", "/pin") {
+        let body: PinHubMemoryRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner.set_workspace_memory_pinned(&body.workspace, memory_id, body.pinned) {
+            Ok(memory) => json_response(StatusCode::OK, &map_hub_memory(memory)),
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/summarize-delete") {
+        let body: proto::SummarizeAndDeleteSessionRequest = match parse_optional_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return summarize_and_delete_hub_session(mount, runner, session_id, body.focus.as_deref())
+            .await;
+    }
     if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/rewind") {
         let body: proto::RewindSessionRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -1305,8 +1355,28 @@ async fn generate_orchestrator_instructions(
         .map_err(|err| HubError::Internal(anyhow::anyhow!(err)))
 }
 
-async fn dispatch_hub_delete(mount: &Arc<HubMount>, path: &str) -> Response<RespBody> {
+async fn dispatch_hub_delete(
+    mount: &Arc<HubMount>,
+    req: &Request<Incoming>,
+    path: &str,
+) -> Response<RespBody> {
     let runner = mount.engine.runner();
+    if let Some(memory_id) = extract_hub_segment(path, "/api/hub/workspaces/memories/", "") {
+        let params = parse_query_params(req.uri().query());
+        let Some(ws) = params
+            .get("workspace")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            return hub_err_response(HubError::BadRequest(
+                "missing required query parameter 'workspace'".to_string(),
+            ));
+        };
+        return match runner.delete_workspace_memory(ws, memory_id) {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Err(err) => hub_err_response(err),
+        };
+    }
     if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "") {
         return match runner.dismiss_notification(notif_id) {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
@@ -1743,4 +1813,69 @@ async fn handle_hub_workspace_files(runner: &HubRunner, workspace: &str) -> Resp
     .await
     .unwrap_or_default();
     json_response(StatusCode::OK, &WorkspaceFilesResponse { files, dirs })
+}
+
+fn map_hub_memory(memory: meerai_store::ProjectMemory) -> proto::HubMemoryDto {
+    proto::HubMemoryDto {
+        id: memory.id,
+        project_root: memory.project_root,
+        kind: memory.kind.as_str().to_string(),
+        title: memory.title,
+        body: memory.body,
+        source_session_id: memory.source_session_id,
+        pinned: memory.pinned,
+        created_at_ms: memory.created_at_ms,
+        updated_at_ms: memory.updated_at_ms,
+    }
+}
+
+async fn summarize_and_delete_hub_session(
+    mount: &Arc<HubMount>,
+    runner: &HubRunner,
+    session_id: &str,
+    focus: Option<&str>,
+) -> Response<RespBody> {
+    let input = match runner
+        .prepare_session_summary_input(session_id, focus)
+        .await
+    {
+        Ok(input) => input,
+        Err(err) => return hub_err_response(err),
+    };
+    let (llm_summary, used_model) = if input.has_content && !input.transcript.trim().is_empty() {
+        let prompt = crate::server::hub_instructions::SessionSummaryPrompt {
+            transcript: &input.transcript,
+            focus: input.focus.as_deref(),
+            agent_name: &input.agent_name,
+            workspace: &input.workspace,
+            provider: input.provider.as_deref(),
+            model: input.model.as_deref(),
+        };
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            mount.instructions.summarize_session(prompt),
+        )
+        .await
+        {
+            Ok(Ok(text)) => (Some(text), true),
+            _ => (None, false),
+        }
+    } else {
+        (None, false)
+    };
+    match runner
+        .commit_session_summary_and_delete(&input, llm_summary, used_model)
+        .await
+    {
+        Ok(outcome) => json_response(
+            StatusCode::OK,
+            &proto::SummarizeAndDeleteSessionResponse {
+                deleted: outcome.deleted,
+                memory: outcome.memory.map(map_hub_memory),
+                summary: outcome.summary,
+                used_model: outcome.used_model,
+            },
+        ),
+        Err(err) => hub_err_response(err),
+    }
 }

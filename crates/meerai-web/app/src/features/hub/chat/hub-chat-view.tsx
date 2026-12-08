@@ -28,7 +28,6 @@ import type { SessionTabState } from "@/state/transcript-reducer.ts"
 import { AttentionItemCard } from "@/components/attention-item.tsx"
 import { ComposerControls } from "@/components/composer-controls.tsx"
 import { Composer } from "@/components/composer.tsx"
-import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
@@ -41,6 +40,7 @@ import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
+import { RemoveSessionDialog } from "@/features/hub/modals/remove-session-dialog.tsx"
 import { useAttentionActions } from "@/features/hub/use-attention-actions.ts"
 import { collectPromptAttachments } from "@/lib/mentions.ts"
 import { cn } from "@/lib/utils.ts"
@@ -92,7 +92,9 @@ export interface HubChatViewProps {
   envRequests: ReadonlyArray<HubEnvRequestDto>
   onOpenRecovery: (item: InboxItemDto) => void
   onRefreshInbox: () => void
+  onRefreshHub?: () => void
   onOpenWorkspaceMcp?: () => void
+  onOpenWorkspaceBrain?: () => void
 }
 
 function mcpAuthTone(status: WorkspaceMcpAuthStatus) {
@@ -155,12 +157,18 @@ export function HubChatView({
   envRequests,
   onOpenRecovery,
   onRefreshInbox,
+  onRefreshHub,
   onOpenWorkspaceMcp,
+  onOpenWorkspaceBrain,
 }: HubChatViewProps) {
   const hub = useHubStore((s) => s.hub)
   const dispatchHub = useHubStore((s) => s.dispatch)
 
   const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null)
+  const [savedSummaryBanner, setSavedSummaryBanner] = useState<{
+    summary: string
+    usedFallback: boolean
+  } | null>(null)
   const [editingQueueRun, setEditingQueueRun] = useState<HubRunDto | null>(null)
   const [editingQueuePrompt, setEditingQueuePrompt] = useState("")
   const [mcpBusyServer, setMcpBusyServer] = useState<string | null>(null)
@@ -440,10 +448,12 @@ export function HubChatView({
     onAllowSession,
     onDecline,
     onProvideEnv,
+    onDismiss,
   } = useAttentionActions({
     items: attentionItems,
     scopeKey: workspace,
     onRefresh: onRefreshInbox,
+    onRefreshRuns: onRefreshHub,
     onError: handleAttentionError,
   })
 
@@ -713,19 +723,30 @@ export function HubChatView({
               </div>
 
               {activeSessionId && activeView && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="text-muted-foreground hover:text-foreground shrink-0"
-                  onClick={() =>
-                    void hubApi
-                      .compactHubSession(activeSessionId, { focus: null })
-                      .catch((err) => reportHubError(err, "Compact failed"))
-                  }
-                >
-                  Compact
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground shrink-0"
+                    onClick={() =>
+                      void hubApi
+                        .compactHubSession(activeSessionId, { focus: null })
+                        .catch((err) => reportHubError(err, "Compact failed"))
+                    }
+                  >
+                    Compact
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-destructive shrink-0"
+                    onClick={() => setDeleteThreadId(activeSessionId)}
+                  >
+                    Summarize & remove
+                  </Button>
+                </div>
               )}
             </div>
           )}
@@ -796,6 +817,44 @@ export function HubChatView({
             </div>
           </div>
         </div>
+
+        {savedSummaryBanner && (
+          <div className="mx-auto w-full max-w-[var(--thread-max)] px-3 pt-2 sm:px-5">
+            <div className="border-border bg-card flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-foreground font-medium">
+                  {savedSummaryBanner.usedFallback
+                    ? "Saved fallback session summary to Brain"
+                    : "Saved session summary to Brain"}
+                </p>
+                <p className="text-muted-foreground line-clamp-2">
+                  {savedSummaryBanner.summary}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {onOpenWorkspaceBrain && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={onOpenWorkspaceBrain}
+                  >
+                    Open Brain
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Dismiss summary notice"
+                  onClick={() => setSavedSummaryBanner(null)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {activeView?.hasMore && (
           <div className="flex justify-center pt-2">
@@ -1224,6 +1283,7 @@ export function HubChatView({
                       })
                     }
                   }}
+                  onDismiss={onDismiss}
                 />
               )
             })}
@@ -1273,34 +1333,33 @@ export function HubChatView({
         onClose={() => setDirBrowserOpen(false)}
       />
 
-      <ConfirmDialog
+      <RemoveSessionDialog
         open={deleteThreadId !== null}
-        title="Delete Hub thread?"
-        description="Remove this thread session from the Hub workspace."
-        confirmLabel="Delete"
-        destructive
-        onCancel={() => setDeleteThreadId(null)}
-        onConfirm={() => {
-          if (!deleteThreadId) return
-          const target = deleteThreadId
-          setDeleteThreadId(null)
-          void hubApi
-            .deleteHubSession(target)
-            .then(() => {
-              clearSessionScrollPosition(target)
-              dispatchHub({ type: "closeChatSession", sessionId: target })
-              if (selectedAgentId) {
-                return hubApi.fetchAgentThreads(selectedAgentId).then((res) =>
-                  dispatchHub({
-                    type: "setAgentThreads",
-                    agentId: selectedAgentId,
-                    threads: res.threads,
-                  }),
-                )
-              }
-              return undefined
+        sessionId={deleteThreadId}
+        onClose={() => setDeleteThreadId(null)}
+        onError={(message) => dispatchHub({ type: "setError", message })}
+        onRemoved={(result) => {
+          clearSessionScrollPosition(result.sessionId)
+          dispatchHub({ type: "closeChatSession", sessionId: result.sessionId })
+          if (result.summarized && result.summary) {
+            setSavedSummaryBanner({
+              summary: result.summary,
+              usedFallback: result.usedFallback,
             })
-            .catch((err) => reportHubError(err, "Failed to delete thread"))
+          }
+          if (selectedAgentId) {
+            void hubApi
+              .fetchAgentThreads(selectedAgentId)
+              .then((res) =>
+                dispatchHub({
+                  type: "setAgentThreads",
+                  agentId: selectedAgentId,
+                  threads: res.threads,
+                }),
+              )
+              .catch((err) => reportHubError(err, "Failed to refresh threads"))
+          }
+          onRefreshHub?.()
         }}
       />
     </div>

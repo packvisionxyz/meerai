@@ -48,6 +48,7 @@ import { BlueprintExportDialog } from "@/features/hub/flow/blueprint-export-dial
 import { HubPage } from "@/features/hub/hub-page.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
 import { useHubActionMap } from "@/features/hub/use-hub-action.ts"
+import { WorkspaceBrainSection } from "@/features/hub/workspace/workspace-brain-section.tsx"
 import { WorkspaceMcpSection } from "@/features/hub/workspace/workspace-mcp-section.tsx"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
@@ -156,9 +157,11 @@ export function HubWorkspaceView({
   const [envKey, setEnvKey] = useState("")
   const [envValue, setEnvValue] = useState("")
   const [envSecret, setEnvSecret] = useState(true)
-  const [tgEnabled, setTgEnabled] = useState(catalog?.telegram.enabled ?? false)
+  const [tgEnabled, setTgEnabled] = useState(
+    catalog?.telegram?.enabled ?? false,
+  )
   const [tgChatId, setTgChatId] = useState(
-    catalog?.telegram.chat_id ? String(catalog.telegram.chat_id) : "0",
+    catalog?.telegram?.chat_id ? String(catalog.telegram.chat_id) : "0",
   )
   const [tgBotToken, setTgBotToken] = useState("")
   const [subName, setSubName] = useState("")
@@ -191,8 +194,8 @@ export function HubWorkspaceView({
     setMaxCost(catalog.max_cost_usd != null ? String(catalog.max_cost_usd) : "")
     setCostWindow(catalog.cost_window)
     setNetworkMode(catalog.network_policy?.mode ?? "allowlist")
-    setTgEnabled(catalog.telegram.enabled)
-    setTgChatId(String(catalog.telegram.chat_id || 0))
+    setTgEnabled(catalog.telegram?.enabled ?? false)
+    setTgChatId(String(catalog.telegram?.chat_id || 0))
   }, [wsPath, catalog, onCatalogUpdated])
 
   const wsLinks = links.filter(
@@ -229,6 +232,7 @@ export function HubWorkspaceView({
           onChange={setSection}
           options={[
             { value: "general", label: "General" },
+            { value: "brain", label: "Brain" },
             { value: "integrations", label: "Integrations" },
             { value: "extensions", label: "Extensions" },
             { value: "access", label: "Access" },
@@ -239,6 +243,10 @@ export function HubWorkspaceView({
           <div className="border-border bg-surface-subtle text-foreground rounded-xl border px-3.5 py-2.5">
             {statusNote}
           </div>
+        )}
+
+        {section === "brain" && (
+          <WorkspaceBrainSection workspace={wsPath} onError={onError} />
         )}
 
         {section === "general" && (

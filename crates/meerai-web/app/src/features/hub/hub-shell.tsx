@@ -6,6 +6,7 @@ import {
   ListIcon,
   RefreshIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   WorkflowSquareIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -135,6 +136,11 @@ export function HubShell() {
     [],
   )
 
+  const handleRefresh = useCallback(
+    () => void streamRef.current?.bootstrap(),
+    [],
+  )
+
   const {
     busyKeys,
     errorByKey,
@@ -144,10 +150,12 @@ export function HubShell() {
     onAllowSession: handleAttentionAllowSession,
     onDecline: handleAttentionDecline,
     onProvideEnv: handleAttentionProvideEnv,
+    onDismiss: handleAttentionDismiss,
   } = useAttentionActions({
     items: attention,
     scopeKey: hub.attentionOpen ? wsPath : null,
     onRefresh: refreshInbox,
+    onRefreshRuns: handleRefresh,
   })
 
   const handleAttentionTrust = useCallback(
@@ -221,10 +229,6 @@ export function HubShell() {
     (agentId: string, threads: HubThreadSummaryDto[]) =>
       dispatchHub({ type: "setAgentThreads", agentId, threads }),
     [dispatchHub],
-  )
-  const handleRefresh = useCallback(
-    () => void streamRef.current?.bootstrap(),
-    [],
   )
   const handleBoardError = useCallback(
     (message: string) => dispatchHub({ type: "setError", message }),
@@ -387,6 +391,30 @@ export function HubShell() {
                   aria-hidden="true"
                 />
                 <span className="hidden sm:inline">Trust</span>
+              </Button>
+            )}
+            {selectedWs && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label="Workspace brain"
+                onClick={() => {
+                  dispatchHub({ type: "setDisplayMode", mode: "classic" })
+                  dispatchHub({ type: "setActiveTab", tab: "workspace" })
+                  dispatchHub({
+                    type: "setWorkspaceSection",
+                    section: "brain",
+                  })
+                }}
+              >
+                <HugeiconsIcon
+                  icon={SparklesIcon}
+                  strokeWidth={2}
+                  className="text-primary size-3"
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">Brain</span>
               </Button>
             )}
             <Button
@@ -627,11 +655,20 @@ export function HubShell() {
               })
             }
             onRefreshInbox={() => void streamRef.current?.refreshInbox()}
+            onRefreshHub={handleRefresh}
             onOpenWorkspaceMcp={() => {
               dispatchHub({ type: "setActiveTab", tab: "workspace" })
               dispatchHub({
                 type: "setWorkspaceSection",
                 section: "integrations",
+              })
+            }}
+            onOpenWorkspaceBrain={() => {
+              dispatchHub({ type: "setDisplayMode", mode: "classic" })
+              dispatchHub({ type: "setActiveTab", tab: "workspace" })
+              dispatchHub({
+                type: "setWorkspaceSection",
+                section: "brain",
               })
             }}
           />
@@ -670,6 +707,7 @@ export function HubShell() {
               dispatchHub({ type: "openChatSession", sessionId })
               dispatchHub({ type: "setActiveTab", tab: "chat" })
             }}
+            onRefresh={handleRefresh}
             onError={(message) => dispatchHub({ type: "setError", message })}
           />
         ) : hub.activeTab === "triggers" ? (
@@ -711,6 +749,7 @@ export function HubShell() {
               })
             }
             onRefresh={() => void streamRef.current?.refreshInbox()}
+            onRefreshRuns={handleRefresh}
             onError={(message) => dispatchHub({ type: "setError", message })}
             onTrust={(ws) =>
               dispatchHub({
@@ -775,6 +814,7 @@ export function HubShell() {
         onAnswer={handleAttentionAnswer}
         onTrust={handleAttentionTrust}
         onOpenSession={handleAttentionOpenSession}
+        onDismiss={handleAttentionDismiss}
       />
 
       <CreateWorkspaceWizard

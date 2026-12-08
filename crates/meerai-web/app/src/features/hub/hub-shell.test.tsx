@@ -39,17 +39,32 @@ const WORKSPACE = {
 }
 
 function bodyFor(url: string): unknown {
+  if (url.includes("/api/hub/workspaces/memories")) return { memories: [] }
   if (url.includes("/api/hub/workspaces/catalog")) {
     return {
       workspace: "/repo/hub-demo",
-      agents: [],
-      skills: [],
+      cost_window: "daily",
+      telegram: {
+        configured: false,
+        enabled: false,
+        trust_state: "absent",
+        token_stored: false,
+        chat_id: 0,
+        allowed_user_ids: [],
+        notify_approvals: true,
+        notify_permissions: true,
+        notify_questions: true,
+        notify_failures: true,
+        notify_completions: false,
+        allow_chat: false,
+        poll_timeout_secs: 25,
+        connected: false,
+      },
       mcp_servers: [],
-      tools: [],
       subagents: [],
+      tools: [],
+      env_vars: [],
       external_dirs: [],
-      env: [],
-      links: [],
       warnings: [],
     }
   }
@@ -397,5 +412,61 @@ describe("HubShell", () => {
         approve: false,
       })
     })
+  })
+
+  it("dismisses a failed_run from AttentionDrawer via DELETE /api/hub/runs/<id>", async () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        attentionOpen: true,
+        agents: [
+          {
+            id: "w-1",
+            workspace: WORKSPACE.workspace,
+            name: "builder",
+            role: "worker",
+          } as never,
+        ],
+        runs: [
+          {
+            id: "run-err",
+            agent_id: "w-1",
+            session_id: "ses-err",
+            trigger_id: null,
+            task_id: null,
+            prompt: "Fix build",
+            state: "failed",
+            error: "Build failed",
+            started_at_ms: 10,
+            ended_at_ms: 20,
+          } as never,
+        ],
+      },
+    })
+    render(<HubShell />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    await waitFor(() => {
+      const fetchMock = vi.mocked(fetch)
+      const hit = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).includes("/api/hub/runs/run-err") &&
+          (init as RequestInit | undefined)?.method === "DELETE",
+      )
+      expect(hit).toBeTruthy()
+    })
+  })
+
+  it("opens the Workspace Brain section from the header Brain button", async () => {
+    seed()
+    render(<HubShell />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace brain" }))
+
+    expect(useHubStore.getState().hub.activeTab).toBe("workspace")
+    expect(useHubStore.getState().hub.workspaceSection).toBe("brain")
+    expect(await screen.findByText("Orchestrator Brain")).toBeTruthy()
   })
 })

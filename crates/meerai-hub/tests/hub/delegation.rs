@@ -853,3 +853,188 @@ async fn monotonic_child_usage_cost_rolls_through_registry_into_hub_run() {
     );
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn workspace_brain_crud_and_runtime_context_injection() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-brain");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-brain.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener);
+
+    register_ws(&engine, &ws, "orch-brain");
+    let canonical = ws.canonicalize().unwrap().to_string_lossy().to_string();
+
+    let notice = engine
+        .runner()
+        .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
+            workspace: canonical.clone(),
+            id: None,
+            kind: "notice".into(),
+            title: "Staging DB resets nightly".into(),
+            body: "Re-seed fixtures before integration runs.".into(),
+            pinned: Some(false),
+        })
+        .unwrap();
+    assert_eq!(notice.kind, meerai_store::ProjectMemoryKind::Notice);
+    assert!(!notice.pinned);
+
+    let pinned = engine
+        .runner()
+        .set_workspace_memory_pinned(&canonical, &notice.id, true)
+        .unwrap();
+    assert!(pinned.pinned);
+
+    let hits = engine
+        .runner()
+        .list_workspace_memories(&canonical, Some("fixtures"))
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, notice.id);
+
+    let brief =
+        meerai_hub::build_orchestrator_runtime_context(&store, &canonical, 180, 1_000).unwrap();
+    assert!(brief.contains("[Brain]"));
+    assert!(brief.contains("Staging DB resets nightly"));
+
+    engine
+        .runner()
+        .delete_workspace_memory(&canonical, &notice.id)
+        .unwrap();
+    assert!(
+        engine
+            .runner()
+            .list_workspace_memories(&canonical, None)
+            .unwrap()
+            .is_empty()
+    );
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn summarize_and_delete_thread_saves_memory_keeps_tasks_and_rejects_active_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-sum-del");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-sum-del.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    register_ws(&engine, &ws, "orch-sum-del");
+    let canonical = ws.canonicalize().unwrap().to_string_lossy().to_string();
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-sum-del"));
+    let task = engine
+        .runner()
+        .upsert_task(meerai_hub::UpsertTaskRequest {
+            id: None,
+            workspace: canonical.clone(),
+            title: "Ship release notes".into(),
+            goal: "Prepare changelog summary".into(),
+            status: None,
+            assigned_agent_id: None,
+            active_run_id: None,
+            summary: None,
+        })
+        .unwrap();
+
+    let run = engine
+        .runner()
+        .run_delegated(
+            &worker.id,
+            "draft release notes".into(),
+            Some(task.id.clone()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let handle = wait_for_worker(&opener, run.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("t-sum"),
+            model: "gpt-4o".into(),
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    let active_err = engine
+        .runner()
+        .summarize_and_delete_thread(&run.session_id, Some("outcomes"))
+        .await
+        .unwrap_err();
+    assert!(matches!(active_err, HubError::Conflict(_)));
+
+    opener.push_event(
+        run.session_id.as_str(),
+        10,
+        meerai_session::SessionEvent::UserMessage {
+            source: meerai_session::InputSource::User,
+            content: vec![meerai_session::ContentBlock::Text(
+                "draft release notes".into(),
+            )],
+        },
+    );
+    opener.push_event(
+        run.session_id.as_str(),
+        20,
+        meerai_session::SessionEvent::AssistantMessage {
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+            content: vec![meerai_session::ContentBlock::Text(
+                "Drafted release notes in CHANGELOG.md".into(),
+            )],
+            tool_calls: Vec::new(),
+            call_signatures: Vec::new(),
+            usage: Default::default(),
+            stream_digest: Default::default(),
+        },
+    );
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-sum"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+
+    let outcome = engine
+        .runner()
+        .summarize_and_delete_thread(&run.session_id, Some("outcomes"))
+        .await
+        .unwrap();
+    assert!(outcome.deleted);
+    assert!(!outcome.used_model);
+    let saved = outcome.memory.expect("summary memory saved to Brain");
+    assert_eq!(
+        saved.source_session_id.as_deref(),
+        Some(run.session_id.as_str())
+    );
+    assert!(saved.body.contains("Drafted release notes in CHANGELOG.md"));
+    assert!(store.hub().get_run(&run.id).unwrap().is_none());
+
+    let task_after = store
+        .hub()
+        .get_task(&task.id)
+        .unwrap()
+        .expect("task preserved");
+    assert_eq!(task_after.title, "Ship release notes");
+    assert!(task_after.active_run_id.is_none());
+
+    engine.shutdown();
+}

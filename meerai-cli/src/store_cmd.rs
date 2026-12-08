@@ -234,5 +234,6 @@ fn kind_label(kind: ProjectMemoryKind) -> &'static str {
         ProjectMemoryKind::Progress => "progress",
         ProjectMemoryKind::Fact => "fact",
         ProjectMemoryKind::Convention => "convention",
+        ProjectMemoryKind::Notice => "notice",
     }
 }

@@ -10,11 +10,13 @@ export function useAttentionActions({
   items,
   scopeKey,
   onRefresh,
+  onRefreshRuns,
   onError,
 }: {
   items: ReadonlyArray<AttentionItem>
   scopeKey?: string | null
   onRefresh: () => void
+  onRefreshRuns?: () => void
   onError?: (message: string) => void
 }) {
   const actions = useHubActionMap()
@@ -217,6 +219,22 @@ export function useAttentionActions({
     [clearEnvDraft, onError, onRefresh, run],
   )
 
+  const onDismiss = useCallback(
+    (item: AttentionItem) => {
+      if (item.kind !== "failed_run" || !item.runId) return
+      const runId = item.runId
+      void run(
+        item.id,
+        () => hubApi.deleteHubRun(runId),
+        "Failed to dismiss run",
+        onError,
+      ).then((ok) => {
+        if (ok !== undefined) (onRefreshRuns ?? onRefresh)()
+      })
+    },
+    [onError, onRefresh, onRefreshRuns, run],
+  )
+
   return {
     busyKeys,
     errorByKey,
@@ -226,5 +244,6 @@ export function useAttentionActions({
     onAllowSession,
     onDecline,
     onProvideEnv,
+    onDismiss,
   }
 }

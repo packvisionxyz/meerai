@@ -34,6 +34,8 @@ import type {
   HubAgentDto,
   HubAgentThreadsResponse,
   HubEnvRequestDto,
+  HubMemoriesResponse,
+  HubMemoryDto,
   HubNotificationDto,
   HubPermissionRequestDto,
   HubRunDto,
@@ -45,6 +47,7 @@ import type {
   ImportBlueprintRequest,
   InboxActionResponse,
   InboxItemDto,
+  PinHubMemoryRequest,
   PromptAttachmentDto,
   ProvideHubEnvRequest,
   ProvidersResponse,
@@ -53,6 +56,7 @@ import type {
   RewindSessionRequest,
   RunNowRequest,
   RunStartedResponse,
+  SaveHubMemoryRequest,
   SaveWorkspaceBoardRequest,
   SaveWorkspaceMcpCredentialsRequest,
   SaveWorkspaceTelegramRequest,
@@ -64,6 +68,8 @@ import type {
   SetWorkspaceEnvRequest,
   StartWorkspaceMcpAuthRequest,
   StartWorkspaceMcpAuthResponse,
+  SummarizeAndDeleteSessionRequest,
+  SummarizeAndDeleteSessionResponse,
   TestWorkspaceTelegramRequest,
   TestWorkspaceTelegramResponse,
   ToggleTriggerRequest,
@@ -1319,4 +1325,73 @@ export function exportWorkspaceBlueprint(
     ExportBlueprintResponse,
     WorkspaceBlueprintResponse
   >("/api/hub/workspaces/blueprint/export", body, fetchImpl)
+}
+
+export function fetchWorkspaceMemories(
+  workspace: string,
+  query?: string,
+  fetchImpl?: FetchImpl,
+): Promise<HubMemoriesResponse> {
+  const params = new URLSearchParams({ workspace })
+  const trimmedQuery = query?.trim()
+  if (trimmedQuery) {
+    params.set("query", trimmedQuery)
+  }
+  return apiRequest<HubMemoriesResponse>(
+    `/api/hub/workspaces/memories?${params.toString()}`,
+    { method: "GET", ...opts(fetchImpl) },
+  )
+}
+
+export function saveWorkspaceMemory(
+  body: SaveHubMemoryRequest,
+  fetchImpl?: FetchImpl,
+): Promise<HubMemoryDto> {
+  return apiRequest<HubMemoryDto>("/api/hub/workspaces/memories", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export function pinWorkspaceMemory(
+  memoryId: string,
+  body: PinHubMemoryRequest,
+  fetchImpl?: FetchImpl,
+): Promise<HubMemoryDto> {
+  return apiRequest<HubMemoryDto>(
+    `/api/hub/workspaces/memories/${encodeURIComponent(memoryId)}/pin`,
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export function deleteWorkspaceMemory(
+  workspace: string,
+  memoryId: string,
+  fetchImpl?: FetchImpl,
+): Promise<{ deleted: boolean }> {
+  const params = new URLSearchParams({ workspace })
+  return apiRequest<{ deleted: boolean }>(
+    `/api/hub/workspaces/memories/${encodeURIComponent(memoryId)}?${params.toString()}`,
+    { method: "DELETE", ...opts(fetchImpl) },
+  )
+}
+
+export function summarizeAndDeleteHubSession(
+  sessionId: string,
+  body: SummarizeAndDeleteSessionRequest = { focus: null },
+  fetchImpl?: FetchImpl,
+): Promise<SummarizeAndDeleteSessionResponse> {
+  return apiRequest<SummarizeAndDeleteSessionResponse>(
+    `/api/hub/sessions/${encodeURIComponent(sessionId)}/summarize-delete`,
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
+  )
 }

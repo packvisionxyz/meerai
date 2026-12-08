@@ -50,6 +50,7 @@ function mount(overrides: Partial<Parameters<typeof AttentionDrawer>[0]> = {}) {
   const onProvideEnv = vi.fn()
   const onTrust = vi.fn()
   const onOpenSession = vi.fn()
+  const onDismiss = vi.fn()
   const onFilterChange = vi.fn()
   const onClose = vi.fn()
   const onOpenRecovery = vi.fn()
@@ -75,6 +76,7 @@ function mount(overrides: Partial<Parameters<typeof AttentionDrawer>[0]> = {}) {
       onProvideEnv={onProvideEnv}
       onTrust={onTrust}
       onOpenSession={onOpenSession}
+      onDismiss={onDismiss}
       {...overrides}
     />,
   )
@@ -86,6 +88,7 @@ function mount(overrides: Partial<Parameters<typeof AttentionDrawer>[0]> = {}) {
     onProvideEnv,
     onTrust,
     onOpenSession,
+    onDismiss,
     onFilterChange,
     onClose,
     onOpenRecovery,
@@ -233,5 +236,22 @@ describe("AttentionDrawer", () => {
 
     fireEvent.keyDown(document, { key: "Escape" })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("routes failed_run Open session and Dismiss actions", () => {
+    const failed = item({
+      id: "run:run-1",
+      kind: "failed_run",
+      severity: "error",
+      title: "Tool timed out",
+      requestId: null,
+      runId: "run-1",
+      sessionId: "ses-1",
+    })
+    const { onOpenSession, onDismiss } = mount({ items: [failed] })
+    fireEvent.click(screen.getByRole("button", { name: "Open session" }))
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(onOpenSession).toHaveBeenCalledWith(failed)
+    expect(onDismiss).toHaveBeenCalledWith(failed)
   })
 })

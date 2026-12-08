@@ -214,6 +214,7 @@ export function AttentionDrawer({
                   onProvideEnv={actions.onProvideEnv}
                   onTrust={actions.onTrust}
                   onOpenSession={actions.onOpenSession}
+                  onDismiss={actions.onDismiss}
                 />
               )
             })

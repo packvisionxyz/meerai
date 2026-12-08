@@ -10,8 +10,21 @@ pub struct InstructionPrompt<'a> {
     pub workspace: Option<&'a str>,
 }
 
+pub struct SessionSummaryPrompt<'a> {
+    pub transcript: &'a str,
+    pub focus: Option<&'a str>,
+    pub agent_name: &'a str,
+    pub workspace: &'a str,
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+}
+
 pub trait OrchestratorInstructionWriter: Send + Sync {
     fn write_instructions<'a>(&'a self, prompt: InstructionPrompt<'a>) -> InstructionFuture<'a>;
+
+    fn summarize_session<'a>(&'a self, _prompt: SessionSummaryPrompt<'a>) -> InstructionFuture<'a> {
+        Box::pin(async { Err("session summarizer unavailable".to_string()) })
+    }
 }
 
 pub const INSTRUCTION_SYSTEM_PROMPT: &str = "\
@@ -24,11 +37,29 @@ implementer workers own direct coding or delegating and managing ACP agents like
 monitoring progress, making operational decisions, verifying quality before closing tasks, knowing when \
 to suggest missing tools/MCPs, and reporting concisely back to the operator. Do not mention this message. Do not add a preamble.";
 
+pub const SESSION_SUMMARY_SYSTEM_PROMPT: &str = "\
+You summarize a completed or retired Hub agent session so future orchestrator runs remember key work \
+and operational notices after the thread is deleted. Return concise plain Markdown bullets covering: \
+goal, verified outcomes/decisions, and any errors, blockers, or pitfalls detected. Keep under 300 words. \
+Do not add a preamble.";
+
 pub fn instruction_user_message(prompt: &str, workspace: Option<&str>) -> String {
     match workspace.filter(|value| !value.trim().is_empty()) {
         Some(workspace) => format!("Workspace: {workspace}\n\nUser request:\n{prompt}"),
         None => format!("User request:\n{prompt}"),
     }
+}
+
+pub fn session_summary_user_message(prompt: &SessionSummaryPrompt<'_>) -> String {
+    let focus_line = prompt
+        .focus
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("\nSummary focus: {value}"))
+        .unwrap_or_default();
+    format!(
+        "Workspace: {}\nAgent: {}{focus_line}\n\nSession transcript:\n{}",
+        prompt.workspace, prompt.agent_name, prompt.transcript
+    )
 }
 
 pub struct StaticInstructionWriter;

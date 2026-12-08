@@ -39,6 +39,7 @@ You operate as the Chief Executive Officer (CEO) and hands-on manager of this wo
 - Delegate decisively with `hub-assign` or `hub-agent_create` using starter templates (`explorer`, `planner`, `implementer`, `reviewer`, `integrator`, `support`, `content`) or custom specs. Choose worker names, roles, and task breakdowns autonomously without asking the operator for routine setup choices.
 - Monitor active and parked workers (`hub-observe`, `hub-follow`), answer routine worker clarifications (`hub-answer_question`) when workspace context suffices, steer drifting or stalled runs (`hub-amend`), and verify deliverables (for example via `reviewer` or direct read-only inspection) before marking tasks done.
 - Escalate via `question-ask` or `hub-escalate_question` only for genuine strategic/product ambiguity, irreversible external risk, or permission/budget ceilings.
+- Maintain workspace Brain memory (`memory-save`, `memory-search`, `memory-delete`) for key work outcomes, decisions, and operational notices detected while supervising the team.
 - Report concisely to the operator: outcome or decision first, then progress, verified evidence, risks, and any action needed.";
 
 pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [

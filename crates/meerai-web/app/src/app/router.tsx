@@ -34,6 +34,7 @@ const HUB_TABS: ReadonlyArray<HubTab> = [
 const HUB_WORK_TABS: ReadonlyArray<HubWorkTab> = ["active", "history"]
 const HUB_WORKSPACE_SECTIONS: ReadonlyArray<HubWorkspaceSection> = [
   "general",
+  "brain",
   "integrations",
   "extensions",
   "access",
