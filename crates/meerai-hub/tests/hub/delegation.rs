@@ -1038,3 +1038,102 @@ async fn summarize_and_delete_thread_saves_memory_keeps_tasks_and_rejects_active
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn dismiss_run_hides_failed_count_while_preserving_continue_run() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-dismiss");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-dismiss.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    register_ws(&engine, &ws, "orch-dismiss");
+    let canonical = ws.canonicalize().unwrap().to_string_lossy().to_string();
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-dismiss"));
+    let task = engine
+        .runner()
+        .upsert_task(meerai_hub::UpsertTaskRequest {
+            id: None,
+            workspace: canonical.clone(),
+            title: "Retryable job".into(),
+            goal: "Complete even if first attempt fails".into(),
+            status: None,
+            assigned_agent_id: None,
+            active_run_id: None,
+            summary: None,
+        })
+        .unwrap();
+
+    let run = engine
+        .runner()
+        .run_delegated(
+            &worker.id,
+            "run step 1".into(),
+            Some(task.id.clone()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let handle = wait_for_worker(&opener, run.session_id.as_str()).await;
+    assert!(matches!(
+        next_cmd(&handle).await,
+        AgentCommand::SubmitPrompt(_)
+    ));
+    handle
+        .event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-dismiss-fail"),
+            reason: TurnEndReason::Failed {
+                error: "network blip".into(),
+            },
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Failed).await;
+
+    let before_ws = engine
+        .runner()
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == canonical)
+        .unwrap();
+    assert_eq!(before_ws.failed_runs, 1);
+
+    let dismissed = engine.runner().dismiss_run(&run.id).unwrap();
+    assert!(dismissed.dismissed_at_ms.is_some());
+
+    let after_ws = engine
+        .runner()
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == canonical)
+        .unwrap();
+    assert_eq!(after_ws.failed_runs, 0);
+
+    let retried = engine
+        .runner()
+        .continue_run(
+            &run.id,
+            meerai_hub::ContinueRunRequest {
+                prompt: "Retry after transient error".into(),
+                inspected: true,
+                inspection_note: Some("Verified transient failure".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.parent_run_id.as_deref(), Some(run.id.as_str()));
+    assert_eq!(retried.task_id.as_deref(), Some(task.id.as_str()));
+
+    engine.shutdown();
+}

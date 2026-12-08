@@ -737,7 +737,7 @@ async fn subagent_custom_definition_applies_permissions_and_model() {
     assert_eq!(
         review.system,
         Some(crate::prompt::append_model_identity(
-            "Review carefully.".to_string(),
+            "Review carefully.\n\nOutput style: Use BLUF (result or decision first, then support) for direct answers, and SBAR (Situation, Background, Assessment, Recommendation) for status updates or handovers.".to_string(),
             "openai::gpt-4o-mini"
         ))
     );

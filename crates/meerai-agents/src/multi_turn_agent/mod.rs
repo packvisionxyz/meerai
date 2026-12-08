@@ -58,9 +58,9 @@ const STEP_CONTINUE_NOTICE: &str = "Step budget reached. Continue now and finish
     the concrete change, run the check, and report the result. Do not summarize or list next steps.";
 
 const SUMMARY_INSTRUCTION: &str = "Summarize the transcript below as a compact state block. Use \
-    exactly these headings, each followed by terse bullets: Goal, Completed progress, Modified \
-    files, Key decisions, Open blockers. Do not add other headings, do not invent facts, and do \
-    not call tools.";
+    these headings, each followed by terse bullets: Goal, Completed progress, Modified \
+    files, Key decisions, Open blockers, Notices. Do not add other headings, do not invent facts, and \
+    do not call tools.";
 
 const SUMMARY_MESSAGE_TOKEN_LIMIT: u64 = 2_000;
 

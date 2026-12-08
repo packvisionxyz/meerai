@@ -264,15 +264,53 @@ impl SessionHost {
         merged
     }
 
-    pub fn memory_prompt_block(&self, context: Option<&ContextSettings>) -> Option<String> {
+    pub fn memory_prompt_block_for(
+        &self,
+        memory_root: &Path,
+        context: Option<&ContextSettings>,
+    ) -> Option<String> {
         let bytes = context
             .and_then(|context| context.memory_prompt_bytes)
             .unwrap_or(meerai_store::DEFAULT_MEMORY_PROMPT_BYTES as u64)
             as usize;
-        let project_root = find_project_root(&self.workspace_root);
         self.store()
             .ok()
-            .and_then(|store| load_memory_prompt(&store, &project_root, bytes))
+            .and_then(|store| load_memory_prompt(&store, memory_root, bytes))
+    }
+
+    pub fn memory_prompt_block(&self, context: Option<&ContextSettings>) -> Option<String> {
+        let project_root = find_project_root(&self.workspace_root);
+        self.memory_prompt_block_for(&project_root, context)
+    }
+
+    pub async fn compose_session_system(
+        &self,
+        workspace_root: &Path,
+        memory_root: Option<&Path>,
+        context: Option<&ContextSettings>,
+        include_launch_definitions: bool,
+    ) -> String {
+        if !self
+            .base_system
+            .starts_with(meerai_agents::prompt::BASE_SYSTEM_PROMPT)
+        {
+            return self.base_system.clone();
+        }
+        let memory_block = memory_root.and_then(|root| self.memory_prompt_block_for(root, context));
+        let composed = meerai_agents::prompt::compose_system_prompt_with_memory(
+            &self.launch_system,
+            workspace_root,
+            memory_block.as_deref(),
+        )
+        .await;
+        let mut system = meerai_agents::prompt::append_script_guidance(
+            composed,
+            self.script_runtime.map(ScriptRuntime::program),
+        );
+        if include_launch_definitions && !self.launch_definitions.is_empty() {
+            system.push_str(&self.launch_definitions);
+        }
+        system
     }
 
     pub fn resolve_session_provider_model(
@@ -877,19 +915,17 @@ impl SessionHost {
             tool_profile,
         );
         let memory_project_root = policy_project_root.clone();
-        let memory_store = if effective_read_only {
-            None
-        } else {
-            shared_store.clone()
-        };
-        if let Some(store) = &memory_store {
+        if let Some(store) = &shared_store {
             initial_tools.push(Box::new(
                 MemoryToolset::new(store.clone(), &memory_project_root)
-                    .with_source_session(Some(session.id().clone())),
+                    .with_source_session(Some(session.id().clone()))
+                    .with_read_only(effective_read_only),
             ));
-            initial_tools.push(Box::new(QuestionToolset));
-            if !is_hub_agent {
-                initial_tools.push(Box::new(WorkspaceToolset));
+            if !effective_read_only {
+                initial_tools.push(Box::new(QuestionToolset));
+                if !is_hub_agent {
+                    initial_tools.push(Box::new(WorkspaceToolset));
+                }
             }
         }
         if effective_skills.iter().any(|skill| skill.model_invocable) {
@@ -1066,6 +1102,8 @@ impl SessionHost {
         let subagent_profile = tool_profile;
         let subagent_allowlist = agent_allowlist.clone();
         let subagent_disabled = settings.disabled_tools.clone();
+        let subagent_store = shared_store.clone();
+        let subagent_memory_root = memory_project_root.clone();
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || effective_read_only;
             let mut tools = build_workspace_toolsets_for_profile(
@@ -1076,6 +1114,11 @@ impl SessionHost {
                 effective_sub_ro,
                 subagent_profile,
             );
+            if let Some(store) = &subagent_store {
+                tools.push(Box::new(
+                    MemoryToolset::new(store.clone(), &subagent_memory_root).with_read_only(true),
+                ));
+            }
             for server in mcp_for_subagents.servers() {
                 if !server.is_connectable() || effective_sub_ro {
                     continue;
@@ -1169,7 +1212,7 @@ impl SessionHost {
             agent.add_tool(LoopToolset::new(state.clone()));
             agent.add_shared_interceptor(Arc::new(LoopInterceptor::new(state)));
             agent.set_hooks(effective_hooks.clone());
-            if let Some(store) = memory_store {
+            if let Some(store) = shared_store {
                 agent.set_memory_capture(MemoryCapture::new(
                     store,
                     &memory_project_root,

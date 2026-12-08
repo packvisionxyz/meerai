@@ -795,6 +795,170 @@ async fn support_worker_subagent_cannot_use_tools_the_worker_lacks() {
     );
 }
 
+#[tokio::test]
+async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_new_memories() {
+    let dir = TempDir::new().unwrap();
+    let config_root = dir.path().join("config");
+    let sessions_root = dir.path().join("sessions");
+    let ws1 = dir.path().join("ws-boot");
+    let ws2 = dir.path().join("ws-worker");
+    std::fs::create_dir_all(&config_root).unwrap();
+    std::fs::create_dir_all(&ws1).unwrap();
+    std::fs::create_dir_all(&ws2).unwrap();
+    let canon_ws1 = ws1.canonicalize().unwrap();
+    let canon_ws2 = ws2.canonicalize().unwrap();
+
+    let store = open_store_for_config_dir(Some(&config_root)).unwrap();
+    let worker = store
+        .hub()
+        .create_agent(&NewHubAgent {
+            name: "explorer-1".to_string(),
+            workspace: canon_ws2.display().to_string(),
+            role: HubAgentRole::Worker,
+            state: HubAgentState::Active,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "plan".to_string(),
+            tool_profile: HubToolProfile::Readonly,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: Some(HubAgentCapabilities {
+                tools: vec![
+                    HubToolGrant {
+                        tool: "memory-search".to_string(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                    HubToolGrant {
+                        tool: "memory-get".to_string(),
+                        permission: HubPermissionLevel::Allow,
+                    },
+                ],
+                ..HubAgentCapabilities::default()
+            }),
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Never,
+            run_deadline_secs: 120,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+        .unwrap();
+
+    let settings = AppSettings::default();
+    let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+        &settings,
+        ProviderCatalog::new(),
+    )));
+    let expected_provider = runtime.read().unwrap().active_provider.clone();
+    let secrets: Arc<dyn meerai_common::secrets::SecretStore> =
+        Arc::new(meerai_common::secrets::MemorySecretStore::new());
+    let streamer = Arc::new(ProviderStreamer::new(
+        runtime.clone(),
+        secrets.clone(),
+        expected_provider.clone(),
+    ));
+    let mut session_config = SessionConfig::new(canon_ws2.clone());
+    session_config.root = sessions_root;
+    let base_system =
+        meerai_agents::prompt::compose_system_prompt_with_memory("", &canon_ws1, None).await;
+    let host = SessionHost {
+        paths: RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(config_root.clone()),
+            None,
+            Some(config_root.join("meerai.db")),
+        ),
+        workspace_root: canon_ws1.clone(),
+        session_config: session_config.clone(),
+        runtime,
+        secrets,
+        user_settings: std::sync::Mutex::new(settings.clone()),
+        settings,
+        script_runtime: None,
+        streamer,
+        approval_mode: ApprovalMode::Ask,
+        execution_world: Arc::new(meerai_tools::HostWorld::new()),
+        sensitive_env_vars: Vec::new(),
+        hooks: Arc::new(HookEngine::default()),
+        custom_agents: Vec::new(),
+        skill_catalog: Arc::new(Vec::new()),
+        base_system,
+        launch_system: String::new(),
+        launch_definitions: String::new(),
+        default_provider: expected_provider,
+        default_model: "gpt-4o".to_string(),
+        mcp: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+        mcp_runtime: Default::default(),
+        shared_routing: None,
+        hub_toolset_factory: None,
+        hub_env_resolver_factory: None,
+    };
+
+    let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws2.clone())
+        .await
+        .unwrap();
+    let built = host
+        .build_agent_with_options(
+            session,
+            "openai",
+            "gpt-4o",
+            "Base".to_string(),
+            false,
+            ApprovalMode::Ask,
+            Some(worker.id),
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let names = built.registered_tool_names();
+    assert!(
+        names.contains(&"memory-search".to_string()),
+        "got {names:?}"
+    );
+    assert!(names.contains(&"memory-get".to_string()), "got {names:?}");
+    assert!(!names.contains(&"memory-save".to_string()), "got {names:?}");
+    assert!(
+        !names.contains(&"memory-delete".to_string()),
+        "got {names:?}"
+    );
+
+    store
+        .memories()
+        .insert(&meerai_store::NewProjectMemory {
+            project_root: canon_ws2.display().to_string(),
+            kind: meerai_store::ProjectMemoryKind::Progress,
+            title: "Unpinned note".to_string(),
+            body: "Unpinned body should stay lazy".to_string(),
+            source_session_id: None,
+            pinned: false,
+        })
+        .unwrap();
+    store
+        .memories()
+        .insert(&meerai_store::NewProjectMemory {
+            project_root: canon_ws2.display().to_string(),
+            kind: meerai_store::ProjectMemoryKind::Notice,
+            title: "Fresh worker notice".to_string(),
+            body: "Reload-free Brain injection works".to_string(),
+            source_session_id: None,
+            pinned: true,
+        })
+        .unwrap();
+
+    let composed = host
+        .compose_session_system(&canon_ws2, Some(&canon_ws2), None, false)
+        .await;
+    assert!(composed.contains(&canon_ws2.display().to_string()));
+    assert!(composed.contains("Reload-free Brain injection works"));
+    assert!(!composed.contains("Unpinned body should stay lazy"));
+    assert!(composed.contains("Additional unpinned memories: 1 (1 progress)"));
+}
+
 fn uuid_like() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

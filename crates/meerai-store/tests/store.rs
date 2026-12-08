@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 13),
+            ("user_version", 14),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "13");
+        assert_eq!(version, "14");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -117,7 +117,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -167,7 +167,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -211,7 +211,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -1072,7 +1072,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1718,6 +1718,7 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
     let conn = Connection::open(&path)?;
     conn.execute_batch(
         "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+         ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_env_requests;
          DROP TABLE IF EXISTS hub_env_entries;",
@@ -1784,6 +1785,7 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
     let conn = Connection::open(&path)?;
     conn.execute_batch(
         "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
+         ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;",
     )?;
     conn.pragma_update(None, "user_version", 10)?;
@@ -1840,6 +1842,7 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
     let conn = Connection::open(&path)?;
     conn.execute_batch(
         "DROP TABLE mcp_tool_cache;
+         ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_ingress;",
     )?;
@@ -1961,5 +1964,96 @@ fn ingress_acceptance_is_atomic_and_rejects_key_reuse() -> Result<()> {
     let second = hub.accept_ingress(&draft("evt-2", "hash-c"))?;
     assert!(matches!(second.outcome, IngressOutcome::Accepted { .. }));
     assert_eq!(hub.list_runs(None, None, 10)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn dismiss_failed_run_marks_dismissed_without_deleting_run_or_dedup() -> Result<()> {
+    use meerai_store::{
+        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubToolProfile, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent,
+        NewHubRun, NewHubTrigger,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("dismiss.db"))?;
+    let hub = store.hub();
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "orch".to_string(),
+        workspace: "/tmp/ws-dismiss".to_string(),
+        role: HubAgentRole::Orchestrator,
+        state: HubAgentState::Active,
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "auto".to_string(),
+        tool_profile: HubToolProfile::Full,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Never,
+        run_deadline_secs: 300,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    let trigger = hub.create_trigger(&NewHubTrigger {
+        agent_id: agent.id.clone(),
+        kind: HubTriggerKind::Webhook,
+        spec: "secret".to_string(),
+        auth_mode: HubWebhookAuthMode::Bearer,
+        prompt: "run".to_string(),
+        enabled: true,
+        next_fire_ms: None,
+        timezone: None,
+    })?;
+    store.immediate(|tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project_root, cwd, agent_id, created_at_ms, updated_at_ms)
+             VALUES ('sess-dismiss', '/tmp/ws-dismiss', '/tmp/ws-dismiss', ?1, 1, 1)",
+            rusqlite::params![agent.id],
+        )?;
+        Ok(())
+    })?;
+    let run = hub.create_run(&NewHubRun {
+        agent_id: agent.id.clone(),
+        trigger_id: Some(trigger.id.clone()),
+        task_id: None,
+        parent_run_id: None,
+        chain_depth: 0,
+        session_id: "sess-dismiss".to_string(),
+        prompt: "webhook event".to_string(),
+        origin: HubRunOrigin::Webhook,
+        state: HubRunState::Failed,
+    })?;
+    hub.record_webhook_dedup(&trigger.id, "dedup-1", &run.id, "sess-dismiss")?;
+
+    let dismissed = hub
+        .dismiss_failed_run(&run.id)?
+        .expect("dismissed run returned");
+    assert!(dismissed.dismissed_at_ms.is_some());
+    assert!(hub.get_run(&run.id)?.is_some());
+    assert!(
+        hub.find_webhook_dedup(&trigger.id, "dedup-1")?.is_some(),
+        "dismissing must preserve webhook idempotency"
+    );
+
+    let done = hub.create_run(&NewHubRun {
+        agent_id: agent.id,
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        chain_depth: 0,
+        session_id: "sess-dismiss".to_string(),
+        prompt: "ok".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+    assert!(hub.dismiss_failed_run(&done.id).is_err());
     Ok(())
 }

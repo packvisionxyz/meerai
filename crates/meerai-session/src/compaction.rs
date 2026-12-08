@@ -5,12 +5,13 @@ use crate::projection::shadowed_ranges;
 pub const COMPACTED_MARKER: &str = "[compacted-history]";
 pub const COMPACTION_INTERRUPTED: &str = "compaction interrupted by process exit";
 
-const STATE_BLOCK_HEADINGS: [&str; 5] = [
+const STATE_BLOCK_HEADINGS: [&str; 6] = [
     "Goal",
     "Completed progress",
     "Modified files",
     "Key decisions",
     "Open blockers",
+    "Notices",
 ];
 
 fn live_compactable_events(events: &[LoggedEvent]) -> Vec<&LoggedEvent> {
@@ -119,6 +120,13 @@ pub fn plan_compaction_boundary_from(events: &[LoggedEvent], turn_id: &TurnId) -
     None
 }
 
+fn has_heading(block: &str, heading: &str) -> bool {
+    let needle = format!("## {}", heading.to_ascii_lowercase());
+    block
+        .lines()
+        .any(|line| line.trim().to_ascii_lowercase().starts_with(&needle))
+}
+
 pub fn summary_message(state_block: &str) -> String {
     let mut sections: Vec<String> = Vec::new();
     let block = state_block.trim();
@@ -126,7 +134,9 @@ pub fn summary_message(state_block: &str) -> String {
         sections.push(format!("## Summary\n{block}"));
     }
     for heading in STATE_BLOCK_HEADINGS {
-        sections.push(format!("## {heading}"));
+        if !has_heading(block, heading) {
+            sections.push(format!("## {heading}"));
+        }
     }
     format!("{COMPACTED_MARKER}\n\n{}\n", sections.join("\n\n"))
 }
@@ -406,6 +416,11 @@ mod tests {
             assert!(message.contains(&format!("## {heading}")), "{heading}");
         }
         assert!(summary_message("").starts_with(COMPACTED_MARKER));
+        let structured = summary_message(
+            "## Goal\nShip fix\n## Completed progress\nDone\n## Modified files\nNone\n## Key decisions\nKeep clean\n## Open blockers\nNone\n## Notices\nWatch limit",
+        );
+        assert_eq!(structured.matches("## Goal").count(), 1);
+        assert_eq!(structured.matches("## Notices").count(), 1);
     }
 
     #[test]

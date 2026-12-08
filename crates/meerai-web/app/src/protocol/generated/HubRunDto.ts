@@ -3,4 +3,4 @@ import type { HubParkedReason } from "./HubParkedReason";
 import type { HubRunOrigin } from "./HubRunOrigin";
 import type { HubRunState } from "./HubRunState";
 
-export type HubRunDto = { id: string, agent_id: string, trigger_id: string | null, task_id: string | null, parent_run_id: string | null, session_id: string, prompt: string, origin: HubRunOrigin, state: HubRunState, parked_reason: HubParkedReason | null, started_at_ms: number, ended_at_ms: number | null, last_event_at_ms: number | null, est_cost_usd: number | null, error: string | null, };
+export type HubRunDto = { id: string, agent_id: string, trigger_id: string | null, task_id: string | null, parent_run_id: string | null, session_id: string, prompt: string, origin: HubRunOrigin, state: HubRunState, parked_reason: HubParkedReason | null, started_at_ms: number, ended_at_ms: number | null, last_event_at_ms: number | null, est_cost_usd: number | null, error: string | null, dismissed_at_ms?: number | null, };

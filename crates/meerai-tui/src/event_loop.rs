@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use crossterm::event::EventStream;
 use futures::StreamExt;
 use meerai_agents::{AgentCommand, AgentEvent, SessionItem};
+use meerai_common::settings::find_project_root;
 use meerai_core::env::now_millis;
 use meerai_host::{
     HostActionContext, HostMcpAuthEvent, HostMcpServerInfo, LiveEntry, LiveSessionDetail,
@@ -702,7 +703,7 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 let workspace = app.workspace_root.clone();
                 let tx = loop_tx.clone();
                 tokio::spawn(async move {
-                    let project = workspace.display().to_string();
+                    let project = find_project_root(&workspace).display().to_string();
                     let result = match query {
                         Some(query) => opener.search_memories(&project, &query).await,
                         None => opener.list_memories(&project).await,
@@ -766,7 +767,7 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 let workspace = app.workspace_root.clone();
                 let tx = loop_tx.clone();
                 tokio::spawn(async move {
-                    let project = workspace.display().to_string();
+                    let project = find_project_root(&workspace).display().to_string();
                     let result = match action {
                         crate::app::MemoryModalAction::Delete => {
                             opener.delete_memory(&project, &id).await.map(|_| ())

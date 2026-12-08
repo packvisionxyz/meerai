@@ -819,6 +819,8 @@ pub struct HubRunDto {
     pub last_event_at_ms: Option<u64>,
     pub est_cost_usd: Option<f64>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

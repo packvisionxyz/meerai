@@ -231,6 +231,17 @@ describe("buildAttention", () => {
     expect(items[0]?.kind).toBe("failed_run")
   })
 
+  it("excludes dismissed failed runs", () => {
+    const items = buildAttention(
+      {
+        runs: [run({ id: "r-dismissed", dismissed_at_ms: 500 })],
+        agents: [AGENT],
+      },
+      WS,
+    )
+    expect(items).toEqual([])
+  })
+
   it("marks stale and interrupted sessions as recoverable", () => {
     const items = buildAttention(
       {

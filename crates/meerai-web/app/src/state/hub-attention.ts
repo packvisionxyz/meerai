@@ -223,7 +223,7 @@ export function buildAttention(
   const agentById = new Map(agents.map((a) => [a.id, a] as const))
 
   for (const run of input.runs ?? []) {
-    if (run.state !== "failed") continue
+    if (run.state !== "failed" || run.dismissed_at_ms != null) continue
     const owner = agentById.get(run.agent_id)
     if (!owner || owner.workspace !== workspace) continue
     items.push({

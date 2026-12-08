@@ -1228,6 +1228,19 @@ export function deleteHubRun(
   )
 }
 
+export function dismissHubRun(
+  runId: string,
+  fetchImpl?: FetchImpl,
+): Promise<HubRunDto> {
+  return apiRequest<HubRunDto>(
+    `/api/hub/runs/${encodeURIComponent(runId)}/dismiss`,
+    {
+      method: "POST",
+      ...opts(fetchImpl),
+    },
+  )
+}
+
 export function deleteHubTask(
   taskId: string,
   fetchImpl?: FetchImpl,

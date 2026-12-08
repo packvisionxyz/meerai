@@ -225,7 +225,7 @@ export function useAttentionActions({
       const runId = item.runId
       void run(
         item.id,
-        () => hubApi.deleteHubRun(runId),
+        () => hubApi.dismissHubRun(runId),
         "Failed to dismiss run",
         onError,
       ).then((ok) => {

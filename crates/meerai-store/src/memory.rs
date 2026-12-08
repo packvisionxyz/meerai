@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Store;
 
-pub const DEFAULT_MEMORY_PROMPT_BYTES: usize = 8 * 1024;
+pub const DEFAULT_MEMORY_PROMPT_BYTES: usize = 2 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,18 +253,46 @@ impl MemoryRepo {
             return Ok(None);
         }
         let memories = self.list(project_root)?;
+        if memories.is_empty() {
+            return Ok(None);
+        }
+        let (pinned, unpinned): (Vec<_>, Vec<_>) = memories.into_iter().partition(|m| m.pinned);
+        let footer = if unpinned.is_empty() {
+            String::new()
+        } else {
+            let counts = ProjectMemoryKind::ALL
+                .iter()
+                .filter_map(|&kind| {
+                    let count = unpinned.iter().filter(|m| m.kind == kind).count();
+                    (count > 0).then(|| format!("{count} {}", kind.as_str()))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Additional unpinned memories: {} ({counts}). Use `memory-search` and `memory-get` to retrieve on demand.\n",
+                unpinned.len(),
+            )
+        };
+
+        let pinned_budget = if footer.len() <= max_bytes {
+            max_bytes - footer.len()
+        } else {
+            max_bytes
+        };
         let mut block = String::new();
-        for memory in memories {
+        for memory in pinned {
             let entry = format!(
                 "- [{}] {}: {}\n",
                 memory.kind.as_str(),
                 memory.title,
                 memory.body
             );
-            if block.len() + entry.len() > max_bytes {
-                break;
+            if block.len() + entry.len() <= pinned_budget {
+                block.push_str(&entry);
             }
-            block.push_str(&entry);
+        }
+        if !footer.is_empty() && block.len() + footer.len() <= max_bytes {
+            block.push_str(&footer);
         }
         if block.trim().is_empty() {
             return Ok(None);
@@ -501,6 +529,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(block.starts_with("- [convention] pin: keep"));
+        assert!(
+            !block.contains(&"x".repeat(64)),
+            "unpinned bodies must not be preloaded"
+        );
+        assert!(block.contains("Additional unpinned memories: 20 (20 fact)"));
         assert!(block.len() <= DEFAULT_MEMORY_PROMPT_BYTES);
         assert!(repo.prompt_block("/work/repo", 0).unwrap().is_none());
         assert!(repo.prompt_block("/work/none", 4096).unwrap().is_none());
@@ -521,12 +554,20 @@ mod tests {
         assert_eq!(inserted.kind, ProjectMemoryKind::Notice);
         assert_eq!(
             repo.search("/work/repo", "idempotency_key").unwrap(),
-            vec![inserted]
+            vec![inserted.clone()]
         );
-        let block = repo
+        let unpinned_block = repo
             .prompt_block("/work/repo", DEFAULT_MEMORY_PROMPT_BYTES)
             .unwrap()
             .unwrap();
-        assert!(block.contains("- [notice] Avoid double webhook retries:"));
+        assert!(unpinned_block.contains("Additional unpinned memories: 1 (1 notice)"));
+        assert!(!unpinned_block.contains("Always pass idempotency_key"));
+
+        repo.set_pinned("/work/repo", &inserted.id, true).unwrap();
+        let pinned_block = repo
+            .prompt_block("/work/repo", DEFAULT_MEMORY_PROMPT_BYTES)
+            .unwrap()
+            .unwrap();
+        assert!(pinned_block.contains("- [notice] Avoid double webhook retries:"));
     }
 }

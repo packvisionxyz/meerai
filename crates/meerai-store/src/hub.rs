@@ -325,6 +325,8 @@ pub struct HubRun {
     pub last_event_at_ms: Option<u64>,
     pub est_cost_usd: Option<f64>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -995,6 +997,33 @@ impl HubRepo {
             tx.execute("DELETE FROM hub_runs WHERE session_id = ?1", [&sid])?;
             Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&sid])? > 0)
         })
+    }
+
+    pub fn dismiss_failed_run(&self, run_id: &str) -> Result<Option<HubRun>> {
+        let rid = normalize_nonempty(run_id, "run id")?;
+        let Some(run) = self.get_run(&rid)? else {
+            return Ok(None);
+        };
+        if !matches!(
+            run.state,
+            HubRunState::Failed | HubRunState::Cancelled | HubRunState::Interrupted
+        ) {
+            bail!(
+                "only failed, cancelled, or interrupted runs can be dismissed (got {})",
+                run.state.as_str()
+            );
+        }
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE hub_runs
+                 SET dismissed_at_ms = COALESCE(dismissed_at_ms, ?2)
+                 WHERE id = ?1",
+                params![&rid, now],
+            )?;
+            Ok(())
+        })?;
+        self.get_run(&rid)
     }
 
     pub fn delete_finished_run(&self, run_id: &str) -> Result<bool> {
@@ -1996,11 +2025,11 @@ const TASK_COLUMNS: &str = "id, workspace, orchestrator_id, title, goal, status,
 
 const RUN_COLUMNS: &str = "id, agent_id, trigger_id, task_id, parent_run_id, session_id, \
     prompt, origin, state, parked_reason, started_at_ms, ended_at_ms, last_event_at_ms, \
-    est_cost_usd, error, chain_depth";
+    est_cost_usd, error, chain_depth, dismissed_at_ms";
 
 const RUN_PREFIXED_COLUMNS: &str = "r.id, r.agent_id, r.trigger_id, r.task_id, r.parent_run_id, \
     r.session_id, r.prompt, r.origin, r.state, r.parked_reason, r.started_at_ms, r.ended_at_ms, \
-    r.last_event_at_ms, r.est_cost_usd, r.error, r.chain_depth";
+    r.last_event_at_ms, r.est_cost_usd, r.error, r.chain_depth, r.dismissed_at_ms";
 
 pub(crate) fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -2131,6 +2160,9 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<HubRun> {
         est_cost_usd: row.get(13)?,
         error: row.get(14)?,
         chain_depth: u32::try_from(row.get::<_, i64>(15)?).unwrap_or(0),
+        dismissed_at_ms: row
+            .get::<_, Option<i64>>(16)?
+            .and_then(|v| u64::try_from(v).ok()),
     })
 }
 

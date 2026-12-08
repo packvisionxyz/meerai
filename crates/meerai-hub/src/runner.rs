@@ -755,6 +755,7 @@ impl HubRunner {
                 .filter(|run| {
                     agent_ids.contains(run.agent_id.as_str())
                         && matches!(run.state, HubRunState::Failed | HubRunState::Interrupted)
+                        && run.dismissed_at_ms.is_none()
                 })
                 .count();
             let discovery = inspect_workspace(
@@ -2127,6 +2128,35 @@ impl HubRunner {
             self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
         }
         Ok(())
+    }
+
+    pub fn dismiss_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+        let hub = self.store.hub();
+        let Some(run) = hub.get_run(run_id)? else {
+            return Err(HubError::NotFound(format!("run {run_id} not found")));
+        };
+        if !matches!(
+            run.state,
+            HubRunState::Failed | HubRunState::Cancelled | HubRunState::Interrupted
+        ) {
+            return Err(HubError::BadRequest(format!(
+                "only failed, cancelled, or interrupted runs can be dismissed (got {})",
+                run.state.as_str()
+            )));
+        }
+        let updated = hub
+            .dismiss_failed_run(run_id)?
+            .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+        let workspace = hub
+            .get_agent(&updated.agent_id)?
+            .map(|agent| agent.workspace);
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: updated.clone(),
+        });
+        if let Some(workspace) = workspace {
+            self.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
+        }
+        Ok(updated)
     }
 
     pub fn delete_run(&self, run_id: &str) -> Result<(), HubError> {

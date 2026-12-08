@@ -41,6 +41,8 @@ pub const READ_ONLY_SUBAGENT_TOOLS: &[&str] = &[
     "lsp-go_to_definition",
     "lsp-find_references",
     "lsp-get_diagnostics",
+    "memory-search",
+    "memory-get",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +327,7 @@ impl ResolvedAgent<'_> {
     }
 
     fn system_prompt(&self) -> String {
-        match self {
+        let base = match self {
             Self::Builtin(agent) => agent.system_prompt.to_string(),
             Self::Custom(agent) => {
                 if agent.prompt.trim().is_empty() {
@@ -335,7 +337,10 @@ impl ResolvedAgent<'_> {
                     agent.prompt.clone()
                 }
             }
-        }
+        };
+        format!(
+            "{base}\n\nOutput style: Use BLUF (result or decision first, then support) for direct answers, and SBAR (Situation, Background, Assessment, Recommendation) for status updates or handovers."
+        )
     }
 
     fn model(&self, parent_model: &str) -> String {
@@ -1476,5 +1481,12 @@ mod lenient_tests {
                 .agent_rules()
                 .is_empty()
         );
+        let builtin_prompt =
+            ResolvedAgent::Builtin(find_builtin_agent("explore").unwrap()).system_prompt();
+        assert!(builtin_prompt.contains("BLUF"));
+        assert!(builtin_prompt.contains("SBAR"));
+        let custom_prompt = resolved.system_prompt();
+        assert!(custom_prompt.contains("BLUF"));
+        assert!(custom_prompt.contains("SBAR"));
     }
 }

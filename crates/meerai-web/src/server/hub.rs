@@ -963,6 +963,12 @@ async fn dispatch_hub_post(
             Err(err) => hub_err_response(err),
         };
     }
+    if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/dismiss") {
+        return match runner.dismiss_run(run_id) {
+            Ok(run) => json_response(StatusCode::OK, &run),
+            Err(err) => hub_err_response(err),
+        };
+    }
     if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "/queued-prompt") {
         let body: EditQueuedRunRequest = match parse_json(req).await {
             Ok(v) => v,

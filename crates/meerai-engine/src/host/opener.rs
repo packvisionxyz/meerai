@@ -139,12 +139,41 @@ impl SessionHost {
                 .unwrap_or(self.approval_mode)
         };
         let is_hub = agent_id.is_some();
+        let system = if is_hub {
+            if let Some((aid, Ok(store))) = agent_id.as_deref().zip(Some(self.store()))
+                && let Ok(Some(agent)) = store.hub().get_agent(aid)
+            {
+                let ws_root = Path::new(&agent.workspace);
+                let ws_settings = self.settings_for(ws_root);
+                let mem_root =
+                    (agent.role != meerai_store::HubAgentRole::Orchestrator).then_some(ws_root);
+                self.compose_session_system(
+                    &meta.cwd,
+                    mem_root,
+                    ws_settings.context.as_ref(),
+                    false,
+                )
+                .await
+            } else {
+                self.base_system.clone()
+            }
+        } else {
+            let project_root = find_project_root(&meta.cwd);
+            let ws_settings = self.settings_for(&meta.cwd);
+            self.compose_session_system(
+                &meta.cwd,
+                Some(&project_root),
+                ws_settings.context.as_ref(),
+                true,
+            )
+            .await
+        };
         let mut agent = self
             .build_agent_with_options(
                 session,
                 &provider,
                 &model,
-                self.base_system.clone(),
+                system,
                 transient,
                 approval_mode,
                 agent_id,
@@ -1130,14 +1159,14 @@ impl SessionOpener for SessionHost {
             .permissions
             .as_ref()
             .and_then(|value| rules_from_yaml(value).ok());
-        let memory_block = self.memory_prompt_block(merged.context.as_ref());
-        let base = meerai_agents::prompt::compose_system_prompt_with_memory(
-            &self.launch_system,
-            &self.workspace_root,
-            memory_block.as_deref(),
-        )
-        .await;
-        let system_prompt = format!("{base}{}", self.launch_definitions);
+        let system_prompt = self
+            .compose_session_system(
+                &self.workspace_root,
+                Some(&project_root),
+                merged.context.as_ref(),
+                true,
+            )
+            .await;
         let hooks_enabled = merged
             .hooks
             .as_ref()

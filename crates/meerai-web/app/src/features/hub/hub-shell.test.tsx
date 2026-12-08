@@ -414,7 +414,7 @@ describe("HubShell", () => {
     })
   })
 
-  it("dismisses a failed_run from AttentionDrawer via DELETE /api/hub/runs/<id>", async () => {
+  it("dismisses a failed_run from AttentionDrawer via POST /api/hub/runs/<id>/dismiss", async () => {
     useHubStore.setState({
       hub: {
         ...createInitialHubState(),
@@ -452,8 +452,8 @@ describe("HubShell", () => {
       const fetchMock = vi.mocked(fetch)
       const hit = fetchMock.mock.calls.find(
         ([url, init]) =>
-          String(url).includes("/api/hub/runs/run-err") &&
-          (init as RequestInit | undefined)?.method === "DELETE",
+          String(url).includes("/api/hub/runs/run-err/dismiss") &&
+          (init as RequestInit | undefined)?.method === "POST",
       )
       expect(hit).toBeTruthy()
     })

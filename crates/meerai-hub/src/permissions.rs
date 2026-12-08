@@ -20,6 +20,8 @@ const READ_TOOLS: &[&str] = &[
     "retrieval-repo_map",
     "lsp-*",
     "skill-load",
+    "memory-search",
+    "memory-get",
 ];
 
 #[derive(Clone, Debug)]
