@@ -135,7 +135,7 @@ pub(super) fn build_header_lines(app: &AppState) -> Vec<TaggedTranscriptLine> {
         logo_line(
             1,
             Span::styled(
-                "  Commands: /sessions, /new, /connect, /models, /help, @ (files).",
+                "  Commands: /sessions, /new, /connect, /model, /help, @ (files).",
                 Style::default().fg(theme::p().muted),
             ),
         ),

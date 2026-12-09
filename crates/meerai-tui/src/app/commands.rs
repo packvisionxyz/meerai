@@ -328,9 +328,6 @@ impl AppState {
             "/connect" | "/provider" => {
                 self.open_provider_select();
             }
-            "/models" => {
-                self.open_model_input();
-            }
             "/agent" => {
                 self.apply_agent(arg);
             }

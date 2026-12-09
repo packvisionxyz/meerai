@@ -242,7 +242,7 @@ Typing `/` opens completion. The implemented handler set
 | `/help` | Commands and shortcuts |
 | `/auth` | Credential sources and the default provider (status only; `/connect` configures) |
 | `/connect`, `/provider` | Configure or switch provider |
-| `/models`, `/model [name]` | Pick or set the model |
+| `/model [name]` | Pick or set the model |
 | `/effort [low\|medium\|high\|extrahigh\|max]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
 | `/temp` | Cycle the per-session temperature through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2`, then wrap. Never rewrites the effort |
 | `/sampling` | Sampling panel: reasoning effort and temperature override together. Left/Right cycle the effort tier; Tab moves between the two fields. The tier row lists only the levels the active model accepts (`low`/`medium`/`high`/`extra high`/`max`). |

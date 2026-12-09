@@ -87,7 +87,7 @@ pub(crate) const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Set model",
         hint: "ctrl+o",
         keywords: "model picker provider set",
-        action: PaletteAction::Slash("/models"),
+        action: PaletteAction::Slash("/model"),
     },
     PaletteCommand {
         section: "Approval",

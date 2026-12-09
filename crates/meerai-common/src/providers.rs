@@ -161,6 +161,13 @@ pub fn canonical_provider_id(raw: &str) -> String {
     }
 }
 
+fn strip_variant(model: &str) -> &str {
+    match model.rsplit_once(':') {
+        Some((base, variant)) if !base.is_empty() && !variant.is_empty() => base,
+        _ => model,
+    }
+}
+
 fn parse_adapter(adapter: Option<&str>) -> String {
     match adapter
         .unwrap_or("openai")
@@ -412,10 +419,16 @@ impl ProviderCatalog {
         let prefix = format!("{provider}/");
         let stripped = model.strip_prefix(prefix.as_str()).unwrap_or(model);
         let bare = stripped.rsplit("::").next().unwrap_or(stripped);
-        self.models.iter().find(|info| {
+        if let Some(info) = self.models.iter().find(|info| {
             info.provider == provider
                 && (info.id == model || info.id == stripped || info.id == bare)
-        })
+        }) {
+            return Some(info);
+        }
+        let base = strip_variant(bare);
+        self.models
+            .iter()
+            .find(|info| info.provider == provider && strip_variant(&info.id) == base)
     }
 
     pub fn sensitive_env_vars(&self) -> Vec<String> {
@@ -1096,13 +1109,13 @@ mod model_metadata_tests {
                 provider.id
             );
             assert!(
-                catalog.models_for_provider(&provider.id).len() <= 50,
+                catalog.models_for_provider(&provider.id).len() <= 500,
                 "{} exceeds the model cap",
                 provider.id
             );
         }
         let openrouter = catalog.models_for_provider("openrouter");
-        assert!(openrouter.len() <= 50);
+        assert!(openrouter.len() <= 500);
         assert!(
             openrouter
                 .iter()
@@ -1129,6 +1142,57 @@ mod model_metadata_tests {
             .model_info("gemini", "gemini::gemini-2.5-pro")
             .expect("genai spec lookup");
         assert_eq!(spec.context_window, Some(1_048_576));
+    }
+
+    #[test]
+    fn model_lookup_falls_back_across_variants() {
+        let catalog = ProviderCatalog::from_yaml(
+            "providers: []\nmodels:\n  - provider: openrouter\n    id: 'deepseek/deepseek-v4.1-flash-1017:tee'\n    input_cost_per_mtok: 0.3\n    output_cost_per_mtok: 1.2\n",
+        )
+        .unwrap();
+        let info = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+            .expect("a base id resolves to its variant entry");
+        assert_eq!(info.input_cost_per_mtok, Some(0.3));
+        assert_eq!(info.output_cost_per_mtok, Some(1.2));
+        let spec = catalog
+            .model_info(
+                "open_router",
+                "open_router::deepseek/deepseek-v4.1-flash-1017",
+            )
+            .expect("a genai spec resolves to its variant entry");
+        assert_eq!(spec.input_cost_per_mtok, Some(0.3));
+    }
+
+    #[test]
+    fn model_lookup_prefers_an_exact_match_over_a_variant() {
+        let catalog = ProviderCatalog::from_yaml(
+            "providers: []\nmodels:\n  - provider: openrouter\n    id: 'deepseek/deepseek-v4.1-flash-1017'\n    input_cost_per_mtok: 0.02\n  - provider: openrouter\n    id: 'deepseek/deepseek-v4.1-flash-1017:tee'\n    input_cost_per_mtok: 0.3\n",
+        )
+        .unwrap();
+        let info = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+            .expect("exact lookup");
+        assert_eq!(info.input_cost_per_mtok, Some(0.02));
+        let tee = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017:tee")
+            .expect("variant lookup");
+        assert_eq!(tee.input_cost_per_mtok, Some(0.3));
+    }
+
+    #[test]
+    fn bundled_openrouter_deepseek_flash_keeps_both_variants_priced() {
+        let catalog = ProviderCatalog::new();
+        let base = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+            .expect("the plain id stays in the catalog");
+        assert_eq!(base.input_cost_per_mtok, Some(0.02));
+        assert_eq!(base.output_cost_per_mtok, Some(0.2));
+        let tee = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017:tee")
+            .expect("the tee variant stays in the catalog");
+        assert_eq!(tee.input_cost_per_mtok, Some(0.3));
+        assert_eq!(tee.output_cost_per_mtok, Some(1.2));
     }
 
     #[test]

@@ -163,7 +163,6 @@ export function resolveSlashCommand(
         : { kind: "showUsageError", message: "Usage: /mode [ask|auto|plan]" }
     }
     case "model":
-    case "models":
     case "sampling":
       return { kind: "openModelPicker" }
     case "auth":

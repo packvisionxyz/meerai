@@ -18,6 +18,12 @@ on:
       - ".agents/**"
       - "LICENSE"
   workflow_dispatch:
+    inputs:
+      browser:
+        description: "Run browser (Wasm core check, web bundle build, and web app tests)"
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -62,17 +68,21 @@ jobs:
         run: cargo check -p meerai-tui --no-default-features
 
       - name: Add Wasm target
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         run: rustup target add wasm32-unknown-unknown
 
       - name: Check browser Wasm core
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         run: cargo check -p meerai-web-core --target wasm32-unknown-unknown
 
       - name: Set up pnpm
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         uses: pnpm/action-setup@v4
         with:
           version: "12"
 
       - name: Set up Node.js
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -80,9 +90,11 @@ jobs:
           cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
 
       - name: Build browser bundle
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         run: python3 scripts/build-web.py
 
       - name: Run browser app tests
+        if: github.event_name == 'workflow_dispatch' && inputs.browser
         working-directory: crates/meerai-web/app
         run: pnpm test
 

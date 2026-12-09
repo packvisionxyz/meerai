@@ -395,8 +395,7 @@ fn connect_flow_saves_key_deletes_and_selects_model() {
 fn model_input_accepts_manual_and_recent_models() {
     let (mut app, mut rx, _secrets) = test_app();
 
-    type_text(&mut app, "/models");
-    app.handle_key_event(key(KeyCode::Enter));
+    submit(&mut app, "/model");
     assert!(matches!(app.modal, Some(ActiveModal::ModelInput { .. })));
 
     type_text(&mut app, "custom-gemini-model");
@@ -413,8 +412,7 @@ fn model_input_accepts_manual_and_recent_models() {
         }
     );
 
-    type_text(&mut app, "/models");
-    app.handle_key_event(key(KeyCode::Enter));
+    submit(&mut app, "/model");
     app.handle_key_event(key(KeyCode::Down));
     assert!(matches!(
         app.modal,

@@ -157,7 +157,7 @@ the shell output. `Esc` closes the overlay. The
 result also lands in the transcript when it finishes; `q` closes the dialog.
 Long commands use the shell timeout (120 s).
 
-In the TUI: `/sessions`, `/new`, `/close`, `/connect`, `/models`, `/mode`,
+In the TUI: `/sessions`, `/new`, `/close`, `/connect`, `/model`, `/mode`,
 `/agent`, `/skill`, `/loop`, `/compact`, `/context`, `/diagnose`, `/memory`,
 `/remember`, `/routing`, `/subagent`, `/packs`, `/definitions`, `/effort`,
 `/sampling`, `/temperature`, `/vault-reset`, `/open`, `/diff`, `/rewind`, `/fork`,

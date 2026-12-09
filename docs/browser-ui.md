@@ -307,7 +307,7 @@ The launch surfaces always configure Basic auth. The four open rows are a librar
 | Toggle sidebar / Hub inspector | `Ctrl+B` | Toggles the Agent inspector, or the Hub inspector in Hub mode. Safe because the app has no `contenteditable` region. |
 | Cycle approval mode | `Alt+M` | `plan` → `ask` → `auto`. |
 | Sessions sidebar / Hub rail | `Alt+S` | Reveals and focuses the left Sessions panel, the same surface as `/sessions`; in Hub mode it toggles the workspace rail. |
-| Model picker | `Alt+L` | Opens the same modal as `/models`. |
+| Model picker | `Alt+L` | Opens the same modal as `/model`. |
 | Workspace diff | `Alt+Shift+D` | Opens the same view as `/diff`. |
 | Workspace search | `Alt+Shift+F` | Opens the same view as `/search`. |
 | Steer queued prompt or draft | `Alt+G` | Steers the oldest queued prompt, or the active draft when the queue is empty; does not use `Ctrl+G`. In Hub `Chat`, it steers the oldest queued message of the open thread into the running turn. |

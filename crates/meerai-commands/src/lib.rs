@@ -162,8 +162,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         false,
     ),
     both("/provider", "", "Switch or configure AI provider", false),
-    both("/models", "[name]", "Choose or set the active model", false),
-    both("/model", "[name]", "Switch active LLM model", true),
+    both("/model", "[name]", "Choose or set the active model", true),
     both(
         "/effort",
         "[low|medium|high|xhigh|max]",
