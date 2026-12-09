@@ -675,7 +675,9 @@ impl SessionTab {
                 });
             }
             AgentEvent::UsageUpdated {
-                usage, cumulative, ..
+                usage,
+                cumulative,
+                est_cost_usd,
             } => {
                 let session_prompt = cumulative.prompt_tokens.unwrap_or(0).max(0) as u64;
                 let session_completion = cumulative.completion_tokens.unwrap_or(0).max(0) as u64;
@@ -697,6 +699,7 @@ impl SessionTab {
                     total_tokens: usage.total_tokens,
                     cached_tokens: usage.cached_tokens,
                     cache_creation_tokens: usage.cache_creation_tokens,
+                    est_cost_usd: est_cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0),
                 };
             }
             AgentEvent::TurnCompleted { reason, .. } => {

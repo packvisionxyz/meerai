@@ -24,6 +24,7 @@ import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { Pending } from "@/components/pending.tsx"
+import { SessionDiagnoseStats } from "@/components/session-diagnose-stats.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -270,14 +271,6 @@ export function WorkspaceInspector({
 
   const ctx = activeTab?.context
   const usage = activeTab?.usage
-  const promptTokens = usage?.promptTokens
-  const cachedTokens = usage?.cachedTokens
-  const cacheHit =
-    promptTokens != null && promptTokens > 0 && cachedTokens != null
-      ? `${Math.round((cachedTokens / promptTokens) * 100)}%`
-      : "—"
-  const formatTokens = (value: number | null | undefined) =>
-    value?.toLocaleString() ?? "—"
   const loopState = activeTab?.loopState
 
   return (
@@ -355,48 +348,16 @@ export function WorkspaceInspector({
             open={diagnoseOpen}
             onOpenChange={() => onToggleSection("diagnose")}
           >
-            <StatRow
-              label="Last request input"
-              value={formatTokens(promptTokens)}
-            />
-            <StatRow
-              label="Last request output"
-              value={formatTokens(usage?.completionTokens)}
-            />
-            <StatRow label="Last request cache hit" value={cacheHit} />
-            <StatRow
-              label="Last request cache writes"
-              value={formatTokens(usage?.cacheCreationTokens)}
-            />
-            <StatRow
-              label="Estimated context"
-              value={
-                ctx && ctx.contextWindowTokens > 0
-                  ? `${formatTokens(ctx.estimatedTotalTokens)} / ${formatTokens(ctx.contextWindowTokens)}`
-                  : "—"
+            <SessionDiagnoseStats
+              usage={usage}
+              context={ctx}
+              loopState={loopState}
+              footer={
+                <SectionLink onClick={() => onOpenControlPanel("context")}>
+                  Context details
+                </SectionLink>
               }
             />
-            <StatRow
-              label="Memory tokens"
-              value={formatTokens(ctx?.memoryTokens)}
-            />
-            <StatRow
-              label="Tool schema tokens"
-              value={formatTokens(ctx?.toolSchemasTokens)}
-            />
-            {ctx && ctx.verbatimWindowTurns > 0 && (
-              <StatRow
-                label="Verbatim window"
-                value={`${ctx.turnsInVerbatimWindow}/${ctx.verbatimWindowTurns} turns`}
-              />
-            )}
-            {loopState && (
-              <StatRow label="Loop phase" value={loopState.phase} />
-            )}
-            <Empty>— means no data reported.</Empty>
-            <SectionLink onClick={() => onOpenControlPanel("context")}>
-              Context details
-            </SectionLink>
           </Section>
 
           <Section

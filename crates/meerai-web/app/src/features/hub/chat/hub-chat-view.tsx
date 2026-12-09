@@ -1,7 +1,10 @@
 import {
+  ActivityIcon,
   Add01Icon,
   BotIcon,
   Cancel01Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   ShieldCheckIcon,
 } from "@hugeicons/core-free-icons"
@@ -31,6 +34,7 @@ import { Composer } from "@/components/composer.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { SharedModelPickerDialog } from "@/components/model-picker-dialog.tsx"
+import { SessionDiagnoseStats } from "@/components/session-diagnose-stats.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import {
   clearSessionScrollPosition,
@@ -38,6 +42,11 @@ import {
 } from "@/components/transcript-scroll.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { DirBrowserDialog } from "@/features/hub/modals/dir-browser-dialog.tsx"
 import { RemoveSessionDialog } from "@/features/hub/modals/remove-session-dialog.tsx"
@@ -125,17 +134,9 @@ function toTranscriptTab(
     streamingReasoning: view.streamingReasoning,
     pendingApprovals: [],
     pendingQuestions: [],
-    usage: {},
-    metrics: {
-      turnCount: 0,
-      toolCalls: 0,
-      sessionPromptTokens: 0,
-      sessionCompletionTokens: 0,
-      sessionTotalTokens: 0,
-      sessionCachedTokens: 0,
-      sessionCacheCreationTokens: 0,
-    },
-    context: null,
+    usage: view.usage,
+    metrics: view.metrics,
+    context: view.context,
     loopState: view.loopState,
     expandedDigests: view.expandedDigests,
     expandedTools: view.expandedTools,
@@ -176,6 +177,7 @@ export function HubChatView({
   const [creatingThread, setCreatingThread] = useState(false)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false)
+  const [diagnoseOpen, setDiagnoseOpen] = useState(true)
   const [submitScrollSeq, setSubmitScrollSeq] = useState(0)
 
   const roster = useMemo(
@@ -1227,6 +1229,44 @@ export function HubChatView({
               )}
             </div>
           </div>
+
+          <Collapsible
+            id="hub-chat-diagnostics"
+            open={diagnoseOpen}
+            onOpenChange={setDiagnoseOpen}
+            className="border-border/60 border-b"
+          >
+            <CollapsibleTrigger className="text-foreground hover:text-primary flex min-h-6 w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium transition-colors">
+              <HugeiconsIcon
+                icon={ActivityIcon}
+                strokeWidth={2}
+                className="text-muted-foreground size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-muted-foreground text-2xs min-w-0 flex-1 truncate font-semibold tracking-wider uppercase">
+                Diagnose
+              </span>
+              <HugeiconsIcon
+                icon={diagnoseOpen ? ChevronDownIcon : ChevronRightIcon}
+                strokeWidth={2}
+                className="text-faint size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="space-y-1 px-3.5 pb-3">
+              {activeSessionId ? (
+                <SessionDiagnoseStats
+                  usage={transcriptTab?.usage}
+                  context={transcriptTab?.context}
+                  loopState={transcriptTab?.loopState}
+                />
+              ) : (
+                <p className="text-faint text-2xs py-0.5">
+                  Select or start a thread to inspect diagnostics.
+                </p>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
 
           <div className="border-border/60 flex items-center justify-between border-b px-3.5 py-2.5">
             <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">

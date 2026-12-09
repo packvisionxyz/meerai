@@ -377,6 +377,10 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         Some(written) => format_compact_tokens(written.max(0) as u64),
         None => "n/a".to_string(),
     };
+    let cost = match tab.usage.est_cost_usd {
+        Some(cost) if cost.is_finite() && cost >= 0.0 => format!("${cost:.4}"),
+        _ => "n/a".to_string(),
+    };
     let (context, memory, tools) = match tab.context.as_ref() {
         Some(context) => (
             ratio(
@@ -403,6 +407,7 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         ]),
         Line::from(vec![field("hit"), value(hit)]),
         Line::from(vec![field("write"), value(write)]),
+        Line::from(vec![field("cost"), value(cost)]),
         Line::from(vec![field("context"), value(context)]),
         Line::from(vec![field("memory"), value(memory)]),
         Line::from(vec![field("tools"), value(tools)]),

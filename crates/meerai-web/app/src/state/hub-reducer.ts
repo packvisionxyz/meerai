@@ -1,5 +1,6 @@
 import type {
   ApprovalModeDto,
+  ContextBreakdownDto,
   EffortDto,
   HubAgentActivityDto,
   HubAgentDto,
@@ -20,6 +21,8 @@ import type {
   ProvidersResponse,
   SessionStatus,
   TranscriptEntryDto,
+  TurnMetricsDto,
+  UsageDto,
   WorkerTemplateDto,
   WorkspaceCatalogDto,
   WorkspaceOverviewDto,
@@ -76,6 +79,9 @@ export interface HubSessionViewState {
   nextBefore: number | null
   activeTool: string | null
   loopState: LoopDto | null
+  usage: UsageDto
+  metrics: TurnMetricsDto
+  context: ContextBreakdownDto | null
   expandedDigests: Record<string, true>
   expandedTools: Record<string, true>
   expandedReasoning: Record<string, true>
@@ -330,6 +336,17 @@ function createEmptySessionView(sessionId: string): HubSessionViewState {
     nextBefore: null,
     activeTool: null,
     loopState: null,
+    usage: {},
+    metrics: {
+      turnCount: 0,
+      toolCalls: 0,
+      sessionPromptTokens: 0,
+      sessionCompletionTokens: 0,
+      sessionTotalTokens: 0,
+      sessionCachedTokens: 0,
+      sessionCacheCreationTokens: 0,
+    },
+    context: null,
     expandedDigests: {},
     expandedTools: {},
     expandedReasoning: {},
@@ -748,6 +765,23 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
               response.loop_state !== undefined
                 ? response.loop_state
                 : prev.loopState,
+            usage:
+              response.usage &&
+              (response.usage.estCostUsd != null ||
+                response.usage.promptTokens != null ||
+                response.usage.completionTokens != null ||
+                response.usage.totalTokens != null ||
+                response.usage.cachedTokens != null ||
+                response.usage.cacheCreationTokens != null)
+                ? response.usage
+                : prev.usage,
+            metrics:
+              response.metrics &&
+              (response.metrics.sessionTotalTokens > 0 ||
+                response.metrics.turnCount > 0)
+                ? response.metrics
+                : prev.metrics,
+            context: response.context != null ? response.context : prev.context,
           },
         },
       }

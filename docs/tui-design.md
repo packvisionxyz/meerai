@@ -73,12 +73,14 @@ composer, and a one-row statusline.
   File Changes never pushes the session block out. The overview keeps its
   11-content-row floor when the sidebar is tall enough. On a short terminal the
   file-changes panel gives up height first.
-- `DIAGNOSE` is shown by default and takes nine rows. `/diagnose` or a click
+- `DIAGNOSE` is shown by default and takes ten rows. `/diagnose` or a click
   on the header collapses it to three rows (header only). The rows are
   last-request tokens (`↑prompt ↓completion`), last-request cache hit ratio
   (`cached_tokens / prompt_tokens` from the provider, not an estimate), last-request cache
-  write tokens, context use, memory tokens, and tool schema tokens. A provider
-  that reports no cache details shows `n/a`. The block does not show a
+  write tokens, estimated session cost, context use, memory tokens, and tool
+  schema tokens. A provider
+  that reports no cache details shows `n/a`. The cost row shows `n/a` when the
+  provider catalog has no pricing for the model. The block does not show a
   cumulative cache ratio: the percentage is always the last request, and a
   fork or a resumed stored session shows `n/a` until a new request reports
   usage. The browser shows the same diagnostic categories under **Diagnose**
@@ -267,7 +269,7 @@ Typing `/` opens completion. The implemented handler set
 | `/search [query]` (aliases `/tv`, `/find`), `/grep [query]` | File/content search |
 | `/diff [path]` | Diff review |
 | `/sidebar` | Toggle the sidebar |
-| `/diagnose` | Show or hide the sidebar diagnose block (cache hit ratio, cache write, context use, memory, tool schemas) |
+| `/diagnose` | Show or hide the sidebar diagnose block (cache hit ratio, cache write, estimated cost, context use, memory, tool schemas) |
 | `/sessions [id]` | Session picker or switch |
 | `/new`, `/close` | Open / close a session tab |
 | `/rewind [turn]` | Rewind menu for the latest turn, or for the turn named by id or 1-based index (§2.9) |

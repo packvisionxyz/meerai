@@ -1270,7 +1270,7 @@ fn map_unified_line(line: UnifiedLine) -> UnifiedLineDto {
     }
 }
 
-fn map_usage(usage: UsageStatsSnapshot) -> UsageDto {
+pub fn map_usage(usage: UsageStatsSnapshot) -> UsageDto {
     UsageDto {
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
@@ -1281,7 +1281,7 @@ fn map_usage(usage: UsageStatsSnapshot) -> UsageDto {
     }
 }
 
-fn map_metrics(metrics: TurnMetricsSnapshot) -> TurnMetricsDto {
+pub fn map_metrics(metrics: TurnMetricsSnapshot) -> TurnMetricsDto {
     TurnMetricsDto {
         turn_count: metrics.turn_count,
         tool_calls: metrics.tool_calls,

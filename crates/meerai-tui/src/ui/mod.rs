@@ -76,7 +76,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut AppState) {
         .split(main_area);
         let sidebar = cols[3];
         let gap = 1u16.min(sidebar.height);
-        let diagnose_height = if app.sidebar_diagnose_open { 9 } else { 3 };
+        let diagnose_height = if app.sidebar_diagnose_open { 10 } else { 3 };
         let leftover = sidebar
             .height
             .saturating_sub(diagnose_height)

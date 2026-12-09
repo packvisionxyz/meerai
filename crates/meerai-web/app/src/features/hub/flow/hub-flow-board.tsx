@@ -49,14 +49,15 @@ import type {
 } from "@/protocol/generated"
 import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 
-import { Badge } from "@/components/ui/badge.tsx"
-import { Button } from "@/components/ui/button.tsx"
 import { Pending } from "@/components/pending.tsx"
 import { StatStrip } from "@/components/stat-strip.tsx"
+import { Badge } from "@/components/ui/badge.tsx"
+import { Button } from "@/components/ui/button.tsx"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
 import { BlueprintExportDialog } from "./blueprint-export-dialog.tsx"
+import { diagnoseWorkspace, formatCostUsd } from "./diagnose.ts"
 import {
   type AnnotatedFlowEdge,
   FlowAnnotatedEdge,
@@ -201,6 +202,8 @@ function HubFlowBoardInner({
     Record<string, { w: number; h: number }>
   >({})
   const [outlineOpen, setOutlineOpen] = useState(false)
+  const [diagnoseOpen, setDiagnoseOpen] = useState(false)
+  const [diagnoseNow, setDiagnoseNow] = useState(() => Date.now())
   const [costTint, setCostTint] = useState(false)
   const [showAllSubagents, setShowAllSubagents] = useState(false)
   const [showEnvNote, setShowEnvNote] = useState(true)
@@ -468,7 +471,10 @@ function HubFlowBoardInner({
         return
       }
       const willExpand = !expandedSubagentOwners.has(agentId)
-      if (willExpand && boardRef.current.collapsed_lanes.includes("subagents")) {
+      if (
+        willExpand &&
+        boardRef.current.collapsed_lanes.includes("subagents")
+      ) {
         scheduleBoardSave((prev) => ({
           ...prev,
           collapsed_lanes: prev.collapsed_lanes.filter(
@@ -603,9 +609,7 @@ function HubFlowBoardInner({
         onCatalogUpdated(nextCatalog)
         onRefresh()
       } catch (e) {
-        onError(
-          e instanceof Error ? e.message : "Failed to save env variable",
-        )
+        onError(e instanceof Error ? e.message : "Failed to save env variable")
         throw e
       }
     },
@@ -786,11 +790,14 @@ function HubFlowBoardInner({
     [layout.visibleNodes],
   )
 
-  const handleSelectEdge = useCallback((edgeId: string) => {
-    setSelectedEdgeId(edgeId)
-    setSelectedNodeId(null)
-    onInspectSession(null)
-  }, [onInspectSession])
+  const handleSelectEdge = useCallback(
+    (edgeId: string) => {
+      setSelectedEdgeId(edgeId)
+      setSelectedNodeId(null)
+      onInspectSession(null)
+    },
+    [onInspectSession],
+  )
 
   const canvasEdges = useMemo<AnnotatedFlowEdge[]>(() => {
     return graph.edges
@@ -890,11 +897,7 @@ function HubFlowBoardInner({
     (deleted: Edge[]) => {
       for (const edge of deleted) {
         const flowEdge = graph.edges.find((e) => e.id === edge.id)
-        if (
-          flowEdge?.deletable &&
-          flowEdge.agentId &&
-          flowEdge.resourceKey
-        ) {
+        if (flowEdge?.deletable && flowEdge.agentId && flowEdge.resourceKey) {
           void handleSetSubagentPermission(
             flowEdge.agentId,
             flowEdge.resourceKey,
@@ -982,9 +985,14 @@ function HubFlowBoardInner({
 
   function handleTidyLayout() {
     setLivePositions({})
-    const tidied = computeOrgBoardLayout(graph.nodes, graph.edges, {}, {
-      forceTidy: true,
-    })
+    const tidied = computeOrgBoardLayout(
+      graph.nodes,
+      graph.edges,
+      {},
+      {
+        forceTidy: true,
+      },
+    )
     scheduleBoardSave({
       ...board,
       nodes: {
@@ -1065,6 +1073,34 @@ function HubFlowBoardInner({
     const spend = graph.nodes.reduce((sum, n) => sum + n.costUsd, 0)
     return { running, blocked, openTasks, doneTasks, spend }
   }, [graph.nodes])
+
+  useEffect(() => {
+    if (!diagnoseOpen) return
+    const timer = window.setInterval(() => setDiagnoseNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [diagnoseOpen])
+
+  const workspaceDiagnose = useMemo(
+    () =>
+      diagnoseWorkspace({
+        agents,
+        runs,
+        tasks,
+        workspace: wsPath,
+        budgetUsd: catalog?.max_cost_usd ?? null,
+        budgetWindow: catalog?.cost_window ?? "lifetime",
+        nowMs: diagnoseNow,
+      }),
+    [
+      agents,
+      runs,
+      tasks,
+      wsPath,
+      catalog?.max_cost_usd,
+      catalog?.cost_window,
+      diagnoseNow,
+    ],
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1154,6 +1190,19 @@ function HubFlowBoardInner({
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="xs"
+            variant={diagnoseOpen ? "default" : "outline"}
+            aria-expanded={diagnoseOpen}
+            onClick={() => {
+              setDiagnoseNow(Date.now())
+              setDiagnoseOpen((v) => !v)
+            }}
+          >
+            <span>Diagnose</span>
+          </Button>
+
           <Button
             type="button"
             size="xs"
@@ -1292,6 +1341,78 @@ function HubFlowBoardInner({
           })}
         </div>
       </div>
+
+      {diagnoseOpen && (
+        <div
+          role="region"
+          aria-label="Workspace diagnose"
+          className="border-border/60 grid grid-cols-2 gap-x-6 gap-y-1 border-b px-3 py-2 text-xs md:grid-cols-3"
+        >
+          {workspaceDiagnose.totalRuns === 0 ? (
+            <p className="text-muted-foreground text-2xs col-span-full">
+              No runs yet.
+            </p>
+          ) : (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Spend</span>
+                <span className="font-mono tabular-nums">
+                  ${workspaceDiagnose.spendUsd.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Budget</span>
+                <span className="font-mono tabular-nums">
+                  {workspaceDiagnose.budgetUsd != null
+                    ? workspaceDiagnose.budgetSpendUsd != null
+                      ? `$${workspaceDiagnose.budgetSpendUsd.toFixed(2)} / $${workspaceDiagnose.budgetUsd.toFixed(2)} (${workspaceDiagnose.budgetWindow})${workspaceDiagnose.budgetPercent != null ? ` · ${workspaceDiagnose.budgetPercent}%` : ""}`
+                      : `$${workspaceDiagnose.budgetUsd.toFixed(2)} (${workspaceDiagnose.budgetWindow})`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Runs</span>
+                <span className="font-mono tabular-nums">
+                  {Object.entries(workspaceDiagnose.runsByState)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([state, count]) => `${state} ${count}`)
+                    .join(" · ") || "—"}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Tasks</span>
+                <span className="font-mono tabular-nums">
+                  {workspaceDiagnose.openTasks} open ·{" "}
+                  {workspaceDiagnose.blockedTasks} blocked ·{" "}
+                  {workspaceDiagnose.doneTasks} done
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Top spender</span>
+                <span className="font-mono tabular-nums">
+                  {workspaceDiagnose.topSpender
+                    ? `${workspaceDiagnose.topSpender.agentName} ${formatCostUsd(workspaceDiagnose.topSpender.costUsd)}`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Priciest run</span>
+                <span className="font-mono tabular-nums">
+                  {workspaceDiagnose.priciestRun
+                    ? `${workspaceDiagnose.priciestRun.agentName} ${formatCostUsd(workspaceDiagnose.priciestRun.costUsd)}`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">Unpriced runs</span>
+                <span className="font-mono tabular-nums">
+                  {workspaceDiagnose.unpricedRuns}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {conflictBoard && (
         <div className="border-warning/40 bg-status-warning-bg text-foreground flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
@@ -1510,9 +1631,7 @@ function HubFlowBoardInner({
               })
               onRefresh()
             } catch (e) {
-              onError(
-                e instanceof Error ? e.message : "Failed to continue run",
-              )
+              onError(e instanceof Error ? e.message : "Failed to continue run")
             } finally {
               setBusy(false)
             }

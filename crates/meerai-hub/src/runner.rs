@@ -3782,6 +3782,9 @@ impl HubRunner {
                 next_before,
                 active_tool: detail.summary.active_tool,
                 loop_state: detail.loop_state,
+                usage: detail.usage,
+                metrics: detail.metrics,
+                context: detail.context,
             });
         }
         let logged = self
@@ -3833,8 +3836,19 @@ impl HubRunner {
             total_entries,
             has_more,
             next_before,
-            active_tool: live_detail.and_then(|d| d.summary.active_tool),
+            active_tool: live_detail
+                .as_ref()
+                .and_then(|d| d.summary.active_tool.clone()),
             loop_state,
+            usage: live_detail
+                .as_ref()
+                .map(|d| d.usage.clone())
+                .unwrap_or_default(),
+            metrics: live_detail
+                .as_ref()
+                .map(|d| d.metrics.clone())
+                .unwrap_or_default(),
+            context: live_detail.as_ref().and_then(|d| d.context.clone()),
         })
     }
 

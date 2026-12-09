@@ -355,7 +355,8 @@ the hit ratio as `cached_tokens / prompt_tokens`. That ratio is exact because
 the provider adds cached tokens to `prompt_tokens` on every supported route.
 Cache writes come from `cache_creation_tokens`. The sidebar `DIAGNOSE` block
 (`/diagnose`) is shown by default; a click on its header collapses it. It shows
-the last request's hit ratio and cache writes, the context
+the last request's hit ratio and cache writes, the estimated session cost
+when the provider catalog carries pricing for the model, the context
 use, and the memory and tool-schema tokens. The sidebar File Changes block is
 also shown by default and has its own `hide`/`show` toggle. Neither block shows a cumulative cache
 ratio. A fork or a resumed stored session shows `n/a` until a new request

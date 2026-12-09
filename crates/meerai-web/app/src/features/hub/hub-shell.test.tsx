@@ -162,9 +162,7 @@ describe("HubShell", () => {
 
     fireEvent.click(attention)
     expect(useHubStore.getState().hub.attentionOpen).toBe(true)
-    expect(
-      screen.getByRole("region", { name: "Needs attention" }),
-    ).toBeTruthy()
+    expect(screen.getByRole("region", { name: "Needs attention" })).toBeTruthy()
 
     fireEvent.click(
       screen.getByRole("button", { name: "Close attention panel" }),
@@ -269,7 +267,9 @@ describe("HubShell", () => {
     await waitFor(() => {
       const fetchMock = vi.mocked(fetch)
       const hit = fetchMock.mock.calls.find(([url]) =>
-        String(url).includes("/api/hub/permission-requests/perm-null-ses/decide"),
+        String(url).includes(
+          "/api/hub/permission-requests/perm-null-ses/decide",
+        ),
       )
       expect(hit).toBeTruthy()
     })
@@ -310,7 +310,9 @@ describe("HubShell", () => {
     render(<HubShell />)
 
     const drawer = screen.getByRole("region", { name: "Needs attention" })
-    fireEvent.click(within(drawer).getByRole("button", { name: "Answer question" }))
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: "Answer question" }),
+    )
     const next = useHubStore.getState().hub
     expect(next.activeTab).toBe("chat")
     expect(next.activeChatSessionId).toBe("ses-q-1")
@@ -336,9 +338,12 @@ describe("HubShell", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : String(input)
-        const payload = url.includes("/api/hub/workspaces") && !url.includes("/catalog") && !url.includes("/stop")
-          ? [untrustedWs]
-          : bodyFor(url)
+        const payload =
+          url.includes("/api/hub/workspaces") &&
+          !url.includes("/catalog") &&
+          !url.includes("/stop")
+            ? [untrustedWs]
+            : bodyFor(url)
         return new Response(JSON.stringify(payload), { status: 200 })
       }),
     )
@@ -351,8 +356,12 @@ describe("HubShell", () => {
     })
     render(<HubShell />)
 
-    fireEvent.click(screen.getByRole("button", { name: "Actions for hub-demo" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Review trust" }))
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for hub-demo" }),
+    )
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Review trust" }),
+    )
     expect(useHubStore.getState().hub.activeModal?.kind).toBe("trustReview")
 
     useHubStore.getState().dispatch({ type: "closeModal" })
@@ -468,5 +477,100 @@ describe("HubShell", () => {
     expect(useHubStore.getState().hub.activeTab).toBe("workspace")
     expect(useHubStore.getState().hub.workspaceSection).toBe("brain")
     expect(await screen.findByText("Orchestrator Brain")).toBeTruthy()
+  })
+
+  it("shows Diagnose stats in the HubChatView right sidebar for the active session", async () => {
+    useHubStore.setState({
+      hub: {
+        ...createInitialHubState(),
+        workspaces: [WORKSPACE] as never,
+        selectedWorkspace: WORKSPACE.workspace,
+        activeTab: "chat",
+        attentionOpen: false,
+        agents: [
+          {
+            id: "w-1",
+            workspace: WORKSPACE.workspace,
+            name: "builder",
+            role: "worker",
+            state: "active",
+            approval_mode: "ask",
+          } as never,
+        ],
+        activeChatAgentId: "w-1",
+        activeChatSessionId: "ses-chat-1",
+        sessionViews: {
+          "ses-chat-1": {
+            sessionId: "ses-chat-1",
+            live: true,
+            status: "idle",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            approvalMode: null,
+            effort: null,
+            temperature: null,
+            entries: [],
+            entriesVersion: 1,
+            streamingText: "",
+            streamingReasoning: "",
+            totalEntries: 0,
+            hasMore: false,
+            nextBefore: null,
+            activeTool: null,
+            usage: {
+              promptTokens: 200,
+              completionTokens: 50,
+              totalTokens: 250,
+              cachedTokens: 150,
+              cacheCreationTokens: 20,
+              estCostUsd: 0.0042,
+            },
+            metrics: {
+              turnCount: 1,
+              toolCalls: 0,
+              sessionPromptTokens: 200,
+              sessionCompletionTokens: 50,
+              sessionTotalTokens: 250,
+              sessionCachedTokens: 150,
+              sessionCacheCreationTokens: 20,
+            },
+            context: {
+              contextWindowTokens: 1_048_576,
+              highWatermarkTokens: 786_432,
+              estimatedTotalTokens: 21_050,
+              systemPromptTokens: 2_000,
+              toolSchemasTokens: 1_500,
+              memoryTokens: 500,
+              userMessagesTokens: 5_000,
+              assistantTokens: 6_000,
+              toolResultsTokens: 6_050,
+              reasoningTokens: 0,
+              compactionSummaryTokens: 0,
+              spilledBlobCount: 0,
+              clearedToolResultsCount: 0,
+              pinnedTurnIds: [],
+              turnIds: [],
+              turnsInVerbatimWindow: 1,
+              verbatimWindowTurns: 4,
+              reasoningPruning: true,
+              clearOldToolResults: true,
+              spilledBlobs: [],
+              lastPromptCachedTokens: null,
+            },
+            loopState: null,
+            expandedDigests: {},
+            expandedTools: {},
+            expandedReasoning: {},
+            expandedErrors: {},
+            expandedSubagents: {},
+          },
+        },
+      },
+    })
+    render(<HubShell />)
+
+    expect(await screen.findByText("Estimated cost")).toBeTruthy()
+    expect(screen.getByText("$0.0042")).toBeTruthy()
+    expect(screen.getByText("21,050 / 1,048,576")).toBeTruthy()
   })
 })

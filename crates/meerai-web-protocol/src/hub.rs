@@ -1080,6 +1080,12 @@ pub struct HubSessionEventsResponse {
     pub active_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_state: Option<crate::LoopDto>,
+    #[serde(default)]
+    pub usage: crate::UsageDto,
+    #[serde(default)]
+    pub metrics: crate::TurnMetricsDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::ContextBreakdownDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

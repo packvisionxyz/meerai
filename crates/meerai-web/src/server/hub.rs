@@ -407,6 +407,9 @@ async fn dispatch_hub_get(
                     next_before: resp.next_before,
                     active_tool: resp.active_tool,
                     loop_state: resp.loop_state.map(mapper::map_loop),
+                    usage: mapper::map_usage(resp.usage),
+                    metrics: mapper::map_metrics(resp.metrics),
+                    context: resp.context.map(mapper::map_context_breakdown),
                 };
                 json_response(StatusCode::OK, &mapped)
             }

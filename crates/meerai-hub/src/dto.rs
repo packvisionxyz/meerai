@@ -1,5 +1,5 @@
 use meerai_agents::RewindScope;
-use meerai_host::{LiveEntry, SessionStatus};
+use meerai_host::{LiveEntry, SessionStatus, TurnMetricsSnapshot, UsageStatsSnapshot};
 use meerai_session::{
     ApprovalDecision, ApprovalKind, ApprovalPreview, GrantScope, QuestionAnswer, QuestionPrompt,
 };
@@ -457,6 +457,12 @@ pub struct SessionEventsResponse {
     pub active_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_state: Option<meerai_session::LoopState>,
+    #[serde(default)]
+    pub usage: UsageStatsSnapshot,
+    #[serde(default)]
+    pub metrics: TurnMetricsSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<meerai_session::ContextBreakdown>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

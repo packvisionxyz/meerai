@@ -775,13 +775,14 @@ pub enum TranscriptEntry {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UsageStats {
     pub prompt_tokens: Option<i32>,
     pub completion_tokens: Option<i32>,
     pub total_tokens: Option<i32>,
     pub cached_tokens: Option<i32>,
     pub cache_creation_tokens: Option<i32>,
+    pub est_cost_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]

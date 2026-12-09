@@ -613,6 +613,33 @@ describe("AgentFlow", () => {
       },
       eventId: 2,
     })
+    useAgentStore.getState().dispatch({
+      type: "applyViewEvent",
+      event: {
+        type: "usageUpdated",
+        data: {
+          sessionId: "sess-1",
+          usage: {
+            promptTokens: 200,
+            completionTokens: 50,
+            totalTokens: 250,
+            cachedTokens: 150,
+            cacheCreationTokens: 20,
+            estCostUsd: 0.0042,
+          },
+          metrics: {
+            turnCount: 1,
+            toolCalls: 0,
+            sessionPromptTokens: 200,
+            sessionCompletionTokens: 50,
+            sessionTotalTokens: 250,
+            sessionCachedTokens: 150,
+            sessionCacheCreationTokens: 20,
+          },
+        },
+      },
+      eventId: 3,
+    })
 
     mountWorkbench()
 
@@ -621,5 +648,7 @@ describe("AgentFlow", () => {
     })
     expect(inspector.querySelector('[role="progressbar"]')).toBeNull()
     expect(screen.getByText("21,050 / 1,048,576")).toBeTruthy()
+    expect(screen.getByText("Estimated cost")).toBeTruthy()
+    expect(screen.getByText("$0.0042")).toBeTruthy()
   })
 })

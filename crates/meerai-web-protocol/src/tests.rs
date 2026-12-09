@@ -396,11 +396,26 @@ fn hub_session_events_serialize_provider_and_model() {
         next_before: None,
         active_tool: Some("code-read_file".to_owned()),
         loop_state: None,
+        usage: crate::UsageDto {
+            prompt_tokens: Some(120),
+            completion_tokens: Some(30),
+            total_tokens: Some(150),
+            cached_tokens: Some(40),
+            cache_creation_tokens: None,
+            est_cost_usd: Some(0.0042),
+        },
+        metrics: crate::TurnMetricsDto {
+            session_prompt_tokens: 120,
+            ..crate::TurnMetricsDto::default()
+        },
+        context: None,
     };
     let value = serde_json::to_value(&full).unwrap();
     assert_eq!(value["provider"], "qwen-cloud");
     assert_eq!(value["model"], "deepseek-v4.1-flash-1017");
     assert_eq!(value["active_tool"], "code-read_file");
+    assert_eq!(value["usage"]["estCostUsd"], 0.0042);
+    assert_eq!(value["metrics"]["sessionPromptTokens"], 120);
     let decoded: HubSessionEventsResponse = serde_json::from_value(value).unwrap();
     assert_eq!(decoded, full);
 

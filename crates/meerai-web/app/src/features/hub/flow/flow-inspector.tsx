@@ -49,6 +49,8 @@ import * as hubApi from "@/transport/hub-api.ts"
 
 import type { FlowEdgeItem, FlowGraph, FlowNodeItem } from "./projection.ts"
 
+import { diagnoseRun, formatCostUsd, formatDurationMs } from "./diagnose.ts"
+
 type InspectorTab = "ongoing" | "plan" | "done" | "setup"
 const OFF_VALUE = "__off__"
 const TASK_STATUSES: ReadonlyArray<HubTaskStatus> = [
@@ -189,6 +191,14 @@ function AgentInspector({
   const [steerInput, setSteerInput] = useState("")
   const [newTaskTitle, setNewTaskTitle] = useState("")
   const [sending, setSending] = useState(false)
+  const [diagnoseOpen, setDiagnoseOpen] = useState(true)
+  const [diagnoseNow, setDiagnoseNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (tab !== "done" || !diagnoseOpen) return
+    const timer = window.setInterval(() => setDiagnoseNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [tab, diagnoseOpen])
 
   if (tabRequest && tabRequest.seq !== prevTabSeq) {
     setPrevTabSeq(tabRequest.seq)
@@ -205,10 +215,7 @@ function AgentInspector({
   const latestRunSessionId = agentRuns[0]?.session_id ?? null
   const threads = threadsByAgent[agent.id] ?? []
   const activeSessionId =
-    activity?.session_id ??
-    threads[0]?.session_id ??
-    latestRunSessionId ??
-    null
+    activity?.session_id ?? threads[0]?.session_id ?? latestRunSessionId ?? null
   const sessionView = activeSessionId
     ? (sessionViews[activeSessionId] ?? null)
     : null
@@ -260,9 +267,16 @@ function AgentInspector({
     (r) =>
       r.state !== "running" && r.state !== "queued" && r.state !== "parked",
   )
+  const latestRun = primaryActiveRun ?? agentRuns[0] ?? null
+  const runDiagnose = latestRun
+    ? diagnoseRun(latestRun, agent, diagnoseNow, agentRuns)
+    : null
 
   const ongoingTasks = agentTasks.filter(
-    (t) => t.status === "open" || t.status === "in_progress" || t.status === "blocked",
+    (t) =>
+      t.status === "open" ||
+      t.status === "in_progress" ||
+      t.status === "blocked",
   )
   const doneTasks = agentTasks.filter((t) => t.status === "done")
 
@@ -368,7 +382,9 @@ function AgentInspector({
             {agent.name}
           </span>
           <div className="flex shrink-0 items-center gap-1">
-            <Badge variant={agent.role === "orchestrator" ? "default" : "outline"}>
+            <Badge
+              variant={agent.role === "orchestrator" ? "default" : "outline"}
+            >
               {agent.role === "orchestrator" ? "Manager" : "worker"}
             </Badge>
             <StatusBadge tone={statusTone(node.status)}>
@@ -530,7 +546,10 @@ function AgentInspector({
         value={tab}
         onChange={setTab}
         options={[
-          { value: "ongoing", label: `Ongoing (${activeRuns.length + ongoingTasks.length})` },
+          {
+            value: "ongoing",
+            label: `Ongoing (${activeRuns.length + ongoingTasks.length})`,
+          },
           { value: "plan", label: "Plan" },
           { value: "done", label: `Done (${doneTasks.length})` },
           { value: "setup", label: "Setup" },
@@ -769,7 +788,7 @@ function AgentInspector({
                     >
                       <span
                         className={cn(
-                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border text-3xs",
+                          "text-3xs mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
                           item.status === "done"
                             ? "border-success/50 bg-status-success-bg text-success"
                             : item.status === "failed"
@@ -910,6 +929,87 @@ function AgentInspector({
                 </div>
               ))
             )}
+          </div>
+
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              aria-expanded={diagnoseOpen}
+              onClick={() => {
+                setDiagnoseNow(Date.now())
+                setDiagnoseOpen((v) => !v)
+              }}
+              className="text-muted-foreground hover:text-foreground text-2xs inline-flex min-h-6 items-center gap-1 font-semibold uppercase"
+            >
+              Diagnose {diagnoseOpen ? "▾" : "▸"}
+            </button>
+            {diagnoseOpen &&
+              (runDiagnose ? (
+                <div className="border-border bg-background space-y-1 rounded-lg border p-2 text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">State</span>
+                    <span className="font-mono tabular-nums">
+                      {runDiagnose.run.state}
+                      {runDiagnose.run.parked_reason
+                        ? ` (${runDiagnose.run.parked_reason})`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">Origin</span>
+                    <span className="font-mono tabular-nums">
+                      {runDiagnose.run.origin}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      Estimated cost
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {formatCostUsd(runDiagnose.costUsd)}
+                    </span>
+                  </div>
+                  {runDiagnose.capUsd != null && (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-muted-foreground">Cost cap</span>
+                      <span className="font-mono tabular-nums">
+                        {formatCostUsd(runDiagnose.agentWindowSpendUsd)} /{" "}
+                        {formatCostUsd(runDiagnose.capUsd)} (
+                        {runDiagnose.costWindow})
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">Duration</span>
+                    <span className="font-mono tabular-nums">
+                      {formatDurationMs(runDiagnose.durationMs)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-muted-foreground">Last event</span>
+                    <span className="font-mono tabular-nums">
+                      {runDiagnose.lastEventAgeMs != null
+                        ? `${formatDurationMs(runDiagnose.lastEventAgeMs)} ago`
+                        : "—"}
+                    </span>
+                  </div>
+                  {runDiagnose.run.parent_run_id && (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-muted-foreground">Parent run</span>
+                      <span className="font-mono tabular-nums">
+                        {runDiagnose.run.parent_run_id}
+                      </span>
+                    </div>
+                  )}
+                  {runDiagnose.run.error && (
+                    <p className="text-destructive text-2xs line-clamp-2">
+                      {runDiagnose.run.error}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-muted-foreground text-2xs">No runs yet.</p>
+              ))}
           </div>
 
           <div className="space-y-1.5">

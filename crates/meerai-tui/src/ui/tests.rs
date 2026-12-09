@@ -123,7 +123,7 @@ fn hides_sidebar_when_terminal_narrow_and_clears_hit_area() {
         unstaged: true,
     });
 
-    let wide = render_to_string_with_size(&mut app, 120, 28);
+    let wide = render_to_string_with_size(&mut app, 120, 30);
     assert!(wide.contains("SESSION"));
     assert!(wide.contains("File Changes (1)"));
     assert!(app.visible_file_change_rows == 1);
@@ -283,11 +283,16 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
         "a provider that reports no cache must not read as a 0% hit"
     );
     assert!(unreported.contains("write     n/a"));
+    assert!(
+        unreported.contains("cost      n/a"),
+        "a model without catalog pricing must not read as a $0.0000 cost"
+    );
 
     app.tab_mut().usage = UsageStats {
         prompt_tokens: Some(200),
         cached_tokens: Some(150),
         cache_creation_tokens: Some(20),
+        est_cost_usd: Some(0.0042),
         ..UsageStats::default()
     };
     app.tab_mut().metrics.session_prompt_tokens = 400;
@@ -309,6 +314,7 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
     let rendered = render_to_string(&mut app);
     assert!(rendered.contains("DIAGNOSE [hide]"));
     assert!(rendered.contains("75.0% 150/200"));
+    assert!(rendered.contains("cost      $0.0042"));
     assert!(rendered.contains("20"));
     assert!(
         !rendered.contains("25.0% 100/400"),
@@ -1715,7 +1721,7 @@ fn renders_collapsible_thinking_and_records_click_hit_zone() {
     });
 
     app.tab_mut().turn_activity.insert(1, true);
-    let collapsed = render_to_string(&mut app);
+    let collapsed = render_to_string_with_size(&mut app, 120, 30);
     assert!(collapsed.contains("+ Thinking (2 lines)"));
     assert!(!collapsed.contains("secret thought step 1"));
     assert!(collapsed.contains("File Changes (1)"));

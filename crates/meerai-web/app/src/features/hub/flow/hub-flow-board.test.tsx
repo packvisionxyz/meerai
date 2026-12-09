@@ -415,6 +415,17 @@ describe("HubFlowBoard", () => {
             hasMore: false,
             nextBefore: null,
             activeTool: null,
+            usage: {},
+            metrics: {
+              turnCount: 0,
+              toolCalls: 0,
+              sessionPromptTokens: 0,
+              sessionCompletionTokens: 0,
+              sessionTotalTokens: 0,
+              sessionCachedTokens: 0,
+              sessionCacheCreationTokens: 0,
+            },
+            context: null,
             loopState: {
               objective: "Deliver Lucid board",
               doneWhen: ["All tests green"],
@@ -452,7 +463,9 @@ describe("HubFlowBoard", () => {
     expect(screen.getByTestId("flow-env-note")).toBeTruthy()
     expect(screen.getByText("API_SECRET")).toBeTruthy()
     expect(screen.queryByTestId("flow-node-env:API_SECRET")).toBeNull()
-    expect(screen.queryByTestId("flow-node-subagent:builder:research")).toBeNull()
+    expect(
+      screen.queryByTestId("flow-node-subagent:builder:research"),
+    ).toBeNull()
 
     fireEvent.click(screen.getByLabelText("Show subagents for builder"))
     await waitFor(() => {
@@ -467,9 +480,7 @@ describe("HubFlowBoard", () => {
       expect(screen.getByText("Worker · builder")).toBeTruthy()
       expect(screen.getByText("Permissions & execution")).toBeTruthy()
       expect(screen.getByText("code-review")).toBeTruthy()
-      expect(
-        screen.getByLabelText("Subagent research permission"),
-      ).toBeTruthy()
+      expect(screen.getByLabelText("Subagent research permission")).toBeTruthy()
     })
 
     fireEvent.click(screen.getByText("Outline"))
@@ -514,6 +525,72 @@ describe("HubFlowBoard", () => {
         "/api/hub/workspaces/blueprint/export",
         expect.objectContaining({ method: "POST" }),
       )
+    })
+  })
+
+  it("toggles Workspace Diagnose rollup and renders Done tab Run Diagnose", async () => {
+    const sampleRuns: HubRunDto[] = [
+      {
+        id: "run-1",
+        agent_id: "worker-1",
+        trigger_id: null,
+        task_id: "task-1",
+        parent_run_id: null,
+        session_id: "ses-w1",
+        prompt: "Build dashboard",
+        origin: "manual",
+        state: "done",
+        parked_reason: null,
+        started_at_ms: Date.now() - 60_000,
+        ended_at_ms: Date.now(),
+        last_event_at_ms: Date.now() - 5_000,
+        est_cost_usd: 0.42,
+        error: null,
+      },
+    ]
+
+    render(
+      <HubFlowBoard
+        workspace={WORKSPACE}
+        agents={[ORCH, { ...WORKER, max_cost_usd: 2.0, cost_window: "daily" }]}
+        runs={sampleRuns}
+        tasks={TASKS}
+        triggers={[]}
+        inbox={[]}
+        permissionRequests={[]}
+        envRequests={[]}
+        catalog={{ ...CATALOG, max_cost_usd: 5.0, cost_window: "lifetime" }}
+        templates={[]}
+        activitiesByAgent={{}}
+        sessionViews={{}}
+        threadsByAgent={{}}
+        onOpenChat={vi.fn()}
+        onOpenSession={vi.fn()}
+        onOpenAgentForm={vi.fn()}
+        onOpenOps={vi.fn()}
+        onOpenWorkspaceSettings={vi.fn()}
+        onInspectSession={vi.fn()}
+        onSessionEventsLoaded={vi.fn()}
+        onThreadsLoaded={vi.fn()}
+        onCatalogUpdated={vi.fn()}
+        onRefresh={onRefresh}
+        onError={onError}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Diagnose" }))
+    const region = await screen.findByRole("region", {
+      name: "Workspace diagnose",
+    })
+    expect(region.textContent).toContain("$0.42 / $5.00 (lifetime) · 8%")
+    expect(region.textContent).toContain("1 open · 0 blocked · 0 done")
+    expect(region.textContent).toContain("builder $0.4200")
+
+    fireEvent.click(screen.getByLabelText("Permissions and skills for builder"))
+    fireEvent.click(await screen.findByRole("radio", { name: /^Done/ }))
+    await waitFor(() => {
+      expect(screen.getByText("Cost cap")).toBeTruthy()
+      expect(screen.getByText("$0.4200 / $2.0000 (daily)")).toBeTruthy()
     })
   })
 })
