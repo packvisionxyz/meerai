@@ -5,7 +5,8 @@ use meerai_agents::{
     ApprovalRequest, QuestionAnswer, QuestionPrompt, QuestionRequest, RewindScope,
 };
 use meerai_common::settings::{
-    ContextSettings, EffortLevel, SandboxSettings, SessionSettings, Temperature, ThemeSettings,
+    ContextSettings, EffortLevel, SandboxSettings, ServiceTier, SessionSettings, Temperature,
+    ThemeSettings,
 };
 use meerai_core::EffectClass;
 use meerai_host::{
@@ -31,8 +32,8 @@ use meerai_web_protocol::{
     LoopPhaseDto, McpAuthKindDto, McpAuthStateDto, McpAuthStatusDto, McpServerInfoDto, MemoryDto,
     ModelItemDto, PackDto, PromptSourceKindDto, ProviderItemDto, ProvidersResponse,
     QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto,
-    RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, SessionDetailDto,
-    SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
+    RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto,
+    SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
     ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, ThemeOverrideDto,
     ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto, UnifiedLineKindDto,
     UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
@@ -834,6 +835,10 @@ pub fn map_host_info(info: HostInfoSnapshot) -> HostInfoDto {
                 verbatim_window_turns: info.settings.context.verbatim_window_turns,
                 reasoning_pruning: info.settings.context.reasoning_pruning,
                 prompt_caching: info.settings.context.prompt_caching,
+                service_tier: info.settings.context.service_tier.map(|t| match t {
+                    ServiceTier::Standard => ServiceTierDto::Standard,
+                    ServiceTier::Flex => ServiceTierDto::Flex,
+                }),
                 rollback_on_verify_failure: info.settings.context.rollback_on_verify_failure,
                 recovery_model: info.settings.context.recovery_model,
                 max_steps_per_turn: info.settings.context.max_steps_per_turn,
@@ -1062,6 +1067,10 @@ pub fn map_settings_update(req: UpdateSettingsRequest) -> HostSettingsUpdate {
             verbatim_window_turns: c.verbatim_window_turns,
             reasoning_pruning: c.reasoning_pruning,
             prompt_caching: c.prompt_caching,
+            service_tier: c.service_tier.map(|t| match t {
+                ServiceTierDto::Standard => ServiceTier::Standard,
+                ServiceTierDto::Flex => ServiceTier::Flex,
+            }),
             rollback_on_verify_failure: c.rollback_on_verify_failure,
             recovery_model: c.recovery_model,
             max_steps_per_turn: c.max_steps_per_turn,

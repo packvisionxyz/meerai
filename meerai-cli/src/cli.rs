@@ -206,6 +206,10 @@ const OPTIONS: &[HelpRow] = &[
         description: "Approval mode: plan, ask, auto",
     },
     HelpRow {
+        usage: "--service-tier <TIER>",
+        description: "Inference service tier: standard, flex (env: MEERAI_SERVICE_TIER)",
+    },
+    HelpRow {
         usage: "--acp",
         description: "Use the external ACP agent (agy) instead of the built-in harness",
     },
@@ -465,6 +469,7 @@ pub(crate) struct CliArgs {
     pub(crate) json: bool,
     pub(crate) acp: bool,
     pub(crate) mode: Option<String>,
+    pub(crate) service_tier: Option<String>,
     pub(crate) env_file: Option<String>,
     pub(crate) continue_session: bool,
     pub(crate) resume: Option<String>,
@@ -682,6 +687,7 @@ where
     let mut json = false;
     let mut acp = false;
     let mut mode = None;
+    let mut service_tier = None;
     let mut env_file = None;
     let mut continue_session = false;
     let mut resume = None;
@@ -1657,6 +1663,12 @@ where
                     .ok_or_else(|| anyhow::anyhow!("missing value for --mode"))?;
                 mode = Some(value);
             }
+            "--service-tier" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --service-tier"))?;
+                service_tier = Some(value);
+            }
             "--env-file" => {
                 let value = iter
                     .next()
@@ -1704,6 +1716,9 @@ where
             }
             _ if arg.starts_with("--mode=") => {
                 mode = Some(arg["--mode=".len()..].to_string());
+            }
+            _ if arg.starts_with("--service-tier=") => {
+                service_tier = Some(arg["--service-tier=".len()..].to_string());
             }
             _ if arg.starts_with("--env-file=") => {
                 env_file = Some(arg["--env-file=".len()..].to_string());
@@ -1773,6 +1788,7 @@ where
         json,
         acp,
         mode,
+        service_tier,
         env_file,
         continue_session,
         resume,

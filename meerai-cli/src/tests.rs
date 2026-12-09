@@ -73,6 +73,12 @@ fn parses_headless_and_mode_flags() {
     .unwrap();
     assert_eq!(mode.mode.as_deref(), Some("auto"));
 
+    let flex = parse_args(vec!["--service-tier".to_string(), "flex".to_string()]).unwrap();
+    assert_eq!(flex.service_tier.as_deref(), Some("flex"));
+
+    let standard = parse_args(vec!["--service-tier=standard".to_string()]).unwrap();
+    assert_eq!(standard.service_tier.as_deref(), Some("standard"));
+
     let provider = parse_args(vec!["-p".to_string(), "gemini".to_string()]).unwrap();
     assert_eq!(provider.provider.as_deref(), Some("gemini"));
 
@@ -582,6 +588,7 @@ fn harness_config_uses_defaults_and_context_overrides() {
         verbatim_window_turns: Some(6),
         reasoning_pruning: Some(false),
         prompt_caching: Some(false),
+        service_tier: Some(meerai_common::settings::ServiceTier::Flex),
         rollback_on_verify_failure: Some(true),
         max_steps_per_turn: Some(48),
         no_progress_fail_steps: Some(24),
@@ -604,6 +611,10 @@ fn harness_config_uses_defaults_and_context_overrides() {
     assert_eq!(config.verbatim_window_turns, 6);
     assert!(!config.reasoning_pruning);
     assert!(!config.prompt_caching);
+    assert_eq!(
+        config.service_tier,
+        meerai_common::settings::ServiceTier::Flex
+    );
     assert!(config.rollback_on_verify_failure);
     assert_eq!(
         config.recovery_model.as_deref(),

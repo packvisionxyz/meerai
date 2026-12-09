@@ -542,6 +542,17 @@ async fn main() -> Result<()> {
     user_settings.active_provider = Some(active_provider.clone());
     user_settings.active_model = (!active_model.trim().is_empty()).then(|| active_model.clone());
 
+    let env_service_tier = non_empty_env("MEERAI_SERVICE_TIER");
+    if let Some(raw) = cli.service_tier.as_deref().or(env_service_tier.as_deref()) {
+        let tier = meerai_common::settings::ServiceTier::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!("unknown service tier '{raw}' (use standard or flex)")
+        })?;
+        settings
+            .context
+            .get_or_insert_with(Default::default)
+            .service_tier = Some(tier);
+    }
+
     let sensitive_env_vars = catalog.sensitive_env_vars();
     let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
         &settings, catalog,
@@ -863,6 +874,9 @@ async fn main() -> Result<()> {
         hub_env_resolver_factory: None,
     });
 
+    let explicit_system_override =
+        !cli.system.trim().is_empty() || !cli.agents.is_empty() || !cli.skills.is_empty();
+
     if let Some(prompt) = cli.prompt {
         if use_acp {
             let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
@@ -879,10 +893,13 @@ async fn main() -> Result<()> {
                 session,
                 &active_provider,
                 &active_model,
-                initial_system,
+                initial_system.clone(),
                 approval_mode,
             )
             .await?;
+        if explicit_system_override {
+            agent.set_system_prompt(initial_system);
+        }
         agent.set_loop_auto_continue(false);
         if let Err(err) =
             meerai_providers::oauth::ensure_fresh_credential(secrets.as_ref(), &active_provider)
@@ -900,23 +917,38 @@ async fn main() -> Result<()> {
     } else {
         let meta = session.meta();
         let events = session.events();
-        let session_effort = user_settings
-            .context
-            .as_ref()
-            .and_then(|context| context.effort);
-        let session_temperature = user_settings
-            .context
-            .as_ref()
-            .and_then(|context| context.temperature);
-        let agent = host
+        let mut agent = host
             .build_agent(
                 session,
                 &active_provider,
                 &active_model,
-                initial_system,
+                initial_system.clone(),
                 approval_mode,
             )
             .await?;
+        if explicit_system_override {
+            agent.set_system_prompt(initial_system);
+        }
+        let session_effort = agent
+            .harness()
+            .and_then(|harness| harness.config.effort)
+            .or_else(|| {
+                user_settings
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.effort)
+            });
+        let session_temperature = agent
+            .harness()
+            .and_then(|harness| harness.config.temperature)
+            .and_then(|value| meerai_common::settings::Temperature::new(value).effective())
+            .map(meerai_common::settings::Temperature::new)
+            .or_else(|| {
+                user_settings
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.temperature)
+            });
         let (cmd_tx, event_rx) = spawn_worker(agent);
         OpenedSession {
             session_id: meta.id,

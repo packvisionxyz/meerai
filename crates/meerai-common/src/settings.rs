@@ -218,6 +218,42 @@ impl EffortLevel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceTier {
+    #[default]
+    Standard,
+    Flex,
+}
+
+impl ServiceTier {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" | "default" | "auto" => Some(Self::Standard),
+            "flex" => Some(Self::Flex),
+            _ => None,
+        }
+    }
+
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Flex => "flex",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Flex => "Flex",
+        }
+    }
+
+    pub const fn is_flex(self) -> bool {
+        matches!(self, Self::Flex)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +268,8 @@ pub struct ContextSettings {
     pub reasoning_pruning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_caching: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback_on_verify_failure: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1654,6 +1692,46 @@ providers:
         assert_eq!(
             merged.context.and_then(|context| context.effort),
             Some(EffortLevel::High)
+        );
+    }
+
+    #[test]
+    fn service_tier_parse_and_serde_round_trip() {
+        assert_eq!(ServiceTier::parse("standard"), Some(ServiceTier::Standard));
+        assert_eq!(ServiceTier::parse("DEFAULT"), Some(ServiceTier::Standard));
+        assert_eq!(ServiceTier::parse("auto"), Some(ServiceTier::Standard));
+        assert_eq!(ServiceTier::parse(" flex "), Some(ServiceTier::Flex));
+        assert_eq!(ServiceTier::parse("priority"), None);
+
+        let omitted: ContextSettings = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(omitted.service_tier, None);
+
+        let flex: ContextSettings = serde_yaml::from_str("service_tier: flex\n").unwrap();
+        assert_eq!(flex.service_tier, Some(ServiceTier::Flex));
+        assert_eq!(
+            serde_yaml::to_string(&flex).unwrap().trim(),
+            "service_tier: flex"
+        );
+        let round_trip: ContextSettings =
+            serde_json::from_str(&serde_json::to_string(&flex).unwrap()).unwrap();
+        assert_eq!(round_trip.service_tier, Some(ServiceTier::Flex));
+    }
+
+    #[test]
+    fn project_service_tier_overrides_user_and_falls_back() {
+        let user = settings_from_yaml("context:\n  service_tier: flex\n");
+        let project_empty = settings_from_yaml("context:\n  prompt_caching: true\n");
+        let (merged, _) = merge_project_settings(user.clone(), project_empty);
+        assert_eq!(
+            merged.context.and_then(|context| context.service_tier),
+            Some(ServiceTier::Flex)
+        );
+
+        let project_override = settings_from_yaml("context:\n  service_tier: standard\n");
+        let (merged, _) = merge_project_settings(user, project_override);
+        assert_eq!(
+            merged.context.and_then(|context| context.service_tier),
+            Some(ServiceTier::Standard)
         );
     }
 }

@@ -249,6 +249,7 @@ pub(super) fn merge_context(
         verbatim_window_turns: project.verbatim_window_turns.or(user.verbatim_window_turns),
         reasoning_pruning: project.reasoning_pruning.or(user.reasoning_pruning),
         prompt_caching: project.prompt_caching.or(user.prompt_caching),
+        service_tier: project.service_tier.or(user.service_tier),
         rollback_on_verify_failure: user.rollback_on_verify_failure,
         recovery_model: same_provider_model(project.recovery_model).or(user.recovery_model),
         max_steps_per_turn: merge_step_limit(user.max_steps_per_turn, project.max_steps_per_turn),

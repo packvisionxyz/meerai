@@ -53,6 +53,18 @@ counters are reported end to end.
   tools+system prefix. The native OpenAI adapter uses the intent for
   GPT-5.6 and later. OpenAI-compatible gateways such as OpenRouter send
   nothing extra and keep their provider-native implicit caching.
+- Session resume preserves prompt-cache continuity across restarts:
+  `MultiTurnAgent::set_harness` derives a deterministic `ses_`-prefixed
+  session identifier from the persisted `SessionId`, sends both `x-session-id`
+  and `x-opencode-session` on turn and compaction requests, and seeds
+  `logged_system_prompt` and `system_prompt_generation` from the newest live
+  `SessionEvent::SystemMessage`; `SessionHost::build_agent_with_options`
+  restores that frozen prompt (unless explicit CLI `--system`/`--agent`/`--skill`
+  overrides are passed), reconnects previously used MCP servers and admitted
+  schemas, and restores persisted `effort` and `temperature` consistently across
+  CLI, TUI, and Web (`meerai-session/src/projection.rs`,
+  `meerai-agents/src/prompt.rs`, `meerai-agents/src/multi_turn_agent/`,
+  `meerai-engine/src/host.rs`, `meerai-cli/src/main.rs`).
 - `Usage` carries `cached_tokens` and `cache_creation_tokens`
   (`meerai-session/src/event.rs`), copied from the provider's
   `prompt_tokens_details` and summed across steps.
@@ -61,6 +73,28 @@ counters are reported end to end.
   (`meerai-cli/src/headless.rs`, `meerai-tui/src/ui/statusline.rs`).
 - Cache counts do not change `est_cost_usd`. Pricing stays token-only
   (decision Q2).
+
+### 2.1b Flex inference (`service_tier: flex`)
+
+Setting `context.service_tier: flex` (or `--service-tier flex` /
+`MEERAI_SERVICE_TIER=flex`, or `/tier flex` in TUI and Web, or the Web Settings
+toggle) requests synchronous lower-cost Flex processing where supported while
+preserving prompt-cache behavior and automatic Standard-tier resilience:
+
+- **Supported providers**: OpenAI Chat and OpenRouter send top-level
+  `"service_tier": "flex"`; OpenAI Responses (`openai_resp::`) merges
+  `"service_tier": "flex"` via `extra_body`; Google Gemini merges camelCase
+  `"serviceTier": "flex"` via `extra_body`. Other providers (including Anthropic
+  and OpenCode Zen) omit the field.
+- **OAuth guard**: ChatGPT plan (`plan_usage`) sessions always omit
+  `service_tier` and `extra_body`.
+- **Extended timeouts & automatic Standard fallback**: Flex requests raise stream
+  timeouts to 600s header / 300s read (still bounded by `max_turn_secs`). If a
+  model rejects `service_tier`/`serviceTier` with HTTP `400`/`422`, `request_step`
+  immediately falls back to Standard tier for the remainder of the turn. After
+  two transient `429`/`503`/timeout failures on Flex, the retry switches to
+  Standard tier; compaction summarization (`compaction.rs`) applies the same
+  one-step Standard fallback.
 
 ### 2.2 Live tool-call repair (phase 1)
 

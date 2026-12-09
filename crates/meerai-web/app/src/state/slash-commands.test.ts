@@ -56,6 +56,16 @@ describe("slashCommands", () => {
     expect(resolveSlashCommand("!")?.kind).toBe("showUsageError")
     expect(resolveSlashCommand("/temp 5")?.kind).toBe("showUsageError")
     expect(resolveSlashCommand("/effort bogus")?.kind).toBe("showUsageError")
+    expect(resolveSlashCommand("/tier")).toEqual({ kind: "showServiceTier" })
+    expect(resolveSlashCommand("/tier flex")).toEqual({
+      kind: "setServiceTier",
+      tier: "flex",
+    })
+    expect(resolveSlashCommand("/tier standard")).toEqual({
+      kind: "setServiceTier",
+      tier: "standard",
+    })
+    expect(resolveSlashCommand("/tier bogus")?.kind).toBe("showUsageError")
     expect(resolveSlashCommand("/nonexistent-xyz")?.kind).toBe("showUsageError")
   })
 })

@@ -553,7 +553,8 @@ impl SessionHost {
             }
             agent.capabilities.clone()
         });
-        let workspace_root = session.meta().cwd;
+        let session_meta = session.meta();
+        let workspace_root = session_meta.cwd.clone();
         let policy_project_root = hub_agent
             .as_ref()
             .map(|agent| PathBuf::from(&agent.workspace))
@@ -1006,18 +1007,20 @@ impl SessionHost {
                 policy_project_root.clone(),
             )));
         }
+        let (used_mcp_servers, used_mcp_tools) = session_used_mcp_servers(&session.events());
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
         let mut live_mcp: Vec<Arc<meerai_mcp::McpToolset>> = Vec::new();
         if has_configured_mcp && !plan_mode && !effective_read_only {
+            let mut to_reconnect: Vec<(meerai_mcp::McpServerConfig, bool)> = Vec::new();
             for config in mcp_registry.servers() {
                 if !config.is_connectable() {
                     continue;
                 }
-                if !filter_mcp_by_caps
+                let cap_allowed = !filter_mcp_by_caps
                     || effective_caps
                         .as_ref()
-                        .is_some_and(|caps| mcp_server_allowed(caps, &config.name))
-                {
+                        .is_some_and(|caps| mcp_server_allowed(caps, &config.name));
+                if cap_allowed {
                     allowed_mcp_servers.push(config.name.clone());
                 }
                 if let Some(connection) = mcp_registry.cached(&config.name) {
@@ -1026,10 +1029,114 @@ impl SessionHost {
                         &config.name,
                         connection.tools(),
                     );
-                    live_mcp.push(Arc::new(McpRegistry::build_toolset(
-                        connection,
-                        config.timeout_ms,
-                    )));
+                    let toolset =
+                        Arc::new(McpRegistry::build_toolset(connection, config.timeout_ms));
+                    admit_used_mcp_tools(&toolset, used_mcp_tools.get(&config.name));
+                    live_mcp.push(toolset);
+                } else if cap_allowed && used_mcp_servers.contains(&config.name) {
+                    let has_cred = mcp_auth_service
+                        .read_stored_cred(&policy_project_root, &config.name)
+                        .is_some();
+                    to_reconnect.push((config.clone(), has_cred));
+                }
+            }
+            if !to_reconnect.is_empty() {
+                use futures::stream::{self, StreamExt};
+
+                enum ReconnectOutcome {
+                    Connected(Arc<meerai_mcp::McpConnection>),
+                    NeedsAuth(String),
+                    Failed(String),
+                }
+
+                let results: Vec<(meerai_mcp::McpServerConfig, ReconnectOutcome)> =
+                    stream::iter(to_reconnect)
+                        .map(|(cfg, has_cred)| {
+                            let registry = mcp_registry.clone();
+                            async move {
+                                let connect_fut = async {
+                                    if let meerai_mcp::McpTransport::Http { url, headers } =
+                                        &cfg.transport
+                                        && !has_cred
+                                    {
+                                        match meerai_mcp::check_http_auth_requirement(
+                                            url, headers, None,
+                                        )
+                                        .await
+                                        {
+                                            meerai_mcp::HttpAuthProbe::NeedsAuth {
+                                                detail, ..
+                                            } => {
+                                                return ReconnectOutcome::NeedsAuth(detail);
+                                            }
+                                            meerai_mcp::HttpAuthProbe::Unreachable(detail) => {
+                                                return ReconnectOutcome::Failed(detail);
+                                            }
+                                            meerai_mcp::HttpAuthProbe::Ready => {}
+                                        }
+                                    }
+                                    match registry.ensure(&cfg.name).await {
+                                        Ok(conn) => ReconnectOutcome::Connected(conn),
+                                        Err(meerai_mcp::McpError::AuthRequired(detail)) => {
+                                            ReconnectOutcome::NeedsAuth(detail)
+                                        }
+                                        Err(error) => ReconnectOutcome::Failed(error.to_string()),
+                                    }
+                                };
+                                let outcome = match tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    connect_fut,
+                                )
+                                .await
+                                {
+                                    Ok(outcome) => outcome,
+                                    Err(_) => ReconnectOutcome::Failed(
+                                        "timed out reconnecting MCP server".to_string(),
+                                    ),
+                                };
+                                (cfg, outcome)
+                            }
+                        })
+                        .buffer_unordered(8)
+                        .collect()
+                        .await;
+
+                for (cfg, outcome) in results {
+                    match outcome {
+                        ReconnectOutcome::Connected(conn) => {
+                            mcp_auth_service.record_discovered_tools(
+                                &policy_project_root,
+                                &cfg.name,
+                                conn.tools(),
+                            );
+                            self.mcp_runtime.set_probe_status(
+                                &policy_project_root,
+                                &cfg.name,
+                                meerai_mcp::ServerStatus::Connected,
+                                None,
+                            );
+                            let toolset =
+                                Arc::new(McpRegistry::build_toolset(conn, cfg.timeout_ms));
+                            admit_used_mcp_tools(&toolset, used_mcp_tools.get(&cfg.name));
+                            live_mcp.push(toolset);
+                        }
+                        ReconnectOutcome::NeedsAuth(detail) => {
+                            self.mcp_runtime.set_probe_status(
+                                &policy_project_root,
+                                &cfg.name,
+                                meerai_mcp::ServerStatus::NeedsAuth,
+                                Some(detail),
+                            );
+                        }
+                        ReconnectOutcome::Failed(detail) => {
+                            self.mcp_runtime.set_probe_status(
+                                &policy_project_root,
+                                &cfg.name,
+                                meerai_mcp::ServerStatus::Failed,
+                                Some(detail),
+                            );
+                        }
+                    }
                 }
             }
             live_mcp.sort_by(|left, right| left.server_name().cmp(right.server_name()));
@@ -1182,6 +1289,7 @@ impl SessionHost {
             rt.catalog.format_genai_spec(provider, model)
         };
 
+        let system = restored_session_system(&session).unwrap_or(system);
         let mut agent = MultiTurnAgent::with_streamer(
             self.streamer.clone(),
             model_spec,
@@ -1191,6 +1299,19 @@ impl SessionHost {
         );
         agent.set_provider(canonical_provider_id(provider));
         let mut config = self.harness_config(provider, model, &settings);
+        if let Some(effort) = session_meta
+            .effort
+            .as_deref()
+            .and_then(meerai_common::settings::EffortLevel::parse)
+        {
+            config.effort = Some(effort);
+        }
+        if let Some(temperature) = session_meta
+            .temperature
+            .and_then(|value| meerai_common::settings::Temperature::new(value).effective())
+        {
+            config.temperature = Some(temperature);
+        }
         if effective_read_only {
             config.auto_memory = false;
         }
@@ -1526,4 +1647,337 @@ fn custom_tool_granted_by_caps(caps: &HubAgentCapabilities, runtime_name: &str) 
         }
     }
     false
+}
+
+pub fn restored_session_system(session: &Session) -> Option<String> {
+    let events = session.events();
+    if !meerai_session::has_live_conversation(&events) {
+        return None;
+    }
+    let (logged, _) = meerai_session::last_system_message(&events)?;
+    let stripped = meerai_agents::prompt::strip_model_identity(&logged);
+    (!stripped.trim().is_empty()).then(|| stripped.to_string())
+}
+
+fn admit_used_mcp_tools(toolset: &meerai_mcp::McpToolset, tools: Option<&Vec<String>>) {
+    if let Some(tools) = tools {
+        for runtime_name in tools {
+            let _ = toolset.admit_tool(runtime_name);
+        }
+    }
+}
+
+fn session_used_mcp_servers(
+    events: &[meerai_session::LoggedEvent],
+) -> (
+    std::collections::BTreeSet<String>,
+    BTreeMap<String, Vec<String>>,
+) {
+    let mut used_servers = std::collections::BTreeSet::new();
+    let mut used_tools: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut mcp_search_calls = std::collections::BTreeSet::new();
+
+    for logged in meerai_session::live_events(events) {
+        match &logged.event {
+            meerai_session::SessionEvent::AssistantMessage { tool_calls, .. } => {
+                for call in tool_calls {
+                    if call.name == crate::mcp_auth::TOOL_MCP_SEARCH {
+                        mcp_search_calls.insert(call.id.clone());
+                    } else if let Some(rest) = call.name.strip_prefix("mcp__")
+                        && let Some((server, tool)) = rest.split_once("__")
+                        && !server.is_empty()
+                    {
+                        used_servers.insert(server.to_string());
+                        if tool != meerai_mcp::LOAD_TOOL_SCHEMA {
+                            let list = used_tools.entry(server.to_string()).or_default();
+                            if !list.contains(&call.name) {
+                                list.push(call.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            meerai_session::SessionEvent::ToolResult { call_id, output }
+                if mcp_search_calls.contains(call_id.as_str()) =>
+            {
+                if let Ok(resp) =
+                    serde_json::from_str::<crate::mcp_auth::EngineMcpSearchResponse>(&output.stdout)
+                {
+                    for server in resp.servers {
+                        if server.callable_now {
+                            used_servers.insert(server.server);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (used_servers, used_tools)
+}
+
+#[cfg(test)]
+mod resume_cache_tests {
+    use super::*;
+    use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+    use meerai_common::providers::{ProviderCatalog, RuntimeProviderState};
+    use meerai_common::secrets::MemorySecretStore;
+    use meerai_common::settings::{AppSettings, EffortLevel};
+    use meerai_core::{ToolCall, ToolObservation};
+    use meerai_session::{
+        ContentBlock, InputSource, PromptSection, Seq, SeqRange, SessionConfig, SessionEvent,
+        SessionId, StreamDigest, TurnId, Usage,
+    };
+
+    fn test_host(root: &Path) -> SessionHost {
+        let config_dir = root.join("config");
+        let workspace = root.join("workspace");
+        let sessions_root = root.join("sessions");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let settings = AppSettings::default();
+        let runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+            &settings,
+            ProviderCatalog::new(),
+        )));
+        let provider = runtime.read().unwrap().active_provider.clone();
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let streamer: Arc<dyn ChatStreamer> = Arc::new(crate::ProviderStreamer::new(
+            runtime.clone(),
+            secrets.clone(),
+            provider.clone(),
+        ));
+        let mut session_config = SessionConfig::new(workspace.clone());
+        session_config.root = sessions_root;
+        SessionHost {
+            paths: RuntimePaths::for_dirs(
+                RuntimeProfile::Agent,
+                Some(config_dir.clone()),
+                None,
+                Some(config_dir.join("meerai.db")),
+            ),
+            workspace_root: workspace,
+            session_config,
+            runtime,
+            secrets,
+            settings: settings.clone(),
+            user_settings: Mutex::new(settings),
+            streamer,
+            approval_mode: ApprovalMode::Ask,
+            execution_world: Arc::new(meerai_tools::HostWorld::new()),
+            sensitive_env_vars: Vec::new(),
+            hooks: Arc::new(HookEngine::default()),
+            custom_agents: Vec::new(),
+            skill_catalog: Arc::new(Vec::new()),
+            base_system: "Base".to_string(),
+            launch_system: String::new(),
+            launch_definitions: String::new(),
+            script_runtime: None,
+            default_provider: provider,
+            default_model: "gpt-4o".to_string(),
+            mcp: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+            mcp_runtime: Default::default(),
+            shared_routing: None,
+            hub_toolset_factory: None,
+            hub_env_resolver_factory: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn restored_session_system_tracks_live_conversation_and_strips_model_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(restored_session_system(&session), None);
+
+        let with_model = meerai_agents::prompt::append_model_identity(
+            "Frozen prompt\n\nAdditional unpinned memories: 1 (1 decision).".to_string(),
+            "openrouter::anthropic/claude-4",
+        );
+        session
+            .append(SessionEvent::SystemMessage {
+                sections: vec![PromptSection {
+                    label: "instructions".to_string(),
+                    content: with_model,
+                }],
+                generation: 0,
+            })
+            .await
+            .unwrap();
+        assert_eq!(restored_session_system(&session), None);
+
+        session
+            .append(SessionEvent::UserMessage {
+                source: InputSource::User,
+                content: vec![ContentBlock::Text("hi".to_string())],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            restored_session_system(&session).as_deref(),
+            Some("Frozen prompt\n\nAdditional unpinned memories: 1 (1 decision).")
+        );
+
+        session.reset_conversation().await.unwrap();
+        assert_eq!(restored_session_system(&session), None);
+    }
+
+    #[test]
+    fn session_used_mcp_servers_collects_live_calls_and_search_results() {
+        let search_resp = serde_json::json!({
+            "servers": [
+                { "server": "linear", "status": "connected", "auth_required": false, "callable_now": true, "cached_tools": 1, "live_tools": 1 },
+                { "server": "blocked", "status": "needs_auth", "auth_required": true, "callable_now": false, "cached_tools": 0, "live_tools": 0 }
+            ],
+            "matches": []
+        });
+        let events = vec![
+            meerai_session::LoggedEvent {
+                ts_ms: 0,
+                seq: Seq(1),
+                event: SessionEvent::AssistantMessage {
+                    provider: "openrouter".to_string(),
+                    model: "m".to_string(),
+                    content: Vec::new(),
+                    tool_calls: vec![ToolCall {
+                        id: "c0".to_string(),
+                        name: "mcp__shadowed__tool".to_string(),
+                        args: "{}".to_string(),
+                    }],
+                    call_signatures: Vec::new(),
+                    usage: Usage::default(),
+                    stream_digest: StreamDigest::default(),
+                },
+            },
+            meerai_session::LoggedEvent {
+                ts_ms: 0,
+                seq: Seq(2),
+                event: SessionEvent::RewindApplied {
+                    turn_id: TurnId::from("t0"),
+                    scope: meerai_session::RewindScope::Conversation,
+                    restored: Vec::new(),
+                    replaced: Some(SeqRange {
+                        start: Seq(1),
+                        end_inclusive: Seq(1),
+                    }),
+                },
+            },
+            meerai_session::LoggedEvent {
+                ts_ms: 0,
+                seq: Seq(3),
+                event: SessionEvent::AssistantMessage {
+                    provider: "openrouter".to_string(),
+                    model: "m".to_string(),
+                    content: Vec::new(),
+                    tool_calls: vec![
+                        ToolCall {
+                            id: "c1".to_string(),
+                            name: crate::mcp_auth::TOOL_MCP_SEARCH.to_string(),
+                            args: "{}".to_string(),
+                        },
+                        ToolCall {
+                            id: "c2".to_string(),
+                            name: "mcp__github__load_tool_schema".to_string(),
+                            args: "{}".to_string(),
+                        },
+                        ToolCall {
+                            id: "c3".to_string(),
+                            name: "mcp__github__create_issue".to_string(),
+                            args: "{}".to_string(),
+                        },
+                    ],
+                    call_signatures: Vec::new(),
+                    usage: Usage::default(),
+                    stream_digest: StreamDigest::default(),
+                },
+            },
+            meerai_session::LoggedEvent {
+                ts_ms: 0,
+                seq: Seq(4),
+                event: SessionEvent::ToolResult {
+                    call_id: meerai_session::CallId::from("c1"),
+                    output: ToolObservation::success(search_resp.to_string()),
+                },
+            },
+        ];
+
+        let (servers, tools) = session_used_mcp_servers(&events);
+        assert!(servers.contains("linear"));
+        assert!(servers.contains("github"));
+        assert!(!servers.contains("blocked"));
+        assert!(!servers.contains("shadowed"));
+        assert_eq!(
+            tools.get("github"),
+            Some(&vec!["mcp__github__create_issue".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn build_agent_with_options_restores_frozen_prompt_and_sampling() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        session
+            .set_sampling(Some("high".to_string()), Some(0.4))
+            .await
+            .unwrap();
+        let logged = meerai_agents::prompt::append_model_identity(
+            "Original frozen system".to_string(),
+            "openrouter::anthropic/claude-4",
+        );
+        session
+            .append(SessionEvent::SystemMessage {
+                sections: vec![PromptSection {
+                    label: "instructions".to_string(),
+                    content: logged,
+                }],
+                generation: 0,
+            })
+            .await
+            .unwrap();
+        session
+            .append(SessionEvent::UserMessage {
+                source: InputSource::User,
+                content: vec![ContentBlock::Text("hello".to_string())],
+            })
+            .await
+            .unwrap();
+
+        let agent = host
+            .build_agent_with_options(
+                session,
+                "openrouter",
+                "anthropic/claude-4",
+                "Changed system on disk".to_string(),
+                false,
+                ApprovalMode::Ask,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let harness = agent.harness().unwrap();
+        assert_eq!(harness.config.effort, Some(EffortLevel::High));
+        assert_eq!(harness.config.temperature, Some(0.4));
+        let reopened_session = &harness.session;
+        assert_eq!(
+            restored_session_system(reopened_session).as_deref(),
+            Some("Original frozen system")
+        );
+    }
 }

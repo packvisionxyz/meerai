@@ -213,6 +213,35 @@ impl AppState {
         self.status_notice = Some(format!("Temperature {next:.2} · effort {}", effort.label()));
     }
 
+    pub(super) fn set_service_tier_from_arg(&mut self, arg: &str) {
+        let value = arg.trim();
+        if value.is_empty() {
+            let current = self
+                .settings
+                .context
+                .as_ref()
+                .and_then(|context| context.service_tier)
+                .unwrap_or_default();
+            self.status_notice = Some(format!(
+                "Service tier: {} · use /tier standard|flex",
+                current.label()
+            ));
+            return;
+        }
+        let Some(tier) = meerai_common::settings::ServiceTier::parse(value) else {
+            self.status_notice = Some(format!(
+                "Unknown service tier '{value}' · use standard, flex"
+            ));
+            return;
+        };
+        let context = self.settings.context.get_or_insert_with(Default::default);
+        context.service_tier = Some(tier);
+        self.persist_settings();
+        self.pending_session_actions
+            .push(PendingSessionAction::SyncContext);
+        self.status_notice = Some(format!("Service tier: {}", tier.label()));
+    }
+
     pub(super) fn handle_slash_command(&mut self, command: &str) {
         let mut parts = command.splitn(2, char::is_whitespace);
         let cmd = parts.next().unwrap_or_default();
@@ -350,6 +379,7 @@ impl AppState {
             }
             "/sampling" => self.open_sampling(0),
             "/temperature" => self.open_sampling(1),
+            "/tier" => self.set_service_tier_from_arg(arg),
             "/clear" => {
                 let tab = self.tab_mut();
                 tab.transcript.clear();

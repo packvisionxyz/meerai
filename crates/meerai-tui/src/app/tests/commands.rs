@@ -578,6 +578,51 @@ fn effort_command_updates_state_queues_sync_and_appears_in_help() {
 }
 
 #[test]
+fn tier_command_shows_updates_and_rejects_unknown_tiers() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    submit(&mut app, "/tier");
+    assert_eq!(
+        app.status_notice.as_deref(),
+        Some("Service tier: Standard · use /tier standard|flex")
+    );
+    assert!(app.take_pending_session_actions().is_empty());
+
+    submit(&mut app, "/tier flex");
+    assert_eq!(
+        app.settings.context.as_ref().and_then(|c| c.service_tier),
+        Some(meerai_common::settings::ServiceTier::Flex)
+    );
+    assert_eq!(app.status_notice.as_deref(), Some("Service tier: Flex"));
+    assert_eq!(
+        app.take_pending_session_actions(),
+        vec![PendingSessionAction::SyncContext]
+    );
+
+    submit(&mut app, "/tier standard");
+    assert_eq!(
+        app.settings.context.as_ref().and_then(|c| c.service_tier),
+        Some(meerai_common::settings::ServiceTier::Standard)
+    );
+    assert_eq!(
+        app.take_pending_session_actions(),
+        vec![PendingSessionAction::SyncContext]
+    );
+
+    submit(&mut app, "/tier bogus");
+    assert_eq!(
+        app.settings.context.as_ref().and_then(|c| c.service_tier),
+        Some(meerai_common::settings::ServiceTier::Standard)
+    );
+    assert!(
+        app.status_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Unknown service tier 'bogus'"))
+    );
+    assert!(app.take_pending_session_actions().is_empty());
+}
+
+#[test]
 fn loop_command_opens_the_read_only_panel() {
     let (mut app, _rx, _secrets) = test_app();
     app.tab_mut().loop_state = Some(meerai_session::LoopState {

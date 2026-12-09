@@ -245,6 +245,7 @@ Typing `/` opens completion. The implemented handler set
 | `/temp` | Cycle the per-session temperature through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2`, then wrap. Never rewrites the effort |
 | `/sampling` | Sampling panel: reasoning effort and temperature override together. Left/Right cycle the effort tier; Tab moves between the two fields. The tier row lists only the levels the active model accepts (`low`/`medium`/`high`/`extra high`/`max`). |
 | `/temperature` | Sampling panel focused on the temperature override. Left/Right cycle the tier and `l`/`m`/`h`/`x` pick it directly from either field; the tier row is clickable. The cycle stays inside the model's accepted levels. Type `default` to clear the override. |
+| `/tier [standard\|flex]` | Show or set the inference service tier (`standard` or `flex`) across the active session settings. |
 | `/agent <id>`, `/skill <id>` | Apply a markdown definition |
 | `/agents` | Mentions popup filtered to agents |
 | `/skills` | Definitions panel filtered to skills |

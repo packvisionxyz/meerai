@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use meerai_common::settings::{
-    ContextSettings, DEFAULT_TEMPERATURE, EffortLevel, RoutingSettings, TaskType, Temperature,
+    ContextSettings, DEFAULT_TEMPERATURE, EffortLevel, RoutingSettings, ServiceTier, TaskType,
+    Temperature,
 };
 use meerai_policy::PolicyEngine;
 use meerai_session::Session;
@@ -22,6 +23,7 @@ pub struct HarnessConfig {
     pub verbatim_window_turns: usize,
     pub reasoning_pruning: bool,
     pub prompt_caching: bool,
+    pub service_tier: ServiceTier,
     pub plan_usage: bool,
     pub rollback_on_verify_failure: bool,
     pub recovery_model: Option<String>,
@@ -49,6 +51,7 @@ impl Default for HarnessConfig {
             verbatim_window_turns: 4,
             reasoning_pruning: true,
             prompt_caching: true,
+            service_tier: ServiceTier::Standard,
             plan_usage: false,
             rollback_on_verify_failure: false,
             recovery_model: None,
@@ -92,6 +95,9 @@ impl HarnessConfig {
         }
         if let Some(value) = context.prompt_caching {
             cfg.prompt_caching = value;
+        }
+        if let Some(value) = context.service_tier {
+            cfg.service_tier = value;
         }
         if let Some(value) = context.rollback_on_verify_failure {
             cfg.rollback_on_verify_failure = value;
@@ -268,5 +274,20 @@ mod tests {
             }));
             assert_eq!(config.no_progress_fail_steps, 3, "requested {requested}");
         }
+    }
+
+    #[test]
+    fn service_tier_defaults_to_standard_and_flows_from_context_settings() {
+        assert_eq!(HarnessConfig::default().service_tier, ServiceTier::Standard);
+        assert_eq!(
+            HarnessConfig::from_context_settings(None).service_tier,
+            ServiceTier::Standard
+        );
+
+        let flex = HarnessConfig::from_context_settings(Some(&ContextSettings {
+            service_tier: Some(ServiceTier::Flex),
+            ..ContextSettings::default()
+        }));
+        assert_eq!(flex.service_tier, ServiceTier::Flex);
     }
 }

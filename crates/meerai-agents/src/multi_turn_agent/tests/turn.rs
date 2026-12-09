@@ -90,6 +90,11 @@ async fn streams_text_and_persists_history() {
             .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
             .map(|(_, v)| v.as_str());
         assert_eq!(session_hdr, Some(initial_session.as_str()));
+        let x_session_hdr = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(x_session_hdr, Some(initial_session.as_str()));
         let ua_hdr = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
@@ -2046,4 +2051,349 @@ async fn unharnessed_abort_heals_dangling_tool_calls_in_chat_history() {
             .all(|resp| resp.content.contains("interrupted before completion")),
         "{responses:?}"
     );
+}
+
+#[tokio::test]
+async fn resumed_harness_keeps_stable_session_id_and_skips_duplicate_system_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = persistent_session(dir.path()).await;
+    let first_streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        text_end("first"),
+    )]]));
+    let mut first_agent = harness_agent(
+        first_streamer.clone(),
+        vec![],
+        "Be precise.",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    first_agent
+        .prompt_streaming("hello", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let first_headers = first_streamer.options.lock().unwrap()[0]
+        .extra_headers
+        .clone()
+        .unwrap();
+    let first_session_header = first_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert!(first_session_header.starts_with("ses_"));
+    let first_system = first_streamer.requests.lock().unwrap()[0]
+        .system
+        .clone()
+        .unwrap();
+
+    let (logged_prompt, generation) =
+        meerai_session::last_system_message(&session.events()).unwrap();
+    assert_eq!(generation, 0);
+    let restored_base = crate::prompt::strip_model_identity(&logged_prompt).to_string();
+    let session_id = session.id().clone();
+    drop(first_agent);
+    drop(session);
+
+    let reopened = Session::open(
+        &SessionConfig::with_root(dir.path().to_path_buf(), dir.path().to_path_buf()),
+        session_id,
+        dir.path().to_path_buf(),
+    )
+    .await
+    .unwrap();
+    let second_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(text_end("second"))],
+        vec![ChatStreamEvent::End(text_end("third"))],
+    ]));
+    let mut second_agent = harness_agent(
+        second_streamer.clone(),
+        vec![],
+        &restored_base,
+        &reopened,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    second_agent
+        .prompt_streaming("continue", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let second_headers = second_streamer.options.lock().unwrap()[0]
+        .extra_headers
+        .clone()
+        .unwrap();
+    let second_session_header = second_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(second_session_header, first_session_header);
+    let second_opencode_header = second_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(second_opencode_header, first_session_header);
+
+    let second_system = second_streamer.requests.lock().unwrap()[0]
+        .system
+        .clone()
+        .unwrap();
+    assert_eq!(second_system, first_system);
+
+    let system_events_before: Vec<_> = session_events(&reopened)
+        .into_iter()
+        .filter(|ev| matches!(ev, SessionEvent::SystemMessage { .. }))
+        .collect();
+    assert_eq!(system_events_before.len(), 1);
+
+    second_agent.set_system_prompt("Explicit CLI override.");
+    second_agent
+        .prompt_streaming("override", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let generations: Vec<u64> = session_events(&reopened)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            SessionEvent::SystemMessage { generation, .. } => Some(generation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(generations, vec![0, 1]);
+}
+
+#[test]
+fn flex_wire_mode_selects_provider_specific_wire_format() {
+    assert_eq!(
+        flex_wire_mode(Some("openrouter"), "open_router::openai/gpt-5"),
+        FlexWireMode::OpenAiChat
+    );
+    assert_eq!(
+        flex_wire_mode(None, "open_router::openai/gpt-5"),
+        FlexWireMode::OpenAiChat
+    );
+    assert_eq!(
+        flex_wire_mode(Some("openai"), "openai_resp::gpt-5"),
+        FlexWireMode::OpenAiResponses
+    );
+    assert_eq!(
+        flex_wire_mode(Some("openai"), "openai::gpt-5"),
+        FlexWireMode::OpenAiChat
+    );
+    assert_eq!(
+        flex_wire_mode(Some("gemini"), "gemini::gemini-2.5-pro"),
+        FlexWireMode::Gemini
+    );
+    assert_eq!(
+        flex_wire_mode(Some("opencode"), "openai::gpt-5"),
+        FlexWireMode::Unsupported
+    );
+    assert_eq!(
+        flex_wire_mode(Some("anthropic"), "anthropic::claude-sonnet-4-5"),
+        FlexWireMode::Unsupported
+    );
+    assert_eq!(
+        flex_wire_mode(Some("deepseek"), "deepseek::deepseek-chat"),
+        FlexWireMode::Unsupported
+    );
+    assert_eq!(
+        flex_wire_mode(Some("local-vllm"), "openai::qwen2.5-coder"),
+        FlexWireMode::Unsupported
+    );
+}
+
+#[tokio::test]
+async fn flex_service_tier_sends_provider_wire_fields_and_timeouts() {
+    let cases = vec![
+        (
+            Some("openrouter"),
+            "open_router::openai/gpt-5",
+            false,
+            true,
+            None,
+            FLEX_STREAM_HEADER_TIMEOUT,
+        ),
+        (
+            Some("openai"),
+            "openai_resp::gpt-5",
+            false,
+            false,
+            Some(serde_json::json!({ "service_tier": "flex" })),
+            FLEX_STREAM_HEADER_TIMEOUT,
+        ),
+        (
+            Some("openai"),
+            "openai_resp::gpt-5",
+            true,
+            false,
+            None,
+            STREAM_HEADER_TIMEOUT,
+        ),
+        (
+            Some("gemini"),
+            "gemini::gemini-2.5-pro",
+            false,
+            false,
+            Some(serde_json::json!({ "serviceTier": "flex" })),
+            FLEX_STREAM_HEADER_TIMEOUT,
+        ),
+        (
+            Some("anthropic"),
+            "anthropic::claude-sonnet-4-5",
+            false,
+            false,
+            None,
+            STREAM_HEADER_TIMEOUT,
+        ),
+        (
+            Some("opencode"),
+            "openai::gpt-5",
+            false,
+            false,
+            None,
+            STREAM_HEADER_TIMEOUT,
+        ),
+    ];
+
+    for (provider, model, plan_usage, expect_flex_tier, expected_extra, expected_header_timeout) in
+        cases
+    {
+        let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+            text_end("ok"),
+        )]]));
+        let session = memory_session();
+        let mut agent = MultiTurnAgent::with_streamer(
+            streamer.clone(),
+            model,
+            Vec::new(),
+            "",
+            MultiTurnAgentConfig::default(),
+        );
+        if let Some(provider_id) = provider {
+            agent.set_provider(provider_id);
+        }
+        let config = HarnessConfig {
+            service_tier: meerai_common::settings::ServiceTier::Flex,
+            plan_usage,
+            ..HarnessConfig::default()
+        };
+        agent.set_harness(harness(&session, auto_mode(), config));
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        agent
+            .prompt_streaming("go", &tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let opts = streamer.options.lock().unwrap();
+        assert_eq!(
+            matches!(opts[0].service_tier, Some(genai::chat::ServiceTier::Flex)),
+            expect_flex_tier,
+            "model={model}"
+        );
+        assert_eq!(opts[0].extra_body, expected_extra, "model={model}");
+        assert_eq!(
+            opts[0].stream_header_timeout,
+            Some(expected_header_timeout),
+            "model={model}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn flex_unsupported_400_falls_back_to_standard_for_rest_of_turn() {
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Error(
+            "400 Bad Request: invalid_request_error: service_tier flex is not supported for this model".to_string(),
+        ),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(tool_end(vec![tool_call(
+            "c1", "echo-say",
+        )]))]),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("done"))]),
+    ]));
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "open_router::openai/gpt-5",
+        vec![Box::new(EchoToolset)],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("openrouter");
+    let config = HarnessConfig {
+        service_tier: meerai_common::settings::ServiceTier::Flex,
+        ..HarnessConfig::default()
+    };
+    agent.set_harness(harness(&session, auto_mode(), config));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+
+    let opts = streamer.options.lock().unwrap();
+    assert_eq!(opts.len(), 3);
+    assert!(matches!(
+        opts[0].service_tier,
+        Some(genai::chat::ServiceTier::Flex)
+    ));
+    assert_eq!(
+        opts[0].stream_header_timeout,
+        Some(FLEX_STREAM_HEADER_TIMEOUT)
+    );
+    assert!(opts[1].service_tier.is_none());
+    assert_eq!(opts[1].extra_body, None);
+    assert_eq!(opts[1].stream_header_timeout, Some(STREAM_HEADER_TIMEOUT));
+    assert!(opts[2].service_tier.is_none());
+    assert_eq!(opts[2].extra_body, None);
+    assert_eq!(opts[2].stream_header_timeout, Some(STREAM_HEADER_TIMEOUT));
+}
+
+#[tokio::test]
+async fn flex_repeated_transient_failures_fall_back_to_standard_tier() {
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Error("503 Service Unavailable".to_string()),
+        ScriptedStream::Error("503 Service Unavailable".to_string()),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("recovered"))]),
+    ]));
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gemini::gemini-2.5-pro",
+        Vec::new(),
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("gemini");
+    let config = HarnessConfig {
+        service_tier: meerai_common::settings::ServiceTier::Flex,
+        ..HarnessConfig::default()
+    };
+    agent.set_harness(harness(&session, auto_mode(), config));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "recovered");
+
+    let opts = streamer.options.lock().unwrap();
+    assert_eq!(opts.len(), 3);
+    assert_eq!(
+        opts[0].extra_body,
+        Some(serde_json::json!({ "serviceTier": "flex" }))
+    );
+    assert_eq!(
+        opts[1].extra_body,
+        Some(serde_json::json!({ "serviceTier": "flex" }))
+    );
+    assert_eq!(opts[2].extra_body, None);
+    assert_eq!(opts[2].stream_header_timeout, Some(STREAM_HEADER_TIMEOUT));
 }

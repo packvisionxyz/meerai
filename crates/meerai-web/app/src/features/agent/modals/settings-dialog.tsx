@@ -51,6 +51,7 @@ export function SettingsDialog({
   const [requireScriptSandbox, setRequireScriptSandbox] = useState(true)
   const [reasoningPruning, setReasoningPruning] = useState(true)
   const [promptCaching, setPromptCaching] = useState(true)
+  const [flexInference, setFlexInference] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -80,6 +81,7 @@ export function SettingsDialog({
     setRequireScriptSandbox(settings.sandbox.requireForScripts ?? true)
     setReasoningPruning(settings.context.reasoningPruning ?? true)
     setPromptCaching(settings.context.promptCaching ?? true)
+    setFlexInference((settings.context.serviceTier ?? "standard") === "flex")
     setNotice(null)
     setError(null)
   }, [open, settings])
@@ -117,10 +119,12 @@ export function SettingsDialog({
       await updateSettings({
         resetTheme,
         context: {
+          ...(settings?.context ?? {}),
           contextWindowTokens,
           verbatimWindowTurns,
           reasoningPruning,
           promptCaching,
+          serviceTier: flexInference ? "flex" : "standard",
           effortLevels: settings?.context.effortLevels ?? [],
         },
         session: {
@@ -281,6 +285,17 @@ export function SettingsDialog({
                 id={`${baseId}-caching`}
                 checked={promptCaching}
                 onCheckedChange={setPromptCaching}
+              />
+            </label>
+            <label
+              htmlFor={`${baseId}-flex`}
+              className="flex cursor-pointer items-center justify-between gap-3 py-2.5"
+            >
+              <span>Flex inference (OpenAI, Gemini, OpenRouter)</span>
+              <Switch
+                id={`${baseId}-flex`}
+                checked={flexInference}
+                onCheckedChange={setFlexInference}
               />
             </label>
             <label

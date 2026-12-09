@@ -443,6 +443,7 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `verbatim_window_turns` | 4 | recent turns never compacted or cleared |
 | `reasoning_pruning` | true | strip settled-step reasoning from projections |
 | `prompt_caching` | true | request-level `CacheControl::Ephemeral`; cache counts reported |
+| `service_tier` | `standard` | `"standard"` or `"flex"`; enables Flex inference on OpenAI, Gemini, and OpenRouter with automatic Standard fallback |
 | `max_steps_per_turn` | 0 (unlimited) | optional cap; a set cap strips tools and asks for a summary on its final step |
 | `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
 | `no_progress_fail_steps` | 12 | fail the turn after this many counted steps without progress; successful external actions reset the counter, read-only steps do not count, and the diagnostic fires at two thirds |

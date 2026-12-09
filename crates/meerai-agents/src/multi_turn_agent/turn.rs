@@ -13,6 +13,101 @@ fn effort_level(effort: EffortLevel) -> genai::chat::ReasoningEffort {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FlexWireMode {
+    Unsupported,
+    OpenAiChat,
+    OpenAiResponses,
+    Gemini,
+}
+
+pub(super) fn flex_wire_mode(provider: Option<&str>, model: &str) -> FlexWireMode {
+    let namespace = model
+        .split_once("::")
+        .map(|(ns, _)| ns.to_ascii_lowercase());
+    let canonical = provider.map(meerai_common::providers::canonical_provider_id);
+    if let Some(provider_id) = canonical.as_deref()
+        && !matches!(provider_id, "openai" | "openrouter" | "gemini")
+    {
+        return FlexWireMode::Unsupported;
+    }
+    if canonical.as_deref() == Some("openrouter")
+        || (canonical.is_none() && namespace.as_deref() == Some("open_router"))
+    {
+        return FlexWireMode::OpenAiChat;
+    }
+    if canonical.as_deref() == Some("gemini")
+        || (canonical.is_none() && namespace.as_deref() == Some("gemini"))
+    {
+        return FlexWireMode::Gemini;
+    }
+    if canonical.as_deref() == Some("openai")
+        || (canonical.is_none() && matches!(namespace.as_deref(), Some("openai" | "openai_resp")))
+    {
+        return if namespace.as_deref() == Some("openai_resp") {
+            FlexWireMode::OpenAiResponses
+        } else {
+            FlexWireMode::OpenAiChat
+        };
+    }
+    FlexWireMode::Unsupported
+}
+
+fn merge_extra_body_field(options: &mut ChatOptions, key: &str, value: &str) {
+    match options.extra_body.as_mut() {
+        Some(serde_json::Value::Object(map)) => {
+            map.insert(
+                key.to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
+        }
+        _ => {
+            options.extra_body = Some(serde_json::json!({ key: value }));
+        }
+    }
+}
+
+pub(super) fn apply_flex_options(mut options: ChatOptions, mode: FlexWireMode) -> ChatOptions {
+    match mode {
+        FlexWireMode::Unsupported => return options,
+        FlexWireMode::OpenAiChat => {
+            options = options.with_service_tier(genai::chat::ServiceTier::Flex);
+        }
+        FlexWireMode::OpenAiResponses => {
+            merge_extra_body_field(&mut options, "service_tier", "flex");
+        }
+        FlexWireMode::Gemini => {
+            merge_extra_body_field(&mut options, "serviceTier", "flex");
+        }
+    }
+    options
+        .with_stream_header_timeout(FLEX_STREAM_HEADER_TIMEOUT)
+        .with_stream_read_timeout(FLEX_STREAM_READ_TIMEOUT)
+}
+
+pub(super) fn is_flex_unsupported_error(status: Option<u16>, message: &str) -> bool {
+    let lowered = message.to_lowercase();
+    let bad_request = matches!(status, Some(400 | 422))
+        || (status.is_none()
+            && [
+                "400",
+                "invalid_request_error",
+                "bad request",
+                "invalid_argument",
+            ]
+            .iter()
+            .any(|marker| lowered.contains(marker)));
+    if !bad_request {
+        return false;
+    }
+    lowered.contains("service_tier")
+        || lowered.contains("servicetier")
+        || (lowered.contains("flex")
+            && ["tier", "not support", "unsupported", "invalid"]
+                .iter()
+                .any(|marker| lowered.contains(marker)))
+}
+
 fn is_context_overflow(message: &str) -> bool {
     let lowered = message.to_lowercase();
     OVERFLOW_MARKERS
@@ -483,6 +578,13 @@ impl MultiTurnAgent {
             .harness
             .as_ref()
             .is_some_and(|harness| harness.config.plan_usage);
+        let flex_mode = flex_wire_mode(self.provider.as_deref(), &self.model);
+        let mut flex_allowed = !plan_usage
+            && self
+                .harness
+                .as_ref()
+                .is_some_and(|harness| harness.config.service_tier.is_flex())
+            && flex_mode != FlexWireMode::Unsupported;
         let session_effort = self
             .harness
             .as_ref()
@@ -501,6 +603,7 @@ impl MultiTurnAgent {
             .with_stream_read_timeout(STREAM_READ_TIMEOUT)
             .with_extra_headers(Headers::from([
                 ("x-opencode-session", self.session_id.as_str()),
+                ("x-session-id", self.session_id.as_str()),
                 ("user-agent", MEERAI_USER_AGENT),
             ]));
         if !plan_usage
@@ -799,7 +902,16 @@ impl MultiTurnAgent {
             }
 
             let collected = match self
-                .request_step(&genai_tools, &options, final_step, event_tx, &cancel, clock)
+                .request_step(
+                    &genai_tools,
+                    &options,
+                    flex_mode,
+                    &mut flex_allowed,
+                    final_step,
+                    event_tx,
+                    &cancel,
+                    clock,
+                )
                 .await
             {
                 Ok(collected) => collected,
@@ -1443,10 +1555,13 @@ impl MultiTurnAgent {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn request_step(
         &mut self,
         tools: &[Tool],
         options: &ChatOptions,
+        flex_mode: FlexWireMode,
+        flex_allowed: &mut bool,
         final_step: bool,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
@@ -1454,6 +1569,8 @@ impl MultiTurnAgent {
     ) -> Result<CollectedStream, StepFailure> {
         let mut overflow_retried = false;
         let mut transient_failures = 0usize;
+        let mut use_flex = *flex_allowed;
+        let mut flex_transient_failures = 0usize;
 
         loop {
             let mut messages = self.request_messages();
@@ -1468,11 +1585,16 @@ impl MultiTurnAgent {
             if !final_step && !tools.is_empty() {
                 request = request.with_tools(tools.to_vec());
             }
+            let attempt_options = if use_flex {
+                apply_flex_options(options.clone(), flex_mode)
+            } else {
+                options.clone()
+            };
 
             let collected = match clock.remaining() {
                 Some(remaining) => match tokio::time::timeout(
                     remaining,
-                    self.collect_stream(request, options, event_tx, cancel),
+                    self.collect_stream(request, &attempt_options, event_tx, cancel),
                 )
                 .await
                 {
@@ -1483,7 +1605,7 @@ impl MultiTurnAgent {
                     return Err(StepFailure::Error(clock.wall_clock_error()));
                 }
                 None => {
-                    self.collect_stream(request, options, event_tx, cancel)
+                    self.collect_stream(request, &attempt_options, event_tx, cancel)
                         .await
                 }
             };
@@ -1505,6 +1627,12 @@ impl MultiTurnAgent {
 
                     if retryable && transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                         transient_failures += 1;
+                        if use_flex {
+                            flex_transient_failures += 1;
+                            if flex_transient_failures >= 2 {
+                                use_flex = false;
+                            }
+                        }
                         let delay = provider_backoff_with_jitter(transient_failures);
                         sleep_for_retry(delay, cancel, clock).await?;
                         continue;
@@ -1519,6 +1647,7 @@ impl MultiTurnAgent {
                 }
                 Err(StreamFailure::Provider { error, items }) if items.is_empty() => {
                     let message = format!("{error:#}");
+                    let status = provider_error_status(&error);
                     let recoverable = self.harness.is_some() && is_context_overflow(&message);
                     self.log_event(
                         event_tx,
@@ -1530,6 +1659,12 @@ impl MultiTurnAgent {
                         },
                     )
                     .await;
+
+                    if use_flex && is_flex_unsupported_error(status, &message) {
+                        use_flex = false;
+                        *flex_allowed = false;
+                        continue;
+                    }
 
                     if recoverable && !overflow_retried {
                         overflow_retried = true;
@@ -1555,11 +1690,13 @@ impl MultiTurnAgent {
                     let transient = !recoverable && is_transient_provider_error(&error, &message);
                     if transient && transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                         transient_failures += 1;
-                        let delay = provider_retry_delay(
-                            provider_error_status(&error),
-                            &message,
-                            transient_failures,
-                        );
+                        if use_flex {
+                            flex_transient_failures += 1;
+                            if flex_transient_failures >= 2 {
+                                use_flex = false;
+                            }
+                        }
+                        let delay = provider_retry_delay(status, &message, transient_failures);
                         sleep_for_retry(delay, cancel, clock).await?;
                         continue;
                     }
@@ -1575,6 +1712,7 @@ impl MultiTurnAgent {
                 }
                 Err(StreamFailure::Provider { error, items }) => {
                     let message = format!("{error:#}");
+                    let status = provider_error_status(&error);
                     self.log_event(
                         event_tx,
                         SessionEvent::AssistantAttempt {
@@ -1591,11 +1729,13 @@ impl MultiTurnAgent {
                         discard_partial_items(event_tx, &items);
                         if transient_failures + 1 < MAX_PROVIDER_ATTEMPTS {
                             transient_failures += 1;
-                            let delay = provider_retry_delay(
-                                provider_error_status(&error),
-                                &message,
-                                transient_failures,
-                            );
+                            if use_flex {
+                                flex_transient_failures += 1;
+                                if flex_transient_failures >= 2 {
+                                    use_flex = false;
+                                }
+                            }
+                            let delay = provider_retry_delay(status, &message, transient_failures);
                             sleep_for_retry(delay, cancel, clock).await?;
                             continue;
                         }

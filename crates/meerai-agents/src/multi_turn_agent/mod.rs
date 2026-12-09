@@ -93,6 +93,8 @@ const READ_ONLY_DRIFT_NOTICE: &str = "Many consecutive steps only read. Stop exp
 
 const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(120);
+const FLEX_STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(600);
+const FLEX_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 const MAX_SCOPED_INSTRUCTION_FILES: usize = 8;
 const MAX_SCOPED_INSTRUCTION_BYTES: usize = 16 * 1024;
@@ -316,6 +318,23 @@ fn split_memory_prompt(prompt: &str) -> (String, String) {
         Some(index) => (prompt[..index].to_string(), prompt[index..].to_string()),
         None => (prompt.to_string(), String::new()),
     }
+}
+
+fn stable_session_header_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let normalized = if trimmed.starts_with("ses_") {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("ses-") {
+        format!("ses_{rest}")
+    } else {
+        format!("ses_{trimmed}")
+    };
+    const MAX_HEADER_BYTES: usize = 256;
+    if normalized.len() <= MAX_HEADER_BYTES {
+        return normalized;
+    }
+    let end = floor_char_boundary(&normalized, MAX_HEADER_BYTES);
+    normalized[..end].to_string()
 }
 
 pub(super) fn provider_of(model: &str) -> String {
@@ -1296,6 +1315,11 @@ impl MultiTurnAgent {
         self.provider = Some(provider.into());
     }
 
+    pub fn set_system_prompt(&mut self, system_prompt: impl Into<String>) {
+        self.system_prompt = system_prompt.into();
+        self.projection_cache = None;
+    }
+
     pub fn set_context_window_tokens(&mut self, tokens: u64) {
         if let Some(harness) = &mut self.harness {
             harness.config.context_window_tokens = tokens;
@@ -1379,20 +1403,21 @@ impl MultiTurnAgent {
     }
 
     pub fn set_harness(&mut self, harness: AgentHarness) {
-        let seeded = harness
-            .session
-            .events()
-            .into_iter()
-            .rev()
-            .find_map(|logged| match logged.event {
-                SessionEvent::UsageUpdated { cumulative, .. } => Some(cumulative),
-                _ => None,
-            });
+        let events = harness.session.events();
+        let seeded = events.iter().rev().find_map(|logged| match &logged.event {
+            SessionEvent::UsageUpdated { cumulative, .. } => Some(*cumulative),
+            _ => None,
+        });
         if let Some(usage) = seeded {
             self.cumulative_usage = usage;
         }
         if let TokenBudgetCounter::Local(used) = &self.token_counter {
             used.store(self.cumulative_usage_tokens(), Ordering::Relaxed);
+        }
+        self.session_id = stable_session_header_id(harness.session.id().as_str());
+        if let Some((logged_prompt, generation)) = meerai_session::last_system_message(&events) {
+            self.logged_system_prompt = Some(logged_prompt);
+            self.system_prompt_generation = generation;
         }
         self.harness = Some(harness);
         if let Some(usage) = seeded {

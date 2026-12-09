@@ -1351,3 +1351,112 @@ async fn large_failure_stderr_observation_is_spilled() {
         .expect("logged tool result");
     assert!(logged_err.len() < huge_err.len(), "{logged_err}");
 }
+
+#[tokio::test]
+async fn compaction_sends_session_headers() {
+    let mut first_end = text_end("short reply");
+    first_end.captured_usage = Some(genai::chat::Usage {
+        prompt_tokens: Some(9_000),
+        completion_tokens: Some(50),
+        total_tokens: Some(9_050),
+        ..Default::default()
+    });
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(first_end)],
+        vec![ChatStreamEvent::End(text_end("Goal: summary"))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+    let session = memory_session();
+    let config = HarnessConfig {
+        context_window_tokens: 10_000,
+        high_watermark_pct: 80,
+        verbatim_window_turns: 1,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![],
+        "system",
+        &session,
+        auto_mode(),
+        config,
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    agent
+        .prompt_streaming("next", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let opts = streamer.options.lock().unwrap();
+    assert_eq!(opts.len(), 3);
+    let summary_headers = opts[1].extra_headers.as_ref().expect("summary headers");
+    let x_session = summary_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+        .map(|(_, v)| v.as_str());
+    let x_opencode = summary_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+        .map(|(_, v)| v.as_str());
+    assert_eq!(x_session, Some(agent.session_id()));
+    assert_eq!(x_opencode, Some(agent.session_id()));
+}
+
+#[tokio::test]
+async fn compaction_uses_flex_and_falls_back_to_standard_on_error() {
+    let mut first_end = text_end("short reply");
+    first_end.captured_usage = Some(genai::chat::Usage {
+        prompt_tokens: Some(9_000),
+        completion_tokens: Some(50),
+        total_tokens: Some(9_050),
+        ..Default::default()
+    });
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Events(vec![ChatStreamEvent::End(first_end)]),
+        ScriptedStream::Error("503 Service Unavailable".to_string()),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("Goal: summary"))]),
+        ScriptedStream::Events(vec![ChatStreamEvent::End(text_end("done"))]),
+    ]));
+    let session = memory_session();
+    let config = HarnessConfig {
+        context_window_tokens: 10_000,
+        high_watermark_pct: 80,
+        verbatim_window_turns: 1,
+        service_tier: meerai_common::settings::ServiceTier::Flex,
+        ..HarnessConfig::default()
+    };
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "openai_resp::gpt-5",
+        vec![],
+        "system",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("openai");
+    agent.set_harness(harness(&session, auto_mode(), config));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    let out = agent
+        .prompt_streaming("next", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+
+    let opts = streamer.options.lock().unwrap();
+    assert_eq!(opts.len(), 4);
+    assert_eq!(
+        opts[1].extra_body,
+        Some(serde_json::json!({ "service_tier": "flex" }))
+    );
+    assert_eq!(opts[2].extra_body, None);
+    assert_eq!(opts[2].stream_header_timeout, Some(STREAM_HEADER_TIMEOUT));
+}

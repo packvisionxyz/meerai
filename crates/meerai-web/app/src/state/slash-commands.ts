@@ -1,4 +1,8 @@
-import type { ApprovalModeDto, EffortDto } from "@/protocol/generated"
+import type {
+  ApprovalModeDto,
+  EffortDto,
+  ServiceTierDto,
+} from "@/protocol/generated"
 
 import { getWebCore } from "@/wasm/index.ts"
 
@@ -21,6 +25,8 @@ export type SlashCommandIntent =
   | { kind: "openProviders" }
   | { kind: "setEffort"; effort: EffortDto }
   | { kind: "setTemperature"; temperature: number }
+  | { kind: "showServiceTier" }
+  | { kind: "setServiceTier"; tier: ServiceTierDto }
   | { kind: "applyAgent"; name: string }
   | { kind: "applySkill"; name: string }
   | { kind: "openDiff"; path?: string }
@@ -184,6 +190,20 @@ export function resolveSlashCommand(
         return { kind: "showUsageError", message: "Usage: /temp <0.0..2.0>" }
       }
       return { kind: "setTemperature", temperature: value }
+    }
+    case "tier": {
+      if (!arg) return { kind: "showServiceTier" }
+      const lower = arg.toLowerCase()
+      if (lower === "standard" || lower === "default" || lower === "auto") {
+        return { kind: "setServiceTier", tier: "standard" }
+      }
+      if (lower === "flex") {
+        return { kind: "setServiceTier", tier: "flex" }
+      }
+      return {
+        kind: "showUsageError",
+        message: "Usage: /tier [standard|flex]",
+      }
     }
     case "agent":
       if (!arg)

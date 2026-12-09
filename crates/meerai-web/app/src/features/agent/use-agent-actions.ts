@@ -451,6 +451,38 @@ export async function executeSlashIntent(
           .catch((e) => reportError(e, "Temperature update failed"))
       }
       return
+    case "showServiceTier": {
+      const tier =
+        useAgentStore.getState().agent.hostInfo?.settings.context.serviceTier ??
+        "standard"
+      agentDispatch({
+        type: "setStatusNotice",
+        message: `Service tier: ${tier} · use /tier standard|flex`,
+      })
+      return
+    }
+    case "setServiceTier": {
+      const currentContext =
+        useAgentStore.getState().agent.hostInfo?.settings.context ?? {
+          effortLevels: [],
+        }
+      await api
+        .updateSettings({
+          resetTheme: false,
+          context: {
+            ...currentContext,
+            serviceTier: intent.tier,
+          },
+        })
+        .then(() =>
+          agentDispatch({
+            type: "setStatusNotice",
+            message: `Service tier: ${intent.tier}`,
+          }),
+        )
+        .catch((e) => reportError(e, "Service tier update failed"))
+      return
+    }
     case "applyAgent":
       if (sessionId) {
         await api

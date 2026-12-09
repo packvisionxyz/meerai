@@ -390,7 +390,12 @@ impl MultiTurnAgent {
             .with_capture_content(true)
             .with_capture_usage(true)
             .with_stream_header_timeout(STREAM_HEADER_TIMEOUT)
-            .with_stream_read_timeout(STREAM_READ_TIMEOUT);
+            .with_stream_read_timeout(STREAM_READ_TIMEOUT)
+            .with_extra_headers(Headers::from([
+                ("x-opencode-session", self.session_id.as_str()),
+                ("x-session-id", self.session_id.as_str()),
+                ("user-agent", MEERAI_USER_AGENT),
+            ]));
         let plan_usage = self
             .harness
             .as_ref()
@@ -419,6 +424,16 @@ impl MultiTurnAgent {
                     .map(|route| route.model_spec())
             })
             .unwrap_or_else(|| self.model.clone());
+        let summary_provider = (model == self.model)
+            .then_some(self.provider.as_deref())
+            .flatten();
+        let flex_mode = super::turn::flex_wire_mode(summary_provider, &model);
+        let use_flex = !plan_usage
+            && self
+                .harness
+                .as_ref()
+                .is_some_and(|harness| harness.config.service_tier.is_flex())
+            && flex_mode != super::turn::FlexWireMode::Unsupported;
         let _routing_permit = match self
             .harness
             .as_ref()
@@ -430,10 +445,40 @@ impl MultiTurnAgent {
             }
             None => None,
         };
+        if use_flex {
+            let flex_options = super::turn::apply_flex_options(options.clone(), flex_mode);
+            match self
+                .summarize_once(&model, request.clone(), &flex_options, cancel)
+                .await
+            {
+                Ok(result) => return Ok(result),
+                Err(error) if !cancel.is_cancelled() => {
+                    let status = super::turn::provider_error_status(&error);
+                    let message = format!("{error:#}");
+                    if super::turn::is_flex_unsupported_error(status, &message)
+                        || super::turn::is_transient_provider_error_with_status(status, &message)
+                    {
+                        return self.summarize_once(&model, request, &options, cancel).await;
+                    }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.summarize_once(&model, request, &options, cancel).await
+    }
+
+    async fn summarize_once(
+        &self,
+        model: &str,
+        request: ChatRequest,
+        options: &ChatOptions,
+        cancel: &CancellationToken,
+    ) -> Result<(String, Option<Usage>)> {
         let streamer = self.streamer.clone();
         let mut stream = tokio::select! {
             _ = cancel.cancelled() => return Err(anyhow!("compaction cancelled")),
-            result = streamer.stream_chat(self.provider.as_deref(), &model, request, &options) => result?,
+            result = streamer.stream_chat(self.provider.as_deref(), model, request, options) => result?,
         };
 
         let mut text = String::new();

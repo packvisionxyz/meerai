@@ -183,6 +183,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         true,
     ),
     both(
+        "/tier",
+        "[standard|flex]",
+        "Show or set inference service tier (standard or flex)",
+        false,
+    ),
+    both(
         "/agent",
         "<id>",
         "Apply an agent by id (or @agent/<id>)",

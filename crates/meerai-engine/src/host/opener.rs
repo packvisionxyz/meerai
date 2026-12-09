@@ -194,19 +194,6 @@ impl SessionHost {
             agent.set_auto_recovery(false);
         }
         let session_effort = agent.harness().and_then(|harness| harness.config.effort);
-        if let Some(harness) = agent.harness_mut() {
-            let persisted_effort = meta
-                .effort
-                .as_deref()
-                .and_then(meerai_common::settings::EffortLevel::parse);
-            if persisted_effort.is_some() || meta.temperature.is_some() {
-                harness.set_sampling(persisted_effort, meta.temperature);
-            }
-        }
-        let session_effort = agent
-            .harness()
-            .and_then(|harness| harness.config.effort)
-            .or(session_effort);
         let session_temperature = agent
             .harness()
             .and_then(|harness| harness.config.temperature)

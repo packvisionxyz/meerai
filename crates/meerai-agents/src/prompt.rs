@@ -32,6 +32,9 @@ const MAX_BLOCK_BYTES: usize = 64 * 1024;
 pub const MAX_SKILL_INDEX_BYTES: usize = 8 * 1024;
 const WORKSPACE_ANCHOR_RULE: &str =
     "File tool paths are relative to this root. A shell cd does not move it.";
+const MODEL_IDENTITY_PREFIX: &str = "Active model: ";
+const MODEL_IDENTITY_SUFFIX: &str =
+    ". When asked which model you are, answer from this line instead of reading configuration.";
 
 pub fn skill_index(skills: &[meerai_common::definitions::SkillDefinition]) -> Option<String> {
     let entries: Vec<String> = skills
@@ -155,12 +158,21 @@ pub fn append_model_identity(mut prompt: String, model: &str) -> String {
     if !prompt.is_empty() {
         prompt.push_str("\n\n");
     }
-    prompt.push_str("Active model: ");
+    prompt.push_str(MODEL_IDENTITY_PREFIX);
     prompt.push_str(model);
-    prompt.push_str(
-        ". When asked which model you are, answer from this line instead of reading configuration.",
-    );
+    prompt.push_str(MODEL_IDENTITY_SUFFIX);
     prompt
+}
+
+pub fn strip_model_identity(prompt: &str) -> &str {
+    let Some(before_suffix) = prompt.strip_suffix(MODEL_IDENTITY_SUFFIX) else {
+        return prompt;
+    };
+    match before_suffix.rsplit_once("\n\n") {
+        Some((prefix, tail)) if tail.starts_with(MODEL_IDENTITY_PREFIX) => prefix,
+        None if before_suffix.starts_with(MODEL_IDENTITY_PREFIX) => "",
+        _ => prompt,
+    }
 }
 
 fn cut(text: &str, limit: usize) -> (String, usize) {
@@ -247,6 +259,21 @@ mod tests {
     fn model_identity_handles_empty_prompt() {
         let prompt = append_model_identity(String::new(), "openai::gpt-4o");
         assert!(prompt.starts_with("Active model: gpt-4o."));
+    }
+
+    #[test]
+    fn strip_model_identity_round_trips() {
+        let with_model = append_model_identity("Be precise.".to_string(), "openrouter::claude-4");
+        assert_eq!(strip_model_identity(&with_model), "Be precise.");
+
+        let empty_base = append_model_identity(String::new(), "openrouter::claude-4");
+        assert_eq!(strip_model_identity(&empty_base), "");
+
+        assert_eq!(strip_model_identity("Plain prompt"), "Plain prompt");
+        assert_eq!(
+            strip_model_identity("Base\n\nActive model: x\n\nCustom"),
+            "Base\n\nActive model: x\n\nCustom"
+        );
     }
 
     #[tokio::test]

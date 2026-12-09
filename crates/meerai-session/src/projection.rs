@@ -187,6 +187,50 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
     messages
 }
 
+pub fn live_events(events: &[LoggedEvent]) -> Vec<&LoggedEvent> {
+    let shadowed = shadowed_ranges(events);
+    events
+        .iter()
+        .filter(|logged| !is_shadowed(&shadowed, logged.seq))
+        .collect()
+}
+
+pub fn last_system_message(events: &[LoggedEvent]) -> Option<(String, u64)> {
+    let shadowed = shadowed_ranges(events);
+    events.iter().rev().find_map(|logged| {
+        if is_shadowed(&shadowed, logged.seq) {
+            return None;
+        }
+        match &logged.event {
+            SessionEvent::SystemMessage {
+                sections,
+                generation,
+            } => {
+                let content = sections
+                    .iter()
+                    .map(|section| section.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                Some((content, *generation))
+            }
+            _ => None,
+        }
+    })
+}
+
+pub fn has_live_conversation(events: &[LoggedEvent]) -> bool {
+    let shadowed = shadowed_ranges(events);
+    events.iter().any(|logged| {
+        !is_shadowed(&shadowed, logged.seq)
+            && matches!(
+                logged.event,
+                SessionEvent::UserMessage { .. }
+                    | SessionEvent::AssistantMessage { .. }
+                    | SessionEvent::CompactionSummary { .. }
+            )
+    })
+}
+
 pub(crate) fn shadowed_ranges(events: &[LoggedEvent]) -> Vec<SeqRange> {
     let mut ranges: Vec<SeqRange> = events
         .iter()
@@ -1205,5 +1249,92 @@ mod tests {
             assert!(is_shadowed(&ranges, Seq(seq)));
         }
         assert!(!is_shadowed(&ranges, Seq(16)));
+    }
+
+    #[test]
+    fn last_system_message_returns_newest_live_prompt() {
+        assert_eq!(last_system_message(&[]), None);
+
+        let events = vec![
+            logged(
+                1,
+                SessionEvent::SystemMessage {
+                    sections: vec![PromptSection {
+                        label: "a".to_string(),
+                        content: "old".to_string(),
+                    }],
+                    generation: 0,
+                },
+            ),
+            logged(
+                2,
+                SessionEvent::SystemMessage {
+                    sections: vec![
+                        PromptSection {
+                            label: "a".to_string(),
+                            content: "first".to_string(),
+                        },
+                        PromptSection {
+                            label: "b".to_string(),
+                            content: "second".to_string(),
+                        },
+                    ],
+                    generation: 1,
+                },
+            ),
+            logged(
+                3,
+                SessionEvent::SystemMessage {
+                    sections: vec![PromptSection {
+                        label: "a".to_string(),
+                        content: "rewound".to_string(),
+                    }],
+                    generation: 2,
+                },
+            ),
+            logged(
+                4,
+                SessionEvent::RewindApplied {
+                    turn_id: TurnId::from("turn-1"),
+                    scope: RewindScope::Conversation,
+                    restored: Vec::new(),
+                    replaced: Some(SeqRange {
+                        start: Seq(3),
+                        end_inclusive: Seq(3),
+                    }),
+                },
+            ),
+        ];
+
+        assert_eq!(
+            last_system_message(&events),
+            Some(("first\n\nsecond".to_string(), 1))
+        );
+    }
+
+    #[test]
+    fn has_live_conversation_ignores_system_and_shadowed_events() {
+        assert!(!has_live_conversation(&[]));
+
+        let system_only = vec![logged(1, system(&["rules"]))];
+        assert!(!has_live_conversation(&system_only));
+
+        let with_user = vec![logged(1, system(&["rules"])), logged(2, user("hi"))];
+        assert!(has_live_conversation(&with_user));
+
+        let reset = vec![
+            logged(1, system(&["rules"])),
+            logged(2, user("hi")),
+            logged(
+                3,
+                SessionEvent::ConversationReset {
+                    replaced: SeqRange {
+                        start: Seq(2),
+                        end_inclusive: Seq(2),
+                    },
+                },
+            ),
+        ];
+        assert!(!has_live_conversation(&reset));
     }
 }

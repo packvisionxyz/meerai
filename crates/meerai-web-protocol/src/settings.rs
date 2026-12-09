@@ -104,6 +104,8 @@ pub struct ContextSettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_caching: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTierDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback_on_verify_failure: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_model: Option<String>,
@@ -133,6 +135,13 @@ pub struct ContextSettingsDto {
     pub effort: Option<EffortDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort_levels: Vec<EffortDto>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceTierDto {
+    Standard,
+    Flex,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
