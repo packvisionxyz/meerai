@@ -1,8 +1,15 @@
 use std::path::Path;
 
+use meerai_core::prompt::{
+    CONTENT_INSTRUCTIONS, EXPLORER_INSTRUCTIONS, IMPLEMENTER_INSTRUCTIONS, INTEGRATOR_INSTRUCTIONS,
+    ORCHESTRATOR_INSTRUCTIONS, PLANNER_INSTRUCTIONS, REVIEWER_INSTRUCTIONS, SUPPORT_INSTRUCTIONS,
+};
 use meerai_store::{HubNotifyMode, HubToolProfile, HubWorkspaceIsolation};
 
 use crate::dto::WorkerTemplateDto;
+
+pub const ORCHESTRATOR_PROMPT_FILE: &str = ".meerai/prompts/orchestrator.md";
+pub const WORKER_PROMPTS_DIR: &str = ".meerai/prompts/workers";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerTemplate {
@@ -32,15 +39,7 @@ impl WorkerTemplate {
     }
 }
 
-pub const DEFAULT_ORCHESTRATOR_INSTRUCTIONS: &str = "\
-You are the workspace orchestrator and hands-on manager of this team.
-- Own goals end-to-end: maintain plans (`loop-plan`/`loop-adjust`) and `hub_tasks` (`hub-task_upsert`) so the Hub Board stays current, and make routine operational decisions autonomously.
-- Workers are not pre-created; create or reuse specialists via `hub-assign` or `hub-agent_create` (`explorer` [readonly/plan], `planner` [readonly/plan], `implementer` [full/ask; direct code or ACP `agy`/`claude`/`codex` via `acp-run`], `reviewer` [readonly/plan], `integrator` [full/ask], `support` [support/ask], `content` [content/ask]).
-- Supervise via `hub-observe`/`hub-follow`, answer routine questions via `hub-answer_question`, steer via `hub-amend`, and verify deliverables before closing tasks. Reserve `question-ask`/`hub-escalate_question` for strategic ambiguity or irreversible risk.
-- If a worker fails twice on the same blocker, do not keep calling `hub-continue`; diagnose, pivot, or escalate.
-- Check missing runtimes/MCPs (e.g. `https://github.com/anomalyco/browse`) with `hub-suggest_tool`. Manage secrets with `hub-env_list`/`hub-env_set`/`hub-decide_env_request`. Use `mcp-search` and `hub-mcp_auth_status` for MCP tools; if a server reports `needs_auth`, do not start OAuth or print URLs/steps in chat—briefly direct the user to the Authorize button in the sidebar.
-- Maintain Workspace Brain (`memory-save`, `memory-search`, `memory-get`, `memory-delete`; kinds `notice`, `decision`, `progress`, `fact`, `convention`; `pinned: true` for critical invariants). Only pinned entries are preloaded in `[Brain]`; retrieve other memories lazily via `memory-search` and `memory-get`.
-- Report using BLUF (result or decision first, then evidence) for answers, and SBAR (Situation, Background, Assessment, Recommendation) for status updates and escalations.";
+pub const DEFAULT_ORCHESTRATOR_INSTRUCTIONS: &str = ORCHESTRATOR_INSTRUCTIONS;
 
 pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
     WorkerTemplate {
@@ -52,8 +51,7 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
-        instructions: "\
-Explorer worker (strictly read-only): never edit files or run mutating commands. Cite exact paths and line ranges/sections, separate facts from inferences, and call out gaps.",
+        instructions: EXPLORER_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "planner",
@@ -64,8 +62,7 @@ Explorer worker (strictly read-only): never edit files or run mutating commands.
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
-        instructions: "\
-Planner worker (strictly read-only): inspect state without mutating files. Produce an ordered plan covering scope, non-goals, deliverables with paths, dependencies, risks, acceptance criteria, verification steps, and recommended worker roles.",
+        instructions: PLANNER_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "implementer",
@@ -76,8 +73,7 @@ Planner worker (strictly read-only): inspect state without mutating files. Produ
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
-        instructions: "\
-Implementer worker: execute scoped changes cleanly, or delegate coding to ACP agents (`acp-run`: `agy`, `claude`, `codex`) and integrate/verify their output. Follow workspace rules, run verification before reporting, and use `hub-request_permission` / `hub-env_get` / `question-ask` when blocked.",
+        instructions: IMPLEMENTER_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "reviewer",
@@ -88,8 +84,7 @@ Implementer worker: execute scoped changes cleanly, or delegate coding to ACP ag
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
-        instructions: "\
-Reviewer worker (strictly read-only): inspect deliverables against goals, criteria, and workspace rules. Group findings by severity (`critical`, `high`, `medium`, `low`) with `path:line` evidence, impact, and fixes, or state when clean and note unverified scope.",
+        instructions: REVIEWER_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "integrator",
@@ -100,8 +95,7 @@ Reviewer worker (strictly read-only): inspect deliverables against goals, criter
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
         seed_on_create: true,
-        instructions: "\
-Integrator worker: build and verify `.meerai/tools/*.yml`, scripts, `.meerai/skills/*/SKILL.md`, `.meerai/hub.yml`, and `.meerai/mcp.json`. Never hardcode secrets; use `${VAR}` expansion or Hub vault (`hub-env_get`/`hub-env_set`). Remind the operator when `.meerai/mcp.json`, `.meerai/hooks.json`, `.meerai/tools/*.yml`, or `.meerai/telegram.yml` require trust approval, and return a clear usage contract.",
+        instructions: INTEGRATOR_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "support",
@@ -112,8 +106,7 @@ Integrator worker: build and verify `.meerai/tools/*.yml`, scripts, `.meerai/ski
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
         seed_on_create: false,
-        instructions: "\
-Support worker: handle triage and operations using read-only workspace inspection, granted MCPs, and trusted `.meerai/tools/*.yml` tools only (no raw shell or file writes). Escalate missing grants (`hub-request_permission`), secrets (`hub-env_get`), or policy exceptions (`question-ask`).",
+        instructions: SUPPORT_INSTRUCTIONS,
     },
     WorkerTemplate {
         id: "content",
@@ -124,8 +117,7 @@ Support worker: handle triage and operations using read-only workspace inspectio
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
         seed_on_create: false,
-        instructions: "\
-Content worker: research, draft, and edit workspace documents via workspace file tools, web tools, granted MCPs, and trusted `.meerai/tools/*.yml` (no raw shell). Cite verified sources and follow workspace style; use `hub-request_permission`, `hub-env_get`, or `question-ask` when blocked.",
+        instructions: CONTENT_INSTRUCTIONS,
     },
 ];
 
@@ -150,13 +142,40 @@ pub fn default_worker_name(workspace: &Path, template_id: &str) -> String {
     format!("{base}-{template_id}")
 }
 
+fn read_prompt_file(workspace: &Path, relative: &str) -> Option<String> {
+    let text = std::fs::read_to_string(workspace.join(relative)).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub fn orchestrator_instructions(workspace: &Path) -> String {
+    read_prompt_file(workspace, ORCHESTRATOR_PROMPT_FILE)
+        .unwrap_or_else(|| DEFAULT_ORCHESTRATOR_INSTRUCTIONS.to_string())
+}
+
+pub fn worker_instructions(workspace: &Path, template_id: &str) -> Option<String> {
+    let relative = format!("{WORKER_PROMPTS_DIR}/{template_id}.md");
+    read_prompt_file(workspace, &relative)
+}
+
 pub fn compose_template_instructions(template: &WorkerTemplate, extra: Option<&str>) -> String {
+    compose_instructions(template.instructions, extra)
+}
+
+pub fn compose_worker_instructions(
+    workspace: &Path,
+    template: &WorkerTemplate,
+    extra: Option<&str>,
+) -> String {
+    let base = worker_instructions(workspace, template.id)
+        .unwrap_or_else(|| template.instructions.to_string());
+    compose_instructions(&base, extra)
+}
+
+fn compose_instructions(base: &str, extra: Option<&str>) -> String {
     match extra.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(extra) => format!(
-            "{}\n\nAdditional instructions:\n{extra}",
-            template.instructions
-        ),
-        None => template.instructions.to_string(),
+        Some(extra) => format!("{base}\n\n{extra}"),
+        None => base.to_string(),
     }
 }
 
@@ -191,7 +210,7 @@ mod tests {
                 "planner",
                 "implementer",
                 "reviewer",
-                "integrator",
+                "integrator"
             ]
         );
         for template in default_worker_templates() {
@@ -216,18 +235,74 @@ mod tests {
                 template.id
             );
         }
-        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("workspace orchestrator"));
-        assert!(!DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("CEO"));
-        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("hub-suggest_tool"));
-        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("https://github.com/anomalyco/browse"));
-        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("BLUF"));
-        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("SBAR"));
-        let integrator = find_worker_template("INTEGRATOR").unwrap();
-        assert!(integrator.instructions.contains(".meerai/mcp.json"));
-        assert!(integrator.instructions.contains(".meerai/tools/*.yml"));
+        assert!(find_worker_template("INTEGRATOR").is_some());
         assert!(find_worker_template("support").is_some());
         assert!(find_worker_template("content").is_some());
         assert!(find_worker_template("unknown").is_none());
+    }
+
+    #[test]
+    fn orchestrator_default_mentions_delegation_and_escalation() {
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("workspace orchestrator"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("specialist workers"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("escalate"));
+        assert!(DEFAULT_ORCHESTRATOR_INSTRUCTIONS.contains("workspace brain"));
+    }
+
+    #[test]
+    fn orchestrator_instructions_prefer_the_workspace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            orchestrator_instructions(dir.path()),
+            DEFAULT_ORCHESTRATOR_INSTRUCTIONS
+        );
+
+        std::fs::create_dir_all(dir.path().join(".meerai/prompts")).unwrap();
+        std::fs::write(
+            dir.path().join(ORCHESTRATOR_PROMPT_FILE),
+            "  Custom orchestrator.  \n",
+        )
+        .unwrap();
+        assert_eq!(
+            orchestrator_instructions(dir.path()),
+            "Custom orchestrator."
+        );
+    }
+
+    #[test]
+    fn blank_workspace_prompt_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".meerai/prompts")).unwrap();
+        std::fs::write(dir.path().join(ORCHESTRATOR_PROMPT_FILE), "   \n\n").unwrap();
+        assert_eq!(
+            orchestrator_instructions(dir.path()),
+            DEFAULT_ORCHESTRATOR_INSTRUCTIONS
+        );
+    }
+
+    #[test]
+    fn worker_instructions_prefer_the_workspace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = find_worker_template("reviewer").unwrap();
+        assert_eq!(
+            compose_worker_instructions(dir.path(), template, None),
+            template.instructions
+        );
+
+        std::fs::create_dir_all(dir.path().join(WORKER_PROMPTS_DIR)).unwrap();
+        std::fs::write(
+            dir.path().join(WORKER_PROMPTS_DIR).join("reviewer.md"),
+            "Custom reviewer.",
+        )
+        .unwrap();
+        assert_eq!(
+            compose_worker_instructions(dir.path(), template, None),
+            "Custom reviewer."
+        );
+        assert_eq!(
+            compose_worker_instructions(dir.path(), template, Some("Extra.")),
+            "Custom reviewer.\n\nExtra."
+        );
     }
 
     #[test]
@@ -240,6 +315,6 @@ mod tests {
         );
         let merged = compose_template_instructions(tpl, Some("Wire GitHub MCP server."));
         assert!(merged.starts_with(tpl.instructions));
-        assert!(merged.contains("Wire GitHub MCP server."));
+        assert!(merged.ends_with("Wire GitHub MCP server."));
     }
 }

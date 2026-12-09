@@ -488,13 +488,22 @@ mod tests {
             .unwrap();
         assert!(matches!(err, AutonomyError::NonLoopbackBind(_)));
 
-        let server = start_mcp_server(
+        let server = match start_mcp_server(
             "127.0.0.1:0".parse().unwrap(),
             token.clone(),
             Arc::new(MockControl),
         )
         .await
-        .unwrap();
+        {
+            Ok(server) => server,
+            Err(AutonomyError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                eprintln!("skipping: the sandbox denies loopback bind ({source})");
+                return;
+            }
+            Err(err) => panic!("start mcp server: {err}"),
+        };
         let url = format!("http://{}/mcp", server.addr);
 
         let raw_client = reqwest::Client::builder().no_proxy().build().unwrap();

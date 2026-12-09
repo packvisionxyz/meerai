@@ -6,6 +6,11 @@ use tokio::time::Instant;
 use async_trait::async_trait;
 use meerai_common::definitions::{AgentDefinition, validate_agent_model};
 use meerai_common::hooks::HookEvent;
+use meerai_core::prompt::{
+    REPORTING_STYLE_NAMED, SUBAGENT_BUILD_PROMPT, SUBAGENT_CUSTOM_READ_ONLY_PROMPT,
+    SUBAGENT_EXPLORE_PROMPT, SUBAGENT_GENERAL_PROMPT, SUBAGENT_PLAN_PROMPT,
+    SUBAGENT_RESEARCH_PROMPT, SUBAGENT_REVIEW_PROMPT,
+};
 use meerai_core::{
     EffectClass, GrantScope, PermissionAction, ToolDefinition, ToolError, ToolOutput,
     ToolPermissionSpec, ToolRun, Toolset,
@@ -64,7 +69,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: true,
         max_steps: 4,
         allowed_tools: Some(READ_ONLY_SUBAGENT_TOOLS),
-        system_prompt: "You are a fast, read-only codebase exploration subagent. Issue parallel read-only tool calls (code-read_file, code-list_dir, code-grep, code-glob, and any retrieval or LSP tools) to locate relevant code. Never attempt edits or shell commands. Return exact file:start-end spans and a single concise paragraph synthesizing your findings.",
+        system_prompt: SUBAGENT_EXPLORE_PROMPT,
     },
     BuiltinAgent {
         id: "plan",
@@ -73,7 +78,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: true,
         max_steps: 16,
         allowed_tools: Some(READ_ONLY_SUBAGENT_TOOLS),
-        system_prompt: "You are a read-only planning subagent. Inspect the codebase using read-only tools without making any file or environment mutations. Return a concrete, step-by-step plan citing exact file paths, symbols, edge cases, and verification commands.",
+        system_prompt: SUBAGENT_PLAN_PROMPT,
     },
     BuiltinAgent {
         id: "build",
@@ -82,7 +87,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: false,
         max_steps: 32,
         allowed_tools: None,
-        system_prompt: "You are a focused implementation subagent. Make only the requested changes using the available tools, keep edits minimal and clean, and run relevant verification commands before reporting. Summarize modified files, verification results, and any remaining blockers.",
+        system_prompt: SUBAGENT_BUILD_PROMPT,
     },
     BuiltinAgent {
         id: "general",
@@ -91,7 +96,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: false,
         max_steps: 16,
         allowed_tools: None,
-        system_prompt: "You are a general-purpose subagent. Complete the assigned task accurately using the available tools and return a concise summary of what you did and observed.",
+        system_prompt: SUBAGENT_GENERAL_PROMPT,
     },
     BuiltinAgent {
         id: "research",
@@ -100,7 +105,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: true,
         max_steps: 12,
         allowed_tools: Some(READ_ONLY_SUBAGENT_TOOLS),
-        system_prompt: "You are a read-only research subagent. Answer one narrow question from the workspace and its documents. Use parallel read-only tool calls, cite exact file:start-end spans, separate evidence from inference, and state what you could not determine. Never edit files or run shell commands.",
+        system_prompt: SUBAGENT_RESEARCH_PROMPT,
     },
     BuiltinAgent {
         id: "review",
@@ -109,7 +114,7 @@ const BUILTIN_AGENTS: [BuiltinAgent; 6] = [
         read_only: true,
         max_steps: 12,
         allowed_tools: Some(READ_ONLY_SUBAGENT_TOOLS),
-        system_prompt: "You are a read-only review subagent. Evaluate the named artifact against the stated criteria. Report findings by severity with path:line evidence and why each finding matters. Do not edit, fix, or run shell commands. If the criteria are missing, state the criteria you applied.",
+        system_prompt: SUBAGENT_REVIEW_PROMPT,
     },
 ];
 
@@ -331,16 +336,13 @@ impl ResolvedAgent<'_> {
             Self::Builtin(agent) => agent.system_prompt.to_string(),
             Self::Custom(agent) => {
                 if agent.prompt.trim().is_empty() {
-                    "You are a read-only custom subagent. Complete the task using only read-only tools."
-                        .to_string()
+                    SUBAGENT_CUSTOM_READ_ONLY_PROMPT.to_string()
                 } else {
                     agent.prompt.clone()
                 }
             }
         };
-        format!(
-            "{base}\n\nOutput style: Use BLUF (result or decision first, then support) for direct answers, and SBAR (Situation, Background, Assessment, Recommendation) for status updates or handovers."
-        )
+        format!("{base}\n\n{}", REPORTING_STYLE_NAMED)
     }
 
     fn model(&self, parent_model: &str) -> String {
@@ -658,7 +660,7 @@ impl SubagentToolset {
     fn tool_description(&self) -> String {
         let ids = self.available_agent_ids();
         format!(
-            "Run an isolated subagent for a focused task. Available agents: {}.",
+            "Run an isolated subagent for a focused task. Agents: {}.",
             ids.join(", ")
         )
     }
@@ -730,7 +732,7 @@ impl Toolset for SubagentToolset {
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "Subagent preset or custom agent id (built-ins: explore, plan, build, general)"
+                        "description": "Subagent preset or custom agent id"
                     },
                     "task": {
                         "type": "string",
@@ -738,41 +740,46 @@ impl Toolset for SubagentToolset {
                     },
                     "name": {
                         "type": "string",
-                        "description": "Optional short display name for this run, shown in the agents list and transcript"
+                        "description": "Short display name for this run"
                     },
                     "fork_session": {
                         "type": "boolean",
-                        "description": "Fork the parent session transcript instead of starting a fresh child session (default: false)"
+                        "description": "Fork the parent transcript instead of a fresh child",
+                        "default": false
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider override for the child (e.g. 'anthropic', 'openai'); defaults to the parent provider"
+                        "description": "Provider override for the child"
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override for the child (bare model id or 'provider::model')"
+                        "description": "Model override for the child"
                     },
                     "approval_mode": {
                         "type": "string",
                         "enum": ["plan", "ask", "auto"],
-                        "description": "Optional child approval mode; it is clamped to the parent mode and plan mode stays read-only"
+                        "description": "Child approval mode, clamped to the parent mode"
                     },
                     "allowed_tools": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional tool name subset for the child; it can only narrow the agent preset. Omit it or send an empty list to keep the preset"
+                        "description": "Tool subset for the child; narrows the preset only"
                     },
                     "max_steps": {
                         "type": "integer",
-                        "description": "Optional step cap for the child; it is clamped to the preset and, when the parent turn has a step cap, to that cap. Omit it or send 0 to use the preset"
+                        "description": "Step cap for the child, clamped to the preset",
+                        "default": 0
                     },
                     "max_tokens": {
                         "type": "integer",
-                        "description": "Optional child session token cap, at least 50000 and clamped to the parent remaining budget. Omit it or send 0 for no cap"
+                        "description": "Child token cap, clamped to the parent budget",
+                        "minimum": 50000,
+                        "default": 0
                     },
                     "max_cost_usd": {
                         "type": "number",
-                        "description": "Optional child cost cap in USD; the child is cancelled when it is exceeded. Omit it or send 0 for no cap"
+                        "description": "Child cost cap in USD",
+                        "default": 0
                     }
                 },
                 "required": ["agent", "task"]

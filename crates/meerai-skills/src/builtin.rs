@@ -4,6 +4,7 @@ use meerai_common::definitions::{
     DefinitionCatalog, DefinitionSource, SkillDefinition, load_definitions,
     load_definitions_with_sources, token_estimate,
 };
+use meerai_core::prompt::{GOAL_SKILL_DESCRIPTION, ORCHESTRATE_SKILL_DESCRIPTION};
 use meerai_store::Store;
 
 const BUILTIN_ROOT: &str = "<builtin>";
@@ -12,17 +13,10 @@ const ORCHESTRATE_SKILL: &str = include_str!("../skills/orchestrate/SKILL.md");
 
 pub fn builtin_skills() -> Vec<SkillDefinition> {
     vec![
-        builtin_skill(
-            "goal",
-            "Run a plan, act, observe, adjust loop on one objective until every item is done. \
-             Use it for long multi-step tasks that must not stop early.",
-            GOAL_SKILL,
-        ),
+        builtin_skill("goal", GOAL_SKILL_DESCRIPTION, GOAL_SKILL),
         builtin_skill(
             "orchestrate",
-            "Plan and run a multi-area objective with subagents: research, delegate disjoint work, \
-             observe the result, adjust, and report. Use it when the work spans more than one area \
-             or needs parallel effort.",
+            ORCHESTRATE_SKILL_DESCRIPTION,
             ORCHESTRATE_SKILL,
         ),
     ]

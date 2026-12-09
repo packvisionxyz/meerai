@@ -8,6 +8,7 @@ use meerai_common::profile::{RuntimePaths, RuntimeProfile};
 use meerai_common::secrets::{Credential, McpCredential, SecretStore};
 use meerai_common::settings::{AppSettings, load_user_settings};
 use meerai_core::env::now_millis;
+use meerai_core::prompt::MCP_AUTH_CHAT_RULE;
 use meerai_core::{
     EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
     ToolRun, Toolset, async_trait,
@@ -1841,51 +1842,51 @@ impl meerai_core::Toolset for McpAuthToolset {
         vec![
             def(
                 TOOL_MCP_AUTH_STATUS,
-                "Check MCP server authentication status, inspect stored vault token metadata (never exposing raw secret tokens), refresh expiring OAuth tokens, and reload ready MCP tools.",
+                "Check MCP server auth status and refresh expiring tokens.",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "server": { "type": "string", "description": "Optional MCP server name. Checks all configured servers when omitted." },
-                        "refresh": { "type": "boolean", "description": "Refresh expiring OAuth tokens and probe server connections (default true)." }
+                        "server": { "type": "string", "description": "Server name; checks all when omitted" },
+                        "refresh": { "type": "boolean", "description": "Refresh tokens and probe connections", "default": true }
                     }
                 }),
             ),
             def(
                 TOOL_MCP_AUTH_START,
-                "Start OAuth 2.1 authentication for an HTTP MCP server (normally initiated from the sidebar Authorize CTA). Never paste authorize_url or callback instructions into chat; only inform the user briefly that the server needs authorization in the sidebar.",
+                &format!("Start OAuth for an HTTP MCP server. {}", MCP_AUTH_CHAT_RULE),
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "server": { "type": "string", "description": "HTTP MCP server name." }
+                        "server": { "type": "string", "description": "HTTP MCP server name" }
                     },
                     "required": ["server"]
                 }),
             ),
             def(
                 TOOL_MCP_AUTH_COMPLETE,
-                "Complete a pending MCP OAuth 2.1 flow using a pasted redirect URL or authorization code and store the token in the encrypted vault.",
+                "Complete a pending MCP OAuth flow from a pasted redirect URL or code.",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "server": { "type": "string", "description": "HTTP MCP server name." },
-                        "callback_input": { "type": "string", "description": "Full redirect URL or authorization code." }
+                        "server": { "type": "string", "description": "HTTP MCP server name" },
+                        "callback_input": { "type": "string", "description": "Redirect URL or authorization code" }
                     },
                     "required": ["server", "callback_input"]
                 }),
             ),
             def(
                 TOOL_MCP_AUTH_STORE,
-                "Store a static bearer token or environment variable map for a configured MCP server in the encrypted vault and reload MCP connections.",
+                "Store a bearer token or env map for an MCP server in the vault.",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "server": { "type": "string", "description": "Configured MCP server name." },
+                        "server": { "type": "string", "description": "MCP server name" },
                         "auth_type": { "type": "string", "enum": ["bearer", "env"] },
-                        "token": { "type": "string", "description": "Bearer token when auth_type is 'bearer'." },
+                        "token": { "type": "string", "description": "Bearer token when auth_type is bearer" },
                         "env": {
                             "type": "object",
                             "additionalProperties": { "type": "string" },
-                            "description": "Environment variables map when auth_type is 'env'."
+                            "description": "Env map when auth_type is env"
                         }
                     },
                     "required": ["server", "auth_type"]
@@ -1893,11 +1894,11 @@ impl meerai_core::Toolset for McpAuthToolset {
             ),
             def(
                 TOOL_MCP_AUTH_CLEAR,
-                "Remove stored credentials for a configured MCP server from the encrypted vault.",
+                "Remove stored credentials for an MCP server.",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "server": { "type": "string", "description": "Configured MCP server name." }
+                        "server": { "type": "string", "description": "MCP server name" }
                     },
                     "required": ["server"]
                 }),
@@ -2338,7 +2339,14 @@ mod tests {
 
     #[tokio::test]
     async fn agent_mode_generic_http_oauth_discovers_stores_retrieves_and_connects() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping: the sandbox denies loopback bind ({err})");
+                return;
+            }
+            Err(err) => panic!("bind loopback listener: {err}"),
+        };
         let addr = listener.local_addr().unwrap();
         let origin = format!("http://{addr}");
         let origin_bg = origin.clone();

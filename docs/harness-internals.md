@@ -385,11 +385,13 @@ implementation invariants.
   step and same-model compaction request. Cached/cache-write counts land in
   `Usage`; headless prints `cached=<n>`, the TUI shows `↻<n>`.
 - System prompt composition is not the projection:
-  `BASE_SYSTEM_PROMPT` + `Workspace root:` line + `--system` + root
-  `AGENTS.md` + `.meerai/instructions.md` (32 KiB/file, 64 KiB block) via
-  `ChatRequest::with_system`; scoped `AGENTS.md` (16 KiB, max 8/turn) is
-  injected as `RuntimeContext` user messages once per turn. An
-  `Active model:` identity line is appended at request time and refreshed
+  `meerai_core::prompt::base_system_prompt()` + `Workspace root:` line +
+  `--system` + root `AGENTS.md` + `.meerai/instructions.md` (32 KiB/file,
+  64 KiB block) via `ChatRequest::with_system`; scoped `AGENTS.md` (16 KiB,
+  max 8/turn) is injected as `RuntimeContext` user messages once per turn.
+  All prompt text is owned by `crates/meerai-core/src/prompt.rs`, whose
+  `lint` tests enforce the byte budgets and forbid prompt prose elsewhere.
+  An `Active model:` identity line is appended at request time and refreshed
   by `set_model`. It carries the bare model id, not the provider adapter
   prefix: an Alibaba model on the `openai` adapter reports the model id, not
   `openai::<id>`. Startup `--skill`/`--agent` append to the system prompt;

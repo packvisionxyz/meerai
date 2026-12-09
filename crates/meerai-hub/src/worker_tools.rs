@@ -40,26 +40,26 @@ impl Toolset for HubWorkerToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_REQUEST_PERMISSION.to_string(),
-                description: "Request additional permission (MCP server, working directory, subagent type, or tool) from the workspace orchestrator. The orchestrator may grant it within its own permission ceiling or escalate it to the human operator.".to_string(),
+                description: "Request a capability from the workspace orchestrator.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "kind": {
                             "type": "string",
                             "enum": ["mcp", "working_dir", "subagent", "tool"],
-                            "description": "Capability category being requested."
+                            "description": "Capability category"
                         },
                         "target": {
                             "type": "string",
-                            "description": "Server name, directory path, subagent type (e.g. explore, plan, build, review), or tool name/glob."
+                            "description": "Server name, directory path, subagent type, or tool name"
                         },
                         "level": {
                             "type": "string",
-                            "description": "Requested access level: 'read' or 'read_write' for working_dir; 'ask' or 'allow' for mcp, subagent, or tool."
+                            "description": "read or read_write for working_dir; ask or allow otherwise"
                         },
                         "reason": {
                             "type": "string",
-                            "description": "Concise explanation of why this task requires the permission."
+                            "description": "Why this task needs the permission"
                         }
                     },
                     "required": ["kind", "target", "level", "reason"]
@@ -68,17 +68,17 @@ impl Toolset for HubWorkerToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_ENV_GET.to_string(),
-                description: "Access a workspace environment variable or secret for this worker. If already granted, returns non-secret values (like IDs) directly and injects secret or non-secret values as $VAR into code-shell and custom tools. If missing or ungranted, pauses and prompts the human operator for the value and/or awaits orchestrator approval, then resumes automatically.".to_string(),
+                description: "Read a workspace environment variable or secret. Injects it as $VAR into shell and custom tools.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "key": {
                             "type": "string",
-                            "description": "Environment variable name matching [A-Z_][A-Z0-9_]* (e.g. META_SYSTEM_USER_TOKEN, META_PAGE_ID, GEMINI_API_KEY)."
+                            "description": "Variable name matching [A-Z_][A-Z0-9_]*"
                         },
                         "reason": {
                             "type": "string",
-                            "description": "Concise explanation of why this worker needs access to this variable."
+                            "description": "Why this worker needs the variable"
                         }
                     },
                     "required": ["key"]
@@ -87,21 +87,21 @@ impl Toolset for HubWorkerToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_ENV_SET.to_string(),
-                description: "Prompt the human user to provide or update a workspace environment variable or secret in the Hub vault (automatically granted to this worker once saved). Pauses until the user submits or cancels.".to_string(),
+                description: "Ask the human to set a workspace variable or secret in the Hub vault.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "key": {
                             "type": "string",
-                            "description": "Environment variable name matching [A-Z_][A-Z0-9_]*."
+                            "description": "Variable name matching [A-Z_][A-Z0-9_]*"
                         },
                         "description": {
                             "type": "string",
-                            "description": "Clear user-facing explanation of what value/token/ID to enter and where to obtain it."
+                            "description": "What value to enter and where to obtain it"
                         },
                         "is_secret": {
                             "type": "boolean",
-                            "description": "Whether the value is sensitive (masked in UI and redacted from chat output, injected as $VAR in shell). Defaults from key name."
+                            "description": "Mask in UI and redact from chat"
                         }
                     },
                     "required": ["key"]

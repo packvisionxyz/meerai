@@ -52,7 +52,7 @@ pub(crate) struct SearchArgs {
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<SearchArgs>(
         name,
-        "Search the web with DuckDuckGo and return numbered results with title, URL, and snippet. Use web-fetch to read a result. Best-effort and needs no account.",
+        "Search the web with DuckDuckGo and return numbered results with title, URL, and snippet.",
     )
 }
 

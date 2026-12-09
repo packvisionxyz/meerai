@@ -1,3 +1,4 @@
+use meerai_core::prompt::QUESTION_ASK_RULE;
 use meerai_core::{EffectClass, ToolDefinition, ToolError, ToolOutput, async_trait};
 use serde_json::Value;
 
@@ -21,14 +22,7 @@ impl meerai_core::Toolset for QuestionToolset {
         vec![ToolDefinition {
             r#type: "function".to_string(),
             name: QUESTION_TOOL.to_string(),
-            description: "Ask the user one or more single- or multiple-choice questions. Use this \
-                          only when a product or configuration decision blocks progress; do not \
-                          use it for permission requests. Keep `header` short, one to three \
-                          words. Write `question` as one or two sentences (about 200 characters) \
-                          that state the decision and why it matters. Keep option `label` under \
-                          about 60 characters and put detail in `description` (about 140 \
-                          characters). Long text wraps in the client, but short text reads faster."
-                .to_string(),
+            description: format!("Ask the user a multiple-choice question. {QUESTION_ASK_RULE}"),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -41,11 +35,13 @@ impl meerai_core::Toolset for QuestionToolset {
                             "properties": {
                                 "header": {
                                     "type": "string",
-                                    "description": "Short label, at most 24 characters; one to three words"
+                                    "description": "Short label, at most 24 characters",
+                                    "maxLength": 24
                                 },
                                 "question": {
                                     "type": "string",
-                                    "description": "One or two sentences (about 200 characters) stating the decision and why it matters"
+                                    "description": "The decision and why it matters",
+                                    "maxLength": 200
                                 },
                                 "options": {
                                     "type": "array",
@@ -56,11 +52,13 @@ impl meerai_core::Toolset for QuestionToolset {
                                         "properties": {
                                             "label": {
                                                 "type": "string",
-                                                "description": "Concise choice text, under about 60 characters"
+                                                "description": "Concise choice text",
+                                                "maxLength": 60
                                             },
                                             "description": {
                                                 "type": "string",
-                                                "description": "Optional detail or trade-off, about 140 characters"
+                                                "description": "Optional detail or trade-off",
+                                                "maxLength": 140
                                             }
                                         },
                                         "required": ["label"]

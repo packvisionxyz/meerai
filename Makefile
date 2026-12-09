@@ -59,7 +59,7 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .PHONY: autonomy autonomy-auth autonomy-check autonomy-status build build-debug \
 	build-desktop-linux build-desktop-macos build-desktop-windows build-web build-web-core \
 	check ci clean clean-dist desktop-sidecar desktop-test dev fmt fmt-check format help \
-	install lint package run run-desktop run-desktop-linux run-desktop-macos \
+	install lint package prompt-lint run run-desktop run-desktop-linux run-desktop-macos \
 	run-desktop-windows run-web test verify watch sync-models models-check crate-boundaries
 
 # =============================================================================
@@ -139,10 +139,13 @@ lint: ## Run clippy across all workspace targets
 test: ## Run all workspace tests
 	cargo test --workspace
 
+prompt-lint: ## Check prompt budgets and forbid prompt prose outside the registry
+	cargo test -p meerai-core prompt::
+
 crate-boundaries: ## Check direct production dependencies against crate boundaries
 	python3 scripts/check-crate-boundaries.py
 
-ci: crate-boundaries fmt-check lint test ## Run local CI verification
+ci: crate-boundaries fmt-check lint prompt-lint test ## Run local CI verification
 
 verify: ci ## Alias for ci, matching the CI "verify" job
 

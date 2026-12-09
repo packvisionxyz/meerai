@@ -36,7 +36,7 @@ In `meerai web`, both runtimes boot side by side via [`meerai-engine/src/runtime
 | **Tools & custom tools** | Built-in toolsets + trusted MCP | Built-in toolsets + sandboxed `.meerai/tools/*.yml` custom script tools (`PermissionAction::Shell` / `EffectClass::Execute`, disabled in `plan` & `readonly`) + `.meerai/settings.yml` `disabled_tools` + Hub role tools (`hub-*`) + workspace-only capability pickers |
 | **External working dirs** | Outside-workspace reads/writes prompt for literal resource grant | Registered external dirs allow worker read/write without outside-workspace prompt; reserved for worker data & temp scripts, never scanned for discovery |
 | **Hooks** | `<config_dir>/meerai/hooks.json` + explicitly trusted `<workspace>/.meerai/hooks.json` | `<config_dir>/meerai/hub/hooks.json` + explicitly trusted `<workspace>/.meerai/hooks.json` |
-| **Instructions & memory** | Injects `BASE_SYSTEM_PROMPT`, `<workspace>/AGENTS.md`, `<workspace>/.meerai/instructions.md`, and session memory | Injects the same base + workspace instructions (scaffolds `.meerai/instructions.md` on workspace creation), plus per-agent instructions and orchestrator runtime brief |
+| **Instructions & memory** | Injects the base system prompt, `<workspace>/AGENTS.md`, `<workspace>/.meerai/instructions.md`, and session memory | Injects the same base + workspace instructions (scaffolds `.meerai/instructions.md` on workspace creation), plus per-agent instructions, `.meerai/prompts/orchestrator.md`, and the orchestrator runtime brief |
 
 ## 3. What Is Shared (Inherited from Meerai Root and Host)
 
@@ -44,7 +44,7 @@ These components and inputs come from shared Meerai crates, compiled built-ins, 
 
 1. **Compiled built-in catalogs:**
    - Built-in LLM provider and model catalog in [`meerai-common/models.yml`](../meerai-common/models.yml).
-   - `BASE_SYSTEM_PROMPT` in [`meerai-agents/src/prompt.rs`](../meerai-agents/src/prompt.rs).
+   - The base system prompt and every other model-facing prompt string in [`meerai-core/src/prompt.rs`](../crates/meerai-core/src/prompt.rs).
    - Built-in toolsets (`code-*`, `retrieval-*`, `lsp-*`, `web-*`, `skill-load`, `subagent-run`, `question-ask`).
    - Built-in subagents (`explore`, `plan`, `build`, `review`, `research`, `general`).
    - Starter worker templates (`explorer`, `planner`, `implementer`, `reviewer`, `integrator` in [`meerai-hub/src/templates.rs`](../meerai-hub/src/templates.rs)).

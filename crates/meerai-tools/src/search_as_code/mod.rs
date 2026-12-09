@@ -447,19 +447,19 @@ impl Toolset for SearchAsCodeToolset {
             Some(ScriptRuntime::Python) => PY_DEF.get_or_init(|| {
                 definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
-                    "Run a short Python analysis script (python3 -I) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation.",
+                    "Run a short Python analysis script inline or from a file, with secrets scrubbed.",
                 )
             }),
             Some(ScriptRuntime::Javascript) => JS_DEF.get_or_init(|| {
                 definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
-                    "Run a short JavaScript analysis script (node) inline or from a file in the workspace root with sensitive environment variables scrubbed. Use `script` for inline code or `path` for an existing file. Prefer one script over many small lookups when a task needs multi-step scanning or aggregation.",
+                    "Run a short JavaScript analysis script inline or from a file, with secrets scrubbed.",
                 )
             }),
             None => ANY_DEF.get_or_init(|| {
                 definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
-                    "Run a short Python or JavaScript analysis script inline or from a file in the workspace root with sensitive environment variables scrubbed.",
+                    "Run a short Python or JavaScript analysis script inline or from a file, with secrets scrubbed.",
                 )
             }),
         };

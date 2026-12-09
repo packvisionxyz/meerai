@@ -149,6 +149,7 @@ Each fact has one owning document. Others link to it.
 | [acp.md](acp.md) | ACP: protocol reference, the implemented `agy` client, `acp-run`, trust boundary, planned presets and M14. |
 | [threat-model.md](threat-model.md) | Security: assets, trust boundaries, untrusted inputs, implemented controls, residual risks. |
 | [token-efficiency.md](token-efficiency.md) | Token-cost and self-healing initiative: implemented phases with evidence, decisions, planned phases. |
+| [prompt-registry.md](prompt-registry.md) | Where every model-facing prompt string lives, the byte budgets and lint that guard it, and workspace prompt overrides. |
 | [sqlite-vault-control-plane-plan.md](sqlite-vault-control-plane-plan.md) | Security vault, embedded SQLite store, and harness control plane: crate changes, phased execution, verification. |
 
 Cross-cutting facts:

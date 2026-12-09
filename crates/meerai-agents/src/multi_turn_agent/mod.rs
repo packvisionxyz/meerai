@@ -52,15 +52,10 @@ use crate::subagent::{
     SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate, SubagentToolFactory, SubagentToolset,
 };
 
-const STEP_LIMIT_NOTICE: &str =
-    "Step limit reached. Provide a final summary of what was done and what remains.";
-const STEP_CONTINUE_NOTICE: &str = "Step budget reached. Continue now and finish the task: make \
-    the concrete change, run the check, and report the result. Do not summarize or list next steps.";
-
-const SUMMARY_INSTRUCTION: &str = "Summarize the transcript below as a compact state block. Use \
-    these headings, each followed by terse bullets: Goal, Completed progress, Modified \
-    files, Key decisions, Open blockers, Notices. Do not add other headings, do not invent facts, and \
-    do not call tools.";
+use meerai_core::prompt::{
+    NO_PROGRESS_NOTICE, READ_ONLY_DRIFT_NOTICE, REPEATED_READ_NOTICE, STEP_CONTINUE_NOTICE,
+    STEP_LIMIT_NOTICE, SUMMARY_INSTRUCTION,
+};
 
 const SUMMARY_MESSAGE_TOKEN_LIMIT: u64 = 2_000;
 
@@ -82,14 +77,11 @@ const MAX_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_PRESSURE_COMPACTIONS_PER_TURN: usize = 2;
 const MAX_RECOVERY_ATTEMPTS: usize = 1;
 const NO_PROGRESS_FAIL_STEPS: usize = 12;
-const NO_PROGRESS_NOTICE: &str = "No file change in the last few steps. Make a concrete edit, run a check, or end the turn with what you have.";
 
 const REPEATED_READ_DIAGNOSTIC_COUNT: usize = 4;
 const REPEATED_READ_FAIL_COUNT: usize = 6;
 const READ_ONLY_DRIFT_DIAGNOSTIC_STEPS: usize = 16;
 const READ_ONLY_DRIFT_FAIL_STEPS: usize = 24;
-const REPEATED_READ_NOTICE: &str = "You already read this exact target and got the same result. Use the result you have, change the arguments, or end the turn.";
-const READ_ONLY_DRIFT_NOTICE: &str = "Many consecutive steps only read. Stop exploring: make the change, run the check, or end the turn with what you have.";
 
 const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(120);

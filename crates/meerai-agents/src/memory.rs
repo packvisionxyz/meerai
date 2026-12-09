@@ -218,27 +218,29 @@ impl Toolset for MemoryToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: MEMORY_SEARCH.to_string(),
-                description: "Lazily browse or full-text search project/Brain memories. Omit `query` to list recent/pinned titles; set `titles_only: false` or follow up with `memory-get` to fetch full bodies.".to_string(),
+                description:
+                    "Browse or search project memories. Omit `query` to list recent titles."
+                        .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Optional full-text query; omit to browse newest/pinned memories"},
-                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"], "description": "Optional kind filter"},
-                        "pinned_only": {"type": "boolean", "description": "Only return pinned memories"},
-                        "titles_only": {"type": "boolean", "description": "Default true: return compact id/kind/title index instead of full bodies"},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results (default 10)"}
+                        "query": {"type": "string", "description": "Full-text query; omit to browse"},
+                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"], "description": "Kind filter"},
+                        "pinned_only": {"type": "boolean", "description": "Only pinned memories"},
+                        "titles_only": {"type": "boolean", "description": "Return an id/kind/title index", "default": true},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results", "default": 10}
                     }
                 }),
             },
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: MEMORY_GET.to_string(),
-                description: "Fetch full memory details by ID after `memory-search`.".to_string(),
+                description: "Fetch full memory details by id.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "id": {"type": "string", "description": "Single memory id"},
-                        "ids": {"type": "array", "items": {"type": "string"}, "description": "One or more memory ids (up to 20)"}
+                        "ids": {"type": "array", "items": {"type": "string"}, "description": "Memory ids, up to 20", "maxItems": 20}
                     }
                 }),
             },
@@ -247,7 +249,7 @@ impl Toolset for MemoryToolset {
             defs.push(ToolDefinition {
                 r#type: "function".to_string(),
                 name: MEMORY_SAVE.to_string(),
-                description: "Save or update a durable project memory: a decision, progress note, fact, convention, or operational notice/pitfall.".to_string(),
+                description: "Save or update a durable project memory.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {

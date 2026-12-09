@@ -122,9 +122,10 @@ pub use telegram_config::{
     workspace_telegram_trust_state,
 };
 pub use templates::{
-    DEFAULT_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, WorkerTemplate,
-    compose_template_instructions, default_worker_name, default_worker_templates,
-    find_worker_template,
+    DEFAULT_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, ORCHESTRATOR_PROMPT_FILE,
+    WORKER_PROMPTS_DIR, WorkerTemplate, compose_template_instructions, compose_worker_instructions,
+    default_worker_name, default_worker_templates, find_worker_template, orchestrator_instructions,
+    worker_instructions,
 };
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};

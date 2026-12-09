@@ -26,9 +26,11 @@ use crate::permissions::{
     canonicalize_path_allowing_missing, clamp_worker_capabilities_with_workspace_network,
     default_capabilities_for_template_with_mode, path_to_clean_string,
 };
+use meerai_core::prompt::MCP_AUTH_CHAT_RULE;
+
 use crate::runner::{HubRunner, clamp_approval_mode};
 use crate::templates::{
-    compose_template_instructions, default_worker_templates, find_worker_template,
+    compose_worker_instructions, default_worker_templates, find_worker_template,
 };
 
 const TOOLSET_NAME: &str = "hub";
@@ -219,7 +221,8 @@ impl HubManagerToolset {
         let max_cost_usd = clamp_budget(req.max_cost_usd, orch.max_cost_usd, spent);
         let cost_window = clamp_cost_window(req.cost_window, orch.max_cost_usd, orch.cost_window);
         let instructions = match template {
-            Some(tpl) => Some(compose_template_instructions(
+            Some(tpl) => Some(compose_worker_instructions(
+                Path::new(&orch.workspace),
                 tpl,
                 req.instructions.as_deref(),
             )),
@@ -1477,13 +1480,13 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_AGENT_CREATE,
                 &format!(
-                    "Create a persistent worker in this workspace, optionally seeded from a starter template ({template_list}) with scoped capabilities (mcp_servers, working_dirs, subagents, tools) clamped to orchestrator permissions. Passing a workspace subdirectory scopes capabilities.working_dirs while keeping the worker registered on the workspace root."
+                    "Create a worker, optionally from a template ({template_list}). Capabilities are clamped to the orchestrator ceiling."
                 ),
                 serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":template_ids},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
             ),
             def(
                 TOOL_AGENT_UPDATE,
-                "Update a subordinate worker configuration, instructions, capabilities (mcp_servers, working_dirs, subagents, tools; clamped to orchestrator permissions), or state.",
+                "Update a subordinate worker config, instructions, capabilities, or state.",
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":["object","null"]},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["agent_id"]}),
             ),
             def(
@@ -1493,7 +1496,7 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_TRIGGER_SET,
-                "Create, edit, or toggle a schedule trigger on a worker (no webhooks). Pass trigger_id to edit spec, prompt, timezone, or agent_id; omit edits to toggle enabled. Pass agent_id, spec, and prompt to create a new trigger.",
+                "Create, edit, or toggle a worker schedule trigger. Pass trigger_id to edit; omit edits to toggle.",
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":["string","null"]},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":[]}),
             ),
             def(
@@ -1518,12 +1521,12 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_ASSIGN,
-                "Enqueue a prompt run on an existing worker or spawn a new worker (optionally from a starter template with scoped capabilities) immediately.",
+                "Enqueue a prompt run on a worker, or spawn one from a template.",
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["prompt"]}),
             ),
             def(
                 TOOL_OBSERVE,
-                "Observe agents, tasks, runs, and triggers in this workspace.",
+                "Observe agents, tasks, runs, and triggers.",
                 serde_json::json!({"type":"object","properties":{"workspace":{"type":"string"}}}),
             ),
             def(
@@ -1533,12 +1536,12 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_AMEND,
-                "Steer, change approval_mode, or adjust budget of a running worker.",
+                "Steer, change approval mode, or adjust budget of a running worker.",
                 serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"steer":{"type":"string"},"approval_mode":{"type":"string"},"max_session_tokens":{"type":"integer"},"max_cost_usd":{"type":"number"}},"required":["run_id"]}),
             ),
             def(
                 TOOL_CONTINUE,
-                "Resume an interrupted, cancelled, or failed worker run on its thread.",
+                "Resume an interrupted worker run on its thread.",
                 serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"prompt":{"type":"string"},"inspected":{"type":"boolean"},"inspection_note":{"type":"string"}},"required":["run_id","prompt"]}),
             ),
             def(
@@ -1558,12 +1561,12 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_LIST_PERMISSION_REQUESTS,
-                "List permission requests submitted by workers in this workspace.",
+                "List worker permission requests.",
                 serde_json::json!({"type":"object","properties":{"status":{"type":"string","enum":["pending_orchestrator","escalated","approved","denied"]}}}),
             ),
             def(
                 TOOL_DECIDE_PERMISSION_REQUEST,
-                "Decide a worker permission request: grant (only within orchestrator ceiling), deny, or ask_user (escalate to operator inbox).",
+                "Decide a worker permission request: grant, deny, or ask_user.",
                 serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"granted_level":{"type":"string"},"note":{"type":"string"},"resume_prompt":{"type":"string"}},"required":["request_id","decision"]}),
             ),
             def(
@@ -1573,78 +1576,81 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_RUN_REMOVE,
-                "Delete a finished, failed, cancelled, or interrupted worker run from history. Stop active runs first.",
+                "Delete a finished worker run. Stop active runs first.",
                 serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
             ),
             def(
                 TOOL_MESSAGE_ORCHESTRATOR,
-                "Send a bounded message to another workspace orchestrator over an enabled link.",
+                "Send a bounded message to another workspace orchestrator.",
                 serde_json::json!({"type":"object","properties":{"target_workspace":{"type":"string"},"subject":{"type":"string"},"message":{"type":"string"}},"required":["target_workspace","message"]}),
             ),
             def(
                 TOOL_CHECKPOINT_CREATE,
-                "Create a git-backed workspace checkpoint in the isolated shadow repository without altering project .git history, branches, or index.",
+                "Create a git-backed workspace checkpoint in the shadow repository.",
                 serde_json::json!({"type":"object","properties":{"label":{"type":"string","description":"Short milestone label for this checkpoint."},"reason":{"type":"string","description":"Optional context for why this checkpoint was created."}},"required":["label"]}),
             ),
             def(
                 TOOL_CHECKPOINT_LIST,
-                "List recent git-backed workspace checkpoints in reverse chronological order.",
+                "List recent workspace checkpoints.",
                 serde_json::json!({"type":"object","properties":{"limit":{"type":"integer","description":"Maximum checkpoints to return (default 20, max 200)."}}}),
             ),
             def(
                 TOOL_CHECKPOINT_DIFF,
-                "Diff a workspace checkpoint against another checkpoint or the live working_tree.",
+                "Diff a checkpoint against another checkpoint or the working tree.",
                 serde_json::json!({"type":"object","properties":{"from":{"type":"string","description":"Source checkpoint id or 'latest'."},"to":{"type":"string","description":"Target checkpoint id, 'latest', or 'working_tree' (default)."},"include_patch":{"type":"boolean","description":"Include unified patch text capped at 24 KiB (default false)."}},"required":["from"]}),
             ),
             def(
                 TOOL_CHECKPOINT_RESTORE,
-                "Restore the workspace (or specific relative paths) to a checkpoint after creating an auto-pre-restore safety checkpoint. Refuses while workers are running unless force=true.",
-                serde_json::json!({"type":"object","properties":{"checkpoint_id":{"type":"string","description":"Checkpoint id or 'latest' to restore to."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional relative file paths for partial restore."},"reason":{"type":"string","description":"Optional reason recorded on the auto-pre-restore safety checkpoint."},"force":{"type":"boolean","description":"Restore even if workers are currently running (default false)."}},"required":["checkpoint_id"]}),
+                "Restore the workspace to a checkpoint. Refuses while workers run unless force=true.",
+                serde_json::json!({"type":"object","properties":{"checkpoint_id":{"type":"string","description":"Checkpoint id or latest"},"paths":{"type":"array","items":{"type":"string"},"description":"Relative paths for a partial restore"},"reason":{"type":"string","description":"Reason recorded on the safety checkpoint"},"force":{"type":"boolean","description":"Restore even while workers run"}},"required":["checkpoint_id"]}),
             ),
             def(
                 TOOL_SUGGEST_TOOL,
-                "Check host/workspace tool availability and generate setup suggestions (and optional operator alert) to inform the user about installing runtimes (nodejs, uv, nvm), MCP servers (such as browse from https://github.com/anomalyco/browse), or choosing ACP (agy, claude, or others) vs. creating a dedicated coding worker.",
-                serde_json::json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"string"},"description":"Tool, runtime, MCP, or coding keywords to check/suggest (e.g. nodejs, uv, nvm, browse, coding, acp, or all)."},"reason":{"type":"string","description":"Why this tool or setup is needed."},"notify_user":{"type":"boolean","description":"Emit a Hub operator notification in addition to returning user-facing instructions."}}}),
+                "Check tool availability and suggest setup steps for runtimes, MCP servers, or ACP agents.",
+                serde_json::json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"string"},"description":"Keywords to check: runtime, MCP, or coding"},"reason":{"type":"string","description":"Why the setup is needed"},"notify_user":{"type":"boolean","description":"Also notify the operator"}}}),
             ),
             def(
                 TOOL_ENV_LIST,
-                "List configured workspace environment variable metadata (key, description, is_secret, is_set) without returning stored secret values.",
+                "List workspace env metadata without secret values.",
                 serde_json::json!({"type":"object","properties":{}}),
             ),
             def(
                 TOOL_ENV_SET,
-                "Prompt the human operator to enter or update a workspace environment variable or secret in the encrypted Hub vault (optionally granting it to a specific worker).",
+                "Ask the operator to set a workspace variable or secret.",
                 serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name matching [A-Z_][A-Z0-9_]*."},"description":{"type":"string","description":"User-facing explanation of what value to provide."},"is_secret":{"type":"boolean","description":"Whether to treat the value as secret (masked in UI and redacted from chat output)."},"target_agent_id":{"type":"string","description":"Optional worker ID to grant access to once the value is set."}},"required":["key"]}),
             ),
             def(
                 TOOL_DECIDE_ENV_REQUEST,
-                "Approve (grant), deny, or escalate (ask_user) a worker environment-variable access request.",
+                "Decide a worker env access request: grant, deny, or ask_user.",
                 serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"note":{"type":"string"}},"required":["request_id","decision"]}),
             ),
             def(
                 TOOL_MCP_AUTH_STATUS,
-                "Check workspace MCP server authentication status, inspect stored Hub vault token metadata (never exposing raw secret tokens), refresh expiring OAuth tokens, and reload ready MCP tools.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Optional workspace MCP server name. Checks all workspace servers when omitted."},"refresh":{"type":"boolean","description":"Refresh expiring OAuth tokens and probe connections (default true)."}}}),
+                "Check workspace MCP server auth status and refresh expiring tokens.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Server name; checks all when omitted"},"refresh":{"type":"boolean","description":"Refresh tokens and probe connections","default":true}}}),
             ),
             def(
                 TOOL_MCP_AUTH_START,
-                "Start OAuth 2.1 authentication for a workspace HTTP MCP server (normally initiated from the sidebar Authorize button). Never paste authorize_url or callback steps in chat; only tell the user briefly that the server needs authorization in the sidebar.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace HTTP MCP server name."}},"required":["server"]}),
+                &format!(
+                    "Start OAuth for a workspace HTTP MCP server. {}",
+                    MCP_AUTH_CHAT_RULE
+                ),
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"HTTP MCP server name"}},"required":["server"]}),
             ),
             def(
                 TOOL_MCP_AUTH_COMPLETE,
-                "Complete a pending workspace MCP OAuth 2.1 flow from a pasted redirect URL or authorization code and store the token in the Hub vault.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace HTTP MCP server name."},"callback_input":{"type":"string","description":"Full redirect URL or authorization code."}},"required":["server","callback_input"]}),
+                "Complete a pending workspace MCP OAuth flow from a pasted redirect URL or code.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"HTTP MCP server name"},"callback_input":{"type":"string","description":"Redirect URL or authorization code"}},"required":["server","callback_input"]}),
             ),
             def(
                 TOOL_MCP_AUTH_STORE,
-                "Store a static bearer token or environment map for a workspace MCP server in the encrypted Hub vault and reload MCP connections.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace MCP server name."},"auth_type":{"type":"string","enum":["bearer","env"]},"token":{"type":"string","description":"Bearer token when auth_type is 'bearer'."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Environment variables map when auth_type is 'env'."}},"required":["server","auth_type"]}),
+                "Store a bearer token or env map for a workspace MCP server in the vault.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"MCP server name"},"auth_type":{"type":"string","enum":["bearer","env"]},"token":{"type":"string","description":"Bearer token when auth_type is bearer"},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Env map when auth_type is env"}},"required":["server","auth_type"]}),
             ),
             def(
                 TOOL_MCP_AUTH_CLEAR,
-                "Remove stored credentials for a workspace MCP server from the encrypted Hub vault.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Workspace MCP server name."}},"required":["server"]}),
+                "Remove stored credentials for a workspace MCP server.",
+                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"MCP server name"}},"required":["server"]}),
             ),
         ]
     }

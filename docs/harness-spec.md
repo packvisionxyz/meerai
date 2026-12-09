@@ -543,10 +543,16 @@ heuristic; the watermark includes the turn's tool-schema estimate.
 #### Prefix layout for KV-cache hits
 
 Implemented: `compose_system_prompt` builds one system string from
-`BASE_SYSTEM_PROMPT` + a `Workspace root:` line + optional `--system` +
-root `AGENTS.md` + `.meerai/instructions.md` (32 KiB/file, 64 KiB block),
-sent with `ChatRequest::with_system` and logged as a `SystemMessage` with
-a generation counter. Tool schemas attach separately with stable ordering
+`meerai_core::prompt::base_system_prompt()` + a `Workspace root:` line +
+optional `--system` + root `AGENTS.md` + `.meerai/instructions.md`
+(32 KiB/file, 64 KiB block), sent with `ChatRequest::with_system` and
+logged as a `SystemMessage` with a generation counter. Every prompt string
+lives in `crates/meerai-core/src/prompt.rs`; that module's `lint` tests cap
+the base prompt at 900 bytes, cap tool descriptions, and fail when prompt
+prose appears anywhere else. Hub orchestrator and worker instructions load
+from `.meerai/prompts/orchestrator.md` and
+`.meerai/prompts/workers/<template>.md`, falling back to the registry
+default. Tool schemas attach separately with stable ordering
 and strip on the final step of a capped turn. Scoped `AGENTS.md` files are injected once
 per turn as `RuntimeContext` user messages (16 KiB, max 8), not into the
 system prefix. The loop never reorders the composed string between steps;

@@ -1305,6 +1305,7 @@ OS sandboxing on Windows hosts.
 - [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and per-workspace Telegram Bot bridge
 - [docs/agent-vs-hub.md](docs/agent-vs-hub.md) — comparison between Agent mode and Hub mode: shared built-ins vs. isolated `meerai/` and `meerai/hub/` profiles, `<workspace>/.meerai/` usage, external directories, and MCP/trust rules
 - [docs/token-efficiency.md](docs/token-efficiency.md) — initiative for prompt caching, tool-result pruning, live call repair, and verified recovery
+- [docs/prompt-registry.md](docs/prompt-registry.md) — one registry for every model-facing prompt, its byte budgets and lint, and workspace prompt overrides
 - [AGENTS.md](AGENTS.md) — working rules for coding agents: commands, contracts, loop, config, security, TUI, commit, and code style
 
 ## License

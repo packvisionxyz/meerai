@@ -2,6 +2,7 @@ use super::tools::StepChannel;
 use super::*;
 use meerai_common::settings::EffortLevel;
 use meerai_core::ToolDefinition;
+use meerai_core::prompt::REPEATED_BATCH_NOTICE;
 
 fn effort_level(effort: EffortLevel) -> genai::chat::ReasoningEffort {
     match effort {
@@ -1127,10 +1128,7 @@ impl MultiTurnAgent {
                         event_tx,
                         SessionEvent::UserMessage {
                             source: InputSource::RuntimeContext,
-                            content: vec![ContentBlock::Text(
-                                "You already called these tools with identical arguments. Read the results, change the arguments, or end the turn."
-                                    .to_string(),
-                            )],
+                            content: vec![ContentBlock::Text(REPEATED_BATCH_NOTICE.to_string())],
                         },
                     )
                     .await;

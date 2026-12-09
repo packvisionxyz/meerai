@@ -2111,7 +2111,10 @@ impl HubRunner {
                 state: HubAgentState::Active,
                 managed_by: managed_by.clone(),
                 agent_definition: None,
-                instructions: Some(template.instructions.to_string()),
+                instructions: Some(
+                    crate::templates::worker_instructions(Path::new(&canonical), template.id)
+                        .unwrap_or_else(|| template.instructions.to_string()),
+                ),
                 provider: resolved_provider.clone(),
                 model: resolved_model.clone(),
                 approval_mode: template.approval_mode.to_string(),

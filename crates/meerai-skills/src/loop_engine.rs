@@ -1,5 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use meerai_core::prompt::{
+    LOOP_CONTINUATION_RULE, LOOP_NO_ITEMS, LOOP_PHASE_ACT, LOOP_PHASE_ADJUST, LOOP_PHASE_OBSERVE,
+    LOOP_PHASE_PLAN, LOOP_TURN_RULE,
+};
 use meerai_session::loop_state::{LoopItemStatus, LoopPhase, LoopState, MAX_LOOP_ROUNDS};
 
 pub const MAX_LOOP_TURNS: usize = 4;
@@ -221,10 +225,8 @@ pub fn continuation(state: &LoopState) -> String {
     out.push_str(&open_summary(state));
     out.push('\n');
     out.push_str(phase_instruction(state));
-    out.push_str(
-        "\nDo not stop while the loop is active. If a decision blocks you, call question-ask and \
-         stop.",
-    );
+    out.push('\n');
+    out.push_str(LOOP_CONTINUATION_RULE);
     out
 }
 
@@ -234,27 +236,17 @@ pub fn turn_prompt(state: &LoopState, turn: usize, max_turns: usize) -> String {
     out.push_str(&open_summary(state));
     out.push('\n');
     out.push_str(phase_instruction(state));
-    out.push_str("\nThe loop stays active until every item is done or you must ask the user.");
+    out.push('\n');
+    out.push_str(LOOP_TURN_RULE);
     out
 }
 
 fn phase_instruction(state: &LoopState) -> &'static str {
     match state.phase {
-        LoopPhase::Plan => {
-            "Call loop-plan with the corrected objective, done condition, constraints, and items."
-        }
-        LoopPhase::Act => {
-            "Do one action on the current item, then call loop-act with the action and the \
-             expected observation."
-        }
-        LoopPhase::Observe => {
-            "Collect the observation for the current item, then call loop-observe with the raw \
-             result."
-        }
-        LoopPhase::Adjust => {
-            "Judge the observation, then call loop-adjust with status done, failed, or open. \
-             For an item that needs human sign-off, record the human answer before done."
-        }
+        LoopPhase::Plan => LOOP_PHASE_PLAN,
+        LoopPhase::Act => LOOP_PHASE_ACT,
+        LoopPhase::Observe => LOOP_PHASE_OBSERVE,
+        LoopPhase::Adjust => LOOP_PHASE_ADJUST,
     }
 }
 
@@ -287,9 +279,8 @@ fn open_summary(state: &LoopState) -> String {
         return out;
     }
     if state.items.is_empty() {
-        out.push_str(
-            "No items yet. Call loop-plan with 3-8 small, verifiable items before you act.\n",
-        );
+        out.push_str(LOOP_NO_ITEMS);
+        out.push('\n');
         return out;
     }
     out.push_str("Open items:\n");

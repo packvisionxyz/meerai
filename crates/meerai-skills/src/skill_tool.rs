@@ -58,10 +58,8 @@ impl meerai_core::Toolset for SkillToolset {
         vec![ToolDefinition {
             r#type: "function".to_string(),
             name: SKILL_TOOL.to_string(),
-            description: "Load a skill by id. Use it when a task matches a skill description in \
-                          the Skills section. Without `file`, it returns the skill instructions \
-                          and the supporting file names. With `file`, it returns that supporting \
-                          file."
+            description: "Load a skill by id. Without `file`, returns the skill instructions and \
+                          its supporting file names."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",

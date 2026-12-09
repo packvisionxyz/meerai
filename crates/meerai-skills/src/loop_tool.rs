@@ -1,3 +1,4 @@
+use meerai_core::prompt::{LOOP_BUDGET_SPENT, LOOP_INACTIVE};
 use meerai_core::{EffectClass, ToolDefinition, ToolError, ToolOutput, async_trait};
 use meerai_session::loop_state::{LoopItem, LoopItemStatus, LoopPhase, MAX_LOOP_ITEMS};
 use serde::Deserialize;
@@ -198,19 +199,13 @@ impl LoopToolset {
     fn status(&self) -> ToolOutput {
         let state = self.state.lock();
         if !state.active() {
-            return ToolOutput::Text(
-                "No active loop. Call loop-plan with the objective, done condition, constraints, \
-                 and items. On a resumed session, the previous plan is in the transcript; \
-                 recreate it with loop-plan if compaction removed it."
-                    .to_string(),
-            );
+            return ToolOutput::Text(LOOP_INACTIVE.to_string());
         }
         let mut text = render(&state);
         if crate::loop_engine::exhausted(&state) {
-            text.push_str(
-                "\nThe automatic loop budget is spent. Finish the open items in this turn, \
-                 or start a new session for a fresh budget. Replanning does not reset it.\n",
-            );
+            text.push('\n');
+            text.push_str(LOOP_BUDGET_SPENT);
+            text.push('\n');
         }
         ToolOutput::Text(text)
     }
@@ -227,10 +222,8 @@ impl meerai_core::Toolset for LoopToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: LOOP_PLAN.to_string(),
-                description: "Plan phase. Store the objective, the done condition, constraints, \
-                              and an ordered list of items. Each item has one action and one \
-                              expected observation. Add a review item when a human must \
-                              approve the result. Replaces the previous plan."
+                description: "Plan phase. Store the objective, done condition, constraints, and \
+                              ordered items. Replaces the previous plan."
                     .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
@@ -251,7 +244,9 @@ impl meerai_core::Toolset for LoopToolset {
                         },
                         "items": {
                             "type": "array",
-                            "description": "Ordered work items; 3-8 small items",
+                            "description": "Ordered work items",
+                            "minItems": 3,
+                            "maxItems": 8,
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -278,9 +273,7 @@ impl meerai_core::Toolset for LoopToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: LOOP_ACT.to_string(),
-                description: "Act phase. Record what you did on the current item and the \
-                              observation you expect. Moves the loop to the observe phase."
-                    .to_string(),
+                description: "Act phase. Record the action on the current item.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -303,9 +296,7 @@ impl meerai_core::Toolset for LoopToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: LOOP_OBSERVE.to_string(),
-                description: "Observe phase. Record the raw observation for the current item: \
-                              command output, URL text, measurement, or document quote. Moves the \
-                              loop to the adjust phase."
+                description: "Observe phase. Record the raw observation for the current item."
                     .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
@@ -325,10 +316,7 @@ impl meerai_core::Toolset for LoopToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: LOOP_ADJUST.to_string(),
-                description: "Adjust phase. Judge the recorded observation and set the item \
-                              status. Done completes the item. Open retries it. Failed requires a \
-                              replan. A review item needs the human answer before done. Add \
-                              newly discovered items in the same call."
+                description: "Adjust phase. Judge the observation and set the item status."
                     .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",

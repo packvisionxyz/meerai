@@ -4,6 +4,7 @@ pub mod expand;
 pub mod fs_perms;
 pub mod lenient;
 pub mod network;
+pub mod prompt;
 pub mod redact;
 pub mod text;
 mod tools;

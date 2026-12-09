@@ -32,7 +32,7 @@ pub(crate) struct FetchArgs {
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<FetchArgs>(
         name,
-        "Fetch an http or https URL and return its readable text. HTML is converted to plain text; JSON, XML, and plain text are returned as-is. Private and local addresses are refused, and a redirect that leaves the approved origin must be fetched as its own URL.",
+        "Fetch an http or https URL and return its readable text. Private and local addresses are refused.",
     )
 }
 

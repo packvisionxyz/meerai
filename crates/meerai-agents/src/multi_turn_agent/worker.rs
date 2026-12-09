@@ -600,9 +600,5 @@ pub fn spawn_worker(
 }
 
 fn recovery_prompt(message: &str) -> String {
-    format!(
-        "The previous turn failed: {message}\n\n\
-         Do not repeat the failed action. Diagnose the cause, change the approach, and make one \
-         concrete change or check. If the failure is not recoverable, stop and report it."
-    )
+    meerai_core::prompt::recovery_prompt(message)
 }

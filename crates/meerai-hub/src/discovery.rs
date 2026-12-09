@@ -12,8 +12,7 @@ use sha2::{Digest, Sha256};
 const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
 const HUB_TRUSTED_TOOLS_KEY: &str = "hub_trusted_tools";
 
-const WORKSPACE_INSTRUCTIONS: &str = "# Workspace instructions\n\n\
-Standing rules for every agent in this workspace. Edit this file to change them.\n";
+const WORKSPACE_INSTRUCTIONS: &str = meerai_core::prompt::WORKSPACE_INSTRUCTIONS_SCAFFOLD;
 
 pub fn scaffold_workspace_config(workspace: &Path) -> Result<bool> {
     scaffold_workspace_config_with_defaults(workspace, None, None)
@@ -51,6 +50,24 @@ pub fn scaffold_workspace_config_with_defaults(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => {
                 return Err(err).with_context(|| format!("write {}", config_path.display()));
+            }
+        }
+    }
+
+    let prompts_dir = workspace.join(crate::templates::WORKER_PROMPTS_DIR);
+    fs::create_dir_all(&prompts_dir)
+        .with_context(|| format!("create prompts directory {}", prompts_dir.display()))?;
+    let orchestrator_prompt = workspace.join(crate::templates::ORCHESTRATOR_PROMPT_FILE);
+    if !orchestrator_prompt.exists() {
+        match fs::write(
+            &orchestrator_prompt,
+            crate::templates::DEFAULT_ORCHESTRATOR_INSTRUCTIONS,
+        ) {
+            Ok(()) => created_any = true,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("write {}", orchestrator_prompt.display()));
             }
         }
     }

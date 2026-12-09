@@ -27,15 +27,9 @@ pub trait OrchestratorInstructionWriter: Send + Sync {
     }
 }
 
-pub const INSTRUCTION_SYSTEM_PROMPT: &str = "\
-Write Markdown second-person instructions for a workspace orchestrator agent. \
-Frame it as a decisive workspace manager that delegates to starter workers (`explorer`, `planner`, `implementer` [direct coding or ACP `agy`/`claude`/`codex`], `reviewer`, `integrator`, `support`, `content`), maintains plans/tasks, verifies quality, suggests missing tools/MCPs, and reports via BLUF and SBAR. Return instructions only, no preamble.";
+pub const INSTRUCTION_SYSTEM_PROMPT: &str = meerai_core::prompt::INSTRUCTION_WRITER_PROMPT;
 
-pub const SESSION_SUMMARY_SYSTEM_PROMPT: &str = "\
-You summarize a completed or retired Hub agent session so future orchestrator runs remember key work \
-and operational notices after the thread is deleted. Return concise plain Markdown bullets covering: \
-goal, verified outcomes/decisions, and any errors, blockers, or pitfalls detected. Keep under 300 words. \
-Do not add a preamble.";
+pub const SESSION_SUMMARY_SYSTEM_PROMPT: &str = meerai_core::prompt::SESSION_SUMMARY_PROMPT;
 
 pub fn instruction_user_message(prompt: &str, workspace: Option<&str>) -> String {
     match workspace.filter(|value| !value.trim().is_empty()) {

@@ -69,7 +69,14 @@ struct MockHubState {
 }
 
 async fn start_mock_hub(state: Arc<Mutex<MockHubState>>) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping: the sandbox denies loopback bind ({err})");
+            return 0;
+        }
+        Err(err) => panic!("bind loopback listener: {err}"),
+    };
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
@@ -304,6 +311,9 @@ async fn staged_restart_happy_path_drains_swaps_and_wakes_orchestrator() {
         ..Default::default()
     }));
     let hub_port = start_mock_hub(Arc::clone(&hub_state)).await;
+    if hub_port == 0 {
+        return;
+    }
 
     let initial_bin = home.path().join("seed-meerai");
     write_fake_web_script(&initial_bin, None);
@@ -395,6 +405,9 @@ async fn failed_boot_rolls_back_and_trips_circuit_breaker_at_threshold() {
     let home = tempfile::tempdir().unwrap();
     let hub_state = Arc::new(Mutex::new(MockHubState::default()));
     let hub_port = start_mock_hub(Arc::clone(&hub_state)).await;
+    if hub_port == 0 {
+        return;
+    }
 
     let mut cfg = AutonomyConfig::try_new(
         worktree.path().to_path_buf(),
@@ -490,6 +503,9 @@ async fn resolve_orchestrator_id_auto_discovers_active_orchestrator_and_persists
         ..Default::default()
     }));
     let hub_port = start_mock_hub(Arc::clone(&hub_state)).await;
+    if hub_port == 0 {
+        return;
+    }
 
     let mut cfg = AutonomyConfig::try_new(
         worktree.path().to_path_buf(),
@@ -559,6 +575,9 @@ async fn latest_broken_orchestrator_run_detects_broken_and_ignores_clean_or_work
         ..Default::default()
     }));
     let hub_port = start_mock_hub(Arc::clone(&hub_state)).await;
+    if hub_port == 0 {
+        return;
+    }
 
     let mut cfg = AutonomyConfig::try_new(
         worktree.path().to_path_buf(),
@@ -635,6 +654,9 @@ async fn runs_on_main_branch_and_pins_startup_head_against_protected_commits() {
         ..Default::default()
     }));
     let hub_port = start_mock_hub(Arc::clone(&hub_state)).await;
+    if hub_port == 0 {
+        return;
+    }
 
     let initial_bin = home.path().join("seed-meerai");
     write_fake_web_script(&initial_bin, Some(hub_port));
