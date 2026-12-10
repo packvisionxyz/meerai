@@ -170,7 +170,7 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
     assert_eq!(spawned.tool_profile, HubToolProfile::Full);
     assert_eq!(spawned.approval_mode, "ask");
     let spawned_inst = spawned.instructions.as_deref().unwrap_or_default();
-    assert!(spawned_inst.contains("Integrator worker"));
+    assert!(spawned_inst.contains(meerai_core::prompt::INTEGRATOR_INSTRUCTIONS));
     assert!(spawned_inst.contains("Set up the GitHub MCP server."));
 
     let bad_err = toolset
