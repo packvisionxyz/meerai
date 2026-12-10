@@ -25,7 +25,7 @@ from pathlib import Path
 MODELS_DEV_URL = "https://models.dev/api.json"
 # models.dev answers HTTP 403 to the default `Python-urllib/x.y` agent.
 MODELS_DEV_USER_AGENT = "meerai-sync-models/1.0 (+https://meerai.packvision.xyz)"
-MAX_MODELS = 500
+MAX_MODELS = 10000
 
 # (meerai provider id, models.dev provider id)
 PROVIDERS = [
