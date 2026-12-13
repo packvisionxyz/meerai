@@ -2098,6 +2098,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lifecycle_usage_cost_reports_a_delta_not_the_cumulative_total() {
+        let registry = SessionRegistry::new();
+        let mut lifecycle_rx = registry.subscribe_lifecycle();
+        let worker = open_test_session(&registry, "ses-cost", Some("Cost"), Vec::new());
+
+        let turn_id = TurnId::from_raw("t-cost");
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            model: "openrouter::deepseek/deepseek-v4.1-flash-1017".to_string(),
+        });
+        for cumulative in [0.10_f64, 0.15, 0.22, 0.30] {
+            let _ = worker.event_tx.send(AgentEvent::UsageUpdated {
+                usage: Usage::default(),
+                cumulative: Usage::default(),
+                est_cost_usd: Some(cumulative),
+            });
+        }
+        let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+            turn_id,
+            reason: TurnEndReason::Completed,
+        });
+
+        let mut deltas = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv()).await
+        {
+            match ev {
+                SessionLifecycleEvent::UsageUpdated { est_cost_usd, .. } => {
+                    deltas.push(est_cost_usd);
+                }
+                SessionLifecycleEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+
+        assert_eq!(deltas.len(), 4, "one lifecycle cost per usage event");
+        let expected = [0.10_f64, 0.05, 0.07, 0.08];
+        for (got, want) in deltas.iter().zip(expected) {
+            let got = got.expect("a priced step reports a cost");
+            assert!(
+                (got - want).abs() < 1e-9,
+                "each lifecycle cost must be the step delta {want}, got {got}"
+            );
+        }
+        let total: f64 = deltas.iter().flatten().sum();
+        assert!(
+            (total - 0.30).abs() < 1e-9,
+            "the deltas must sum to the final cumulative cost, got {total}"
+        );
+    }
+
+    #[tokio::test]
     async fn lifecycle_channel_never_drops_terminal_or_approval_under_delta_burst() {
         let registry = SessionRegistry::new();
         let mut lifecycle_rx = registry.subscribe_lifecycle();

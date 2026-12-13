@@ -142,6 +142,7 @@ pub(super) fn turn_deadline_exceeded(started: Instant, max_turn_secs: u64, now: 
         && now.saturating_duration_since(started) >= Duration::from_secs(max_turn_secs)
 }
 
+#[cfg(test)]
 pub(super) fn remaining_turn_budget(started: Instant, max_turn_secs: u64) -> Option<Duration> {
     if max_turn_secs == 0 {
         return None;
@@ -153,15 +154,36 @@ pub(super) fn remaining_turn_budget(started: Instant, max_turn_secs: u64) -> Opt
 pub(super) struct TurnClock {
     pub(super) started: Instant,
     pub(super) max_secs: u64,
+    paused: Duration,
 }
 
 impl TurnClock {
+    pub(super) fn new(started: Instant, max_secs: u64) -> Self {
+        Self {
+            started,
+            max_secs,
+            paused: Duration::ZERO,
+        }
+    }
+
     pub(super) fn remaining(&self) -> Option<Duration> {
-        remaining_turn_budget(self.started, self.max_secs)
+        if self.max_secs == 0 {
+            return None;
+        }
+        let active = self.started.elapsed().saturating_sub(self.paused);
+        Some(Duration::from_secs(self.max_secs).saturating_sub(active))
     }
 
     pub(super) fn wall_clock_error(&self) -> TurnError {
         TurnError::wall_clock(anyhow!("turn exceeded {}s", self.max_secs))
+    }
+
+    pub(super) fn pause(&mut self, waited: Duration) {
+        self.paused = self.paused.saturating_add(waited);
+    }
+
+    pub(super) fn paused(&self) -> Duration {
+        self.paused
     }
 }
 
@@ -1000,7 +1022,13 @@ impl MultiTurnAgent {
                     )
                     .await;
                     let outcome = self
-                        .await_decision(&request_id, event_tx, &cancel, Some(cmd_rx))
+                        .await_decision(
+                            &request_id,
+                            event_tx,
+                            &cancel,
+                            Some(cmd_rx),
+                            TurnClock::new(Instant::now(), 0),
+                        )
                         .await;
                     let _ = request.reply.send((outcome.decision, outcome.scope));
                 }
@@ -1266,12 +1294,7 @@ impl MultiTurnAgent {
 
     pub(super) fn estimated_cost(&self, usage: Usage) -> Option<f64> {
         let pricing = self.harness.as_ref()?.config.token_pricing?;
-        let prompt = usage.prompt_tokens.unwrap_or(0).max(0) as f64;
-        let completion = usage.completion_tokens.unwrap_or(0).max(0) as f64;
-        Some(
-            prompt / 1_000_000.0 * pricing.input_per_mtok
-                + completion / 1_000_000.0 * pricing.output_per_mtok,
-        )
+        Some(pricing.cost_usd(usage))
     }
 }
 

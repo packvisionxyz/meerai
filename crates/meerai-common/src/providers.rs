@@ -57,6 +57,54 @@ impl ProviderInfo {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalServerKind {
+    LlamaCpp,
+    Ollama,
+}
+
+impl LocalServerKind {
+    pub fn for_provider(provider: &ProviderInfo) -> Option<Self> {
+        match provider.id.as_str() {
+            "llama-cpp" => Some(Self::LlamaCpp),
+            "ollama" => Some(Self::Ollama),
+            _ => None,
+        }
+    }
+
+    pub fn launch_command(self, model: &str, base_url: Option<&str>) -> Option<String> {
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        match self {
+            Self::LlamaCpp => {
+                let port = base_url
+                    .and_then(|url| url::Url::parse(url).ok())
+                    .and_then(|url| url.port())
+                    .unwrap_or(9931);
+                Some(format!("llama-server -hf {model} --port {port}"))
+            }
+            Self::Ollama => Some(format!("ollama run {model}")),
+        }
+    }
+
+    pub fn model_placeholder(self) -> &'static str {
+        match self {
+            Self::LlamaCpp => "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
+            Self::Ollama => "qwen3:8b",
+        }
+    }
+}
+
+pub fn local_server_launch_command(
+    provider: &ProviderInfo,
+    model: &str,
+    base_url: Option<&str>,
+) -> Option<String> {
+    LocalServerKind::for_provider(provider)?.launch_command(model, base_url)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyStatus {
     Stored,
@@ -106,6 +154,8 @@ pub struct ModelInfo {
     pub input_cost_per_mtok: Option<f64>,
     #[serde(default)]
     pub output_cost_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub cache_read_cost_per_mtok: Option<f64>,
     #[serde(default)]
     pub effort_levels: Option<Vec<EffortLevel>>,
 }
@@ -157,6 +207,8 @@ pub fn canonical_provider_id(raw: &str) -> String {
         "aliyun" | "alibaba" | "alibaba-token-plan" | "dashscope" | "qwen" | "qwen-cloud"
         | "qwen_cloud" => "qwen-cloud".to_string(),
         "ollama" => "ollama".to_string(),
+        "llama-cpp" | "llamacpp" | "llama_cpp" | "llama.cpp" | "llama-server" | "llama_server"
+        | "llamaserver" => "llama-cpp".to_string(),
         other => other.to_string(),
     }
 }
@@ -337,6 +389,7 @@ impl ProviderCatalog {
                 max_output_tokens: entry.max_output_tokens,
                 input_cost_per_mtok: entry.input_cost_per_mtok,
                 output_cost_per_mtok: entry.output_cost_per_mtok,
+                cache_read_cost_per_mtok: entry.cache_read_cost_per_mtok,
                 effort_levels: entry.effort_levels,
             };
             if let Some(existing) = self
@@ -355,6 +408,9 @@ impl ProviderCatalog {
                 }
                 if info.output_cost_per_mtok.is_some() {
                     existing.output_cost_per_mtok = info.output_cost_per_mtok;
+                }
+                if info.cache_read_cost_per_mtok.is_some() {
+                    existing.cache_read_cost_per_mtok = info.cache_read_cost_per_mtok;
                 }
                 if info.effort_levels.is_some() {
                     existing.effort_levels = info.effort_levels;
@@ -805,11 +861,24 @@ mod tests {
         assert!(ids.contains(&"moonshot"));
         assert!(ids.contains(&"mistral"));
         assert!(ids.contains(&"ollama"));
+        assert!(ids.contains(&"llama-cpp"));
         assert!(!ids.contains(&"groq"));
         assert!(!ids.contains(&"alibaba-token-plan"));
 
         let ollama = catalog.provider("ollama").unwrap();
         assert_eq!(ollama.auth, ProviderAuthKind::None);
+
+        let llama_cpp = catalog.provider("llama-cpp").unwrap();
+        assert_eq!(llama_cpp.auth, ProviderAuthKind::None);
+        assert_eq!(llama_cpp.adapter, "openai");
+        assert_eq!(
+            llama_cpp.default_base_url.as_deref(),
+            Some("http://127.0.0.1:9931/v1/")
+        );
+        assert_eq!(
+            catalog.format_genai_spec("llama-cpp", "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
+            "openai::ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"
+        );
 
         let qwen = catalog.provider("qwen-cloud").unwrap();
         assert_eq!(qwen.adapter, "qwen_cloud");
@@ -884,6 +953,71 @@ mod tests {
         assert_eq!(canonical_provider_id("alibaba-token-plan"), "qwen-cloud");
         assert_eq!(canonical_provider_id("dashscope"), "qwen-cloud");
         assert_eq!(canonical_provider_id("qwen"), "qwen-cloud");
+        assert_eq!(canonical_provider_id("llamacpp"), "llama-cpp");
+        assert_eq!(canonical_provider_id("llama.cpp"), "llama-cpp");
+        assert_eq!(canonical_provider_id("llama-server"), "llama-cpp");
+        assert_eq!(canonical_provider_id("llama_server"), "llama-cpp");
+    }
+
+    #[test]
+    fn local_servers_expose_a_launch_command_and_a_model_placeholder() {
+        let catalog = ProviderCatalog::new();
+        let llama_cpp = catalog.provider("llama-cpp").unwrap();
+        let ollama = catalog.provider("ollama").unwrap();
+        let openai = catalog.provider("openai").unwrap();
+
+        assert_eq!(
+            LocalServerKind::for_provider(llama_cpp),
+            Some(LocalServerKind::LlamaCpp)
+        );
+        assert_eq!(
+            LocalServerKind::for_provider(ollama),
+            Some(LocalServerKind::Ollama)
+        );
+        assert_eq!(LocalServerKind::for_provider(openai), None);
+
+        assert_eq!(
+            local_server_launch_command(
+                llama_cpp,
+                "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
+                llama_cpp.default_base_url.as_deref()
+            )
+            .as_deref(),
+            Some("llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port 9931")
+        );
+        assert_eq!(
+            local_server_launch_command(llama_cpp, "  ", None),
+            None,
+            "a blank model has no launch command"
+        );
+        assert_eq!(
+            local_server_launch_command(ollama, "qwen3:8b", None).as_deref(),
+            Some("ollama run qwen3:8b")
+        );
+        assert_eq!(
+            local_server_launch_command(openai, "gpt-6.2-sol", None),
+            None
+        );
+    }
+
+    #[test]
+    fn llama_cpp_launch_command_follows_the_configured_port() {
+        let catalog = ProviderCatalog::new();
+        let llama_cpp = catalog.provider("llama-cpp").unwrap();
+        assert_eq!(
+            local_server_launch_command(
+                llama_cpp,
+                "org/model:Q4_K_M",
+                Some("http://127.0.0.1:8080/v1/")
+            )
+            .as_deref(),
+            Some("llama-server -hf org/model:Q4_K_M --port 8080")
+        );
+        assert_eq!(
+            local_server_launch_command(llama_cpp, "org/model:Q4_K_M", Some("not a url"))
+                .as_deref(),
+            Some("llama-server -hf org/model:Q4_K_M --port 9931")
+        );
     }
 
     #[test]
@@ -1100,7 +1234,7 @@ mod model_metadata_tests {
         let catalog = ProviderCatalog::new();
         assert!(catalog.models().len() >= 300);
         for provider in catalog.providers() {
-            if provider.id == "ollama" {
+            if !provider.auth.requires_credential() {
                 continue;
             }
             assert!(
@@ -1165,6 +1299,29 @@ mod model_metadata_tests {
     }
 
     #[test]
+    fn a_plain_model_id_never_resolves_to_a_priced_variant() {
+        let catalog = ProviderCatalog::new();
+        let plain = catalog
+            .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+            .expect("the plain id is in the catalog");
+        assert_eq!(plain.input_cost_per_mtok, Some(0.15));
+        assert_eq!(plain.output_cost_per_mtok, Some(0.6));
+
+        let spec = catalog
+            .model_info(
+                "open_router",
+                "open_router::deepseek/deepseek-v4.1-flash-1017",
+            )
+            .expect("the genai spec resolves");
+        assert_eq!(
+            spec.input_cost_per_mtok,
+            Some(0.15),
+            "a genai spec must keep the plain price, not the :tee variant"
+        );
+        assert_eq!(spec.output_cost_per_mtok, Some(0.6));
+    }
+
+    #[test]
     fn model_lookup_prefers_an_exact_match_over_a_variant() {
         let catalog = ProviderCatalog::from_yaml(
             "providers: []\nmodels:\n  - provider: openrouter\n    id: 'deepseek/deepseek-v4.1-flash-1017'\n    input_cost_per_mtok: 0.02\n  - provider: openrouter\n    id: 'deepseek/deepseek-v4.1-flash-1017:tee'\n    input_cost_per_mtok: 0.3\n",
@@ -1212,6 +1369,7 @@ mod model_metadata_tests {
                 max_output_tokens: None,
                 input_cost_per_mtok: Some(0.2),
                 output_cost_per_mtok: Some(0.8),
+                cache_read_cost_per_mtok: None,
                 effort_levels: None,
             }],
         });

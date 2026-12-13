@@ -673,6 +673,7 @@ async fn reload_preserves_token_pricing() {
     let pricing = crate::harness::TokenPricing {
         input_per_mtok: 1.5,
         output_per_mtok: 3.0,
+        cache_read_per_mtok: None,
     };
     let streamer = Arc::new(FakeStreamer::new(Vec::new()));
     let session = memory_session();

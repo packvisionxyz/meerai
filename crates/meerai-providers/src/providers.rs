@@ -17,6 +17,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+const KEYLESS_PLACEHOLDER_KEY: &str = "meerai-local";
+
+fn keyless_auth(provider: &ProviderInfo) -> Option<AuthData> {
+    match provider.adapter.as_str() {
+        "ollama" => None,
+        _ => Some(AuthData::from_single(KEYLESS_PLACEHOLDER_KEY)),
+    }
+}
+
 pub fn resolve_auth_data(
     provider: &ProviderInfo,
     secrets: &dyn SecretStore,
@@ -51,7 +60,7 @@ pub fn resolve_auth_data(
         | Some(Credential::Env(_))
             if !provider.auth.requires_credential() =>
         {
-            Ok(None)
+            Ok(keyless_auth(provider))
         }
         None
         | Some(Credential::Webhook(_))
@@ -258,6 +267,12 @@ mod tests {
 
         let ollama = catalog.provider("ollama").unwrap();
         assert!(resolve_auth_data(ollama, &store).unwrap().is_none());
+
+        let llama_cpp = catalog.provider("llama-cpp").unwrap();
+        assert!(matches!(
+            resolve_auth_data(llama_cpp, &store).unwrap(),
+            Some(AuthData::Key(ref value)) if value == KEYLESS_PLACEHOLDER_KEY
+        ));
 
         let unconfigured = ProviderInfo {
             id: "unit-test-provider".to_string(),

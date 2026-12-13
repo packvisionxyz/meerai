@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dialog.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
+import { localServerHint } from "@/lib/local-server.ts"
 import { cn } from "@/lib/utils.ts"
 
 export interface ModelPickerTarget {
@@ -126,6 +127,24 @@ export function SharedModelPickerDialog({
     }
     return out
   }, [providersData])
+
+  const activeProvider = useMemo(
+    () =>
+      providersData?.providers.find((p) => p.id === target?.provider) ?? null,
+    [providersData, target?.provider],
+  )
+
+  const localHint = useMemo(
+    () => localServerHint(activeProvider, target?.model ?? ""),
+    [activeProvider, target?.model],
+  )
+
+  const [localModelDraft, setLocalModelDraft] = useState("")
+
+  useEffect(() => {
+    if (!open) return
+    setLocalModelDraft("")
+  }, [open, target?.provider])
 
   if (!open) return null
 
@@ -311,6 +330,50 @@ export function SharedModelPickerDialog({
                 >
                   Apply
                 </Button>
+              </div>
+            </div>
+          )}
+
+          {localHint && (
+            <div className="border-border bg-surface-subtle/70 space-y-2 rounded-2xl border p-3">
+              <div className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
+                Local model
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  aria-label="Hugging Face repository"
+                  value={localModelDraft}
+                  onChange={(e) => setLocalModelDraft(e.target.value)}
+                  placeholder={`Hugging Face repo, e.g. ${localHint.placeholder}`}
+                  className="font-mono"
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter") return
+                    const typed = localModelDraft.trim()
+                    if (!typed) return
+                    void applyModelChoice(target?.provider ?? "", typed)
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !localModelDraft.trim()}
+                  onClick={() =>
+                    void applyModelChoice(
+                      target?.provider ?? "",
+                      localModelDraft.trim(),
+                    )
+                  }
+                >
+                  Use
+                </Button>
+              </div>
+              <div className="space-y-1">
+                <div className="text-muted-foreground text-2xs font-medium">
+                  {localHint.label}
+                </div>
+                <code className="text-2xs text-foreground block font-mono break-all">
+                  {localHint.command ?? "Type a model to see the command."}
+                </code>
               </div>
             </div>
           )}

@@ -885,6 +885,54 @@ impl Toolset for OrderToolset {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_paused_turn_clock_does_not_charge_human_wait_time() {
+    let started = Instant::now();
+    let mut clock = TurnClock::new(started, 30);
+    assert_eq!(clock.remaining(), Some(Duration::from_secs(30)));
+
+    clock.pause(Duration::from_secs(120));
+    assert_eq!(
+        clock.remaining(),
+        Some(Duration::from_secs(30)),
+        "an approval wait must not consume the turn budget"
+    );
+
+    let ten_seconds_in = TurnClock::new(started - Duration::from_secs(10), 30);
+    assert_eq!(ten_seconds_in.remaining(), Some(Duration::from_secs(20)));
+
+    let mut paused_after_ten = TurnClock::new(started - Duration::from_secs(10), 30);
+    paused_after_ten.pause(Duration::from_secs(5));
+    assert_eq!(
+        paused_after_ten.remaining(),
+        Some(Duration::from_secs(25)),
+        "a pause returns the waited time to the budget"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_turn_clock_never_reports_a_negative_budget() {
+    let started = Instant::now();
+    let mut clock = TurnClock::new(started - Duration::from_secs(30), 30);
+    clock.pause(Duration::from_secs(600));
+    assert_eq!(
+        clock.remaining(),
+        Some(Duration::from_secs(30)),
+        "a pause larger than the budget returns the full budget, never a negative one"
+    );
+
+    let overrun = TurnClock::new(started - Duration::from_secs(3_600), 30);
+    assert_eq!(overrun.remaining(), Some(Duration::ZERO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_disabled_turn_clock_stays_unbounded_while_paused() {
+    let started = Instant::now();
+    let mut clock = TurnClock::new(started, 0);
+    clock.pause(Duration::from_secs(3_600));
+    assert_eq!(clock.remaining(), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn turn_deadline_comparison_uses_elapsed_seconds() {
     let started = Instant::now();
     assert!(!turn_deadline_exceeded(started, 30, started));
@@ -1451,6 +1499,7 @@ async fn usage_reports_estimated_cost_when_pricing_is_configured() {
         token_pricing: Some(crate::harness::TokenPricing {
             input_per_mtok: 3.0,
             output_per_mtok: 15.0,
+            cache_read_per_mtok: None,
         }),
         ..HarnessConfig::default()
     };
@@ -1497,6 +1546,7 @@ async fn multi_step_cost_accounting_is_linear_across_routing_and_ledger() {
         token_pricing: Some(crate::harness::TokenPricing {
             input_per_mtok: 3.0,
             output_per_mtok: 15.0,
+            cache_read_per_mtok: None,
         }),
         ..HarnessConfig::default()
     };

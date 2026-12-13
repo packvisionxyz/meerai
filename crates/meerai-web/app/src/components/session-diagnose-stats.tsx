@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import type {
   ContextBreakdownDto,
   LoopDto,
+  TurnMetricsDto,
   UsageDto,
 } from "@/protocol/generated"
 
@@ -10,6 +11,7 @@ export interface SessionDiagnoseStatsProps {
   usage?: UsageDto | null
   context?: ContextBreakdownDto | null
   loopState?: LoopDto | null
+  metrics?: TurnMetricsDto | null
   footer?: ReactNode
 }
 
@@ -34,10 +36,22 @@ function formatCost(value: number | null | undefined): string {
     : "—"
 }
 
+function formatSpeed(value: number | null | undefined): string {
+  return value != null && Number.isFinite(value) && value > 0
+    ? `${value.toFixed(1)} tok/s`
+    : "—"
+}
+
+function formatDuration(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return "—"
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
+}
+
 export function SessionDiagnoseStats({
   usage,
   context,
   loopState,
+  metrics,
   footer,
 }: SessionDiagnoseStatsProps) {
   const promptTokens = usage?.promptTokens
@@ -60,6 +74,8 @@ export function SessionDiagnoseStats({
         value={formatTokens(usage?.cacheCreationTokens)}
       />
       <StatRow label="Estimated cost" value={formatCost(usage?.estCostUsd)} />
+      <StatRow label="Output speed" value={formatSpeed(metrics?.tokensPerSec)} />
+      <StatRow label="Last turn" value={formatDuration(metrics?.lastTurnMs)} />
       <StatRow
         label="Estimated context"
         value={

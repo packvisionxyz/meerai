@@ -26,8 +26,8 @@ use meerai_agents::events::{ApprovalRequest, QuestionAnswer, QuestionPrompt, Que
 use meerai_agents::{AgentCommand, ItemId, TurnId};
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::providers::{
-    KeyStatus, ProviderAuthKind, ProviderInfo, RuntimeProviderState, canonical_provider_id,
-    check_key_status,
+    KeyStatus, LocalServerKind, ProviderAuthKind, ProviderInfo, RuntimeProviderState,
+    canonical_provider_id, check_key_status,
 };
 use meerai_common::secrets::SecretStore;
 use meerai_common::settings::{AppSettings, EffortLevel};
@@ -273,6 +273,13 @@ pub enum PackModalAction {
     ToggleEnabled,
     ToggleTrusted,
     Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalServerHint {
+    pub kind: LocalServerKind,
+    pub placeholder: &'static str,
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2178,6 +2185,19 @@ impl AppState {
         rt.catalog
             .provider(provider_id)
             .and_then(|p| p.default_base_url.clone())
+    }
+
+    pub fn local_server_hint(&self, model: &str) -> Option<LocalServerHint> {
+        let provider_id = self.tab().active_provider.clone();
+        let rt = self.runtime.read().unwrap();
+        let provider = rt.catalog.provider(&provider_id)?;
+        let kind = LocalServerKind::for_provider(provider)?;
+        let base_url = rt.effective_base_url(provider);
+        Some(LocalServerHint {
+            kind,
+            placeholder: kind.model_placeholder(),
+            command: kind.launch_command(model, base_url.as_deref()),
+        })
     }
 
     pub fn filtered_providers(&self, filter: &str) -> Vec<(ProviderInfo, KeyStatus)> {

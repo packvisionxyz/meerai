@@ -635,6 +635,8 @@ describe("AgentFlow", () => {
             sessionTotalTokens: 250,
             sessionCachedTokens: 150,
             sessionCacheCreationTokens: 20,
+            lastTurnMs: 12_400,
+            tokensPerSec: 42.53,
           },
         },
       },
@@ -650,5 +652,9 @@ describe("AgentFlow", () => {
     expect(screen.getByText("21,050 / 1,048,576")).toBeTruthy()
     expect(screen.getByText("Estimated cost")).toBeTruthy()
     expect(screen.getByText("$0.0042")).toBeTruthy()
+    expect(screen.getByText("Output speed")).toBeTruthy()
+    expect(screen.getByText("42.5 tok/s")).toBeTruthy()
+    expect(screen.getByText("Last turn")).toBeTruthy()
+    expect(screen.getByText("12.4s")).toBeTruthy()
   })
 })

@@ -287,6 +287,10 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
         unreported.contains("cost      n/a"),
         "a model without catalog pricing must not read as a $0.0000 cost"
     );
+    assert!(
+        unreported.contains("speed     n/a"),
+        "a session with no measured turn must not read as a 0.0 tok/s speed"
+    );
 
     app.tab_mut().usage = UsageStats {
         prompt_tokens: Some(200),
@@ -297,6 +301,8 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
     };
     app.tab_mut().metrics.session_prompt_tokens = 400;
     app.tab_mut().metrics.session_cached_tokens = 100;
+    app.tab_mut().metrics.last_tokens_per_sec = Some(42.53);
+    app.tab_mut().metrics.last_turn_ms = Some(12_400);
     app.tab_mut().context = Some(meerai_session::ContextBreakdown {
         estimated_total_tokens: 500,
         context_window_tokens: 1000,
@@ -315,6 +321,14 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
     assert!(rendered.contains("DIAGNOSE [hide]"));
     assert!(rendered.contains("75.0% 150/200"));
     assert!(rendered.contains("cost      $0.0042"));
+    assert!(
+        rendered.contains("speed     42.5 tok/s"),
+        "the diagnose block must report the measured output speed"
+    );
+    assert!(
+        rendered.contains("12.4s"),
+        "the diagnose block must report the last turn duration"
+    );
     assert!(rendered.contains("20"));
     assert!(
         !rendered.contains("25.0% 100/400"),
@@ -1824,6 +1838,44 @@ fn renders_provider_apikey_masked_and_model_modals() {
     let search_screen = render_to_string(&mut app);
     assert!(search_screen.contains("Search [Files] (1 matches) (/search)"));
     assert!(search_screen.contains("Preview: src/lib.rs:10"));
+}
+
+#[test]
+fn renders_the_local_server_hint_for_a_keyless_provider() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::default(),
+        selected: None,
+        error: None,
+    });
+    let empty_screen = render_to_string(&mut app);
+    assert!(empty_screen.contains("Hugging Face repo"));
+    assert!(empty_screen.contains("Start llama-server"));
+    assert!(empty_screen.contains("(type a model first)"));
+
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::new("ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
+        selected: None,
+        error: None,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port"));
+    assert!(screen.contains("9931"));
+}
+
+#[test]
+fn a_remote_provider_has_no_local_server_hint() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "gemini".to_string();
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::default(),
+        selected: None,
+        error: None,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(!screen.contains("Start llama-server"));
+    assert!(!screen.contains("Hugging Face repo"));
 }
 
 #[test]

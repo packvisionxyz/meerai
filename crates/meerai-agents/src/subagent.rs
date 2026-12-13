@@ -251,17 +251,13 @@ fn bundled_model_pricing(provider: &str, model: &str) -> Option<TokenPricing> {
     Some(TokenPricing {
         input_per_mtok: info.input_cost_per_mtok?,
         output_per_mtok: info.output_cost_per_mtok?,
+        cache_read_per_mtok: info.cache_read_cost_per_mtok,
     })
 }
 
 fn estimated_cost(usage: Usage, config: &HarnessConfig) -> Option<f64> {
     let pricing = config.token_pricing?;
-    let prompt = usage.prompt_tokens.unwrap_or(0).max(0) as f64;
-    let completion = usage.completion_tokens.unwrap_or(0).max(0) as f64;
-    Some(
-        prompt / 1_000_000.0 * pricing.input_per_mtok
-            + completion / 1_000_000.0 * pricing.output_per_mtok,
-    )
+    Some(pricing.cost_usd(usage))
 }
 
 fn clamp_mode(
@@ -1333,6 +1329,7 @@ mod lenient_tests {
             token_pricing: Some(TokenPricing {
                 input_per_mtok: 1_000_000.0,
                 output_per_mtok: 2_000_000.0,
+                cache_read_per_mtok: None,
             }),
             ..HarnessConfig::default()
         };

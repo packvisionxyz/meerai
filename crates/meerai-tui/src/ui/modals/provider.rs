@@ -585,11 +585,15 @@ pub(super) fn render_provider_modal(
         } => {
             let active_provider = app.tab().active_provider.clone();
             let active_model = app.tab().model.clone();
+            let local_hint = app.local_server_hint(input.trim());
             let matches = app.model_candidates(&input);
+            let hint_rows: u16 = local_hint
+                .as_ref()
+                .map_or(0, |hint| if hint.command.is_some() { 3 } else { 2 });
             let height = if matches.is_empty() {
-                12
+                12 + hint_rows
             } else {
-                (12 + matches.len().min(8)) as u16
+                12 + (matches.len().min(8) as u16) + hint_rows
             };
             let popup = centered_rect_fixed(area, 64, height);
             dim_backdrop(frame, area, popup);
@@ -604,13 +608,17 @@ pub(super) fn render_provider_modal(
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(1),
+                Constraint::Length(hint_rows),
             ])
             .split(inner);
 
-            let placeholder = app
-                .current_or_default_model(&active_provider)
-                .map(|m| format!("(type to filter, or Enter keeps '{m}')"))
-                .unwrap_or_else(|| "(type to filter, e.g. gpt or claude)".to_string());
+            let placeholder = match &local_hint {
+                Some(hint) => format!("(Hugging Face repo, e.g. {})", hint.placeholder),
+                None => app
+                    .current_or_default_model(&active_provider)
+                    .map(|m| format!("(type to filter, or Enter keeps '{m}')"))
+                    .unwrap_or_else(|| "(type to filter, e.g. gpt or claude)".to_string()),
+            };
             let input_display = if input.is_empty() {
                 Span::styled(placeholder, Style::default().fg(theme::p().faint))
             } else {
@@ -715,6 +723,32 @@ pub(super) fn render_provider_modal(
                 ))
             };
             frame.render_widget(Paragraph::new(status_line), rows[5]);
+            if let Some(hint) = &local_hint {
+                let label = match hint.kind {
+                    LocalServerKind::LlamaCpp => "Start llama-server",
+                    LocalServerKind::Ollama => "Start Ollama",
+                };
+                let command = hint
+                    .command
+                    .clone()
+                    .unwrap_or_else(|| "(type a model first)".to_string());
+                frame.render_widget(
+                    Paragraph::new(vec![
+                        Line::from(Span::styled(
+                            label,
+                            Style::default()
+                                .fg(theme::p().muted)
+                                .add_modifier(Modifier::BOLD),
+                        )),
+                        Line::from(Span::styled(
+                            command,
+                            Style::default().fg(theme::p().interactive),
+                        )),
+                    ])
+                    .wrap(Wrap { trim: false }),
+                    rows[7],
+                );
+            }
             frame.render_widget(
                 Paragraph::new(key_hints_line(&[
                     ("Enter", "apply"),

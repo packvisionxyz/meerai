@@ -811,7 +811,7 @@ panel or `/mcp`:
       "auth": {
         "type": "o_auth",
         "client_id": "<META_APP_ID>",
-        "redirect_uri": "http://[IP_ADDRESS]:12345/oauth/callback",
+        "redirect_uri": "http://127.0.0.1:12345/oauth/callback",
         "scopes": ["ads_mcp_management", "ads_read"]
       }
     }
@@ -1198,7 +1198,21 @@ for example `OPENROUTER_API_KEY` (also `OPEN_ROUTER_API_KEY`) and
 `openrouter`, `qwen-cloud` (`ALIBABA_TOKEN_PLAN_API_KEY`, also
 `QWEN_CLOUD_API_KEY`), `gemini`, `openai`, `anthropic`, `deepseek`, `xai`,
 `zai-coding` (`ZAI_API_KEY`), `moonshot` (`MOONSHOT_API_KEY`), `mistral`
-(`MISTRAL_API_KEY`), and `ollama`.
+(`MISTRAL_API_KEY`), `ollama`, and `llama-cpp`.
+
+`ollama` and `llama-cpp` are local and need no credential. `llama-cpp` talks to
+a running `llama-server` over its OpenAI-compatible route at
+`http://127.0.0.1:9931/v1/`. Start the server with the Hugging Face repository
+you want, then pick the same repository as the model:
+
+```sh
+llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port 9931
+```
+
+The model picker shows this command for the repository you type. Set a base URL
+override to reach a different port or host; the command follows that port.
+`llama-server` serves one model at a time, so the model name must match the
+loaded model or its `--alias`. meerai does not start or stop the server.
 
 - `MEERAI_PROVIDER`, `MEERAI_MODEL` — default provider and model; CLI flags win.
 - `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` — standard proxy

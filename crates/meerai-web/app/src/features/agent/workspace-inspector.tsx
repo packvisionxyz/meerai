@@ -272,6 +272,7 @@ export function WorkspaceInspector({
   const ctx = activeTab?.context
   const usage = activeTab?.usage
   const loopState = activeTab?.loopState
+  const metrics = activeTab?.metrics
 
   return (
     <>
@@ -352,6 +353,7 @@ export function WorkspaceInspector({
               usage={usage}
               context={ctx}
               loopState={loopState}
+              metrics={metrics}
               footer={
                 <SectionLink onClick={() => onOpenControlPanel("context")}>
                   Context details

@@ -1259,6 +1259,7 @@ export function HubChatView({
                   usage={transcriptTab?.usage}
                   context={transcriptTab?.context}
                   loopState={transcriptTab?.loopState}
+                  metrics={transcriptTab?.metrics}
                 />
               ) : (
                 <p className="text-faint text-2xs py-0.5">

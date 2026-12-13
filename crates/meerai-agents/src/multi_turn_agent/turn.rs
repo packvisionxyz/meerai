@@ -674,10 +674,7 @@ impl MultiTurnAgent {
             .as_ref()
             .map_or(0, |harness| harness.config.max_turn_secs);
         let turn_started = Instant::now();
-        let clock = TurnClock {
-            started: turn_started,
-            max_secs: max_turn_secs,
-        };
+        let mut clock = TurnClock::new(turn_started, max_turn_secs);
         let mut pressure_compactions = 0usize;
         let mut pressure_step: Option<usize> = None;
         let progress_tracking = self
@@ -746,7 +743,13 @@ impl MultiTurnAgent {
 
             if harnessed {
                 match self
-                    .enforce_token_budget(turn_id, event_tx, &cancel, inbox.as_deref_mut())
+                    .enforce_token_budget(
+                        turn_id,
+                        event_tx,
+                        &cancel,
+                        inbox.as_deref_mut(),
+                        &mut clock,
+                    )
                     .await
                 {
                     BudgetOutcome::Continue => {}
@@ -782,6 +785,7 @@ impl MultiTurnAgent {
                             event_tx,
                             &cancel,
                             inbox.as_deref_mut(),
+                            &mut clock,
                         )
                         .await
                     {
@@ -1187,7 +1191,10 @@ impl MultiTurnAgent {
                     )
                     .await
                 {
-                    Ok(summary) => summary,
+                    Ok((summary, paused)) => {
+                        clock.pause(paused);
+                        summary
+                    }
                     Err(error) => {
                         self.log_step_ended(
                             event_tx,

@@ -95,3 +95,9 @@ providers:
     adapter: ollama
     env_vars: []
     requires_api_key: false
+  - id: llama-cpp
+    display_name: "llama.cpp (Local)"
+    adapter: openai
+    base_url: "http://127.0.0.1:9931/v1/"
+    env_vars: []
+    requires_api_key: false

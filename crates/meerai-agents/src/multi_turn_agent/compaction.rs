@@ -1,3 +1,4 @@
+use super::tools::StepChannel;
 use super::*;
 
 fn message_text(message: &ChatMessage) -> String {
@@ -569,6 +570,7 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        clock: &mut TurnClock,
     ) -> BudgetOutcome {
         let spent = coordinator.spent_usd();
         let cap = coordinator.cap().unwrap_or(0.0);
@@ -596,9 +598,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        let waiting_since = Instant::now();
         let outcome = self
-            .await_decision(&request_id, event_tx, cancel, inbox)
+            .await_decision(&request_id, event_tx, cancel, inbox, *clock)
             .await;
+        clock.pause(waiting_since.elapsed());
         match outcome.decision {
             ApprovalDecision::Accept => {
                 coordinator.set_cap(Some(spent + cap.max(1.0)));
@@ -627,6 +631,7 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        clock: &mut TurnClock,
     ) -> BudgetOutcome {
         let window = self
             .harness
@@ -645,7 +650,17 @@ impl MultiTurnAgent {
         };
         if let Some((used, cap)) = shared_breach {
             let outcome = self
-                .request_token_budget_decision(turn_id, used, cap, event_tx, cancel, inbox)
+                .request_token_budget_decision(
+                    turn_id,
+                    used,
+                    cap,
+                    StepChannel {
+                        event_tx,
+                        cancel,
+                        inbox,
+                    },
+                    clock,
+                )
                 .await;
             return match outcome {
                 TokenBudgetDecision::Continue => {
@@ -690,7 +705,17 @@ impl MultiTurnAgent {
         }
 
         match self
-            .request_token_budget_decision(turn_id, used, cap, event_tx, cancel, inbox)
+            .request_token_budget_decision(
+                turn_id,
+                used,
+                cap,
+                StepChannel {
+                    event_tx,
+                    cancel,
+                    inbox,
+                },
+                clock,
+            )
             .await
         {
             TokenBudgetDecision::Continue => {
@@ -714,10 +739,14 @@ impl MultiTurnAgent {
         turn_id: &TurnId,
         used: u64,
         cap: u64,
-        event_tx: &mpsc::UnboundedSender<AgentEvent>,
-        cancel: &CancellationToken,
-        inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        channel: StepChannel<'_>,
+        clock: &mut TurnClock,
     ) -> TokenBudgetDecision {
+        let StepChannel {
+            event_tx,
+            cancel,
+            inbox,
+        } = channel;
         let request_id = RequestId::new();
         let preview = ApprovalPreview {
             title: "Session token budget reached".to_string(),
@@ -742,9 +771,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        let waiting_since = Instant::now();
         let outcome = self
-            .await_decision(&request_id, event_tx, cancel, inbox)
+            .await_decision(&request_id, event_tx, cancel, inbox, *clock)
             .await;
+        clock.pause(waiting_since.elapsed());
 
         match outcome.decision {
             ApprovalDecision::Accept => TokenBudgetDecision::Continue,

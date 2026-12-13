@@ -1,6 +1,7 @@
 use super::statusline::key_status_style;
 use super::*;
 use crate::app::{ApprovalClickAction, DiffListState, PackTab, ProviderConnectionAction};
+use meerai_common::providers::LocalServerKind;
 
 use crate::diff::DiffRow;
 use crate::input::TextInput;

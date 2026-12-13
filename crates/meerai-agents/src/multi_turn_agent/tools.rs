@@ -436,7 +436,7 @@ async fn request_sandbox_escape(
     }
 
     let outcome = ctx
-        .await_decision(&request_id, event_tx, cancel, inbox.as_deref_mut())
+        .await_decision(&request_id, event_tx, cancel, inbox.as_deref_mut(), clock)
         .await;
 
     match outcome.decision {
@@ -676,26 +676,30 @@ impl MultiTurnAgent {
         step_index: usize,
         channel: StepChannel<'_>,
         clock: TurnClock,
-    ) -> Result<StepExecutionSummary, TurnError> {
+    ) -> Result<(StepExecutionSummary, std::time::Duration), TurnError> {
         let StepChannel {
             event_tx,
             cancel,
             inbox,
         } = channel;
+        let mut clock = clock;
         let mut inbox = inbox;
         self.file_changes_this_step = 0;
         let mut plans: Vec<CallPlan> = Vec::with_capacity(tool_calls.len());
 
         for tc in tool_calls {
             if cancel.is_cancelled() {
-                return Ok(StepExecutionSummary {
-                    stop_reason: None,
-                    had_mutating_call: false,
-                    succeeded_mutating_delegation: false,
-                    succeeded_non_file_action: false,
-                    attempted_file_edit: false,
-                    attempted_execute_or_external: false,
-                });
+                return Ok((
+                    StepExecutionSummary {
+                        stop_reason: None,
+                        had_mutating_call: false,
+                        succeeded_mutating_delegation: false,
+                        succeeded_non_file_action: false,
+                        attempted_file_edit: false,
+                        attempted_execute_or_external: false,
+                    },
+                    clock.paused(),
+                ));
             }
 
             let normalized_args = normalized_tool_args(&tc.fn_arguments);
@@ -745,6 +749,7 @@ impl MultiTurnAgent {
                         cancel,
                         inbox: inbox.as_deref_mut(),
                     },
+                    &mut clock,
                 )
                 .await
             } else {
@@ -779,6 +784,7 @@ impl MultiTurnAgent {
                         event_tx,
                         cancel,
                         inbox.as_deref_mut(),
+                        &mut clock,
                     )
                     .await;
                 plan.outcome = Some(CallOutcome::Run(run));
@@ -1444,14 +1450,17 @@ impl MultiTurnAgent {
             stop_reason
         };
 
-        Ok(StepExecutionSummary {
-            stop_reason,
-            had_mutating_call,
-            succeeded_mutating_delegation,
-            succeeded_non_file_action,
-            attempted_file_edit,
-            attempted_execute_or_external,
-        })
+        Ok((
+            StepExecutionSummary {
+                stop_reason,
+                had_mutating_call,
+                succeeded_mutating_delegation,
+                succeeded_non_file_action,
+                attempted_file_edit,
+                attempted_execute_or_external,
+            },
+            clock.paused(),
+        ))
     }
 
     fn diagnostics_allowed(&self, path: &str) -> bool {
@@ -1572,6 +1581,7 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        clock: &mut TurnClock,
     ) -> ToolRun {
         if self.question_cancels >= 2 {
             return ToolRun::from_output(ToolOutput::Fail(
@@ -1606,9 +1616,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        let waiting_since = Instant::now();
         let answers = self
             .await_answer(&request_id, event_tx, cancel, inbox)
             .await;
+        clock.pause(waiting_since.elapsed());
 
         let _ = event_tx.send(AgentEvent::QuestionResolved {
             request_id: request_id.clone(),
@@ -1643,6 +1655,7 @@ impl MultiTurnAgent {
         item_id: &ItemId,
         turn_id: &TurnId,
         channel: StepChannel<'_>,
+        clock: &mut TurnClock,
     ) -> Authorization {
         let StepChannel {
             event_tx,
@@ -1783,7 +1796,7 @@ impl MultiTurnAgent {
                 .await;
 
                 let outcome = self
-                    .await_decision(&request_id, event_tx, cancel, inbox)
+                    .await_decision(&request_id, event_tx, cancel, inbox, *clock)
                     .await;
 
                 match outcome.decision {
@@ -1874,9 +1887,10 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        clock: TurnClock,
     ) -> ApprovalOutcome {
         self.decision_ctx()
-            .await_decision(request_id, event_tx, cancel, inbox)
+            .await_decision(request_id, event_tx, cancel, inbox, clock)
             .await
     }
 
@@ -2032,6 +2046,7 @@ impl DecisionCtx<'_> {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
+        mut clock: TurnClock,
     ) -> ApprovalOutcome {
         let Some(receiver) = inbox else {
             self.resolve_approval(request_id, ApprovalDecision::Decline, None, event_tx)
@@ -2039,9 +2054,11 @@ impl DecisionCtx<'_> {
             return ApprovalOutcome::new(ApprovalDecision::Decline, None);
         };
 
+        let waiting_since = Instant::now();
         loop {
             let command = tokio::select! {
                 _ = cancel.cancelled() => {
+                    clock.pause(waiting_since.elapsed());
                     self.resolve_approval(
                         request_id,
                         ApprovalDecision::Cancel,
@@ -2054,6 +2071,7 @@ impl DecisionCtx<'_> {
                 command = receiver.recv() => command,
             };
             let Some(command) = command else {
+                clock.pause(waiting_since.elapsed());
                 cancel.cancel();
                 self.resolve_approval(request_id, ApprovalDecision::Cancel, None, event_tx)
                     .await;
@@ -2069,11 +2087,13 @@ impl DecisionCtx<'_> {
                     if &id != request_id {
                         continue;
                     }
+                    clock.pause(waiting_since.elapsed());
                     self.resolve_approval(request_id, decision.clone(), scope, event_tx)
                         .await;
                     return ApprovalOutcome::new(decision, scope);
                 }
                 AgentCommand::Cancel | AgentCommand::Quit => {
+                    clock.pause(waiting_since.elapsed());
                     cancel.cancel();
                     self.resolve_approval(request_id, ApprovalDecision::Cancel, None, event_tx)
                         .await;
@@ -2714,6 +2734,7 @@ where
                                 event_tx,
                                 cancel,
                                 inbox.as_deref_mut(),
+                                clock,
                             )
                             .await;
                         let _ = req.reply.send((outcome.decision, outcome.scope));
