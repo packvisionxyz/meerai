@@ -1127,6 +1127,76 @@ async fn executed_reads_keep_their_result_when_a_sibling_stops() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_approval_wait_does_not_consume_the_turn_budget() {
+    let root = std::env::temp_dir().join(format!("meerai-approval-budget-{}", SessionId::new()));
+    std::fs::create_dir_all(&root).unwrap();
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(StreamEnd {
+            captured_content: Some(MessageContent::from_tool_calls(vec![ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "note-write".to_string(),
+                fn_arguments: serde_json::json!({ "path": "note.txt" }),
+                thought_signatures: None,
+            }])),
+            captured_usage: Some(Usage {
+                prompt_tokens: Some(10),
+                total_tokens: Some(10),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })],
+        vec![ChatStreamEvent::End(text_end("after approval"))],
+    ]));
+
+    let session = memory_session();
+    let config = HarnessConfig {
+        max_turn_secs: 5,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(NoteWriteToolset { root: root.clone() })],
+        "",
+        &session,
+        PolicyEngine::new(ApprovalMode::Ask).with_workspace_root(&root),
+        config,
+    );
+
+    let (commands_tx, mut commands_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let driver = tokio::spawn(async move {
+        let mut approvals = 0;
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                AgentEvent::ApprovalRequested { request } => {
+                    approvals += 1;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let _ = commands_tx.send(AgentCommand::Approve {
+                        request_id: request.request_id,
+                        decision: ApprovalDecision::Accept,
+                        scope: None,
+                    });
+                }
+                AgentEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        approvals
+    });
+
+    let out = agent
+        .prompt_streaming_with_commands("go", &event_tx, CancellationToken::new(), &mut commands_rx)
+        .await
+        .expect("a 60s approval wait must not exhaust a 5s turn budget");
+    assert_eq!(out, "after approval");
+    assert_eq!(
+        driver.await.unwrap(),
+        1,
+        "the write tool must have asked for approval, or this test proves nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn stalled_stream_ends_the_turn_at_the_wall_clock_budget() {
     let streamer = Arc::new(FakeStreamer::with_script(vec![ScriptedStream::Stall]));
 

@@ -99,14 +99,6 @@ impl LocalServerKind {
     }
 }
 
-pub fn local_server_launch_command(
-    provider: &ProviderInfo,
-    model: &str,
-    base_url: Option<&str>,
-) -> Option<String> {
-    LocalServerKind::for_provider(provider)?.launch_command(model, base_url)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyStatus {
     Stored,
@@ -995,44 +987,43 @@ mod tests {
         assert_eq!(LocalServerKind::for_provider(openai), None);
 
         assert_eq!(
-            local_server_launch_command(
-                llama_cpp,
-                "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
-                llama_cpp.default_base_url.as_deref()
-            )
-            .as_deref(),
+            LocalServerKind::LlamaCpp
+                .launch_command(
+                    "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
+                    llama_cpp.default_base_url.as_deref(),
+                )
+                .as_deref(),
             Some("llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port 9931")
         );
         assert_eq!(
-            local_server_launch_command(llama_cpp, "  ", None),
+            LocalServerKind::LlamaCpp.launch_command("  ", None),
             None,
             "a blank model has no launch command"
         );
         assert_eq!(
-            local_server_launch_command(ollama, "qwen3:8b", None).as_deref(),
+            LocalServerKind::Ollama
+                .launch_command("qwen3:8b", None)
+                .as_deref(),
             Some("ollama run qwen3:8b")
         );
         assert_eq!(
-            local_server_launch_command(openai, "gpt-6.2-sol", None),
+            LocalServerKind::for_provider(openai)
+                .and_then(|kind| kind.launch_command("gpt-6.2-sol", None)),
             None
         );
     }
 
     #[test]
     fn llama_cpp_launch_command_follows_the_configured_port() {
-        let catalog = ProviderCatalog::new();
-        let llama_cpp = catalog.provider("llama-cpp").unwrap();
         assert_eq!(
-            local_server_launch_command(
-                llama_cpp,
-                "org/model:Q4_K_M",
-                Some("http://127.0.0.1:8080/v1/")
-            )
-            .as_deref(),
+            LocalServerKind::LlamaCpp
+                .launch_command("org/model:Q4_K_M", Some("http://127.0.0.1:8080/v1/"))
+                .as_deref(),
             Some("llama-server -hf org/model:Q4_K_M --port 8080")
         );
         assert_eq!(
-            local_server_launch_command(llama_cpp, "org/model:Q4_K_M", Some("not a url"))
+            LocalServerKind::LlamaCpp
+                .launch_command("org/model:Q4_K_M", Some("not a url"))
                 .as_deref(),
             Some("llama-server -hf org/model:Q4_K_M --port 9931")
         );

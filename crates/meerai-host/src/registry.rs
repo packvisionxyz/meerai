@@ -2150,6 +2150,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rewind_does_not_rebill_the_cumulative_cost() {
+        let registry = SessionRegistry::new();
+        let mut lifecycle_rx = registry.subscribe_lifecycle();
+        let worker = open_test_session(&registry, "ses-rewind-cost", Some("Cost"), Vec::new());
+
+        let turn_id = TurnId::from_raw("t-rewind");
+        registry
+            .submit_prompt(&worker.session_id, "go".to_string(), None)
+            .expect("prompt submitted");
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            model: "openrouter::deepseek/deepseek-v4.1-flash-1017".to_string(),
+        });
+        let _ = worker.event_tx.send(AgentEvent::ItemStarted {
+            item: SessionItem::AgentMessage {
+                id: ItemId::from_raw("msg-rewind"),
+                text: String::new(),
+            },
+        });
+        let _ = worker.event_tx.send(AgentEvent::ItemCompleted {
+            item: SessionItem::AgentMessage {
+                id: ItemId::from_raw("msg-rewind"),
+                text: "done".to_string(),
+            },
+        });
+        let _ = worker.event_tx.send(AgentEvent::UsageUpdated {
+            usage: Usage::default(),
+            cumulative: Usage::default(),
+            est_cost_usd: Some(0.30),
+        });
+        let _ = worker.event_tx.send(AgentEvent::RewindCompleted {
+            turn_id: turn_id.clone(),
+            scope: RewindScope::Conversation,
+            restored: Vec::new(),
+            error: None,
+        });
+        let _ = worker.event_tx.send(AgentEvent::UsageUpdated {
+            usage: Usage::default(),
+            cumulative: Usage::default(),
+            est_cost_usd: Some(0.35),
+        });
+        let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+            turn_id,
+            reason: TurnEndReason::Completed,
+        });
+
+        let mut deltas = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv()).await
+        {
+            match ev {
+                SessionLifecycleEvent::UsageUpdated { est_cost_usd, .. } => {
+                    deltas.push(est_cost_usd);
+                }
+                SessionLifecycleEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+
+        assert_eq!(deltas.len(), 2, "one lifecycle cost per usage event");
+        let total: f64 = deltas.iter().flatten().sum();
+        assert!(
+            (total - 0.35).abs() < 1e-9,
+            "a rewind must not rebill the cumulative cost; the deltas must sum to 0.35, got {total}"
+        );
+    }
+
+    #[tokio::test]
     async fn lifecycle_channel_never_drops_terminal_or_approval_under_delta_burst() {
         let registry = SessionRegistry::new();
         let mut lifecycle_rx = registry.subscribe_lifecycle();

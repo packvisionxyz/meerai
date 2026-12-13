@@ -598,11 +598,9 @@ impl MultiTurnAgent {
         )
         .await;
 
-        let waiting_since = Instant::now();
         let outcome = self
-            .await_decision(&request_id, event_tx, cancel, inbox, *clock)
+            .await_decision(&request_id, event_tx, cancel, inbox, clock)
             .await;
-        clock.pause(waiting_since.elapsed());
         match outcome.decision {
             ApprovalDecision::Accept => {
                 coordinator.set_cap(Some(spent + cap.max(1.0)));
@@ -771,11 +769,9 @@ impl MultiTurnAgent {
         )
         .await;
 
-        let waiting_since = Instant::now();
         let outcome = self
-            .await_decision(&request_id, event_tx, cancel, inbox, *clock)
+            .await_decision(&request_id, event_tx, cancel, inbox, clock)
             .await;
-        clock.pause(waiting_since.elapsed());
 
         match outcome.decision {
             ApprovalDecision::Accept => TokenBudgetDecision::Continue,

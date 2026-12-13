@@ -384,7 +384,7 @@ async fn request_sandbox_escape(
         tools,
         timeout_ms,
         max_retries,
-        clock,
+        mut clock,
     } = env;
     let StepChannel {
         event_tx,
@@ -436,7 +436,13 @@ async fn request_sandbox_escape(
     }
 
     let outcome = ctx
-        .await_decision(&request_id, event_tx, cancel, inbox.as_deref_mut(), clock)
+        .await_decision(
+            &request_id,
+            event_tx,
+            cancel,
+            inbox.as_deref_mut(),
+            &mut clock,
+        )
         .await;
 
     match outcome.decision {
@@ -1796,7 +1802,7 @@ impl MultiTurnAgent {
                 .await;
 
                 let outcome = self
-                    .await_decision(&request_id, event_tx, cancel, inbox, *clock)
+                    .await_decision(&request_id, event_tx, cancel, inbox, clock)
                     .await;
 
                 match outcome.decision {
@@ -1887,7 +1893,7 @@ impl MultiTurnAgent {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
-        clock: TurnClock,
+        clock: &mut TurnClock,
     ) -> ApprovalOutcome {
         self.decision_ctx()
             .await_decision(request_id, event_tx, cancel, inbox, clock)
@@ -2046,7 +2052,7 @@ impl DecisionCtx<'_> {
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
         inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
-        mut clock: TurnClock,
+        clock: &mut TurnClock,
     ) -> ApprovalOutcome {
         let Some(receiver) = inbox else {
             self.resolve_approval(request_id, ApprovalDecision::Decline, None, event_tx)
@@ -2592,7 +2598,7 @@ async fn run_with_bridge<F, T>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: &CancellationToken,
     mut inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
-    clock: TurnClock,
+    mut clock: TurnClock,
     fut: F,
 ) -> std::result::Result<T, ()>
 where
@@ -2734,7 +2740,7 @@ where
                                 event_tx,
                                 cancel,
                                 inbox.as_deref_mut(),
-                                clock,
+                                &mut clock,
                             )
                             .await;
                         let _ = req.reply.send((outcome.decision, outcome.scope));

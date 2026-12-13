@@ -22,8 +22,8 @@ fn now_ms() -> u64 {
 const KEYLESS_PLACEHOLDER_KEY: &str = "meerai-local";
 
 fn keyless_auth(provider: &ProviderInfo) -> Option<AuthData> {
-    match provider.adapter.as_str() {
-        "ollama" => None,
+    match LocalServerKind::for_provider(provider) {
+        Some(LocalServerKind::Ollama) => None,
         _ => Some(AuthData::from_single(KEYLESS_PLACEHOLDER_KEY)),
     }
 }

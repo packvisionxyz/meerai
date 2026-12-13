@@ -1027,7 +1027,7 @@ impl MultiTurnAgent {
                             event_tx,
                             &cancel,
                             Some(cmd_rx),
-                            TurnClock::new(Instant::now(), 0),
+                            &mut TurnClock::new(Instant::now(), 0),
                         )
                         .await;
                     let _ = request.reply.send((outcome.decision, outcome.scope));
@@ -1824,12 +1824,15 @@ impl MultiTurnAgent {
 
     pub(super) async fn enforce_turn_deadline(
         &self,
-        turn_started: Instant,
-        max_turn_secs: u64,
+        clock: &TurnClock,
         turn_id: &TurnId,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<(String, TurnEndReason)> {
-        if !turn_deadline_exceeded(turn_started, max_turn_secs, Instant::now()) {
+        let max_turn_secs = clock.max_secs;
+        if clock.remaining().is_some_and(|left| !left.is_zero()) {
+            return None;
+        }
+        if max_turn_secs == 0 {
             return None;
         }
 

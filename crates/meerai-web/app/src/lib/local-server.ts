@@ -35,9 +35,14 @@ export function localServerKind(
 
 function llamaCppPort(baseUrl: string | null | undefined): number {
   if (!baseUrl) return DEFAULT_LLAMA_CPP_PORT
-  const match = /^[a-z]+:\/\/[^/]*:(\d+)/i.exec(baseUrl)
-  if (!match) return DEFAULT_LLAMA_CPP_PORT
-  const port = Number(match[1])
+  let parsed: URL
+  try {
+    parsed = new URL(baseUrl)
+  } catch {
+    return DEFAULT_LLAMA_CPP_PORT
+  }
+  if (!parsed.port) return DEFAULT_LLAMA_CPP_PORT
+  const port = Number(parsed.port)
   return Number.isInteger(port) && port > 0 && port <= 65535
     ? port
     : DEFAULT_LLAMA_CPP_PORT

@@ -705,10 +705,7 @@ impl MultiTurnAgent {
             if cancel.is_cancelled() {
                 return Ok(aborted(event_tx, turn_id));
             }
-            if let Some(ended) = self
-                .enforce_turn_deadline(turn_started, max_turn_secs, turn_id, event_tx)
-                .await
-            {
+            if let Some(ended) = self.enforce_turn_deadline(&clock, turn_id, event_tx).await {
                 return Ok(ended);
             }
             if self.drain_inbox(event_tx, inbox.as_deref_mut()).await {
@@ -1235,10 +1232,7 @@ impl MultiTurnAgent {
                 return Ok(aborted(event_tx, turn_id));
             }
 
-            if let Some(ended) = self
-                .enforce_turn_deadline(turn_started, max_turn_secs, turn_id, event_tx)
-                .await
-            {
+            if let Some(ended) = self.enforce_turn_deadline(&clock, turn_id, event_tx).await {
                 return Ok(ended);
             }
 

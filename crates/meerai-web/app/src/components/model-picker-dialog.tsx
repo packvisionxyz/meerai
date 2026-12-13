@@ -134,13 +134,12 @@ export function SharedModelPickerDialog({
     [providersData, target?.provider],
   )
 
-  const localHint = useMemo(
-    () => localServerHint(activeProvider, target?.model ?? ""),
-    [activeProvider, target?.model],
-  )
-
   const [localModelDraft, setLocalModelDraft] = useState("")
 
+  const localHint = useMemo(
+    () => localServerHint(activeProvider, localModelDraft),
+    [activeProvider, localModelDraft],
+  )
   useEffect(() => {
     if (!open) return
     setLocalModelDraft("")
