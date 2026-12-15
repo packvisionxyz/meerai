@@ -175,6 +175,7 @@ pub(super) fn render_insight_modal(
             selected,
             loading,
             error,
+            mode,
         } => {
             let popup = cap_width(centered_rect(area, 86, 64, 50, 14), 86);
             dim_backdrop(frame, area, popup);
@@ -191,8 +192,13 @@ pub(super) fn render_insight_modal(
                 "Loading...".to_string()
             } else if let Some(error) = error {
                 format!("Error: {error}")
+            } else if matches!(mode, crate::app::MemoryModalMode::ConfirmCompact) {
+                let unpinned = entries.iter().filter(|entry| !entry.pinned).count();
+                let pinned = entries.len().saturating_sub(unpinned);
+                format!("Compact {unpinned} unpinned memories? ({pinned} pinned preserved) [y/N]")
             } else if query.is_empty() {
-                format!("{} memories", entries.len())
+                let pinned = entries.iter().filter(|entry| entry.pinned).count();
+                format!("{} memories ({pinned} pinned)", entries.len())
             } else {
                 format!("{} matches for \"{query}\"", entries.len())
             };
@@ -239,23 +245,29 @@ pub(super) fn render_insight_modal(
                     .wrap(Wrap { trim: true }),
                 rows[2],
             );
+            let note = if matches!(mode, crate::app::MemoryModalMode::ConfirmCompact) {
+                "Merges duplicate and related unpinned memories. Pinned memories stay untouched."
+            } else {
+                "Memories are project-scoped and persist across sessions."
+            };
             frame.render_widget(
-                Paragraph::new(Span::styled(
-                    "Memories are project-scoped and persist across sessions.",
-                    Style::default().fg(theme::p().faint),
-                )),
+                Paragraph::new(Span::styled(note, Style::default().fg(theme::p().faint))),
                 rows[3],
             );
-            frame.render_widget(
-                key_hints_line(&[
-                    ("j/k", "move"),
-                    ("p", "pin"),
-                    ("d", "delete"),
-                    ("r", "reload"),
-                    ("Esc", "close"),
-                ]),
-                rows[4],
-            );
+            let hints: &[(&str, &str)] =
+                if matches!(mode, crate::app::MemoryModalMode::ConfirmCompact) {
+                    &[("y/Enter", "confirm"), ("n/Esc", "cancel")]
+                } else {
+                    &[
+                        ("j/k", "move"),
+                        ("p", "pin"),
+                        ("d", "delete"),
+                        ("c", "compact"),
+                        ("r", "reload"),
+                        ("Esc", "close"),
+                    ]
+                };
+            frame.render_widget(key_hints_line(hints), rows[4]);
         }
         ActiveModal::Routing {
             routes,

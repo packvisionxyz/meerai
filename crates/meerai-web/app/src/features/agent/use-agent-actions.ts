@@ -30,6 +30,16 @@ import { HttpApiError } from "@/transport/http.ts"
 
 const MODE_ORDER: ReadonlyArray<ApprovalModeDto> = ["ask", "auto", "plan"]
 
+const TEMPERATURE_STEPS: ReadonlyArray<number> = [0, 0.2, 0.5, 0.7, 0.9, 1.2]
+
+function nextTemperature(current: number | null): number {
+  if (current == null) return TEMPERATURE_STEPS[0]
+  return (
+    TEMPERATURE_STEPS.find((step) => step > current + 0.001) ??
+    TEMPERATURE_STEPS[0]
+  )
+}
+
 function isAlreadyOpenError(err: unknown): boolean {
   return err instanceof HttpApiError && err.code === "conflictStale"
 }
@@ -365,10 +375,7 @@ async function applyMentionsAndSend(
 }
 
 export function toggleSessionDiagnostics(): void {
-  const { wb, dispatch } = useWorkbenchStore.getState()
-  const open = !wb.inspectorOpen || !wb.inspectorDiagnoseOpen
-  if (open) dispatch({ type: "toggleInspector", open: true })
-  dispatch({ type: "toggleInspectorSection", section: "diagnose", open })
+  useWorkbenchStore.getState().dispatch({ type: "toggleDiagnose" })
 }
 
 export async function executeSlashIntent(
@@ -451,6 +458,30 @@ export async function executeSlashIntent(
           .catch((e) => reportError(e, "Temperature update failed"))
       }
       return
+    case "cycleTemperature": {
+      const session = useAgentStore
+        .getState()
+        .agent.sessions.find((s) => s.id === sessionId)
+      const current =
+        session?.temperature ??
+        useWorkbenchStore.getState().wb.pendingSettings.temperature
+      const next = nextTemperature(current)
+      if (sessionId) {
+        await api
+          .setSampling(sessionId, { temperature: next })
+          .catch((e) => reportError(e, "Temperature update failed"))
+      } else {
+        wbDispatch({
+          type: "setPendingSettings",
+          settings: { temperature: next },
+        })
+      }
+      agentDispatch({
+        type: "setStatusNotice",
+        message: `Temperature ${next.toFixed(2)}`,
+      })
+      return
+    }
     case "showServiceTier": {
       const tier =
         useAgentStore.getState().agent.hostInfo?.settings.context.serviceTier ??

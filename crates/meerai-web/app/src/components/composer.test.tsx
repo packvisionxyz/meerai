@@ -16,6 +16,7 @@ import { Composer } from "./composer.tsx"
 
 const COMMANDS: CommandItem[] = [
   {
+    group: "Model",
     name: "/auth",
     args: "",
     label: "/auth",
@@ -25,6 +26,7 @@ const COMMANDS: CommandItem[] = [
     aliasOf: null,
   },
   {
+    group: "Context",
     name: "/context",
     args: "",
     label: "/context",
@@ -429,5 +431,40 @@ describe("Composer", () => {
         kind: "file",
       })
     })
+  })
+
+  it("omits queued steer controls when onSteerQueued is omitted and keeps edit/remove", () => {
+    const onEditQueued = vi.fn()
+    const onRemoveQueued = vi.fn()
+    mountComposer({
+      draft: "",
+      enableCommands: false,
+      queue: [{ id: "q-1", label: "follow up" }],
+      onEditQueued,
+      onRemoveQueued,
+    })
+
+    expect(screen.getByText("follow up")).toBeTruthy()
+    expect(screen.queryByLabelText("Steer queued prompt 1")).toBeNull()
+    expect(screen.queryByTitle("Click to steer this prompt now")).toBeNull()
+
+    fireEvent.click(screen.getByLabelText("Edit queued prompt 1"))
+    expect(onEditQueued).toHaveBeenCalledWith(0)
+
+    fireEvent.click(screen.getByLabelText("Remove queued prompt 1"))
+    expect(onRemoveQueued).toHaveBeenCalledWith(0)
+  })
+
+  it("renders queued steer controls when onSteerQueued is provided", () => {
+    const onSteerQueued = vi.fn()
+    mountComposer({
+      draft: "",
+      enableCommands: false,
+      queue: [{ id: "q-1", label: "follow up" }],
+      onSteerQueued,
+    })
+
+    fireEvent.click(screen.getByLabelText("Steer queued prompt 1"))
+    expect(onSteerQueued).toHaveBeenCalledWith(0)
   })
 })

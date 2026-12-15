@@ -1,5 +1,4 @@
 import {
-  ActivityIcon,
   ArrowRight01Icon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -20,11 +19,10 @@ import type {
   HostInfoDto,
   McpServerInfoDto,
 } from "@/protocol/generated"
-import type { SessionTabState } from "@/state/transcript-reducer.ts"
 
 import { McpOAuthPrompt } from "@/components/mcp-oauth-prompt.tsx"
 import { Pending } from "@/components/pending.tsx"
-import { SessionDiagnoseStats } from "@/components/session-diagnose-stats.tsx"
+import { ResizeHandle } from "@/components/resize-handle.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -39,22 +37,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
 import { MEERAI_ATTACHMENT_MIME } from "@/lib/drop-attachments.ts"
+import { useResizablePanel } from "@/lib/use-resizable-panel.ts"
 import { cn } from "@/lib/utils.ts"
 import { fetchMcpAuthStatus } from "@/transport/agent-api.ts"
 
 export interface WorkspaceInspectorProps {
   open: boolean
   changesOpen: boolean
-  diagnoseOpen: boolean
   hostInfo: HostInfoDto | null
-  activeTab: SessionTabState | null
   sessionId: string | null
   fileChanges: ReadonlyArray<FileChangeDto>
   pendingMcpAuth?: Record<
     string,
     { server: string; authorizeUrl: string; callbackUrl: string }
   >
-  onToggleSection: (section: "changes" | "diagnose") => void
+  onToggleSection: (section: "changes") => void
   onRefreshChanges: () => void
   onToggleStage: (path: string, stage: boolean) => void
   onOpenDiff: (path: string, status: string) => void
@@ -112,7 +109,7 @@ function Section({
   children,
 }: {
   id?: string
-  icon: typeof ActivityIcon
+  icon: typeof Plug01Icon
   label: string
   count?: number
   open: boolean
@@ -124,7 +121,7 @@ function Section({
       id={id}
       open={open}
       onOpenChange={onOpenChange}
-      className="border-border/60 border-b last:border-b-0"
+      className="border-hairline border-b last:border-b-0"
     >
       <CollapsibleTrigger className="text-foreground hover:text-primary flex w-full items-center gap-2 py-3 text-left text-xs font-medium transition-colors">
         <HugeiconsIcon
@@ -195,9 +192,7 @@ function Empty({ children }: { children: ReactNode }) {
 export function WorkspaceInspector({
   open,
   changesOpen,
-  diagnoseOpen,
   hostInfo,
-  activeTab,
   sessionId,
   fileChanges,
   pendingMcpAuth = {},
@@ -267,12 +262,17 @@ export function WorkspaceInspector({
     }
   }
 
-  if (!open) return null
+  const { size: inspectorWidth, handleProps: inspectorHandleProps } =
+    useResizablePanel({
+      storageKey: "agent-workspace-inspector",
+      defaultSize: 272,
+      minSize: 220,
+      maxSize: 480,
+      edge: "left",
+      label: "Resize workspace inspector",
+    })
 
-  const ctx = activeTab?.context
-  const usage = activeTab?.usage
-  const loopState = activeTab?.loopState
-  const metrics = activeTab?.metrics
+  if (!open) return null
 
   return (
     <>
@@ -281,12 +281,18 @@ export function WorkspaceInspector({
         onClick={onCloseInspector}
         className="bg-background/60 fixed inset-0 z-30 backdrop-blur-sm xl:hidden"
       />
+      <ResizeHandle
+        orientation="vertical"
+        handleProps={inspectorHandleProps}
+        className="hidden xl:flex"
+      />
       <aside
         aria-label="Workspace inspector"
-        className="border-border bg-sidebar text-sidebar-foreground fixed inset-y-0 right-0 z-40 flex w-[min(88vw,var(--rail-w))] shrink-0 flex-col border-l shadow-xl xl:static xl:z-auto xl:w-[var(--rail-w)] xl:shadow-none"
+        style={{ ["--rail-w" as string]: `${inspectorWidth}px` }}
+        className="border-hairline bg-panel text-sidebar-foreground fixed inset-y-0 right-0 z-40 flex w-[min(88vw,var(--rail-w))] shrink-0 flex-col border-l shadow-xl xl:static xl:z-auto xl:w-[var(--rail-w)] xl:shadow-none"
       >
-        <div className="border-border/60 flex items-center justify-between gap-2 border-b px-3.5 py-3">
-          <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
+        <div className="border-hairline flex h-11 items-center justify-between gap-2 border-b px-3.5">
+          <span className="text-muted-foreground text-3xs font-semibold tracking-[0.14em] uppercase">
             Inspector
           </span>
           <Button
@@ -340,26 +346,6 @@ export function WorkspaceInspector({
             <SectionLink onClick={() => onOpenControlPanel("packs")}>
               Definitions & packs
             </SectionLink>
-          </Section>
-
-          <Section
-            id="workspace-diagnostics"
-            icon={ActivityIcon}
-            label="Diagnose"
-            open={diagnoseOpen}
-            onOpenChange={() => onToggleSection("diagnose")}
-          >
-            <SessionDiagnoseStats
-              usage={usage}
-              context={ctx}
-              loopState={loopState}
-              metrics={metrics}
-              footer={
-                <SectionLink onClick={() => onOpenControlPanel("context")}>
-                  Context details
-                </SectionLink>
-              }
-            />
           </Section>
 
           <Section

@@ -232,7 +232,48 @@ impl AppState {
                 mut selected,
                 loading,
                 error,
+                mode,
             } => {
+                if matches!(mode, MemoryModalMode::ConfirmCompact) {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                            self.pending_session_actions.push(
+                                PendingSessionAction::CompactMemories {
+                                    include_pinned: false,
+                                },
+                            );
+                            self.modal = Some(ActiveModal::Memory {
+                                entries,
+                                query,
+                                selected,
+                                loading: true,
+                                error: None,
+                                mode: MemoryModalMode::Browse,
+                            });
+                        }
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                            self.modal = Some(ActiveModal::Memory {
+                                entries,
+                                query,
+                                selected,
+                                loading,
+                                error,
+                                mode: MemoryModalMode::Browse,
+                            });
+                        }
+                        _ => {
+                            self.modal = Some(ActiveModal::Memory {
+                                entries,
+                                query,
+                                selected,
+                                loading,
+                                error,
+                                mode,
+                            });
+                        }
+                    }
+                    return true;
+                }
                 let count = entries.len();
                 match key.code {
                     KeyCode::Esc => self.modal = None,
@@ -244,6 +285,7 @@ impl AppState {
                             selected,
                             loading,
                             error,
+                            mode,
                         });
                     }
                     KeyCode::Up | KeyCode::Char('k') if count > 0 => {
@@ -258,6 +300,7 @@ impl AppState {
                             selected,
                             loading,
                             error,
+                            mode,
                         });
                     }
                     KeyCode::Char('r') => {
@@ -271,6 +314,17 @@ impl AppState {
                             selected,
                             loading: true,
                             error: None,
+                            mode,
+                        });
+                    }
+                    KeyCode::Char('c') if !loading && count > 1 => {
+                        self.modal = Some(ActiveModal::Memory {
+                            entries,
+                            query,
+                            selected,
+                            loading,
+                            error: None,
+                            mode: MemoryModalMode::ConfirmCompact,
                         });
                     }
                     KeyCode::Char('d') | KeyCode::Char('p') if count > 0 => {
@@ -281,6 +335,7 @@ impl AppState {
                                 selected,
                                 loading,
                                 error,
+                                mode,
                             });
                             return true;
                         };
@@ -300,6 +355,7 @@ impl AppState {
                             selected,
                             loading: true,
                             error: None,
+                            mode,
                         });
                     }
                     _ => {
@@ -309,6 +365,7 @@ impl AppState {
                             selected,
                             loading,
                             error,
+                            mode,
                         });
                     }
                 }

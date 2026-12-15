@@ -114,6 +114,58 @@ pub struct TurnMetricsDto {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub enum TurnPhaseDto {
+    RoutingWait,
+    LlmConnecting,
+    LlmWaiting,
+    LlmStreaming,
+    LlmToolArgs,
+    LlmRetrying,
+    Compacting,
+    WaitingApproval,
+    WaitingQuestion,
+    RunningTools,
+    RunningHook,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct StreamProbeDto {
+    pub raw_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame_event: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TurnActivityDto {
+    pub turn_id: String,
+    pub step: usize,
+    pub phase: TurnPhaseDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub phase_started_at_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    pub llm_requests: usize,
+    pub llm_retries: usize,
+    pub tool_calls: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_provider_event_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_retry_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamProbeDto>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSourceKindDto {
     User,

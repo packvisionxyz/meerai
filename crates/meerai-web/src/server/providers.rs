@@ -114,6 +114,162 @@ pub(super) async fn handle_set_base_url_with(
     }
 }
 
+pub(super) async fn handle_set_model_context_window(
+    state: &AppState,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    handle_set_model_context_window_with(&state.opener, &state.registry, provider_id, req).await
+}
+
+pub(super) async fn handle_set_model_context_window_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: SetModelContextWindowRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    match opener
+        .set_model_context_window(provider_id, &body.model, body.context_window_tokens)
+        .await
+    {
+        Ok(()) => {
+            registry.emit_providers_updated();
+            let providers = match opener.providers_snapshot().await {
+                Ok(snapshot) => mapper::map_providers(snapshot),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ApiErrorCode::Internal,
+                        &format!("failed to list providers: {err}"),
+                    );
+                }
+            };
+            json_response(StatusCode::OK, &providers)
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &err.to_string(),
+        ),
+    }
+}
+
+pub(super) async fn handle_save_custom_provider(
+    state: &AppState,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    handle_save_custom_provider_with(&state.opener, &state.registry, req).await
+}
+
+pub(super) async fn handle_save_custom_provider_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: SaveCustomProviderRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let host_req = meerai_host::HostCustomProviderRequest {
+        id: body.id,
+        display_name: body.display_name,
+        adapter: body.adapter,
+        base_url: body.base_url,
+        api_key: body.api_key,
+        requires_api_key: body.requires_api_key,
+        model: body.model,
+        context_window_tokens: body.context_window_tokens,
+        effort: body.effort.map(mapper::unmap_effort),
+        temperature: body.temperature,
+    };
+    let outcome = match opener.save_custom_provider(host_req).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                &err.to_string(),
+            );
+        }
+    };
+    let host_info = if let Some(reload) = outcome.reload {
+        registry.emit_reload(&reload);
+        Some(mapper::map_host_info(reload.host_info))
+    } else {
+        None
+    };
+    registry.emit_providers_updated();
+    let providers = match opener.providers_snapshot().await {
+        Ok(snapshot) => mapper::map_providers(snapshot),
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiErrorCode::Internal,
+                &format!("failed to list providers: {err}"),
+            );
+        }
+    };
+    json_response(
+        StatusCode::OK,
+        &SaveCustomProviderResponse {
+            provider_id: outcome.provider_id,
+            display_model: outcome.display_model,
+            context_window_tokens: outcome.context_window_tokens,
+            effort: outcome.effort.map(mapper::map_effort),
+            temperature: outcome.temperature,
+            providers,
+            host_info,
+        },
+    )
+}
+
+pub(super) async fn handle_delete_custom_provider(
+    state: &AppState,
+    provider_id: &str,
+) -> Response<RespBody> {
+    handle_delete_custom_provider_with(&state.opener, &state.registry, provider_id).await
+}
+
+pub(super) async fn handle_delete_custom_provider_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    provider_id: &str,
+) -> Response<RespBody> {
+    let deleted_id = match opener.delete_custom_provider(provider_id).await {
+        Ok(id) => id,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                &err.to_string(),
+            );
+        }
+    };
+    registry.emit_providers_updated();
+    let providers = match opener.providers_snapshot().await {
+        Ok(snapshot) => mapper::map_providers(snapshot),
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiErrorCode::Internal,
+                &format!("failed to list providers: {err}"),
+            );
+        }
+    };
+    json_response(
+        StatusCode::OK,
+        &DeleteCustomProviderResponse {
+            deleted: true,
+            provider_id: deleted_id,
+            providers,
+        },
+    )
+}
+
 pub(super) async fn handle_chatgpt_start(
     state: &Arc<AppState>,
     provider_id: &str,

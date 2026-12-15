@@ -113,7 +113,7 @@ export function RewindDialog({
                     "flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors",
                     selectedTurn === turn.data.id
                       ? "border-primary/60 bg-surface-active text-foreground shadow-2xs"
-                      : "border-border bg-surface-subtle/50 text-muted-foreground hover:bg-surface-hover",
+                      : "border-hairline bg-surface-subtle/50 text-muted-foreground hover:bg-surface-hover",
                   )}
                 >
                   <Badge variant="secondary" className="font-mono">
@@ -222,7 +222,7 @@ export function TerminalDialog({
               [...runs].reverse().map((run) => (
                 <div
                   key={run.id}
-                  className="border-border bg-surface-subtle/60 text-2xs space-y-1.5 rounded-2xl border p-3 font-mono"
+                  className="border-hairline bg-surface-subtle/60 text-2xs space-y-1.5 rounded-2xl border p-3 font-mono"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-foreground truncate font-medium">
@@ -300,7 +300,7 @@ export function RunsDialog({
                 key={s.data.id}
                 type="button"
                 onClick={() => onSelectSubagent(s.data.id)}
-                className="border-border bg-surface-subtle/60 hover:bg-surface-hover flex w-full items-center justify-between rounded-2xl border p-3 text-left transition-colors"
+                className="border-hairline bg-surface-subtle/60 hover:bg-surface-hover flex w-full items-center justify-between rounded-2xl border p-3 text-left transition-colors"
               >
                 <div>
                   <div className="text-foreground font-medium">
@@ -353,7 +353,7 @@ export function SubagentOverlay({
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[60svh] space-y-3 overflow-y-auto pr-1 text-xs">
-          <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+          <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
             <div className="text-muted-foreground text-2xs mb-1 font-semibold tracking-wider uppercase">
               Configuration
             </div>
@@ -366,7 +366,7 @@ export function SubagentOverlay({
             </p>
           </div>
           {d.report && (
-            <div className="border-border bg-surface rounded-2xl border p-3.5">
+            <div className="border-hairline bg-surface rounded-2xl border p-3.5">
               <div className="text-muted-foreground text-2xs mb-2 font-semibold tracking-wider uppercase">
                 Report
               </div>
@@ -606,7 +606,7 @@ export function SessionPickerDialog({
                     onClick={() => {
                       void openAndSelectSession(s.id).then(onClose)
                     }}
-                    className="border-border bg-surface-subtle/50 hover:bg-surface-hover flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                    className="border-hairline bg-surface-subtle/50 hover:bg-surface-hover flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                   >
                     <span className="text-foreground min-w-0 flex-1 truncate font-medium">
                       {s.title || s.id}
@@ -680,10 +680,10 @@ export function HelpDialog({
           {SHORTCUTS.map(([keys, desc]) => (
             <div
               key={keys}
-              className="border-border bg-surface-subtle/60 flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+              className="border-hairline bg-surface-subtle/60 flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
             >
               <span className="text-muted-foreground">{desc}</span>
-              <kbd className="border-border bg-background text-foreground text-3xs shrink-0 rounded-md border px-1.5 py-0.5 font-mono">
+              <kbd className="border-hairline bg-background text-foreground text-3xs shrink-0 rounded-md border px-1.5 py-0.5 font-mono">
                 {keys}
               </kbd>
             </div>

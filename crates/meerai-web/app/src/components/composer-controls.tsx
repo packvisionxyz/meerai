@@ -29,7 +29,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
-import { Separator } from "@/components/ui/separator.tsx"
 import { cn } from "@/lib/utils.ts"
 
 const DEFAULT_EFFORT_LEVELS: ReadonlyArray<EffortDto> = [
@@ -118,8 +117,7 @@ export function ComposerControls({
   extra,
 }: ComposerControlsProps) {
   const modelAriaLabel = `Model: ${model || "Not set"}${effort ? `, effort: ${effort}` : ""}`
-  const tempLabel =
-    temperature == null ? "temp auto" : `temp ${temperature.toFixed(1)}`
+  const tempLabel = temperature == null ? null : temperature.toFixed(1)
   const sortedModels = [...modelOptions].sort((a, b) => {
     const aMatch = provider && a.provider === provider ? 0 : 1
     const bMatch = provider && b.provider === provider ? 0 : 1
@@ -141,7 +139,7 @@ export function ComposerControls({
               size="xs"
               variant="ghost"
               disabled={modelDisabled}
-              className="max-w-full min-w-0 gap-1.5 rounded-full"
+              className="max-w-full min-w-0 gap-1.5 rounded-md"
               aria-haspopup="dialog"
               aria-label={modelAriaLabel}
               title={modelTitle ?? `Switch model: ${model || "Not set"}`}
@@ -170,7 +168,7 @@ export function ComposerControls({
                     size="xs"
                     variant="ghost"
                     disabled={modelDisabled}
-                    className="max-w-full min-w-0 gap-1.5 rounded-full"
+                    className="max-w-full min-w-0 gap-1.5 rounded-md"
                     aria-label={modelAriaLabel}
                     title={modelTitle ?? `Select model: ${model || "Not set"}`}
                   >
@@ -249,7 +247,7 @@ export function ComposerControls({
             type="button"
             size="xs"
             variant="ghost"
-            className="text-muted-foreground hover:text-foreground max-w-full min-w-0 gap-1 rounded-full"
+            className="text-muted-foreground hover:text-foreground max-w-full min-w-0 gap-1 rounded-md"
             aria-haspopup="dialog"
             aria-label={`Provider: ${provider || "Not set"}`}
             title={`Manage provider: ${provider || "Not set"}`}
@@ -266,11 +264,6 @@ export function ComposerControls({
             </span>
           </Button>
 
-          <Separator
-            orientation="vertical"
-            className="mx-0.5 hidden h-3.5 sm:block"
-          />
-
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -279,9 +272,9 @@ export function ComposerControls({
                   size="xs"
                   variant="ghost"
                   disabled={samplingDisabled}
-                  className="text-muted-foreground hover:text-foreground gap-1 rounded-full"
+                  className="text-muted-foreground hover:text-foreground gap-1 rounded-md px-1.5"
                   aria-label={`Temperature: ${temperature == null ? "auto" : temperature.toFixed(1)}`}
-                  title="Set temperature"
+                  title={`Temperature: ${temperature == null ? "Auto" : temperature.toFixed(1)}`}
                 >
                   <HugeiconsIcon
                     icon={ThermometerIcon}
@@ -289,9 +282,11 @@ export function ComposerControls({
                     className="size-3 shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="text-2xs font-mono tabular-nums">
-                    {tempLabel}
-                  </span>
+                  {tempLabel && (
+                    <span className="text-2xs font-mono tabular-nums">
+                      {tempLabel}
+                    </span>
+                  )}
                 </Button>
               }
             />
@@ -327,9 +322,9 @@ export function ComposerControls({
                   size="xs"
                   variant="ghost"
                   disabled={samplingDisabled}
-                  className="text-muted-foreground hover:text-foreground gap-1 rounded-full"
+                  className="text-muted-foreground hover:text-foreground gap-1 rounded-md px-1.5"
                   aria-label={`Reasoning effort: ${effort ?? "auto"}`}
-                  title="Set reasoning effort"
+                  title={`Reasoning effort: ${effort ?? "Auto"}`}
                 >
                   <HugeiconsIcon
                     icon={AiBrain01Icon}
@@ -337,9 +332,9 @@ export function ComposerControls({
                     className="size-3 shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="text-2xs capitalize">
-                    {effort ?? "effort auto"}
-                  </span>
+                  {effort && (
+                    <span className="text-2xs capitalize">{effort}</span>
+                  )}
                 </Button>
               }
             />
@@ -380,11 +375,6 @@ export function ComposerControls({
               })}
             </DropdownMenuContent>
           </DropdownMenu>
-
-          <Separator
-            orientation="vertical"
-            className="mx-0.5 hidden h-3.5 sm:block"
-          />
         </>
       )}
 
@@ -394,7 +384,7 @@ export function ComposerControls({
         variant="ghost"
         disabled={modeDisabled || modeLocked}
         className={cn(
-          "gap-1 rounded-full capitalize",
+          "gap-1 rounded-md capitalize",
           approvalToneClass(approvalMode),
         )}
         aria-label={

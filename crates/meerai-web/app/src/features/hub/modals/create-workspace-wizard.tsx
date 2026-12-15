@@ -152,7 +152,7 @@ export function CreateWorkspaceWizard({
           </DialogHeader>
 
           <div className="max-h-[60svh] space-y-4 overflow-y-auto pr-1 text-xs">
-            <div className="bg-muted/70 border-border flex gap-1 rounded-full border p-0.5">
+            <div className="bg-muted/70 border-hairline flex gap-1 rounded-full border p-0.5">
               {([1, 2, 3] as const).map((s) => (
                 <button
                   key={s}
@@ -161,7 +161,7 @@ export function CreateWorkspaceWizard({
                   className={cn(
                     "text-2xs flex-1 rounded-full border py-1 text-center font-medium transition-all",
                     step === s
-                      ? "border-border bg-background text-foreground shadow-2xs"
+                      ? "border-hairline bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground border-transparent",
                   )}
                 >
@@ -299,7 +299,7 @@ export function CreateWorkspaceWizard({
                   </div>
                 </div>
 
-                <div className="border-border bg-surface-subtle/60 space-y-2 rounded-2xl border p-3.5">
+                <div className="border-hairline bg-surface-subtle/60 space-y-2 rounded-2xl border p-3.5">
                   <div className="text-muted-foreground font-medium">
                     External directories
                   </div>
@@ -356,7 +356,7 @@ export function CreateWorkspaceWizard({
                   {dirs.map((d, i) => (
                     <div
                       key={`${d.path}:${i}`}
-                      className="border-border text-2xs flex items-center justify-between py-1 font-mono"
+                      className="border-hairline text-2xs flex items-center justify-between py-1 font-mono"
                     >
                       <span className="truncate">
                         {d.permission}: {d.path}

@@ -79,6 +79,7 @@ export interface MarkdownDocument {
 }
 
 export interface CommandItem {
+  group: string
   name: string
   args: string
   label: string

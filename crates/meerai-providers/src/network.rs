@@ -2,10 +2,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use genai::{Client, ClientBuilder, WebConfig};
+use genai::{Client, ClientBuilder};
 use meerai_common::llm_network::{InferenceBlocked, LlmNetwork, LoopbackProxy, WireGuardSource};
 use meerai_common::profile::RuntimeProfile;
-use meerai_common::providers::RuntimeProviderState;
+use meerai_common::providers::{LocalServerKind, RuntimeProviderState};
 use meerai_common::secrets::SecretStore;
 
 use crate::wireguard::{WireGuardStartError, WireGuardTunnel, tunnel_for};
@@ -15,11 +15,20 @@ pub(crate) struct InferenceBuilder {
     pub(crate) _wireguard: Option<Arc<WireGuardTunnel>>,
 }
 
+fn default_http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .gzip(false)
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(4)
+        .http1_only()
+}
+
 fn configured_proxy_builder(proxy: reqwest::Proxy) -> reqwest::ClientBuilder {
-    WebConfig::default()
-        .with_proxy(proxy)
-        .with_connect_timeout(Duration::from_secs(10))
-        .apply_to_builder(reqwest::Client::builder())
+    default_http_builder()
+        .proxy(proxy)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
 }
@@ -35,6 +44,13 @@ pub(crate) fn wireguard_builder(
     Ok(configured_proxy_builder(tunnel.reqwest_proxy()?))
 }
 
+fn effective_llm_network(state: &RuntimeProviderState, provider: &str) -> LlmNetwork {
+    if LocalServerKind::for_provider_id(provider).is_some() {
+        return LlmNetwork::Default;
+    }
+    state.catalog.llm_network().clone()
+}
+
 pub(crate) fn inference_builder(
     runtime: &Arc<RwLock<RuntimeProviderState>>,
     secrets: &Arc<dyn SecretStore>,
@@ -45,13 +61,18 @@ pub(crate) fn inference_builder(
             .read()
             .map_err(|_| anyhow!("provider runtime poisoned"))?;
         let provider = provider.unwrap_or(&state.active_provider).to_string();
-        (state.catalog.llm_network().clone(), provider)
+        (effective_llm_network(&state, &provider), provider)
     };
     match network {
-        LlmNetwork::Default => Ok(InferenceBuilder {
-            builder: Client::builder(),
-            _wireguard: None,
-        }),
+        LlmNetwork::Default => {
+            let client = default_http_builder().build().map_err(|_| {
+                anyhow!("provider '{provider}' could not initialize the HTTP client")
+            })?;
+            Ok(InferenceBuilder {
+                builder: Client::builder().with_reqwest(client),
+                _wireguard: None,
+            })
+        }
         LlmNetwork::Blocked { profile, reason } => Err(InferenceBlocked {
             profile,
             provider,
@@ -162,6 +183,60 @@ impl PolicyKind {
     }
 }
 
+#[derive(Debug)]
+struct GenaiErrorWithSources {
+    error: genai::Error,
+    sources: String,
+}
+
+impl std::fmt::Display for GenaiErrorWithSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.error, self.sources)
+    }
+}
+
+impl std::error::Error for GenaiErrorWithSources {}
+
+fn genai_inner_error(error: &genai::Error) -> Option<&(dyn std::error::Error + 'static)> {
+    match error {
+        genai::Error::WebStream { error, .. } if !error.is::<genai::Error>() => {
+            Some(error.as_ref())
+        }
+        genai::Error::WebModelCall {
+            webc_error: genai::webc::Error::Reqwest(err),
+            ..
+        }
+        | genai::Error::WebAdapterCall {
+            webc_error: genai::webc::Error::Reqwest(err),
+            ..
+        } => Some(err),
+        _ => None,
+    }
+}
+
+fn format_source_chain(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+    (!parts.is_empty()).then(|| parts.join(": "))
+}
+
+fn with_inner_sources(error: genai::Error) -> anyhow::Error {
+    if error.status().is_some() {
+        return error.into();
+    }
+    let Some(sources) = genai_inner_error(&error).and_then(format_source_chain) else {
+        return error.into();
+    };
+    anyhow::Error::new(GenaiErrorWithSources { error, sources })
+}
+
 pub fn inference_error(
     runtime: &RwLock<RuntimeProviderState>,
     provider: &str,
@@ -170,8 +245,9 @@ pub fn inference_error(
     let Ok(state) = runtime.read() else {
         return anyhow!("provider runtime poisoned");
     };
-    let Some(kind) = PolicyKind::from_network(state.catalog.llm_network()) else {
-        return error.into();
+    let network = effective_llm_network(&state, provider);
+    let Some(kind) = PolicyKind::from_network(&network) else {
+        return with_inner_sources(error);
     };
     let profile = kind.profile();
     let transport_error = match &error {

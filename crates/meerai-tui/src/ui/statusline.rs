@@ -121,14 +121,64 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
 
     if tab.is_running {
         let frame_char = SPINNER_FRAMES[app.spinner_tick % SPINNER_FRAMES.len()];
-        let elapsed = tab
-            .metrics
-            .elapsed_ms()
-            .map(|ms| format!(" ({})", format_compact_ms(ms)))
-            .unwrap_or_default();
-        let activity = match &tab.active_tool {
-            Some(tool) => format!(" · {frame_char} {tool}{elapsed}"),
-            None => format!(" · {frame_char} running{elapsed}"),
+        let activity = if let Some(act) = &tab.live_turn_activity {
+            let now = meerai_core::env::now_millis();
+            let phase_ms = now.saturating_sub(act.phase_started_at_ms);
+            let phase_str = format_compact_ms(phase_ms);
+            let label = format_turn_phase_label(act);
+            let mut notes = Vec::new();
+            if act.phase == meerai_agents::TurnPhase::LlmWaiting
+                && let Some(stream) = &act.stream
+                && let Some(first_frame_ms) = stream.first_frame_ms
+                && stream.first_token_ms.is_none()
+            {
+                let mut wire_note = format!(
+                    "1st {} · {}f",
+                    format_compact_ms(first_frame_ms),
+                    stream.raw_frames
+                );
+                if stream.raw_frames > 1
+                    && let Some(ev) = stream.last_frame_event.as_deref()
+                {
+                    wire_note.push(' ');
+                    wire_note.push_str(ev);
+                }
+                notes.push(wire_note);
+            }
+            if matches!(
+                act.phase,
+                meerai_agents::TurnPhase::LlmWaiting
+                    | meerai_agents::TurnPhase::LlmStreaming
+                    | meerai_agents::TurnPhase::LlmToolArgs
+            ) && let Some(last_ev) = act.last_provider_event_at_ms
+            {
+                let idle_ms = now.saturating_sub(last_ev);
+                if idle_ms >= 5_000 {
+                    notes.push(format!("idle {}", format_compact_ms(idle_ms)));
+                }
+            }
+            let note_suffix = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join(" · "))
+            };
+            match tab.metrics.elapsed_ms() {
+                Some(ms) => format!(
+                    " · {frame_char} {label} {phase_str}{note_suffix} / {}",
+                    format_compact_ms(ms)
+                ),
+                None => format!(" · {frame_char} {label} ({phase_str}{note_suffix})"),
+            }
+        } else {
+            let elapsed = tab
+                .metrics
+                .elapsed_ms()
+                .map(|ms| format!(" ({})", format_compact_ms(ms)))
+                .unwrap_or_default();
+            match &tab.active_tool {
+                Some(tool) => format!(" · {frame_char} {tool}{elapsed}"),
+                None => format!(" · {frame_char} running{elapsed}"),
+            }
         };
         spans.push(Span::styled(
             activity,
@@ -184,6 +234,17 @@ pub(super) fn format_compact_tokens(count: u64) -> String {
             .map_or(formatted.clone(), |s| format!("{s}k"))
     } else {
         count.to_string()
+    }
+}
+
+pub(super) fn format_turn_phase_label(activity: &meerai_agents::TurnActivity) -> String {
+    use meerai_agents::TurnPhase;
+    match (activity.phase, activity.detail.as_deref()) {
+        (TurnPhase::RunningTools, Some(detail)) => format!("tool: {detail}"),
+        (TurnPhase::LlmToolArgs, Some(detail)) => format!("llm: tool args ({detail})"),
+        (TurnPhase::LlmRetrying, Some(detail)) => format!("llm: retry {detail}"),
+        (TurnPhase::RunningHook, Some(detail)) => format!("hook: {detail}"),
+        (phase, _) => phase.label().to_string(),
     }
 }
 

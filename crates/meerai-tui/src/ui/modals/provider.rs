@@ -21,7 +21,13 @@ pub(super) fn render_provider_modal(
             ])
             .split(inner);
 
-            let filter_area = input_band(frame, rows[0], true);
+            let filter_cols = Layout::horizontal([
+                Constraint::Min(10),
+                Constraint::Length(1),
+                Constraint::Length(12),
+            ])
+            .split(rows[0]);
+            let filter_area = input_band(frame, filter_cols[0], true);
             let filter_line = Line::from(vec![
                 Span::styled(
                     "Filter  ",
@@ -37,6 +43,26 @@ pub(super) fn render_provider_modal(
             ]);
             frame.render_widget(Paragraph::new(filter_line), filter_area);
             place_input_cursor(frame, filter_area, 8 + filter.cursor_col());
+
+            let add_hovered = app.hovered_modal_hit == Some(ModalHitKind::OpenCustomProvider);
+            let add_style = if add_hovered {
+                Style::default()
+                    .fg(theme::p().accent)
+                    .bg(theme::p().surface_high)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(theme::p().interactive)
+                    .add_modifier(Modifier::BOLD)
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(" [+ Custom] ", add_style)),
+                filter_cols[2],
+            );
+            app.modal_hit_zones.push(ModalHitZone {
+                rect: filter_cols[2],
+                kind: ModalHitKind::OpenCustomProvider,
+            });
 
             let providers = app.filtered_providers(&filter);
             let active_provider = app.tab().active_provider.clone();
@@ -96,11 +122,205 @@ pub(super) fn render_provider_modal(
 
             let footer = Paragraph::new(key_hints_line(&[
                 ("Enter", "configure"),
-                ("↑↓", "move"),
-                ("Type", "filter"),
+                ("ctrl+n", "custom"),
+                ("ctrl+e", "edit"),
+                ("ctrl+d", "delete"),
                 ("Esc", "close"),
             ]));
             frame.render_widget(footer, rows[4]);
+        }
+        ActiveModal::CustomProvider(panel) => {
+            let popup = cap_width(centered_rect_fixed(area, 68, 24), 68);
+            dim_backdrop(frame, area, popup);
+            let title = match panel.editing_id.as_deref() {
+                Some(id) => format!("Edit custom provider ({id})"),
+                None => "Add custom provider (/connect custom)".to_string(),
+            };
+            let inner = dialog_frame(frame, app, popup, &title, true);
+
+            let rows = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Length(2),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+            let adapter_id = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS
+                .get(panel.adapter_idx)
+                .map(|(id, _)| *id)
+                .unwrap_or("openai");
+            let adapter_label = format!(
+                "◂ {} ({adapter_id}) ▸",
+                meerai_common::providers::custom_provider_adapter_label(adapter_id)
+            );
+            let effort_label = format!("◂ {} ▸", panel.effort.label());
+            let masked_key = if panel.api_key.is_empty() {
+                String::new()
+            } else {
+                "•".repeat(panel.api_key.cursor_col())
+            };
+
+            let fields: [(&str, String, &str, bool, usize); 8] = [
+                (
+                    "Provider name",
+                    panel.name.text.clone(),
+                    "e.g. My Provider",
+                    true,
+                    panel.name.cursor_col(),
+                ),
+                (
+                    "Base URL",
+                    panel.base_url.text.clone(),
+                    "https://api.example.com/v1/",
+                    true,
+                    panel.base_url.cursor_col(),
+                ),
+                ("Adapter (←/→)", adapter_label, "", false, 0),
+                (
+                    "API key (optional)",
+                    masked_key,
+                    if panel.editing_id.is_some() {
+                        "(blank keeps existing key)"
+                    } else {
+                        "(blank = keyless or env var)"
+                    },
+                    true,
+                    panel.api_key.cursor_col(),
+                ),
+                (
+                    "Model",
+                    panel.model.text.clone(),
+                    "e.g. gpt-4o",
+                    true,
+                    panel.model.cursor_col(),
+                ),
+                (
+                    "Max context (tokens)",
+                    panel.context_window.text.clone(),
+                    "e.g. 128000 (blank = catalog default)",
+                    true,
+                    panel.context_window.cursor_col(),
+                ),
+                ("Effort (←/→)", effort_label, "", false, 0),
+                (
+                    "Temperature",
+                    panel.temperature.text.clone(),
+                    "0.0..2.0 (blank = tier default)",
+                    true,
+                    panel.temperature.cursor_col(),
+                ),
+            ];
+
+            for (idx, (label, value, placeholder, is_text, cursor_col)) in
+                fields.into_iter().enumerate()
+            {
+                let focused = panel.field == idx;
+                let hovered = app.hovered_modal_hit == Some(ModalHitKind::CustomProviderField(idx));
+                let pair = Layout::vertical([Constraint::Length(1), Constraint::Length(1)])
+                    .split(rows[idx]);
+                let label_style = if focused {
+                    Style::default()
+                        .fg(theme::p().interactive)
+                        .add_modifier(Modifier::BOLD)
+                } else if hovered {
+                    Style::default().fg(theme::p().accent)
+                } else {
+                    Style::default().fg(theme::p().muted)
+                };
+                frame.render_widget(Paragraph::new(Span::styled(label, label_style)), pair[0]);
+                let band = input_band(frame, pair[1], focused);
+                let (shown, val_style) = if value.is_empty() {
+                    (
+                        placeholder.to_string(),
+                        Style::default().fg(theme::p().faint),
+                    )
+                } else {
+                    (
+                        value,
+                        if focused {
+                            Style::default()
+                                .fg(theme::p().text)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(theme::p().text)
+                        },
+                    )
+                };
+                frame.render_widget(Paragraph::new(Span::styled(shown, val_style)), band);
+                if focused && is_text {
+                    place_input_cursor(frame, band, cursor_col);
+                }
+                app.modal_hit_zones.push(ModalHitZone {
+                    rect: rows[idx],
+                    kind: ModalHitKind::CustomProviderField(idx),
+                });
+            }
+
+            let info_line = if let Some(err) = &panel.error {
+                Line::from(Span::styled(
+                    format!("Error: {err}"),
+                    Style::default().fg(theme::p().error),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    "Saved to host settings history for provider and model switching.",
+                    Style::default().fg(theme::p().faint),
+                ))
+            };
+            frame.render_widget(Paragraph::new(info_line), rows[9]);
+            let footer = if panel.editing_id.is_some() {
+                key_hints_line(&[
+                    ("Tab", "next"),
+                    ("←/→", "cycle"),
+                    ("Enter", "save"),
+                    ("ctrl+d", "delete"),
+                    ("Esc", "back"),
+                ])
+            } else {
+                key_hints_line(&[
+                    ("Tab", "next field"),
+                    ("←/→", "cycle"),
+                    ("Enter", "save"),
+                    ("Esc", "back"),
+                ])
+            };
+            frame.render_widget(Paragraph::new(footer), rows[10]);
+        }
+        ActiveModal::CustomProviderDeleteConfirm {
+            provider_id,
+            provider_name,
+        } => {
+            let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Delete custom provider?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Delete '{provider_name}' ({provider_id}), its saved key, and its model history?"
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("y/Enter", "delete"),
+                    ("n/Esc", "cancel"),
+                ])),
+                rows[2],
+            );
         }
         ActiveModal::AuthMethodSelect {
             provider_id,
@@ -176,8 +396,9 @@ pub(super) fn render_provider_modal(
             status,
             selected,
         } => {
-            let options = ProviderConnectionAction::options(&status);
-            let popup = centered_rect_fixed(area, 66, 12);
+            let options = app.provider_connection_options(&provider_id, &status);
+            let height = if options.len() > 3 { 14 } else { 12 };
+            let popup = centered_rect_fixed(area, 66, height);
             dim_backdrop(frame, area, popup);
             let title = format!("Connect {provider_name} ({provider_id})");
             let inner = dialog_frame(frame, app, popup, &title, true);
@@ -582,10 +803,19 @@ pub(super) fn render_provider_modal(
             input,
             selected,
             error,
+            context_window,
+            editing_context,
         } => {
             let active_provider = app.tab().active_provider.clone();
             let active_model = app.tab().model.clone();
-            let local_hint = app.local_server_hint(input.trim());
+            let local_hint = app.local_server_hint(
+                input.trim(),
+                context_window
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|tokens| *tokens > 0),
+            );
             let matches = app.model_candidates(&input);
             let hint_rows: u16 = local_hint
                 .as_ref()
@@ -604,8 +834,8 @@ pub(super) fn render_provider_modal(
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(1),
-                Constraint::Min(1),
                 Constraint::Length(1),
+                Constraint::Min(1),
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(hint_rows),
@@ -624,20 +854,59 @@ pub(super) fn render_provider_modal(
             } else {
                 Span::styled(input.clone(), Style::default().fg(theme::p().text))
             };
-            let input_area = input_band(frame, rows[0], true);
+            let input_area = input_band(frame, rows[0], !editing_context);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(
                         "Model  ",
                         Style::default()
-                            .fg(theme::p().interactive)
+                            .fg(if editing_context {
+                                theme::p().muted
+                            } else {
+                                theme::p().interactive
+                            })
                             .add_modifier(Modifier::BOLD),
                     ),
                     input_display,
                 ])),
                 input_area,
             );
-            place_input_cursor(frame, input_area, 7 + input.cursor_col());
+            if !editing_context {
+                place_input_cursor(frame, input_area, 7 + input.cursor_col());
+            }
+
+            let window_placeholder = "(blank = catalog default)";
+            let window_display = if context_window.is_empty() {
+                Span::styled(
+                    window_placeholder.to_string(),
+                    Style::default().fg(theme::p().faint),
+                )
+            } else {
+                Span::styled(
+                    context_window.text.clone(),
+                    Style::default().fg(theme::p().text),
+                )
+            };
+            let window_area = input_band(frame, rows[1], editing_context);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        "Max context  ",
+                        Style::default()
+                            .fg(if editing_context {
+                                theme::p().interactive
+                            } else {
+                                theme::p().muted
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    window_display,
+                ])),
+                window_area,
+            );
+            if editing_context {
+                place_input_cursor(frame, window_area, 13 + context_window.cursor_col());
+            }
 
             if matches.is_empty() {
                 let text = if input.trim().is_empty() {
@@ -653,7 +922,7 @@ pub(super) fn render_provider_modal(
                         text,
                         Style::default().fg(theme::p().faint),
                     ))),
-                    rows[3],
+                    rows[4],
                 );
             } else {
                 let heading = if input.trim().is_empty() {
@@ -668,7 +937,7 @@ pub(super) fn render_provider_modal(
                             .fg(theme::p().faint)
                             .add_modifier(Modifier::BOLD),
                     )),
-                    rows[2],
+                    rows[3],
                 );
                 let list_items: Vec<ListItem<'_>> = matches
                     .iter()
@@ -707,8 +976,8 @@ pub(super) fn render_provider_modal(
                     state.select(Some(idx.min(matches.len() - 1)));
                 }
                 let list = List::new(list_items).highlight_style(selection_style());
-                frame.render_stateful_widget(list, rows[3], &mut state);
-                register_list_hit_zones(app, rows[3], state.offset(), matches.len());
+                frame.render_stateful_widget(list, rows[4], &mut state);
+                register_list_hit_zones(app, rows[4], state.offset(), matches.len());
             }
 
             let status_line = if let Some(err) = error {
@@ -753,6 +1022,7 @@ pub(super) fn render_provider_modal(
                 Paragraph::new(key_hints_line(&[
                     ("Enter", "apply"),
                     ("Tab", "complete"),
+                    ("shift+Tab", "max context"),
                     ("↑↓", "browse"),
                     ("ctrl+d", "forget"),
                     ("esc", "close"),

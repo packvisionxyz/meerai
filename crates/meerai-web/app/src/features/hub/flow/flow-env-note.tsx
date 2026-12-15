@@ -164,7 +164,7 @@ export const FlowEnvNote = memo(function FlowEnvNote({
           {envVars.map((env) => (
             <div
               key={env.key}
-              className="border-border/60 bg-background/70 text-2xs flex items-center justify-between gap-1.5 rounded-md border px-2 py-1"
+              className="border-hairline bg-background/70 text-2xs flex items-center justify-between gap-1.5 rounded-md border px-2 py-1"
             >
               <span className="truncate font-mono font-medium">{env.key}</span>
               <div className="flex shrink-0 items-center gap-1">

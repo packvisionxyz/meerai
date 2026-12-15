@@ -460,7 +460,6 @@ enum Entry<'a> {
     OAuth(std::borrow::Cow<'a, OAuthCredential>),
     Webhook(std::borrow::Cow<'a, str>),
     Mcp(std::borrow::Cow<'a, McpCredential>),
-    Telegram(std::borrow::Cow<'a, str>),
     Env(std::borrow::Cow<'a, str>),
 }
 
@@ -470,7 +469,6 @@ fn db_kind(kind: CredentialKind) -> &'static str {
         CredentialKind::OAuth => "oauth",
         CredentialKind::Webhook => "webhook",
         CredentialKind::Mcp => "mcp",
-        CredentialKind::Telegram => "telegram",
         CredentialKind::Env => "env",
     }
 }
@@ -491,7 +489,6 @@ fn decode_row(key: &Dek, provider: &str, row: &Row<'_>, offset: usize) -> Result
         Entry::OAuth(oauth) => Credential::OAuth(oauth.into_owned()),
         Entry::Webhook(token) => Credential::Webhook(token.into_owned()),
         Entry::Mcp(mcp) => Credential::Mcp(mcp.into_owned()),
-        Entry::Telegram(token) => Credential::Telegram(token.into_owned()),
         Entry::Env(value) => Credential::Env(value.into_owned()),
     };
     ensure!(
@@ -530,13 +527,6 @@ fn write_entry(
         Credential::Mcp(mcp) => {
             mcp.validate()?;
             Entry::Mcp(std::borrow::Cow::Borrowed(mcp))
-        }
-        Credential::Telegram(token) => {
-            ensure!(
-                !token.trim().is_empty(),
-                "Telegram bot token cannot be empty"
-            );
-            Entry::Telegram(token.trim().into())
         }
         Credential::Env(value) => {
             ensure!(
@@ -589,7 +579,6 @@ impl SecretStore for VaultSecretStore {
                 Credential::OAuth(_)
                 | Credential::Webhook(_)
                 | Credential::Mcp(_)
-                | Credential::Telegram(_)
                 | Credential::Env(_) => None,
             }))
     }
@@ -627,10 +616,6 @@ impl SecretStore for VaultSecretStore {
         ensure!(
             !matches!(credential, Credential::Webhook(token) if token.trim().is_empty()),
             "webhook token cannot be empty"
-        );
-        ensure!(
-            !matches!(credential, Credential::Telegram(token) if token.trim().is_empty()),
-            "Telegram bot token cannot be empty"
         );
         ensure!(
             !matches!(credential, Credential::Env(value) if value.is_empty()),
@@ -1111,40 +1096,6 @@ pub(crate) mod tests {
                 .unwrap()
                 .and_then(|c| c.mcp().cloned()),
             Some(oauth_cred)
-        );
-    }
-
-    #[test]
-    fn vault_stores_telegram_tokens_apart_from_api_providers() {
-        let store = Store::open(":memory:").unwrap();
-        let vault =
-            VaultSecretStore::with_keychain(store.clone(), Box::new(MemoryKeychain::default()));
-        vault.set_key("openai", "sk-test").unwrap();
-        vault
-            .write_credential(
-                "hub:telegram:ws1",
-                &Credential::Telegram("12345:bot-token".into()),
-            )
-            .unwrap();
-
-        let kind: String = store
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT kind FROM vault_secrets WHERE provider_id = 'hub:telegram:ws1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(Into::into)
-            })
-            .unwrap();
-        assert_eq!(kind, "telegram");
-        assert_eq!(vault.list_providers().unwrap(), vec!["openai".to_string()]);
-        assert_eq!(
-            vault
-                .read_credential("hub:telegram:ws1")
-                .unwrap()
-                .and_then(|c| c.telegram().map(str::to_string)),
-            Some("12345:bot-token".to_string())
         );
     }
 }

@@ -276,7 +276,12 @@ pub(super) fn render_sidebar_overview(frame: &mut Frame<'_>, app: &mut AppState,
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-pub(super) const DIAGNOSE_ROWS: u16 = 8;
+pub(super) fn diagnose_rows(app: &AppState) -> u16 {
+    let Some(act) = app.tab().live_turn_activity.as_ref() else {
+        return 8;
+    };
+    8 + 3 + u16::from(act.stream.is_some()) + u16::from(act.last_retry_error.is_some())
+}
 
 pub(super) fn render_sidebar_diagnose(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {
     frame.render_widget(
@@ -345,6 +350,8 @@ pub(super) fn render_sidebar_diagnose(frame: &mut Frame<'_>, app: &mut AppState,
 }
 
 fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
+    use meerai_agents::TurnPhase;
+
     let tab = app.tab();
     let field =
         |name: &str| Span::styled(format!("{name:<10}"), Style::default().fg(theme::p().muted));
@@ -370,6 +377,185 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
             percent
         }
     };
+
+    let now = meerai_core::env::now_millis();
+    let val_width = width.saturating_sub(10);
+    let fit_or = |full: String, compact: String| -> String {
+        if full.chars().count() <= val_width {
+            full
+        } else {
+            compact
+        }
+    };
+    let short_phase_tag = |act: &meerai_agents::TurnActivity| -> String {
+        match (act.phase, act.detail.as_deref()) {
+            (TurnPhase::RoutingWait, _) => "llm: queue".to_string(),
+            (TurnPhase::LlmConnecting, _) => "llm: req".to_string(),
+            (TurnPhase::LlmWaiting, _) => "llm: wait".to_string(),
+            (TurnPhase::LlmStreaming, _) => "llm: stream".to_string(),
+            (TurnPhase::LlmToolArgs, _) => "llm: args".to_string(),
+            (TurnPhase::LlmRetrying, _) => "llm: retry".to_string(),
+            (TurnPhase::Compacting, _) => "llm: compact".to_string(),
+            (TurnPhase::WaitingApproval, _) => "approval".to_string(),
+            (TurnPhase::WaitingQuestion, _) => "question".to_string(),
+            (TurnPhase::RunningTools, Some(detail)) => format!("tool: {detail}"),
+            (TurnPhase::RunningTools, None) => "tool".to_string(),
+            (TurnPhase::RunningHook, Some(detail)) => format!("hook: {detail}"),
+            (TurnPhase::RunningHook, None) => "hook".to_string(),
+        }
+    };
+    let activity_rows = tab.live_turn_activity.as_ref().map(|act| {
+        let phase_ms = now.saturating_sub(act.phase_started_at_ms);
+        let phase_str = format_compact_ms(phase_ms);
+        let live_llm_ms = act
+            .llm_ms
+            .saturating_add(if tab.is_running && act.phase.is_llm() {
+                phase_ms
+            } else {
+                0
+            });
+        let live_tool_ms = act
+            .tool_ms
+            .saturating_add(if tab.is_running && act.phase.is_tool() {
+                phase_ms
+            } else {
+                0
+            });
+        let llm_str = format_compact_ms(live_llm_ms);
+        let tool_str = format_compact_ms(live_tool_ms);
+        let idle_ms = if tab.is_running
+            && matches!(
+                act.phase,
+                TurnPhase::LlmWaiting | TurnPhase::LlmStreaming | TurnPhase::LlmToolArgs
+            ) {
+            act.last_provider_event_at_ms
+                .map(|last_ev| now.saturating_sub(last_ev))
+                .filter(|ms| *ms >= 5_000)
+        } else {
+            None
+        };
+        let phase_text = if tab.is_running {
+            let full = match idle_ms {
+                Some(idle) => format!(
+                    "{} {phase_str} (idle {})",
+                    statusline::format_turn_phase_label(act),
+                    format_compact_ms(idle)
+                ),
+                None => format!("{} {phase_str}", statusline::format_turn_phase_label(act)),
+            };
+            let compact = match idle_ms {
+                Some(idle) => {
+                    let idle_str = format_compact_ms(idle);
+                    let with_tag = format!("{} idle {idle_str}", short_phase_tag(act));
+                    if with_tag.chars().count() <= val_width {
+                        with_tag
+                    } else {
+                        format!("stall {idle_str}")
+                    }
+                }
+                None => format!("{} {phase_str}", short_phase_tag(act)),
+            };
+            fit_or(full, compact)
+        } else if act.step > 0 {
+            format!("idle · step {}", act.step)
+        } else {
+            "idle".to_string()
+        };
+        let llm_text = if act.llm_retries > 0 {
+            let full = format!(
+                "{llm_str} · {} req · {} retry",
+                act.llm_requests, act.llm_retries
+            );
+            let mid = format!("{llm_str} · {}q/{}r", act.llm_requests, act.llm_retries);
+            let short = format!("{llm_str} {}q/{}r", act.llm_requests, act.llm_retries);
+            if full.chars().count() <= val_width {
+                full
+            } else if mid.chars().count() <= val_width {
+                mid
+            } else {
+                short
+            }
+        } else {
+            let full = format!("{llm_str} · {} req", act.llm_requests);
+            let mid = format!("{llm_str} · {}q", act.llm_requests);
+            let short = format!("{llm_str} {}q", act.llm_requests);
+            if full.chars().count() <= val_width {
+                full
+            } else if mid.chars().count() <= val_width {
+                mid
+            } else {
+                short
+            }
+        };
+        let tool_run_text = {
+            let full = format!("{tool_str} · {} calls · s{}", act.tool_calls, act.step);
+            let mid = format!("{tool_str} · {}c · s{}", act.tool_calls, act.step);
+            let short = format!("{tool_str} {}c s{}", act.tool_calls, act.step);
+            if full.chars().count() <= val_width {
+                full
+            } else if mid.chars().count() <= val_width {
+                mid
+            } else {
+                short
+            }
+        };
+        let wire_text = act.stream.as_ref().map(|stream| {
+            let n = stream.raw_frames;
+            if n == 0 && stream.first_token_ms.is_none() {
+                return "0f (connecting)".to_string();
+            }
+            match (stream.first_frame_ms, stream.first_token_ms) {
+                (Some(ff), Some(ft)) => {
+                    let ff_s = format_compact_ms(ff);
+                    let ft_s = format_compact_ms(ft);
+                    let full = match stream.first_frame_event.as_deref() {
+                        Some(ev) => format!("1st {ff_s} ({ev}) · TTFT {ft_s} · {n}f"),
+                        None => format!("1st {ff_s} · TTFT {ft_s} · {n}f"),
+                    };
+                    let mid = format!("1st {ff_s} · TTFT {ft_s} · {n}f");
+                    let short = format!("{ff_s}/{ft_s} · {n}f");
+                    let compact = format!("{ff_s}/{ft_s} {n}f");
+                    if full.chars().count() <= val_width {
+                        full
+                    } else if mid.chars().count() <= val_width {
+                        mid
+                    } else if short.chars().count() <= val_width {
+                        short
+                    } else {
+                        compact
+                    }
+                }
+                (Some(ff), None) => {
+                    let ff_s = format_compact_ms(ff);
+                    let full = match stream.first_frame_event.as_deref() {
+                        Some(ev) => format!("1st {ff_s} ({ev}) · TTFT - · {n}f"),
+                        None => format!("1st {ff_s} · TTFT - · {n}f"),
+                    };
+                    let mid = match stream.first_frame_event.as_deref() {
+                        Some(ev) => format!("1st {ff_s} · {n}f ({ev})"),
+                        None => format!("1st {ff_s} · {n}f"),
+                    };
+                    let short = format!("1st {ff_s} · {n}f");
+                    if full.chars().count() <= val_width {
+                        full
+                    } else if mid.chars().count() <= val_width {
+                        mid
+                    } else {
+                        short
+                    }
+                }
+                (None, Some(ft)) => format!("TTFT {}", format_compact_ms(ft)),
+                (None, None) => format!("{n}f"),
+            }
+        });
+        (
+            phase_text,
+            llm_text,
+            wire_text,
+            tool_run_text,
+            act.last_retry_error.clone(),
+        )
+    });
 
     let prompt = tab.usage.prompt_tokens.unwrap_or(0).max(0) as u64;
     let completion = tab.usage.completion_tokens.unwrap_or(0).max(0) as u64;
@@ -411,7 +597,25 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         None => ("n/a".to_string(), "n/a".to_string(), "n/a".to_string()),
     };
 
-    vec![
+    let mut lines = Vec::new();
+    if let Some((phase_text, llm_text, wire_text, tool_run_text, retry_error)) = activity_rows {
+        lines.push(Line::from(vec![field("phase"), value(phase_text)]));
+        lines.push(Line::from(vec![field("llm"), value(llm_text)]));
+        if let Some(wire_text) = wire_text {
+            lines.push(Line::from(vec![field("wire"), value(wire_text)]));
+        }
+        lines.push(Line::from(vec![field("tool run"), value(tool_run_text)]));
+        if let Some(err) = retry_error {
+            lines.push(Line::from(vec![
+                field("last err"),
+                Span::styled(
+                    truncate_single_line(&err, val_width),
+                    Style::default().fg(theme::p().warning),
+                ),
+            ]));
+        }
+    }
+    lines.extend([
         Line::from(vec![
             field("tokens"),
             value(format!(
@@ -427,7 +631,8 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
         Line::from(vec![field("context"), value(context)]),
         Line::from(vec![field("memory"), value(memory)]),
         Line::from(vec![field("tools"), value(tools)]),
-    ]
+    ]);
+    lines
 }
 
 pub(super) fn render_sidebar_changes(frame: &mut Frame<'_>, app: &mut AppState, area: Rect) {

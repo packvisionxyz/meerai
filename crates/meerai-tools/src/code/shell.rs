@@ -1,10 +1,10 @@
-use std::process::Output;
 use std::time::Duration;
 
-use meerai_core::{ObservationStatus, ToolDefinition, ToolObservation, ToolOutput, ToolRun};
+use meerai_core::{ObservationStatus, ToolDefinition, ToolOutput, ToolRun};
 
 use crate::code::paths::canonicalize_or_keep;
-use crate::code::{CodeTools, failure_run, refused_run, truncate_middle};
+use crate::code::{CodeTools, failure_run, refused_run};
+use crate::exec::{complete, ensure_workspace_root, require_sandbox_refusal};
 use crate::world::{SandboxPolicy, WorldCommand, WorldExecOutcome};
 
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
@@ -74,27 +74,16 @@ pub(crate) fn scrub_command_env(cmd: &mut tokio::process::Command, extra_sensiti
 
 impl CodeTools {
     pub(crate) async fn shell(&self, args: ShellArgs, unsandboxed: bool) -> ToolRun {
-        if self.require_sandbox() && !self.execution_world().is_sandboxed() {
-            let suffix = self
-                .execution_world()
-                .warning()
-                .map(|w| format!(" ({w})"))
-                .unwrap_or_default();
-            return refused_run(format!(
-                "OS sandbox required for code-shell, but execution world is `{}`{suffix}",
-                self.execution_world().kind()
-            ));
+        if self.require_sandbox()
+            && let Some(refusal) =
+                require_sandbox_refusal("code-shell", self.execution_world().as_ref())
+        {
+            return refusal;
         }
 
         let cwd = self.canonical_workspace_root().await;
-        match tokio::fs::metadata(&cwd).await {
-            Ok(metadata) if metadata.is_dir() => {}
-            _ => {
-                return failure_run(format!(
-                    "workspace root is not a directory: {}",
-                    cwd.display()
-                ));
-            }
+        if let Some(failure) = ensure_workspace_root(&cwd).await {
+            return failure;
         }
 
         let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1);
@@ -115,6 +104,7 @@ impl CodeTools {
         for root in self.extra_write_roots() {
             writable_roots.push(canonicalize_or_keep(&root).await);
         }
+        let effective_network = self.resolve_network_policy();
         let policy = if unsandboxed {
             if self.require_sandbox() {
                 return refused_run(
@@ -127,7 +117,7 @@ impl CodeTools {
             SandboxPolicy::WorkspaceWrite {
                 workspace_root: cwd,
                 writable_roots,
-                network: self.network_policy().clone(),
+                network: effective_network.clone(),
             }
         };
 
@@ -145,16 +135,32 @@ impl CodeTools {
                     Some("Narrow the command, or raise timeout_ms and retry.".to_string());
                 run
             }
-            Ok(WorldExecOutcome::Output(output)) => {
-                let run = complete(output);
+            Ok(WorldExecOutcome::Output {
+                output,
+                blocked_network_hosts,
+            }) => {
+                let run = complete(output, MAX_OUTPUT_BYTES, "command");
                 let sandboxed = self.execution_world().is_sandboxed();
-                if sandboxed
+                let succeeded = run.observation.status == ObservationStatus::Success;
+                if !blocked_network_hosts.is_empty() {
+                    mark_blocked_network_hosts(run, &blocked_network_hosts)
+                } else if sandboxed
+                    && !unsandboxed
+                    && effective_network.is_denied()
+                    && looks_like_network_denial(
+                        &run.observation.stdout,
+                        &run.observation.stderr,
+                        succeeded,
+                    )
+                {
+                    mark_network_denied(run)
+                } else if sandboxed
                     && !unsandboxed
                     && !self.require_sandbox()
                     && looks_like_sandbox_denial(
                         &run.observation.stdout,
                         &run.observation.stderr,
-                        run.observation.status == ObservationStatus::Success,
+                        succeeded,
                     )
                 {
                     mark_sandbox_denial(run)
@@ -195,64 +201,57 @@ fn mark_sandbox_denial(mut run: ToolRun) -> ToolRun {
     run
 }
 
-fn complete(output: Output) -> ToolRun {
-    let exit_code = output.status.code();
-    let stdout = truncate_middle(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_BYTES);
-    let stderr = truncate_middle(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT_BYTES);
-    let combined = truncate_middle(&combine(&stdout, &stderr), MAX_OUTPUT_BYTES);
-    let succeeded = output.status.success();
-
-    let observation = ToolObservation {
-        status: if succeeded {
-            ObservationStatus::Success
-        } else {
-            ObservationStatus::Error
-        },
-        exit_code,
-        stdout,
-        stderr,
-        hint: None,
-    };
-
+fn looks_like_network_denial(stdout: &str, stderr: &str, succeeded: bool) -> bool {
     if succeeded {
-        let text = if combined.is_empty() {
-            "(no output)".to_string()
-        } else {
-            combined
-        };
-        ToolRun {
-            output: ToolOutput::Text(text),
-            observation,
-            file_changes: Vec::new(),
-        }
-    } else {
-        let status = exit_code
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        let mut text = format!("command failed with exit code {status}");
-        if !combined.is_empty() {
-            text.push('\n');
-            text.push_str(&combined);
-        }
-        ToolRun {
-            output: ToolOutput::Fail(text),
-            observation,
-            file_changes: Vec::new(),
-        }
+        return false;
     }
+    const MARKERS: [&str; 11] = [
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "nodename nor servname provided",
+        "name or service not known",
+        "getaddrinfo failed",
+        "network is unreachable",
+        "enotfound",
+        "eai_noname",
+        "eai_again",
+        "failed to resolve",
+        "blocked by sandbox network allowlist",
+    ];
+    let lowered = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
-fn combine(stdout: &str, stderr: &str) -> String {
-    match (stdout.is_empty(), stderr.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => stdout.to_string(),
-        (true, false) => stderr.to_string(),
-        (false, false) => format!("{stdout}\n{stderr}"),
+fn append_network_hint(mut run: ToolRun, hint: String) -> ToolRun {
+    run.observation.hint = Some(hint.clone());
+    match &mut run.output {
+        ToolOutput::Text(text) | ToolOutput::Fail(text) => {
+            text.push_str("\nHint: ");
+            text.push_str(&hint);
+        }
+        ToolOutput::Stop(_) => {}
     }
+    run
+}
+
+fn mark_blocked_network_hosts(run: ToolRun, hosts: &[String]) -> ToolRun {
+    let list = hosts.join(", ");
+    let first = hosts.first().map(String::as_str).unwrap_or("<host>");
+    let hint = format!(
+        "Blocked outbound network egress to: {list}. In Hub, request whitelisting via hub-request_permission (kind=\"network\", target=\"{first}\", level=\"allow\") or hub-request_network, or ask the operator to add the host in Workspace network settings."
+    );
+    append_network_hint(run, hint)
+}
+
+fn mark_network_denied(run: ToolRun) -> ToolRun {
+    let hint = "Outbound network egress is disabled by the sandbox network policy. In Hub, request host whitelisting via hub-request_permission (kind=\"network\", target=\"<host>\", level=\"allow\") or hub-request_network so the operator can whitelist the required host(s).".to_string();
+    append_network_hint(run, hint)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::Output;
+
     use super::*;
     use meerai_core::Toolset;
 
@@ -412,11 +411,14 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((command.clone(), policy.clone()));
-                Ok(WorldExecOutcome::Output(Output {
-                    status: std::process::ExitStatus::from_raw(0),
-                    stdout: b"from-world".to_vec(),
-                    stderr: Vec::new(),
-                }))
+                Ok(WorldExecOutcome::Output {
+                    output: Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: b"from-world".to_vec(),
+                        stderr: Vec::new(),
+                    },
+                    blocked_network_hosts: Vec::new(),
+                })
             }
         }
 
@@ -513,5 +515,123 @@ mod tests {
             )
             .await;
         assert_eq!(run.observation.status, ObservationStatus::Refused);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_uses_dynamic_network_resolver_and_emits_egress_hints() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::sync::{Arc, Mutex};
+
+        use meerai_core::async_trait;
+        use meerai_core::network::NetworkPolicy;
+
+        use crate::world::{
+            ExecutionWorld, SandboxPolicy, SharedNetworkPolicyResolver, WorldCommand,
+            WorldExecOutcome,
+        };
+
+        #[derive(Debug)]
+        struct NetworkStubWorld {
+            policies: Mutex<Vec<NetworkPolicy>>,
+            exit_code: i32,
+            stderr: &'static [u8],
+            blocked: Vec<String>,
+        }
+
+        #[async_trait]
+        impl ExecutionWorld for NetworkStubWorld {
+            fn kind(&self) -> &'static str {
+                "seatbelt"
+            }
+
+            fn is_sandboxed(&self) -> bool {
+                true
+            }
+
+            async fn spawn_command(
+                &self,
+                _command: &WorldCommand,
+                policy: &SandboxPolicy,
+                _timeout: Duration,
+            ) -> std::io::Result<WorldExecOutcome> {
+                self.policies
+                    .lock()
+                    .unwrap()
+                    .push(policy.network_policy().clone());
+                Ok(WorldExecOutcome::Output {
+                    output: Output {
+                        status: std::process::ExitStatus::from_raw(self.exit_code << 8),
+                        stdout: Vec::new(),
+                        stderr: self.stderr.to_vec(),
+                    },
+                    blocked_network_hosts: self.blocked.clone(),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let current_policy = Arc::new(Mutex::new(NetworkPolicy::Deny));
+        let resolver_state = Arc::clone(&current_policy);
+        let resolver =
+            SharedNetworkPolicyResolver::new(move || resolver_state.lock().unwrap().clone());
+
+        let deny_world = Arc::new(NetworkStubWorld {
+            policies: Mutex::new(Vec::new()),
+            exit_code: 6,
+            stderr: b"curl: (6) Could not resolve host: graph.facebook.com",
+            blocked: Vec::new(),
+        });
+        let tools = CodeTools::new(dir.path())
+            .with_network_policy_resolver(resolver.clone())
+            .with_execution_world(deny_world.clone());
+        let deny_run = tools
+            .shell(
+                ShellArgs {
+                    command: "curl https://graph.facebook.com".to_string(),
+                    timeout_ms: None,
+                },
+                false,
+            )
+            .await;
+        assert!(
+            deny_run
+                .observation
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("Outbound network egress is disabled"))
+        );
+
+        *current_policy.lock().unwrap() =
+            NetworkPolicy::allow_hosts(vec![r"^pypi\.org$".to_string()]);
+        let blocked_world = Arc::new(NetworkStubWorld {
+            policies: Mutex::new(Vec::new()),
+            exit_code: 56,
+            stderr: b"CONNECT tunnel failed, response 403",
+            blocked: vec!["graph.facebook.com".to_string()],
+        });
+        let tools = CodeTools::new(dir.path())
+            .with_network_policy_resolver(resolver)
+            .with_execution_world(blocked_world.clone());
+        let blocked_run = tools
+            .shell(
+                ShellArgs {
+                    command: "curl https://graph.facebook.com".to_string(),
+                    timeout_ms: None,
+                },
+                false,
+            )
+            .await;
+        assert_eq!(
+            blocked_world.policies.lock().unwrap()[0],
+            NetworkPolicy::allow_hosts(vec![r"^pypi\.org$".to_string()])
+        );
+        assert!(
+            blocked_run
+                .observation
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("graph.facebook.com"))
+        );
     }
 }

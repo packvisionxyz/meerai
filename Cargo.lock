@@ -1746,9 +1746,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-rustls"
-version = "0.27.10"
+version = "0.27.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
+checksum = "9c0534eaceb2efbacd90cfc1e9263d6b58a94340cafa4f0c3f093181ff5826a1"
 dependencies = [
  "http",
  "hyper",
@@ -2217,9 +2217,9 @@ dependencies = [
 
 [[package]]
 name = "jobserver"
-version = "0.1.35"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -2441,6 +2441,7 @@ dependencies = [
  "async-trait",
  "futures",
  "genai",
+ "libc",
  "meerai-common",
  "meerai-core",
  "meerai-policy",
@@ -2456,39 +2457,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "meerai-autonomy"
-version = "0.4.1"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bytes",
- "getrandom 0.4.4",
- "globset",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jiff 1.1.1",
- "meerai-mcp",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "meerai-cli"
 version = "0.4.1"
 dependencies = [
  "anyhow",
  "async-trait",
  "dotenvy",
- "futures",
  "meerai-acp",
  "meerai-agents",
  "meerai-common",
@@ -2500,7 +2474,6 @@ dependencies = [
  "meerai-policy",
  "meerai-providers",
  "meerai-session",
- "meerai-skills",
  "meerai-store",
  "meerai-tools",
  "meerai-tui",
@@ -2509,7 +2482,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -2573,7 +2545,6 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -2614,6 +2585,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.4",
  "jiff 1.1.1",
+ "libc",
  "meerai-agents",
  "meerai-common",
  "meerai-core",
@@ -2634,7 +2606,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -2659,7 +2630,6 @@ dependencies = [
 name = "meerai-mcp"
 version = "0.4.1"
 dependencies = [
- "anyhow",
  "base64 0.23.1",
  "getrandom 0.4.4",
  "http",
@@ -2730,7 +2700,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "zstd",
 ]
@@ -2872,7 +2841,6 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
- "futures",
  "getrandom 0.4.4",
  "http",
  "http-body-util",
@@ -3928,9 +3896,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.14.0"
+version = "3.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06d302d2b11ffd3eba944bad952c2acf98cc0b94bbe4f892fec3400bacd109b"
+checksum = "1bc956cc52c2f4e749a22e0f8f88749ced0622a9743ea897dedc1ecf182c5036"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3946,7 +3914,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
- "sha2 0.11.3",
  "sse-stream",
  "thiserror 2.0.21",
  "tokio",
@@ -3988,9 +3955,9 @@ checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -6176,9 +6143,9 @@ dependencies = [
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

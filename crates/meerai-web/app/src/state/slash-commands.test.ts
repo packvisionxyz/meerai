@@ -46,6 +46,7 @@ describe("slashCommands", () => {
       themeName: "dark",
     })
     expect(resolveSlashCommand("/q")).toEqual({ kind: "closeSession" })
+    expect(resolveSlashCommand("/vault")).toEqual({ kind: "openVaultReset" })
   })
 
   it("resolves host shell commands and rejects malformed args", () => {
@@ -55,6 +56,11 @@ describe("slashCommands", () => {
     })
     expect(resolveSlashCommand("!")?.kind).toBe("showUsageError")
     expect(resolveSlashCommand("/temp 5")?.kind).toBe("showUsageError")
+    expect(resolveSlashCommand("/temp")).toEqual({ kind: "cycleTemperature" })
+    expect(resolveSlashCommand("/temp 0.7")).toEqual({
+      kind: "setTemperature",
+      temperature: 0.7,
+    })
     expect(resolveSlashCommand("/effort bogus")?.kind).toBe("showUsageError")
     expect(resolveSlashCommand("/tier")).toEqual({ kind: "showServiceTier" })
     expect(resolveSlashCommand("/tier flex")).toEqual({

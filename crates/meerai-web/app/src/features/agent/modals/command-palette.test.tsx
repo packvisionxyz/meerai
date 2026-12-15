@@ -11,6 +11,7 @@ import { CommandPalette } from "./command-palette.tsx"
 
 const COMMANDS: CommandItem[] = [
   {
+    group: "View",
     name: "/diff",
     args: "",
     label: "/diff",
@@ -20,12 +21,23 @@ const COMMANDS: CommandItem[] = [
     aliasOf: null,
   },
   {
+    group: "View",
     name: "/search",
     args: "<query>",
     label: "/search",
     insert: "/search",
     description: "Search files in workspace",
     takesArg: true,
+    aliasOf: null,
+  },
+  {
+    group: "App",
+    name: "/help",
+    args: "",
+    label: "/help",
+    insert: "/help",
+    description: "Show commands and keybindings",
+    takesArg: false,
     aliasOf: null,
   },
 ]
@@ -96,6 +108,8 @@ describe("CommandPalette", () => {
     ).toBeTruthy()
     expect(screen.getByText("Refactor composer")).toBeTruthy()
     expect(screen.getByText("/search")).toBeTruthy()
+    expect(screen.getByText("View")).toBeTruthy()
+    expect(screen.getByText("App")).toBeTruthy()
 
     fireEvent.click(screen.getByText("/search"))
     expect(onClose).toHaveBeenCalledTimes(1)

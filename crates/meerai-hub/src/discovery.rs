@@ -113,9 +113,9 @@ pub struct WorkspaceDiscovery {
     #[serde(default = "default_absent")]
     pub tools_trust: TrustState,
     #[serde(default = "default_absent")]
-    pub telegram_trust: TrustState,
-    #[serde(default = "default_absent")]
     pub crons_trust: TrustState,
+    #[serde(default = "default_absent")]
+    pub connectors_trust: TrustState,
     pub warnings: Vec<String>,
 }
 
@@ -179,11 +179,14 @@ pub fn inspect_workspace(
         warnings.push(format!("invalid .meerai/config.jsonc: {err:#}"));
     }
 
-    let (_, mcp_hash, _, _) = load_workspace_only_config(workspace);
+    let (_, mcp_hash, mcp_warnings, _) = load_workspace_only_config(workspace);
+    warnings.extend(mcp_warnings);
     let mcp_present = workspace.join(WORKSPACE_MCP_CONFIG_FILE).is_file()
         || workspace.join(MCP_CONFIG_FILE).is_file();
     let mcp_trust = if !mcp_present {
         TrustState::Absent
+    } else if validate_workspace_mcp_files(workspace).is_err() {
+        TrustState::NeedsTrust
     } else {
         let trusted_hash = settings
             .mcp
@@ -229,8 +232,8 @@ pub fn inspect_workspace(
     };
 
     let tools_trust = workspace_tools_trust_state(workspace, store);
-    let telegram_trust = crate::telegram_config::workspace_telegram_trust_state(workspace, store);
     let crons_trust = crate::workspace_config::workspace_crons_trust_state(workspace, store);
+    let connectors_trust = crate::connector::workspace_connectors_trust_state(workspace, store);
 
     WorkspaceDiscovery {
         workspace: if workspace_str.is_empty() {
@@ -248,8 +251,8 @@ pub fn inspect_workspace(
         hooks_trust,
         hub_yml_trust,
         tools_trust,
-        telegram_trust,
         crons_trust,
+        connectors_trust,
         warnings,
     }
 }
@@ -359,7 +362,19 @@ pub fn trust_workspace_tools_in_store(
     Ok(changed)
 }
 
+fn validate_workspace_mcp_files(workspace: &Path) -> Result<()> {
+    for rel in [WORKSPACE_MCP_CONFIG_FILE, MCP_CONFIG_FILE] {
+        let path = workspace.join(rel);
+        if path.is_file() {
+            meerai_mcp::read_config_file(&path)
+                .map_err(|err| anyhow::anyhow!("invalid {rel}: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn trust_workspace_mcp_in_store(workspace: &Path, store: &meerai_store::Store) -> Result<bool> {
+    validate_workspace_mcp_files(workspace)?;
     let (_, Some(hash), _, _) = load_workspace_only_config(workspace) else {
         return Ok(false);
     };
@@ -385,6 +400,11 @@ pub fn trust_workspace_hooks_in_store(
 }
 
 pub fn trust_workspace_mcp(workspace: &Path, config_dir: Option<&Path>) -> Result<bool> {
+    let mcp_path = workspace.join(MCP_CONFIG_FILE);
+    if mcp_path.is_file() {
+        meerai_mcp::read_config_file(&mcp_path)
+            .map_err(|err| anyhow::anyhow!("invalid {MCP_CONFIG_FILE}: {err}"))?;
+    }
     let (_, Some(hash), _) = meerai_mcp::load_project_config(workspace) else {
         return Ok(false);
     };

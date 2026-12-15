@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -20,6 +20,7 @@ export function ConfirmDialog({
   destructive = false,
   busy = false,
   confirmPhrase,
+  children,
   onConfirm,
   onCancel,
 }: {
@@ -31,6 +32,7 @@ export function ConfirmDialog({
   destructive?: boolean
   busy?: boolean
   confirmPhrase?: string
+  children?: ReactNode
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -75,6 +77,8 @@ export function ConfirmDialog({
             />
           </div>
         )}
+
+        {children}
 
         <DialogFooter>
           <Button

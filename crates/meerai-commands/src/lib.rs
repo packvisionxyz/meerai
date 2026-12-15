@@ -17,8 +17,44 @@ impl Clients {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommandGroup {
+    Session,
+    Model,
+    Context,
+    Memory,
+    Tools,
+    View,
+    App,
+}
+
+impl CommandGroup {
+    pub const ALL: [Self; 7] = [
+        Self::Session,
+        Self::Model,
+        Self::Context,
+        Self::Memory,
+        Self::Tools,
+        Self::View,
+        Self::App,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Session",
+            Self::Model => "Model",
+            Self::Context => "Context",
+            Self::Memory => "Memory",
+            Self::Tools => "Tools",
+            Self::View => "View",
+            Self::App => "App",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
+    pub group: CommandGroup,
     pub name: &'static str,
     pub args: &'static str,
     pub desc: &'static str,
@@ -53,6 +89,10 @@ impl CommandSpec {
             format!("{} ", self.name)
         }
     }
+
+    pub fn requires_arg(self) -> bool {
+        self.args.starts_with('<')
+    }
 }
 
 impl fmt::Display for CommandSpec {
@@ -62,12 +102,14 @@ impl fmt::Display for CommandSpec {
 }
 
 const fn both(
+    group: CommandGroup,
     name: &'static str,
     args: &'static str,
     desc: &'static str,
     takes_arg: bool,
 ) -> CommandSpec {
     CommandSpec {
+        group,
         name,
         args,
         desc,
@@ -78,12 +120,14 @@ const fn both(
 }
 
 const fn both_alias(
+    group: CommandGroup,
     name: &'static str,
     args: &'static str,
     of: &'static str,
     takes_arg: bool,
 ) -> CommandSpec {
     CommandSpec {
+        group,
         name,
         args,
         desc: "",
@@ -94,12 +138,14 @@ const fn both_alias(
 }
 
 const fn web(
+    group: CommandGroup,
     name: &'static str,
     args: &'static str,
     desc: &'static str,
     takes_arg: bool,
 ) -> CommandSpec {
     CommandSpec {
+        group,
         name,
         args,
         desc,
@@ -109,246 +155,415 @@ const fn web(
     }
 }
 
-#[allow(dead_code)]
-const fn tui(
-    name: &'static str,
-    args: &'static str,
-    desc: &'static str,
-    takes_arg: bool,
-) -> CommandSpec {
-    CommandSpec {
-        name,
-        args,
-        desc,
-        takes_arg,
-        clients: Clients::Tui,
-        alias_of: None,
-    }
-}
-
 pub const COMMANDS: &[CommandSpec] = &[
-    both("/help", "", "Show commands and keybindings", false),
     both(
+        CommandGroup::Session,
         "/sessions",
         "[id|filter]",
         "Browse or switch sessions",
+        true,
+    ),
+    both(
+        CommandGroup::Session,
+        "/new",
+        "",
+        "Open a new session tab",
         false,
     ),
-    both("/new", "", "Open a new session tab", false),
     both(
+        CommandGroup::Session,
         "/fork",
         "",
         "Fork the session at the latest closed turn into a new tab",
         false,
     ),
     both(
+        CommandGroup::Session,
         "/btw",
         "[question]",
         "Open a read-only side session seeded from this history",
         true,
     ),
-    both("/acp", "[preset]", "Start an ACP session (agy)", false),
-    both("/close", "", "Close the current session tab", false),
     both(
+        CommandGroup::Session,
+        "/acp",
+        "[preset]",
+        "Start an ACP session (agy, claude, codex)",
+        true,
+    ),
+    both(
+        CommandGroup::Session,
+        "/close",
+        "",
+        "Close the current session tab",
+        false,
+    ),
+    both(
+        CommandGroup::Session,
+        "/clear",
+        "",
+        "Clear the visible chat transcript",
+        false,
+    ),
+    both(
+        CommandGroup::Session,
+        "/reset",
+        "",
+        "Clear the transcript and reset agent history",
+        false,
+    ),
+    both(
+        CommandGroup::Session,
+        "/cancel",
+        "",
+        "Cancel the active agent turn",
+        false,
+    ),
+    both(
+        CommandGroup::Session,
+        "/rewind",
+        "[turn]",
+        "Restore code and conversation for a turn",
+        true,
+    ),
+    both(
+        CommandGroup::Session,
+        "/mode",
+        "[plan|ask|auto]",
+        "Show or set the approval mode",
+        true,
+    ),
+    both(
+        CommandGroup::Model,
         "/auth",
         "",
         "Show active credential sources and the default provider",
         false,
     ),
     both(
+        CommandGroup::Model,
         "/connect",
-        "",
+        "[custom]",
         "Configure provider API key and model",
-        false,
+        true,
     ),
-    both("/provider", "", "Switch or configure AI provider", false),
-    both("/model", "[name]", "Choose or set the active model", true),
     both(
+        CommandGroup::Model,
+        "/provider",
+        "[custom]",
+        "Switch or configure AI provider",
+        true,
+    ),
+    both(
+        CommandGroup::Model,
+        "/model",
+        "[name]",
+        "Choose or set the active model",
+        true,
+    ),
+    both(
+        CommandGroup::Model,
         "/effort",
         "[low|medium|high|xhigh|max]",
         "Set reasoning effort, or open the sampling panel with no argument",
         true,
     ),
     both(
+        CommandGroup::Model,
         "/sampling",
         "",
         "Set reasoning effort and temperature together",
         false,
     ),
     both(
+        CommandGroup::Model,
         "/temperature",
         "[0.0..2.0|default]",
         "Set the sampling temperature override",
         true,
     ),
     both(
+        CommandGroup::Model,
+        "/temp",
+        "[0.0..2.0]",
+        "Set the sampling temperature, or cycle it with no argument",
+        true,
+    ),
+    both(
+        CommandGroup::Model,
         "/tier",
         "[standard|flex]",
         "Show or set inference service tier (standard or flex)",
+        true,
+    ),
+    both(
+        CommandGroup::Context,
+        "/context",
+        "",
+        "Inspect the context breakdown, watermark, and headroom",
+        false,
+    ),
+    both_alias(CommandGroup::Context, "/ctx", "", "/context", false),
+    both(
+        CommandGroup::Context,
+        "/compact",
+        "[focus]",
+        "Compact older turns to reclaim context",
+        true,
+    ),
+    both(
+        CommandGroup::Context,
+        "/loop",
+        "[resume]",
+        "Show the active loop checklist (or use @goal / @orchestrate <instruction>)",
+        true,
+    ),
+    both(
+        CommandGroup::Memory,
+        "/memory",
+        "[query]",
+        "List or search project memories",
+        true,
+    ),
+    both(
+        CommandGroup::Memory,
+        "/remember",
+        "<note>",
+        "Save a project memory",
+        true,
+    ),
+    both(
+        CommandGroup::Memory,
+        "/forget",
+        "<id>",
+        "Delete a project memory",
+        true,
+    ),
+    both(
+        CommandGroup::Memory,
+        "/pin",
+        "<id> [off]",
+        "Pin or unpin a project memory",
+        true,
+    ),
+    both(
+        CommandGroup::Memory,
+        "/compact-memory",
+        "[all]",
+        "Compact project memories into fewer entries",
         false,
     ),
     both(
+        CommandGroup::Tools,
         "/agent",
         "<id>",
         "Apply an agent by id (or @agent/<id>)",
         true,
     ),
     both(
+        CommandGroup::Tools,
         "/agents",
         "",
         "Choose an agent from the Mentions popup",
         false,
     ),
     both(
+        CommandGroup::Tools,
         "/skill",
         "<id>",
         "Apply a skill by id (or @skill/<id>)",
         true,
     ),
     both(
+        CommandGroup::Tools,
         "/skills",
         "",
         "Show discovered skills and token estimates",
         false,
     ),
     both(
-        "/loop",
-        "",
-        "Show the active loop checklist (or use @goal / @orchestrate <instruction>)",
-        false,
-    ),
-    both(
-        "/context",
-        "",
-        "Inspect the context breakdown, watermark, and headroom",
-        false,
-    ),
-    both_alias("/ctx", "", "/context", false),
-    both(
-        "/memory",
-        "[query]",
-        "List or search project memories",
-        true,
-    ),
-    both("/remember", "<note>", "Save a project memory", true),
-    both("/forget", "<id>", "Delete a project memory", true),
-    both("/pin", "<id> [off]", "Pin or unpin a project memory", true),
-    both(
-        "/routing",
-        "[set <task> <provider::model>]",
-        "List or edit task model routes",
-        true,
-    ),
-    both_alias(
-        "/routes",
-        "[set <task> <provider::model>]",
-        "/routing",
-        true,
-    ),
-    both("/packs", "", "List installed declarative packs", false),
-    both(
-        "/pack",
-        "<add|enable|disable|trust|untrust|pin|remove> <id>",
-        "Install, enable, trust, pin, or remove a pack",
-        true,
-    ),
-    both(
+        CommandGroup::Tools,
         "/definitions",
         "",
         "Show discovered agents and skills",
         false,
     ),
     both(
-        "/mcp",
-        "[list|trust|untrust|reload|auth|token|clear]",
-        "Manage MCP servers, project trust, and authentication",
+        CommandGroup::Tools,
+        "/packs",
+        "",
+        "List installed declarative packs",
         false,
     ),
     both(
-        "/subagent",
-        "<agent> <task>",
-        "Spawn a manual subagent, or cancel one",
+        CommandGroup::Tools,
+        "/pack",
+        "<add|enable|disable|trust|untrust|pin|remove> <id>",
+        "Install, enable, trust, pin, or remove a pack",
         true,
     ),
-    both_alias("/subagents", "<agent> <task>", "/subagent", true),
     both(
+        CommandGroup::Tools,
+        "/mcp",
+        "[list|trust|untrust|reload|auth|token|clear]",
+        "Manage MCP servers, project trust, and authentication",
+        true,
+    ),
+    both(
+        CommandGroup::Tools,
+        "/subagent",
+        "<agent> <task>",
+        "Spawn a manual subagent, or cancel one with cancel <item-id>",
+        true,
+    ),
+    both_alias(
+        CommandGroup::Tools,
+        "/subagents",
+        "<agent> <task>",
+        "/subagent",
+        true,
+    ),
+    both(
+        CommandGroup::Tools,
+        "/routing",
+        "[set <task> <provider::model>]",
+        "List or edit task model routes (set <task> <provider::model> [max_cost] [max_tokens] [concurrency])",
+        true,
+    ),
+    both_alias(
+        CommandGroup::Tools,
+        "/routes",
+        "[set <task> <provider::model>]",
+        "/routing",
+        true,
+    ),
+    both(
+        CommandGroup::Tools,
         "/open",
         "<path>[:line]",
         "Open a workspace file in $EDITOR",
         true,
     ),
     both(
-        "/vault-reset",
-        "",
-        "Delete every saved credential and reinitialize the vault",
-        false,
-    ),
-    both(
+        CommandGroup::View,
         "/search",
         "[query]",
         "Search files by name or content",
-        false,
+        true,
     ),
-    both_alias("/find", "[query]", "/search", false),
-    both_alias("/tv", "[query]", "/search", false),
+    both_alias(CommandGroup::View, "/find", "[query]", "/search", true),
+    both_alias(CommandGroup::View, "/tv", "[query]", "/search", true),
     both(
+        CommandGroup::View,
         "/grep",
         "[query]",
         "Search file contents with ripgrep",
-        false,
+        true,
     ),
-    both("/diff", "[path]", "View a diff of changed files", false),
     both(
+        CommandGroup::View,
+        "/diff",
+        "[path]",
+        "View a diff of changed files",
+        true,
+    ),
+    both(
+        CommandGroup::View,
         "/sidebar",
         "",
         "Toggle the status and file changes sidebar",
         false,
     ),
     both(
+        CommandGroup::View,
         "/diagnose",
         "",
         "Show or hide cache, context, and memory diagnostics",
         false,
     ),
-    both("/clear", "", "Clear the visible chat transcript", false),
     both(
-        "/reset",
+        CommandGroup::App,
+        "/help",
         "",
-        "Clear the transcript and reset agent history",
-        false,
-    ),
-    both("/cancel", "", "Cancel the active agent turn", false),
-    both(
-        "/compact",
-        "[focus]",
-        "Compact older turns to reclaim context",
+        "Show commands and keybindings",
         false,
     ),
     both(
-        "/mode",
-        "[plan|ask|auto]",
-        "Show or set the approval mode",
-        false,
-    ),
-    both(
-        "/rewind",
-        "[turn]",
-        "Restore code and conversation for a turn",
-        false,
-    ),
-    both(
+        CommandGroup::App,
         "/reload",
         "",
         "Reload settings, theme, definitions, and prompt",
         false,
     ),
-    both("/update", "", "Show version and update instructions", false),
+    both(
+        CommandGroup::App,
+        "/update",
+        "",
+        "Show version and update instructions",
+        false,
+    ),
     web(
+        CommandGroup::App,
         "/settings",
         "",
         "Configure theme, context, sessions, and sandbox",
         false,
     ),
-    both("/quit", "[q]", "Exit or close the client", false),
-    both_alias("/q", "", "/quit", false),
+    both(
+        CommandGroup::App,
+        "/vault-reset",
+        "",
+        "Delete every saved credential and reinitialize the vault (type reset to confirm)",
+        false,
+    ),
+    both_alias(CommandGroup::App, "/vault", "", "/vault-reset", false),
+    both(
+        CommandGroup::App,
+        "/quit",
+        "",
+        "Exit or close the client",
+        false,
+    ),
+    both_alias(CommandGroup::App, "/q", "", "/quit", false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_ordered_by_group_and_every_group_is_used() {
+        let mut previous = None;
+        for spec in COMMANDS {
+            if let Some(last) = previous {
+                assert!(last <= spec.group, "{} is out of group order", spec.name);
+            }
+            previous = Some(spec.group);
+        }
+        for group in CommandGroup::ALL {
+            assert!(
+                COMMANDS.iter().any(|spec| spec.group == group),
+                "{} has no commands",
+                group.label()
+            );
+        }
+    }
+
+    #[test]
+    fn aliases_share_the_group_of_their_target() {
+        for spec in COMMANDS {
+            let Some(target) = spec.alias_of else {
+                continue;
+            };
+            let canonical = COMMANDS
+                .iter()
+                .find(|item| item.name == target)
+                .unwrap_or_else(|| panic!("{} names a missing target {target}", spec.name));
+            assert_eq!(
+                spec.group, canonical.group,
+                "{} must share the group of {target}",
+                spec.name
+            );
+        }
+    }
+}

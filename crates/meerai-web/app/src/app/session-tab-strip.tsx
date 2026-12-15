@@ -155,7 +155,7 @@ export function SessionTabStrip({
         role="tablist"
         aria-label="Open sessions"
         onKeyDown={handleKeyDown}
-        className="bg-surface border-border flex min-w-0 items-center gap-0.5 overflow-hidden rounded-full border p-0.5"
+        className="border-border bg-muted/50 flex min-w-0 items-center gap-0.5 overflow-hidden rounded-md border p-0.5"
       >
         <div ref={navRef} className="flex min-w-0 flex-1 items-center gap-0.5">
           {shown.map((id) => {
@@ -183,8 +183,8 @@ export function SessionTabStrip({
                 className={cn(
                   "group relative flex h-6 basis-0 items-center gap-1 rounded-full pr-1 pl-2.5 transition-all",
                   active
-                    ? "bg-surface-active text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                    ? "border-accent-line bg-surface-active text-foreground border shadow-2xs"
+                    : "text-muted-foreground hover:bg-surface-hover hover:text-foreground border border-transparent",
                 )}
               >
                 <button
@@ -197,7 +197,7 @@ export function SessionTabStrip({
                   aria-selected={active}
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectSession(id)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full text-left outline-none focus-visible:ring-ring/40 focus-visible:ring-2"
+                  className="focus-visible:ring-ring/40 flex min-w-0 flex-1 items-center gap-1.5 rounded-full text-left outline-none focus-visible:ring-2"
                   title={`${title} (Alt+${index + 1})`}
                 >
                   <span
@@ -220,7 +220,7 @@ export function SessionTabStrip({
                   aria-label={`Close ${title}`}
                   tabIndex={active ? 0 : -1}
                   onClick={() => onCloseTab(id)}
-                  className="text-faint hover:bg-surface-high hover:text-foreground shrink-0 rounded-full p-0.5 opacity-100 transition-opacity outline-none group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:ring-ring/40 focus-visible:ring-2 [@media(hover:hover)]:opacity-0"
+                  className="text-faint hover:bg-surface-high hover:text-foreground focus-visible:ring-ring/40 shrink-0 rounded-full p-0.5 opacity-100 transition-opacity outline-none group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:ring-2 [@media(hover:hover)]:opacity-0"
                 >
                   <HugeiconsIcon
                     icon={Cancel01Icon}

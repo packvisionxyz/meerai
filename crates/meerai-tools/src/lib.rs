@@ -1,4 +1,5 @@
 pub mod code;
+mod exec;
 pub mod lsp;
 pub mod net_proxy;
 pub mod repo_map;
@@ -15,5 +16,5 @@ pub use search_as_code::{ScriptLanguage, SearchAsCodeToolset};
 pub use web::WebTools;
 pub use world::{
     BubblewrapWorld, ExecutionWorld, HostWorld, SandboxPolicy, SeatbeltWorld, SharedEnvResolver,
-    WorldCommand, WorldExecOutcome, detect_execution_world,
+    SharedNetworkPolicyResolver, WorldCommand, WorldExecOutcome, detect_execution_world,
 };

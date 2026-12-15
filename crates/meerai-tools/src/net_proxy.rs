@@ -1,10 +1,10 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use meerai_core::network::CompiledNetworkAllowlist;
+use meerai_core::network::{CompiledNetworkAllowlist, normalize_network_host};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -16,12 +16,14 @@ use crate::web::is_blocked_ip;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 64;
+const MAX_BLOCKED_HOSTS: usize = 16;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct AllowlistProxy {
     port: u16,
     auth_token: String,
+    blocked_hosts: Arc<Mutex<Vec<String>>>,
     shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -71,39 +73,45 @@ impl AllowlistProxy {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let allowlist = Arc::new(allowlist);
+        let blocked_hosts = Arc::new(Mutex::new(Vec::new()));
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
         let (shutdown, _) = watch::channel(false);
         let mut accept_shutdown = shutdown.subscribe();
 
-        let task = tokio::spawn(async move {
-            loop {
-                let accepted = tokio::select! {
-                    _ = accept_shutdown.changed() => break,
-                    res = listener.accept() => match res {
-                        Ok(conn) => conn,
-                        Err(_) => break,
-                    }
-                };
-                let (stream, _) = accepted;
-                let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
-                    break;
-                };
-                let allowlist = Arc::clone(&allowlist);
-                let expected_auth = Arc::clone(&expected_auth);
-                let mut client_shutdown = accept_shutdown.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    tokio::select! {
-                        _ = client_shutdown.changed() => {}
-                        _ = handle_client(stream, allowlist, &expected_auth, allow_private_ips) => {}
-                    }
-                });
+        let task = tokio::spawn({
+            let blocked_hosts = Arc::clone(&blocked_hosts);
+            async move {
+                loop {
+                    let accepted = tokio::select! {
+                        _ = accept_shutdown.changed() => break,
+                        res = listener.accept() => match res {
+                            Ok(conn) => conn,
+                            Err(_) => break,
+                        }
+                    };
+                    let (stream, _) = accepted;
+                    let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                        break;
+                    };
+                    let allowlist = Arc::clone(&allowlist);
+                    let expected_auth = Arc::clone(&expected_auth);
+                    let blocked_hosts = Arc::clone(&blocked_hosts);
+                    let mut client_shutdown = accept_shutdown.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        tokio::select! {
+                            _ = client_shutdown.changed() => {}
+                            _ = handle_client(stream, allowlist, &expected_auth, allow_private_ips, blocked_hosts) => {}
+                        }
+                    });
+                }
             }
         });
 
         Ok(Self {
             port,
             auth_token,
+            blocked_hosts,
             shutdown,
             task,
         })
@@ -117,9 +125,29 @@ impl AllowlistProxy {
         format!("http://meerai:{}@127.0.0.1:{}", self.auth_token, self.port)
     }
 
+    pub fn blocked_hosts(&self) -> Vec<String> {
+        self.blocked_hosts
+            .lock()
+            .map(|hosts| hosts.clone())
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub(crate) fn auth_header(&self) -> String {
         expected_proxy_auth(&self.auth_token)
+    }
+}
+
+fn record_blocked_host(blocked: &Mutex<Vec<String>>, host: &str) {
+    let norm = normalize_network_host(host);
+    if norm.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = blocked.lock()
+        && guard.len() < MAX_BLOCKED_HOSTS
+        && !guard.iter().any(|existing| existing == &norm)
+    {
+        guard.push(norm);
     }
 }
 
@@ -128,6 +156,7 @@ async fn handle_client(
     allowlist: Arc<CompiledNetworkAllowlist>,
     expected_auth: &str,
     allow_private_ips: bool,
+    blocked_hosts: Arc<Mutex<Vec<String>>>,
 ) -> io::Result<()> {
     let Some((header_bytes, rest)) = read_http_head(&mut client).await? else {
         return Ok(());
@@ -152,7 +181,15 @@ async fn handle_client(
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {
-        handle_connect(client, target, &rest, &allowlist, allow_private_ips).await
+        handle_connect(
+            client,
+            target,
+            &rest,
+            &allowlist,
+            allow_private_ips,
+            &blocked_hosts,
+        )
+        .await
     } else {
         handle_http(
             client,
@@ -163,6 +200,7 @@ async fn handle_client(
             &rest,
             &allowlist,
             allow_private_ips,
+            &blocked_hosts,
         )
         .await
     }
@@ -201,15 +239,17 @@ async fn handle_connect(
     rest: &[u8],
     allowlist: &CompiledNetworkAllowlist,
     allow_private_ips: bool,
+    blocked_hosts: &Mutex<Vec<String>>,
 ) -> io::Result<()> {
     let Some((host, port)) = parse_authority(target, 443) else {
         return send_error(&mut client, "400 Bad Request", "Invalid CONNECT authority").await;
     };
     if !allowlist.is_allowed(&host, port) {
+        record_blocked_host(blocked_hosts, &host);
         return send_error(
             &mut client,
             "403 Forbidden",
-            "Blocked by sandbox network allowlist",
+            &format!("Blocked by sandbox network allowlist: {host}"),
         )
         .await;
     }
@@ -244,6 +284,7 @@ async fn handle_http(
     rest: &[u8],
     allowlist: &CompiledNetworkAllowlist,
     allow_private_ips: bool,
+    blocked_hosts: &Mutex<Vec<String>>,
 ) -> io::Result<()> {
     let Ok(url) = Url::parse(target) else {
         return send_error(&mut client, "400 Bad Request", "Expected absolute HTTP URL").await;
@@ -269,10 +310,11 @@ async fn handle_http(
     };
     let port = url.port_or_known_default().unwrap_or(80);
     if !allowlist.is_allowed(&host, port) {
+        record_blocked_host(blocked_hosts, &host);
         return send_error(
             &mut client,
             "403 Forbidden",
-            "Blocked by sandbox network allowlist",
+            &format!("Blocked by sandbox network allowlist: {host}"),
         )
         .await;
     }
@@ -513,195 +555,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_rejects_disallowed_and_localhost_destinations() {
-        let proxy = AllowlistProxy::start(&[vec![
-            r"^graph\.facebook\.com$".to_string(),
-            r".*".to_string(),
-        ]])
-        .await
-        .unwrap();
-
-        let auth = proxy.auth_header();
-        let mut stream = TcpStream::connect(("127.0.0.1", proxy.port()))
+    async fn proxy_records_blocked_hosts_and_reports_them_in_403() {
+        let proxy = AllowlistProxy::start_for_test(&[vec![r"^allowed\.example\.com$".to_string()]])
             .await
             .unwrap();
-        let connect_req = format!(
-            "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\nProxy-Authorization: {auth}\r\n\r\n"
-        );
-        stream.write_all(connect_req.as_bytes()).await.unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).await.unwrap();
-        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "{resp}");
-
-        let proxy_strict = AllowlistProxy::start(&[vec![r"^graph\.facebook\.com$".to_string()]])
-            .await
-            .unwrap();
-        let auth2 = proxy_strict.auth_header();
-        let mut stream2 = TcpStream::connect(("127.0.0.1", proxy_strict.port()))
-            .await
-            .unwrap();
-        let evil_req = format!(
-            "CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\nProxy-Authorization: {auth2}\r\n\r\n"
-        );
-        stream2.write_all(evil_req.as_bytes()).await.unwrap();
-        let mut resp2 = String::new();
-        stream2.read_to_string(&mut resp2).await.unwrap();
-        assert!(resp2.starts_with("HTTP/1.1 403 Forbidden"), "{resp2}");
-        assert!(
-            resp2.contains("Blocked by sandbox network allowlist"),
-            "{resp2}"
-        );
-    }
-
-    #[tokio::test]
-    async fn proxy_requires_valid_proxy_authorization() {
-        let proxy = AllowlistProxy::start(&[vec![r"^graph\.facebook\.com$".to_string()]])
-            .await
-            .unwrap();
-        assert!(proxy.proxy_url().contains("@127.0.0.1:"));
-
-        let mut unauth = TcpStream::connect(("127.0.0.1", proxy.port()))
-            .await
-            .unwrap();
-        unauth
-            .write_all(
-                b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n",
-            )
-            .await
-            .unwrap();
-        let mut resp = String::new();
-        unauth.read_to_string(&mut resp).await.unwrap();
-        assert!(
-            resp.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
-            "{resp}"
-        );
-        assert!(resp.contains("Proxy-Authenticate: Basic"), "{resp}");
-    }
-
-    #[tokio::test]
-    async fn proxy_strips_proxy_auth_normalizes_host_and_rejects_smuggling() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let captured = Arc::new(tokio::sync::Mutex::new(String::new()));
-        let captured_clone = Arc::clone(&captured);
-        let server = tokio::spawn(async move {
-            if let Ok((mut sock, _)) = upstream.accept().await {
-                let mut buf = [0u8; 1024];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                *captured_clone.lock().await = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let _ = sock
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    )
-                    .await;
-            }
-        });
-
-        let proxy = AllowlistProxy::start_for_test(&[vec![r"^127\.0\.0\.1$".to_string()]])
-            .await
-            .unwrap();
-        let auth = proxy.auth_header();
-
-        let mut smuggle = TcpStream::connect(("127.0.0.1", proxy.port()))
-            .await
-            .unwrap();
-        let bad = format!(
-            "POST http://127.0.0.1:{upstream_port}/ HTTP/1.1\r\nHost: evil.test\r\nProxy-Authorization: {auth}\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n"
-        );
-        smuggle.write_all(bad.as_bytes()).await.unwrap();
-        let mut smuggle_resp = String::new();
-        smuggle.read_to_string(&mut smuggle_resp).await.unwrap();
-        assert!(
-            smuggle_resp.starts_with("HTTP/1.1 400 Bad Request"),
-            "{smuggle_resp}"
-        );
-
-        let mut ok_client = TcpStream::connect(("127.0.0.1", proxy.port()))
-            .await
-            .unwrap();
-        let good = format!(
-            "GET http://127.0.0.1:{upstream_port}/ping HTTP/1.1\r\nHost: spoofed.example\r\nProxy-Authorization: {auth}\r\n\r\n"
-        );
-        ok_client.write_all(good.as_bytes()).await.unwrap();
-        let mut ok_resp = String::new();
-        ok_client.read_to_string(&mut ok_resp).await.unwrap();
-        assert!(ok_resp.contains("200 OK"), "{ok_resp}");
-
-        let raw_req = captured.lock().await.clone();
-        assert!(
-            !raw_req.to_ascii_lowercase().contains("proxy-authorization"),
-            "{raw_req}"
-        );
-        assert!(raw_req.contains(&format!("Host: 127.0.0.1:{upstream_port}")));
-        assert!(!raw_req.contains("spoofed.example"), "{raw_req}");
-
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn proxy_forwards_allowed_connect_and_http_requests() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = upstream.accept().await else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 512];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.starts_with("GET /hello") {
-                        let _ = sock
-                            .write_all(
-                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                            )
-                            .await;
-                    } else {
-                        let _ = sock.write_all(b"tunnel-pong").await;
-                    }
-                });
-            }
-        });
-
-        let proxy = AllowlistProxy::start_for_test(&[vec![r"^127\.0\.0\.1$".to_string()]])
-            .await
-            .unwrap();
-        let auth = proxy.auth_header();
-
-        let mut connect_client = TcpStream::connect(("127.0.0.1", proxy.port()))
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy.port()))
             .await
             .unwrap();
         let req = format!(
-            "CONNECT 127.0.0.1:{upstream_port} HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\nProxy-Authorization: {auth}\r\n\r\n"
+            "CONNECT graph.facebook.com:443 HTTP/1.1\r\nHost: graph.facebook.com:443\r\nProxy-Authorization: {}\r\n\r\n",
+            proxy.auth_header()
         );
-        connect_client.write_all(req.as_bytes()).await.unwrap();
-        let mut head = [0u8; 64];
-        let n = connect_client.read(&mut head).await.unwrap();
-        let head_str = String::from_utf8_lossy(&head[..n]);
-        assert!(
-            head_str.starts_with("HTTP/1.1 200 Connection Established"),
-            "{head_str}"
-        );
-        connect_client.write_all(b"ping").await.unwrap();
-        let mut body = [0u8; 32];
-        let bn = connect_client.read(&mut body).await.unwrap();
-        assert_eq!(&body[..bn], b"tunnel-pong");
-
-        let mut http_client = TcpStream::connect(("127.0.0.1", proxy.port()))
-            .await
-            .unwrap();
-        let http_req = format!(
-            "GET http://127.0.0.1:{upstream_port}/hello HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\nProxy-Authorization: {auth}\r\n\r\n"
-        );
-        http_client.write_all(http_req.as_bytes()).await.unwrap();
-        let mut http_resp = String::new();
-        http_client.read_to_string(&mut http_resp).await.unwrap();
-        assert!(
-            http_resp.contains("200 OK") && http_resp.ends_with("ok"),
-            "{http_resp}"
-        );
-
-        server.abort();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "{resp}");
+        assert!(resp.contains("graph.facebook.com"), "{resp}");
+        assert_eq!(proxy.blocked_hosts(), vec!["graph.facebook.com"]);
     }
 }

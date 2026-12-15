@@ -275,7 +275,7 @@ export function McpServersDialog({
               return (
                 <div
                   key={srv.name}
-                  className="border-border bg-surface-subtle/60 space-y-2.5 rounded-2xl border p-3.5"
+                  className="border-hairline bg-surface-subtle/60 space-y-2.5 rounded-2xl border p-3.5"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-foreground font-semibold">
@@ -386,7 +386,7 @@ export function McpServersDialog({
                   )}
 
                   {tokenTarget === srv.name && (
-                    <div className="border-border bg-background flex flex-wrap gap-2 rounded-xl border p-2.5">
+                    <div className="border-hairline bg-background flex flex-wrap gap-2 rounded-xl border p-2.5">
                       <Input
                         type="password"
                         aria-label={`Bearer token for ${srv.name}`}
@@ -435,7 +435,7 @@ export function McpServersDialog({
             })
           )}
           {message && (
-            <pre className="border-border/60 bg-surface text-muted-foreground text-2xs max-h-28 overflow-auto rounded-xl border p-2.5 font-mono">
+            <pre className="border-hairline bg-surface text-muted-foreground text-2xs max-h-28 overflow-auto rounded-xl border p-2.5 font-mono">
               {message}
             </pre>
           )}

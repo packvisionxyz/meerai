@@ -257,6 +257,16 @@ impl MultiTurnAgent {
             request
         };
         let before = estimate_context_tokens(&self.request_messages());
+        let trigger_label = match trigger {
+            CompactionTrigger::Manual => "manual",
+            CompactionTrigger::Pressure => "pressure",
+            CompactionTrigger::ContextOverflow => "overflow",
+        };
+        self.enter_activity_phase(
+            TurnPhase::Compacting,
+            Some(trigger_label.to_string()),
+            event_tx,
+        );
 
         let mut budget_error: Option<TurnError> = None;
         let summary = match clock.and_then(|clock| clock.remaining().map(|left| (clock, left))) {
@@ -387,28 +397,6 @@ impl MultiTurnAgent {
         request: ChatRequest,
         cancel: &CancellationToken,
     ) -> Result<(String, Option<Usage>)> {
-        let mut options = ChatOptions::default()
-            .with_capture_content(true)
-            .with_capture_usage(true)
-            .with_stream_header_timeout(STREAM_HEADER_TIMEOUT)
-            .with_stream_read_timeout(STREAM_READ_TIMEOUT)
-            .with_extra_headers(Headers::from([
-                ("x-opencode-session", self.session_id.as_str()),
-                ("x-session-id", self.session_id.as_str()),
-                ("user-agent", MEERAI_USER_AGENT),
-            ]));
-        let plan_usage = self
-            .harness
-            .as_ref()
-            .is_some_and(|harness| harness.config.plan_usage);
-        if !plan_usage
-            && self
-                .harness
-                .as_ref()
-                .is_none_or(|harness| harness.config.prompt_caching)
-        {
-            options = options.with_cache_control(CacheControl::Ephemeral);
-        }
         let model = self
             .harness
             .as_ref()
@@ -428,6 +416,28 @@ impl MultiTurnAgent {
         let summary_provider = (model == self.model)
             .then_some(self.provider.as_deref())
             .flatten();
+        let mut options = ChatOptions::default()
+            .with_capture_content(true)
+            .with_capture_usage(true)
+            .with_stream_header_timeout(STREAM_HEADER_TIMEOUT)
+            .with_stream_read_timeout(STREAM_READ_TIMEOUT)
+            .with_extra_headers(session_headers(
+                summary_provider,
+                Some(&model),
+                &self.session_id,
+            ));
+        let plan_usage = self
+            .harness
+            .as_ref()
+            .is_some_and(|harness| harness.config.plan_usage);
+        if !plan_usage
+            && self
+                .harness
+                .as_ref()
+                .is_none_or(|harness| harness.config.prompt_caching)
+        {
+            options = options.with_cache_control(CacheControl::Ephemeral);
+        }
         let flex_mode = super::turn::flex_wire_mode(summary_provider, &model);
         let use_flex = !plan_usage
             && self
@@ -598,6 +608,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        self.enter_activity_phase(
+            TurnPhase::WaitingApproval,
+            Some("spend".to_string()),
+            event_tx,
+        );
         let outcome = self
             .await_decision(&request_id, event_tx, cancel, inbox, clock)
             .await;
@@ -769,6 +784,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        self.enter_activity_phase(
+            TurnPhase::WaitingApproval,
+            Some("budget".to_string()),
+            event_tx,
+        );
         let outcome = self
             .await_decision(&request_id, event_tx, cancel, inbox, clock)
             .await;

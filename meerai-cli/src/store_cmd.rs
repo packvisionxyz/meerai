@@ -74,6 +74,19 @@ pub(crate) fn run_memory(command: MemoryCommand) -> Result<()> {
                 if memory.pinned { "pinned" } else { "unpinned" }
             );
         }
+        MemoryCommand::Compact {
+            project,
+            include_pinned,
+        } => {
+            let outcome = repo.compact_deterministic(&project_root(project), include_pinned)?;
+            println!(
+                "Compacted memories: {} -> {} ({} removed, {} merged)",
+                outcome.before_count,
+                outcome.after_count,
+                outcome.removed_count,
+                outcome.merged_count
+            );
+        }
     }
     Ok(())
 }

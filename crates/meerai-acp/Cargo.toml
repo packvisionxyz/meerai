@@ -11,7 +11,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent-client-protocol = { version = "5.3.0", features = ["process"] }
+agent-client-protocol = { workspace = true }
 anyhow = { workspace = true }
 meerai-agents = { workspace = true }
 meerai-core = { workspace = true }

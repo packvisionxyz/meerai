@@ -41,6 +41,14 @@ BORDER = (0x26, 0x2C, 0x36)
 TEAL_TOP = (0x5E, 0xEA, 0xD4)
 TEAL_BOTTOM = (0x2D, 0xD4, 0xBF)
 
+TRAY_STATUS_DOTS: dict[str, tuple[int, int, int]] = {
+    "stopped": (0x8C, 0x8C, 0x8C),
+    "starting": (0x51, 0xA2, 0xFF),
+    "running": (0x4A, 0xDE, 0x80),
+    "attention": (0xFB, 0xBF, 0x24),
+    "error": (0xFF, 0x64, 0x67),
+}
+
 
 def lerp_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[float, float, float]:
     return (
@@ -202,6 +210,111 @@ def generate_assets(out_dir: Path) -> list[Path]:
     ]
 
 
+def render_tray_rgba(
+    size: int,
+    dot_color: tuple[int, int, int],
+    samples: int = 4,
+) -> bytearray:
+    buf = bytearray(size * size * 4)
+    outer_half = 30.0 / 64.0
+    outer_r = 7.0 / 32.0
+    inner_half = 28.0 / 64.0
+    inner_r = 6.0 / 32.0
+    dot_cx = 0.78
+    dot_cy = 0.78
+    dot_r = 0.19
+    dot_ring_r = 0.24
+    inv_samples = 1.0 / (samples * samples)
+
+    for y in range(size):
+        for x in range(size):
+            r_sum = 0.0
+            g_sum = 0.0
+            b_sum = 0.0
+            a_sum = 0.0
+            for sy in range(samples):
+                ny = (y + (sy + 0.5) / samples) / size
+                for sx in range(samples):
+                    nx = (x + (sx + 0.5) / samples) / size
+                    dx = nx - dot_cx
+                    dy = ny - dot_cy
+                    dist2 = dx * dx + dy * dy
+                    if dist2 <= dot_r * dot_r:
+                        cr, cg, cb = dot_color
+                        a_sum += 255.0
+                    elif dist2 <= dot_ring_r * dot_ring_r:
+                        cr, cg, cb = BG_BOTTOM
+                        a_sum += 255.0
+                    elif not in_rounded_rect(nx, ny, outer_half, outer_r):
+                        continue
+                    else:
+                        if in_block_m(nx, ny):
+                            t = max(0.0, min(1.0, (ny - 0.25) / 0.5))
+                            cr, cg, cb = lerp_rgb(TEAL_TOP, TEAL_BOTTOM, t)
+                        elif not in_rounded_rect(nx, ny, inner_half, inner_r):
+                            cr, cg, cb = BORDER
+                        else:
+                            t = max(0.0, min(1.0, (nx + ny) * 0.5))
+                            cr, cg, cb = lerp_rgb(BG_TOP, BG_BOTTOM, t)
+                        a_sum += 255.0
+                    r_sum += cr
+                    g_sum += cg
+                    b_sum += cb
+
+            idx = (y * size + x) * 4
+            if a_sum > 0.0:
+                alpha_norm = a_sum * inv_samples
+                scale = inv_samples / (alpha_norm / 255.0)
+                buf[idx] = min(255, round(r_sum * scale))
+                buf[idx + 1] = min(255, round(g_sum * scale))
+                buf[idx + 2] = min(255, round(b_sum * scale))
+                buf[idx + 3] = min(255, round(alpha_norm))
+    return buf
+
+
+def generate_desktop_assets(desktop_dir: Path) -> list[Path]:
+    written: list[Path] = []
+
+    macos_icon_dir = (
+        desktop_dir
+        / "macos"
+        / "Runner"
+        / "Assets.xcassets"
+        / "AppIcon.appiconset"
+    )
+    if macos_icon_dir.is_dir():
+        for size in (16, 32, 64, 128, 256, 512, 1024):
+            samples = 2 if size >= 256 else 4
+            png_bytes = encode_png(size, render_rgba(size, samples=samples))
+            out_path = macos_icon_dir / f"app_icon_{size}.png"
+            out_path.write_bytes(png_bytes)
+            written.append(out_path)
+
+    win_ico = desktop_dir / "windows" / "runner" / "resources" / "app_icon.ico"
+    if win_ico.parent.is_dir():
+        ico_sizes = [
+            (16, encode_png(16, render_rgba(16, samples=4))),
+            (32, encode_png(32, render_rgba(32, samples=4))),
+            (48, encode_png(48, render_rgba(48, samples=4))),
+            (256, encode_png(256, render_rgba(256, samples=2))),
+        ]
+        win_ico.write_bytes(encode_ico(ico_sizes))
+        written.append(win_ico)
+
+    tray_dir = desktop_dir / "assets" / "tray"
+    tray_dir.mkdir(parents=True, exist_ok=True)
+    for name, dot_color in TRAY_STATUS_DOTS.items():
+        png_16 = encode_png(16, render_tray_rgba(16, dot_color, samples=4))
+        png_32 = encode_png(32, render_tray_rgba(32, dot_color, samples=4))
+        png_path = tray_dir / f"tray_{name}.png"
+        ico_path = tray_dir / f"tray_{name}.ico"
+        png_path.write_bytes(png_32)
+        ico_path.write_bytes(encode_ico([(16, png_16), (32, png_32)]))
+        written.extend([png_path, ico_path])
+
+    return written
+
+
 def parse_args(default_out: Path) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="gen-favicon.py",
@@ -213,6 +326,11 @@ def parse_args(default_out: Path) -> argparse.Namespace:
         default=default_out,
         help="Destination directory for SVG and favicon assets",
     )
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="Also generate macOS/Windows app icons and system tray icons in meerai-desktop.",
+    )
     return parser.parse_args()
 
 
@@ -220,6 +338,8 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     args = parse_args(repo_root / "crates" / "meerai-web" / "assets")
     written = generate_assets(args.out.resolve())
+    if args.desktop:
+        written.extend(generate_desktop_assets(repo_root / "meerai-desktop"))
     for path in written:
         print(f"wrote {os.path.relpath(path, repo_root)} ({path.stat().st_size} bytes)")
     return 0

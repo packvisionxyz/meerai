@@ -42,8 +42,8 @@ const WORKSPACE: WorkspaceOverviewDto = {
     mcp_trust: "trusted",
     hooks_trust: "absent",
     tools_trust: "absent",
-    telegram_trust: "absent",
     crons_trust: "absent",
+    connectors_trust: "absent",
     hub_yml_trust: "absent",
     warnings: [],
   },
@@ -113,28 +113,9 @@ const CATALOG: WorkspaceCatalogDto = {
   default_temperature: null,
   max_cost_usd: null,
   cost_window: "daily",
-  network_policy: null,
-  telegram: {
-    configured: false,
-    enabled: false,
-    trust_state: "absent",
-    token_stored: false,
-    token_env: null,
-    chat_id: 0,
-    allowed_user_ids: [],
-    api_base_url: null,
-    notify_approvals: true,
-    notify_permissions: true,
-    notify_questions: true,
-    notify_failures: true,
-    notify_completions: true,
-    allow_chat: true,
-    poll_timeout_secs: 25,
-    connected: false,
-    bot_username: null,
-    last_error: null,
-    last_poll_at_ms: null,
-  },
+  dispatch_held: false,
+  network_policy: null,  connectors: [],
+  connector_packs: [],
   mcp_servers: [],
   subagents: [
     {
@@ -295,6 +276,8 @@ describe("HubFlowBoard", () => {
   })
 
   function renderBoard() {
+    const onSessionEventsLoaded = vi.fn()
+
     render(
       <HubFlowBoard
         workspace={WORKSPACE}
@@ -316,7 +299,7 @@ describe("HubFlowBoard", () => {
         onOpenOps={vi.fn()}
         onOpenWorkspaceSettings={vi.fn()}
         onInspectSession={vi.fn()}
-        onSessionEventsLoaded={vi.fn()}
+        onSessionEventsLoaded={onSessionEventsLoaded}
         onThreadsLoaded={vi.fn()}
         onCatalogUpdated={vi.fn()}
         onRefresh={onRefresh}
@@ -373,6 +356,8 @@ describe("HubFlowBoard", () => {
         updated_at_ms: 100,
       },
     }
+
+    const onSessionEventsLoaded = vi.fn()
 
     render(
       <HubFlowBoard
@@ -452,7 +437,7 @@ describe("HubFlowBoard", () => {
         onOpenOps={vi.fn()}
         onOpenWorkspaceSettings={vi.fn()}
         onInspectSession={vi.fn()}
-        onSessionEventsLoaded={vi.fn()}
+        onSessionEventsLoaded={onSessionEventsLoaded}
         onThreadsLoaded={vi.fn()}
         onCatalogUpdated={vi.fn()}
         onRefresh={onRefresh}
@@ -549,6 +534,8 @@ describe("HubFlowBoard", () => {
       },
     ]
 
+    const onSessionEventsLoaded = vi.fn()
+
     render(
       <HubFlowBoard
         workspace={WORKSPACE}
@@ -570,7 +557,7 @@ describe("HubFlowBoard", () => {
         onOpenOps={vi.fn()}
         onOpenWorkspaceSettings={vi.fn()}
         onInspectSession={vi.fn()}
-        onSessionEventsLoaded={vi.fn()}
+        onSessionEventsLoaded={onSessionEventsLoaded}
         onThreadsLoaded={vi.fn()}
         onCatalogUpdated={vi.fn()}
         onRefresh={onRefresh}
@@ -587,10 +574,163 @@ describe("HubFlowBoard", () => {
     expect(region.textContent).toContain("builder $0.4200")
 
     fireEvent.click(screen.getByLabelText("Permissions and skills for builder"))
-    fireEvent.click(await screen.findByRole("radio", { name: /^Done/ }))
+    fireEvent.click(await screen.findByRole("radio", { name: /^Plan/ }))
     await waitFor(() => {
       expect(screen.getByText("Cost cap")).toBeTruthy()
       expect(screen.getByText("$0.4200 / $2.0000 (daily)")).toBeTruthy()
+    })
+  })
+
+  it("shows live worker thinking alongside streaming text and lets operator steer a running worker", async () => {
+    const runningRun: HubRunDto = {
+      id: "run-live-1",
+      agent_id: "worker-1",
+      trigger_id: null,
+      task_id: "task-1",
+      parent_run_id: null,
+      session_id: "ses-w1",
+      prompt: "Build dashboard",
+      origin: "manual",
+      state: "running",
+      parked_reason: null,
+      started_at_ms: Date.now() - 10_000,
+      ended_at_ms: null,
+      last_event_at_ms: Date.now() - 1_000,
+      est_cost_usd: 0.12,
+      error: null,
+    }
+
+    const onSessionEventsLoaded = vi.fn()
+
+    render(
+      <HubFlowBoard
+        workspace={WORKSPACE}
+        agents={[ORCH, WORKER]}
+        runs={[runningRun]}
+        tasks={TASKS}
+        triggers={[]}
+        inbox={[]}
+        permissionRequests={[]}
+        envRequests={[]}
+        catalog={CATALOG}
+        templates={[]}
+        activitiesByAgent={{
+          "worker-1": {
+            agent_id: "worker-1",
+            workspace: WS_PATH,
+            session_id: "ses-w1",
+            kind: "thinking",
+            summary: "Checking component hierarchy",
+            updated_at_ms: 100,
+          },
+        }}
+        sessionViews={{
+          "ses-w1": {
+            sessionId: "ses-w1",
+            live: true,
+            status: "running",
+            provider: "anthropic",
+            model: "claude-sonnet-4",
+            approvalMode: null,
+            effort: null,
+            temperature: null,
+            entries: [
+              {
+                type: "assistant",
+                data: {
+                  id: "a1",
+                  text: "First pass ready.",
+                  reasoning: "Evaluated layout constraints first.",
+                  atMs: 5,
+                },
+              },
+              {
+                type: "toolCall",
+                data: {
+                  id: "t1",
+                  name: "code-read_file",
+                  args: '{"path":"src/App.tsx"}',
+                  status: "done",
+                  output: "ok",
+                  editDiff: null,
+                },
+              },
+            ],
+            entriesVersion: 1,
+            streamingText: "Drafting updated card component.",
+            streamingReasoning: "Checking token contrast ratios before editing.",
+            totalEntries: 2,
+            hasMore: false,
+            nextBefore: null,
+            activeTool: null,
+            usage: {},
+            metrics: {
+              turnCount: 1,
+              toolCalls: 1,
+              sessionPromptTokens: 0,
+              sessionCompletionTokens: 0,
+              sessionTotalTokens: 0,
+              sessionCachedTokens: 0,
+              sessionCacheCreationTokens: 0,
+            },
+            context: null,
+            loopState: null,
+            expandedDigests: {},
+            expandedTools: {},
+            expandedReasoning: {},
+            expandedErrors: {},
+            expandedSubagents: {},
+          },
+        }}
+        threadsByAgent={{}}
+        onOpenChat={vi.fn()}
+        onOpenSession={vi.fn()}
+        onOpenAgentForm={vi.fn()}
+        onOpenOps={vi.fn()}
+        onOpenWorkspaceSettings={vi.fn()}
+        onInspectSession={vi.fn()}
+        onSessionEventsLoaded={onSessionEventsLoaded}
+        onThreadsLoaded={vi.fn()}
+        onCatalogUpdated={vi.fn()}
+        onRefresh={onRefresh}
+        onError={onError}
+      />,
+    )
+
+    fireEvent.click(screen.getByText("builder", { selector: "div" }))
+    await waitFor(() => {
+      expect(screen.getByLabelText("Live worker thinking")).toBeTruthy()
+    })
+    expect(
+      screen.getByText("Checking token contrast ratios before editing."),
+    ).toBeTruthy()
+    expect(screen.getByText("Drafting updated card component.")).toBeTruthy()
+    expect(screen.getByText("code-read_file")).toBeTruthy()
+
+    const steerBox = screen.getByLabelText("Instruct builder")
+    fireEvent.change(steerBox, { target: { value: "Focus on mobile layout" } })
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }))
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/hub/runs/run-live-1/amend",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            steer: "Focus on mobile layout",
+            approval_mode: null,
+            max_session_tokens: null,
+            max_cost_usd: null,
+          }),
+        }),
+      )
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/hub/sessions/ses-w1/events?limit=100",
+        expect.anything(),
+      )
+      expect(onSessionEventsLoaded).toHaveBeenCalledWith(
+        expect.objectContaining({ session_id: "ses-w1" }),
+      )
     })
   })
 })

@@ -39,6 +39,7 @@ import {
 export type HubDisplayMode = "classic" | "board"
 export type HubTab = "chat" | "team" | "work" | "triggers" | "ops" | "workspace"
 export type HubWorkTab = "active" | "history"
+export type HubChatThreadSelection = "auto" | "new"
 export type HubWorkspaceSection =
   | "general"
   | "brain"
@@ -58,6 +59,8 @@ export type HubModal =
     }
   | { kind: "triggerForm"; workspace: string; defaultAgentId?: string }
   | { kind: "trustReview"; workspace: WorkspaceOverviewDto }
+  | { kind: "approval"; item: InboxItemDto }
+  | { kind: "question"; item: InboxItemDto }
   | { kind: "sessionRecovery"; item: InboxItemDto }
   | { kind: "notifications" }
 
@@ -120,7 +123,7 @@ export interface HubState {
   workTab: HubWorkTab
   workspaceSection: HubWorkspaceSection
   railOpen: boolean
-  requestsPanelOpen: boolean
+  inspectorOpen: boolean
   agents: HubAgentDto[]
   runs: HubRunDto[]
   tasks: HubTaskDto[]
@@ -141,12 +144,15 @@ export interface HubState {
   openChatSessions: string[]
   activeChatAgentId: string | null
   activeChatSessionId: string | null
+  chatThreadSelection: HubChatThreadSelection
   draftsBySession: Record<string, string>
   attachmentsBySession: Record<string, PromptAttachmentDto[]>
   activeModal: HubModal | null
   revealedSecret: RevealedSecretBanner | null
   errorBanner: string | null
   attentionOpen: boolean
+  attentionExpanded: boolean
+  diagnoseOpen: boolean
   attentionFilter: AttentionKind | null
   mcpOAuthPending: Record<
     string,
@@ -164,6 +170,7 @@ export type HubAction =
   | { type: "setConnection"; connection: ConnectionState }
   | { type: "applyBootstrap"; payload: HubBootstrapPayload }
   | { type: "setWorkspaces"; workspaces: WorkspaceOverviewDto[] }
+  | { type: "upsertWorkspace"; workspace: WorkspaceOverviewDto }
   | {
       type: "setWorkspaceCatalog"
       workspace: string
@@ -214,8 +221,9 @@ export type HubAction =
   | { type: "setWorkTab"; tab: HubWorkTab }
   | { type: "setWorkspaceSection"; section: HubWorkspaceSection }
   | { type: "toggleRail"; open?: boolean }
-  | { type: "toggleRequestsPanel"; open?: boolean }
+  | { type: "toggleInspector"; open?: boolean }
   | { type: "selectChatAgent"; agentId: string; sessionId?: string | null }
+  | { type: "startNewChatThread"; agentId: string }
   | { type: "openChatSession"; sessionId: string; agentId?: string }
   | { type: "closeChatSession"; sessionId: string }
   | { type: "setDraft"; sessionId: string; text: string }
@@ -240,6 +248,8 @@ export type HubAction =
   | { type: "setRevealedSecret"; secret: RevealedSecretBanner | null }
   | { type: "setError"; message: string | null }
   | { type: "toggleAttention"; open?: boolean }
+  | { type: "toggleAttentionExpanded"; open?: boolean }
+  | { type: "toggleDiagnose"; open?: boolean }
   | { type: "setAttentionFilter"; filter: AttentionKind | null }
   | { type: "clearMcpOAuthPending"; workspace: string; server: string }
   | { type: "applyHubEvent"; event: HubSseEvent }
@@ -262,7 +272,7 @@ export function createInitialHubState(): HubState {
     workTab: "active",
     workspaceSection: "general",
     railOpen: true,
-    requestsPanelOpen: true,
+    inspectorOpen: true,
     agents: [],
     runs: [],
     tasks: [],
@@ -283,12 +293,15 @@ export function createInitialHubState(): HubState {
     openChatSessions: [],
     activeChatAgentId: null,
     activeChatSessionId: null,
+    chatThreadSelection: "auto",
     draftsBySession: {},
     attachmentsBySession: {},
     activeModal: null,
     revealedSecret: null,
     errorBanner: null,
     attentionOpen: false,
+    attentionExpanded: true,
+    diagnoseOpen: false,
     attentionFilter: null,
     mcpOAuthPending: {},
   }
@@ -491,6 +504,7 @@ function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
         agents: remaining,
         activeChatAgentId: nextAgentId,
         activeChatSessionId: nextSessionId,
+        chatThreadSelection: "auto",
       }
     }
     case "run_updated":
@@ -620,6 +634,9 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         selectedWorkspace,
         activeChatAgentId: nextAgentId,
         activeChatSessionId: nextSessionId,
+        chatThreadSelection: workspaceChanged
+          ? "auto"
+          : state.chatThreadSelection,
         agents: payload.agents,
         runs: payload.runs,
         tasks: payload.tasks,
@@ -643,6 +660,19 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         selectedWorkspace: hasSelected
           ? state.selectedWorkspace
           : (action.workspaces[0]?.workspace ?? null),
+      }
+    }
+    case "upsertWorkspace": {
+      const exists = state.workspaces.some(
+        (w) => w.workspace === action.workspace.workspace,
+      )
+      return {
+        ...state,
+        workspaces: exists
+          ? state.workspaces.map((w) =>
+              w.workspace === action.workspace.workspace ? action.workspace : w,
+            )
+          : [...state.workspaces, action.workspace],
       }
     }
     case "setWorkspaceCatalog":
@@ -678,6 +708,7 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         [action.agentId]: action.threads,
       }
       if (
+        state.chatThreadSelection !== "new" &&
         state.activeChatAgentId === action.agentId &&
         !state.activeChatSessionId &&
         action.threads[0]
@@ -861,6 +892,7 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         attentionFilter: null,
         activeChatAgentId: nextAgentId,
         activeChatSessionId: nextSessionId,
+        chatThreadSelection: "auto",
         inspectedSessionId: null,
         openChatSessions: nextSessionId
           ? appendUnique(state.openChatSessions, nextSessionId)
@@ -877,11 +909,14 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return { ...state, workspaceSection: action.section }
     case "toggleRail":
       return { ...state, railOpen: action.open ?? !state.railOpen }
-    case "toggleRequestsPanel":
+    case "toggleInspector": {
+      const open = action.open ?? !state.inspectorOpen
       return {
         ...state,
-        requestsPanelOpen: action.open ?? !state.requestsPanelOpen,
+        inspectorOpen: open,
+        attentionOpen: open ? state.attentionOpen : false,
       }
+    }
     case "selectChatAgent": {
       const nextSessionId =
         action.sessionId !== undefined
@@ -895,11 +930,19 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         ...state,
         activeChatAgentId: action.agentId,
         activeChatSessionId: nextSessionId,
+        chatThreadSelection: action.sessionId === null ? "new" : "auto",
         openChatSessions: nextSessionId
           ? appendUnique(state.openChatSessions, nextSessionId)
           : state.openChatSessions,
       }
     }
+    case "startNewChatThread":
+      return {
+        ...state,
+        activeChatAgentId: action.agentId,
+        activeChatSessionId: null,
+        chatThreadSelection: "new",
+      }
     case "openChatSession": {
       const inferredAgentId =
         action.agentId ??
@@ -916,24 +959,26 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
         ),
         activeChatSessionId: action.sessionId,
         activeChatAgentId: inferredAgentId ?? state.activeChatAgentId,
+        chatThreadSelection: "auto",
       }
     }
     case "closeChatSession": {
       const nextOpen = state.openChatSessions.filter(
         (id) => id !== action.sessionId,
       )
-      const nextActive =
-        state.activeChatSessionId === action.sessionId
-          ? ((state.activeChatAgentId
-              ? state.threadsByAgent[state.activeChatAgentId]?.find(
-                  (t) => t.session_id !== action.sessionId,
-                )?.session_id
-              : undefined) ?? null)
-          : state.activeChatSessionId
+      const closedActive = state.activeChatSessionId === action.sessionId
+      const nextActive = closedActive
+        ? ((state.activeChatAgentId
+            ? state.threadsByAgent[state.activeChatAgentId]?.find(
+                (t) => t.session_id !== action.sessionId,
+              )?.session_id
+            : undefined) ?? null)
+        : state.activeChatSessionId
       return {
         ...state,
         openChatSessions: nextOpen,
         activeChatSessionId: nextActive,
+        chatThreadSelection: closedActive ? "auto" : state.chatThreadSelection,
       }
     }
     case "setDraft":
@@ -1003,10 +1048,24 @@ export function reduceHubState(state: HubState, action: HubAction): HubState {
       return { ...state, revealedSecret: action.secret }
     case "setError":
       return { ...state, errorBanner: action.message }
-    case "toggleAttention":
+    case "toggleAttention": {
+      const open = action.open ?? !state.attentionOpen
       return {
         ...state,
-        attentionOpen: action.open ?? !state.attentionOpen,
+        attentionOpen: open,
+        attentionExpanded: open,
+        inspectorOpen: open ? true : state.inspectorOpen,
+      }
+    }
+    case "toggleAttentionExpanded":
+      return {
+        ...state,
+        attentionExpanded: action.open ?? !state.attentionExpanded,
+      }
+    case "toggleDiagnose":
+      return {
+        ...state,
+        diagnoseOpen: action.open ?? !state.diagnoseOpen,
       }
     case "setAttentionFilter":
       return { ...state, attentionFilter: action.filter }

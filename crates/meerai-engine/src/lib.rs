@@ -16,8 +16,9 @@ pub use mcp_auth::{
 };
 
 pub use host::{
-    FALLBACK_PROVIDER, HubEnvResolverFactory, HubToolsetFactory, SessionHost, non_empty_env,
-    open_browser, pick_model, resolve_approval_mode, resolve_session_model, split_session_model,
+    FALLBACK_PROVIDER, HubEnvResolverFactory, HubNetworkResolverFactory, HubSecretValuesFactory,
+    HubToolsetFactory, SessionHost, non_empty_env, open_browser, pick_model, resolve_approval_mode,
+    resolve_session_model, split_session_model,
 };
 #[cfg(feature = "hub")]
 pub use hub::{HubBootConfig, HubRuntime, boot_hub_runtime};

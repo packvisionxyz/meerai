@@ -1,7 +1,10 @@
 import type {
   HubAgentDto,
+  HubApprovalKind,
   HubEnvRequestDto,
+  HubEnvRequestKind,
   HubPermissionRequestDto,
+  HubPermissionRequestKind,
   HubRunDto,
   InboxItemDto,
   WorkspaceOverviewDto,
@@ -32,6 +35,9 @@ export interface AttentionItem {
   requestId: string | null
   runId: string | null
   isSecret?: boolean
+  approvalKind?: HubApprovalKind | null
+  permissionKind?: HubPermissionRequestKind
+  envKind?: HubEnvRequestKind
 }
 
 export interface AttentionInput {
@@ -100,8 +106,8 @@ export function workspaceNeedsTrust(ws: WorkspaceOverviewDto): boolean {
     d.mcp_trust === "needs_trust" ||
     d.hooks_trust === "needs_trust" ||
     d.tools_trust === "needs_trust" ||
-    d.telegram_trust === "needs_trust" ||
     d.crons_trust === "needs_trust" ||
+    d.connectors_trust === "needs_trust" ||
     d.hub_yml_trust === "needs_trust"
   )
 }
@@ -112,8 +118,8 @@ function trustDetail(ws: WorkspaceOverviewDto): string {
   if (d.mcp_trust === "needs_trust") parts.push("MCP")
   if (d.hooks_trust === "needs_trust") parts.push("hooks")
   if (d.tools_trust === "needs_trust") parts.push("tools")
-  if (d.telegram_trust === "needs_trust") parts.push("Telegram")
   if (d.crons_trust === "needs_trust") parts.push("crons")
+  if (d.connectors_trust === "needs_trust") parts.push("connectors")
   if (d.hub_yml_trust === "needs_trust") parts.push("blueprint")
   return parts.length > 0
     ? `Untrusted project files: ${parts.join(", ")}.`
@@ -176,11 +182,14 @@ export function buildAttention(
       sessionId: item.session_id,
       requestId: item.request_id,
       runId: item.run_id ?? null,
+      approvalKind:
+        kind === "approval" ? (item.approval_kind ?? null) : undefined,
     })
   }
 
   for (const req of input.permissionRequests ?? []) {
     if (req.workspace !== workspace || !isPermissionOpen(req.status)) continue
+    const isNetwork = req.kind === "network"
     items.push({
       id: `permission:${req.id}`,
       kind: "permission",
@@ -188,15 +197,21 @@ export function buildAttention(
       workspace: req.workspace,
       agentId: req.worker_id,
       agentName: req.worker_name,
-      title: clip(`${req.kind}: ${req.target}`, 88),
+      title: clip(
+        isNetwork ? `Network egress: ${req.target}` : `${req.kind}: ${req.target}`,
+        88,
+      ),
       detail: clip(
-        `${req.requested_level} · ${req.reason || "No reason given."}`,
+        isNetwork
+          ? req.reason || "No reason given."
+          : `${req.requested_level} · ${req.reason || "No reason given."}`,
         160,
       ),
       createdAtMs: req.created_at_ms,
       sessionId: req.session_id,
       requestId: req.id,
       runId: null,
+      permissionKind: req.kind,
     })
   }
 
@@ -216,6 +231,7 @@ export function buildAttention(
       requestId: req.id,
       runId: null,
       isSecret: req.is_secret,
+      envKind: req.kind,
     })
   }
 

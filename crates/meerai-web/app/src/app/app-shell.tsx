@@ -1,6 +1,8 @@
 import { Outlet, useLocation, useNavigate } from "@tanstack/react-router"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 
+import { DiagnoseOverlay } from "@/components/diagnose-overlay.tsx"
+import { SessionDiagnoseStats } from "@/components/session-diagnose-stats.tsx"
 import { Toaster } from "@/components/ui/sonner.tsx"
 import { TooltipProvider } from "@/components/ui/tooltip.tsx"
 import {
@@ -144,6 +146,28 @@ export function AppShell() {
           break
         case "prevSession":
         case "nextSession": {
+          if (mode === "hub") {
+            if (hub.activeTab !== "chat" || !hub.activeChatAgentId) break
+            const threads = hub.threadsByAgent[hub.activeChatAgentId] ?? []
+            if (threads.length === 0) break
+            const currentIdx = hub.activeChatSessionId
+              ? threads.findIndex(
+                  (t) => t.session_id === hub.activeChatSessionId,
+                )
+              : -1
+            const base = currentIdx === -1 ? 0 : currentIdx
+            const delta = intent.kind === "nextSession" ? 1 : -1
+            const next =
+              threads[(base + delta + threads.length) % threads.length]
+            if (next) {
+              dispatchHub({
+                type: "openChatSession",
+                sessionId: next.session_id,
+                agentId: hub.activeChatAgentId,
+              })
+            }
+            break
+          }
           if (visibleTabIds.length === 0) break
           const idx = agent.activeSessionId
             ? visibleTabIds.indexOf(agent.activeSessionId)
@@ -175,6 +199,19 @@ export function AppShell() {
           break
         }
         case "selectTabIndex": {
+          if (mode === "hub") {
+            if (hub.activeTab !== "chat" || !hub.activeChatAgentId) break
+            const threads = hub.threadsByAgent[hub.activeChatAgentId] ?? []
+            const targetThread = threads[intent.index]
+            if (targetThread) {
+              dispatchHub({
+                type: "openChatSession",
+                sessionId: targetThread.session_id,
+                agentId: hub.activeChatAgentId,
+              })
+            }
+            break
+          }
           const targetId = visibleTabIds[intent.index]
           if (targetId)
             dispatchAgent({ type: "selectSession", sessionId: targetId })
@@ -211,7 +248,7 @@ export function AppShell() {
           break
         case "toggleInspector":
           if (mode === "hub") {
-            dispatchHub({ type: "toggleRequestsPanel" })
+            dispatchHub({ type: "toggleInspector" })
           } else {
             dispatchWb({ type: "toggleInspector" })
           }
@@ -234,6 +271,10 @@ export function AppShell() {
     agent.activeSessionId,
     activeTab,
     visibleTabIds,
+    hub.activeTab,
+    hub.activeChatAgentId,
+    hub.activeChatSessionId,
+    hub.threadsByAgent,
     wb.activeModal,
     dispatchAgent,
     dispatchWb,
@@ -253,13 +294,31 @@ export function AppShell() {
     hub.workspaces[0]?.workspace ??
     null
   const hubRequestCount = countPendingRequests(hub, selectedHubWs)
+  const activeAgentSession =
+    mode === "agent"
+      ? (agent.sessions.find(
+          (session) => session.id === agent.activeSessionId,
+        ) ?? null)
+      : null
+  const hubSessionId = hub.activeChatSessionId ?? hub.inspectedSessionId
+  const hubView = hubSessionId
+    ? (hub.sessionViews[hubSessionId] ?? null)
+    : null
+  const hubRun = hubSessionId
+    ? (hub.runs.find((r) => r.session_id === hubSessionId) ?? null)
+    : null
+  const hubAgentId = hubRun?.agent_id ?? hub.activeChatAgentId
+  const hubAgent = hubAgentId
+    ? (hub.agents.find((a) => a.id === hubAgentId) ?? null)
+    : null
+  const diagnoseOpen = mode === "hub" ? hub.diagnoseOpen : wb.diagnoseOpen
 
   return (
     <TooltipProvider delay={300}>
       <div className="bg-background text-foreground flex h-dvh w-screen flex-col overflow-hidden">
         <a
           href="#main-content"
-          className="bg-card text-foreground border-border sr-only rounded-xl border px-3 py-2 text-xs focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50"
+          className="bg-panel text-foreground border-hairline sr-only rounded-xl border px-3 py-2 text-xs focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50"
         >
           Skip to main content
         </a>
@@ -273,7 +332,7 @@ export function AppShell() {
           sessionsRailOpen={wb.sessionsRailOpen}
           inspectorOpen={wb.inspectorOpen}
           hubRailOpen={hub.railOpen}
-          hubRequestsPanelOpen={hub.requestsPanelOpen}
+          hubRequestsPanelOpen={hub.inspectorOpen}
           hubRequestCount={hubRequestCount}
           browserTheme={wb.browserTheme}
           workspaceName={workspaceName}
@@ -283,7 +342,7 @@ export function AppShell() {
           onToggleInspector={() => dispatchWb({ type: "toggleInspector" })}
           onToggleHubRail={() => dispatchHub({ type: "toggleRail" })}
           onToggleHubRequestsPanel={() =>
-            dispatchHub({ type: "toggleRequestsPanel" })
+            dispatchHub({ type: "toggleInspector" })
           }
           onSelectSession={(id) =>
             dispatchAgent({ type: "selectSession", sessionId: id })
@@ -303,13 +362,7 @@ export function AppShell() {
 
         <StatusBar
           connection={mode === "hub" ? hub.connection : agent.connection}
-          activeSession={
-            mode === "agent"
-              ? (agent.sessions.find(
-                  (session) => session.id === agent.activeSessionId,
-                ) ?? null)
-              : null
-          }
+          activeSession={activeAgentSession}
           activeTab={mode === "agent" ? activeTab : null}
           mcpServers={
             mode === "agent" ? (agent.hostInfo?.mcpServers ?? []) : []
@@ -321,8 +374,8 @@ export function AppShell() {
               ? selectedHubWs
               : (agent.hostInfo?.workspaceRoot ?? null)
           }
-          workingRootPath={agent.hostInfo?.workspaceRoot ?? null}
           showMcp={mode === "agent"}
+          diagnoseOpen={diagnoseOpen}
           statusNotice={mode === "agent" ? agent.statusNotice : null}
           onOpenModelPicker={() =>
             dispatchWb({ type: "openModal", modal: { kind: "modelPicker" } })
@@ -343,10 +396,85 @@ export function AppShell() {
           onOpenQueue={() =>
             dispatchWb({ type: "openModal", modal: { kind: "queuedEdit" } })
           }
+          onToggleDiagnose={() => {
+            if (mode === "hub") {
+              dispatchHub({ type: "toggleDiagnose" })
+            } else {
+              dispatchWb({ type: "toggleDiagnose" })
+            }
+          }}
           onOpenHelp={() =>
             dispatchWb({ type: "openModal", modal: { kind: "help" } })
           }
         />
+
+        {mode === "hub" ? (
+          <DiagnoseOverlay
+            open={hub.diagnoseOpen}
+            subtitle={hubAgent?.name ?? null}
+            onClose={() => dispatchHub({ type: "toggleDiagnose", open: false })}
+          >
+            {hubSessionId ? (
+              <SessionDiagnoseStats
+                compact
+                usage={hubView?.usage}
+                context={hubView?.context}
+                loopState={hubView?.loopState}
+                metrics={hubView?.metrics}
+                isRunning={hubView?.status === "running"}
+              />
+            ) : (
+              <p className="text-faint text-2xs py-0.5">
+                Select or start a thread to inspect diagnostics.
+              </p>
+            )}
+            {hubAgent && (
+              <div className="flex items-baseline justify-between gap-3 py-0.5">
+                <span className="text-muted-foreground text-2xs">Agent</span>
+                <span className="text-foreground text-2xs truncate font-mono tabular-nums">
+                  {hubAgent.name}
+                </span>
+              </div>
+            )}
+            {hubRun && (
+              <div className="flex items-baseline justify-between gap-3 py-0.5">
+                <span className="text-muted-foreground text-2xs">Run</span>
+                <span className="text-foreground text-2xs truncate font-mono tabular-nums">
+                  {hubRun.state}
+                </span>
+              </div>
+            )}
+          </DiagnoseOverlay>
+        ) : (
+          <DiagnoseOverlay
+            open={wb.diagnoseOpen}
+            onClose={() => dispatchWb({ type: "toggleDiagnose", open: false })}
+          >
+            <SessionDiagnoseStats
+              usage={activeTab?.usage}
+              context={activeTab?.context}
+              loopState={activeTab?.loopState}
+              metrics={activeTab?.metrics}
+              activity={activeTab?.turnActivity}
+              isRunning={activeAgentSession?.status === "running"}
+              footer={
+                <button
+                  type="button"
+                  onClick={() => {
+                    dispatchWb({ type: "toggleDiagnose", open: false })
+                    dispatchWb({
+                      type: "openModal",
+                      modal: { kind: "controlPanel", tab: "context" },
+                    })
+                  }}
+                  className="text-muted-foreground hover:text-foreground text-2xs mt-1 inline-flex items-center gap-1 underline-offset-2 hover:underline"
+                >
+                  Context details
+                </button>
+              }
+            />
+          </DiagnoseOverlay>
+        )}
 
         <SettingsDialog
           open={wb.activeModal?.kind === "settings"}

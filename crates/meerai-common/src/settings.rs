@@ -22,6 +22,12 @@ pub struct ProviderOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedModelSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -33,6 +39,14 @@ pub struct SavedProviderSettings {
     pub options: Option<ProviderOptions>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_api_key: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, SavedModelSettings>,
 }
 
 impl SavedProviderSettings {
@@ -45,6 +59,10 @@ impl SavedProviderSettings {
                 .as_ref()
                 .is_none_or(|opts| opts.api_key.is_none())
             && self.recent_models.is_empty()
+            && self.display_name.is_none()
+            && self.adapter.is_none()
+            && self.requires_api_key.is_none()
+            && self.models.is_empty()
     }
 
     pub fn resolved_api_key(&self) -> Option<String> {
@@ -556,6 +574,58 @@ impl AppSettings {
             .unwrap_or(&[])
     }
 
+    pub fn model_context_window(&self, provider_id: &str, model_id: &str) -> Option<u64> {
+        let clean = model_id.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        self.providers
+            .get(provider_id)
+            .and_then(|p| p.models.get(clean))
+            .and_then(|m| m.context_window_tokens)
+    }
+
+    pub fn set_model_context_window(
+        &mut self,
+        provider_id: &str,
+        model_id: &str,
+        context_window_tokens: Option<u64>,
+    ) {
+        let clean = model_id.trim();
+        if clean.is_empty() {
+            return;
+        }
+        match context_window_tokens {
+            Some(tokens) => {
+                self.providers
+                    .entry(provider_id.to_string())
+                    .or_default()
+                    .models
+                    .entry(clean.to_string())
+                    .or_default()
+                    .context_window_tokens = Some(tokens);
+            }
+            None => {
+                let Some(entry) = self.providers.get_mut(provider_id) else {
+                    return;
+                };
+                if let Some(model) = entry.models.get_mut(clean) {
+                    model.context_window_tokens = None;
+                }
+                if entry
+                    .models
+                    .get(clean)
+                    .is_some_and(|m| m.context_window_tokens.is_none())
+                {
+                    entry.models.remove(clean);
+                }
+                if entry.is_empty() {
+                    self.providers.remove(provider_id);
+                }
+            }
+        }
+    }
+
     pub fn set_provider_base_url(&mut self, provider_id: &str, base_url: Option<String>) {
         let clean = base_url
             .map(|u| u.trim().to_string())
@@ -586,6 +656,42 @@ impl AppSettings {
         entry.recent_models.retain(|m| m != &clean);
         entry.recent_models.insert(0, clean);
         entry.recent_models.truncate(MAX_RECENT_MODELS);
+    }
+
+    pub fn upsert_custom_provider(
+        &mut self,
+        provider_id: &str,
+        display_name: Option<String>,
+        adapter: Option<String>,
+        base_url: Option<String>,
+        requires_api_key: Option<bool>,
+        model: Option<&str>,
+    ) {
+        let entry = self.providers.entry(provider_id.to_string()).or_default();
+        entry.display_name = display_name
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        entry.adapter = adapter
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        entry.base_url = base_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        entry.requires_api_key = requires_api_key;
+        if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            self.record_provider_model(provider_id, model);
+        } else {
+            self.active_provider = Some(provider_id.to_string());
+        }
+    }
+
+    pub fn remove_custom_provider(&mut self, provider_id: &str) -> bool {
+        let removed = self.providers.remove(provider_id).is_some();
+        if self.active_provider.as_deref() == Some(provider_id) {
+            self.active_provider = None;
+            self.active_model = None;
+        }
+        removed
     }
 
     pub fn forget_provider_model(&mut self, provider_id: &str, model_id: &str) {
@@ -700,6 +806,28 @@ mod tests {
             std::process::id(),
             nanos
         ))
+    }
+
+    #[test]
+    fn model_context_window_creates_a_provider_entry_and_clears_it() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.model_context_window("llama-cpp", "org/model"),
+            None
+        );
+
+        settings.set_model_context_window("llama-cpp", "org/model", Some(32_768));
+        assert_eq!(
+            settings.model_context_window("llama-cpp", "org/model"),
+            Some(32_768)
+        );
+
+        settings.set_model_context_window("llama-cpp", "org/model", None);
+        assert_eq!(
+            settings.model_context_window("llama-cpp", "org/model"),
+            None
+        );
+        assert!(!settings.providers.contains_key("llama-cpp"));
     }
 
     #[test]

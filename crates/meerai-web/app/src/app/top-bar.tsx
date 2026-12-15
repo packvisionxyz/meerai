@@ -61,6 +61,22 @@ export interface TopBarProps {
   onSelectTheme: (theme: BrowserTheme) => void
 }
 
+function BrandMark() {
+  return (
+    <span
+      aria-hidden="true"
+      className="bg-primary text-primary-foreground flex size-7 shrink-0 items-center justify-center rounded-md"
+    >
+      <svg viewBox="0 0 24 24" className="size-4" fill="none">
+        <path
+          d="M5 6.5h2.6v11H5zM16.4 6.5H19v11h-2.6zM7.6 9.2h2.6v2.6H7.6zM13.8 9.2h2.6v2.6h-2.6zM10.2 11.8h3.6v2.6h-3.6z"
+          fill="currentColor"
+        />
+      </svg>
+    </span>
+  )
+}
+
 export function TopBar({
   mode,
   onSwitchMode,
@@ -90,8 +106,10 @@ export function TopBar({
   const leftOpen = mode === "hub" ? hubRailOpen : sessionsRailOpen
 
   return (
-    <header className="border-border bg-card/95 flex h-[var(--topbar-h)] shrink-0 items-center gap-2 border-b px-3 text-xs backdrop-blur-sm">
+    <header className="border-border bg-card relative z-30 flex h-[var(--topbar-h)] shrink-0 items-center gap-2 border-b px-3 text-xs">
       <div className="flex shrink-0 items-center gap-2">
+        <BrandMark />
+
         <IconButton
           label={
             mode === "hub"
@@ -138,7 +156,7 @@ export function TopBar({
               orientation="vertical"
               className="hidden h-3.5 lg:block"
             />
-            <span className="text-muted-foreground bg-surface-subtle text-2xs hidden max-w-40 truncate rounded-full px-2 py-0.5 font-mono lg:inline">
+            <span className="border-border bg-muted/40 text-muted-foreground text-2xs hidden max-w-40 truncate rounded-md border px-2 py-0.5 font-mono lg:inline">
               {workspaceName}
             </span>
           </>
@@ -206,7 +224,7 @@ export function TopBar({
             variant="outline"
             size="xs"
             onClick={onOpenCommandPalette}
-            className="border-border bg-surface-subtle/60 text-muted-foreground hover:text-foreground h-7 gap-1.5 rounded-full px-2.5"
+            className="border-border bg-muted/30 text-muted-foreground hover:text-foreground hover:bg-muted/60 h-7 gap-1.5 rounded-md px-2.5"
           >
             <HugeiconsIcon
               icon={CommandIcon}

@@ -37,16 +37,17 @@ described in the [setup guide](../README.md#require-a-local-proxy-or-wireguard-t
 [Agent startup](../meerai-cli/src/main.rs) and [profile startup](../crates/meerai-engine/src/runtime.rs)
 load the [policy](../crates/meerai-common/src/llm_network.rs) into the
 [provider catalog](../crates/meerai-common/src/providers.rs) once. The
-policy applies to every provider in that profile. A model switch, provider
-selection, retry or child request cannot clear it. The two profiles can
+policy applies to every remote provider in that profile. Local `ollama` and
+`llama-cpp` providers bypass `llm_network` and connect directly. A model switch,
+provider selection, retry or child request cannot clear it. The two profiles can
 use independent policies, listeners and WireGuard configurations in the same process.
 
 | State at startup | Result |
 | --- | --- |
 | File absent | The existing HTTP client retains its defaults and environment proxy settings. |
-| File invalid or unreadable | Client creation fails. A safe diagnostic identifies the affected profile. Local history remains available. |
-| `mode: require_proxy` | The client uses the specified loopback listener for all native model calls. HTTP destinations and redirects fail. |
-| `mode: wireguard` | The profile loads the WireGuard config from `llm_network.config` (if set in `config.yml`) or from the profile vault, and starts a per-profile userspace WireGuard tunnel. Missing or invalid configs block inference permanently. |
+| File invalid or unreadable | Remote client creation fails. A safe diagnostic identifies the affected profile. Local history and local `ollama`/`llama-cpp` providers remain available. |
+| `mode: require_proxy` | The client uses the specified loopback listener for remote native model calls. HTTP destinations and redirects fail. |
+| `mode: wireguard` | The profile loads the WireGuard config from `llm_network.config` (if set in `config.yml`) or from the profile vault, and starts a per-profile userspace WireGuard tunnel for remote native model calls. Missing or invalid configs block remote inference permanently. |
 
 The policy file is separate from `providers.yml`. Catalog parsing can fall
 back to bundled provider definitions after a warning. It cannot change the

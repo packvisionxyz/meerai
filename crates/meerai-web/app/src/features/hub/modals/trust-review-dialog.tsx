@@ -23,7 +23,7 @@ import { trustWorkspace } from "@/transport/hub-api.ts"
 export interface TrustReviewDialogProps {
   open: boolean
   workspace: WorkspaceOverviewDto | null
-  onTrusted: () => void
+  onTrusted: (updated: WorkspaceOverviewDto) => void
   onClose: () => void
 }
 
@@ -41,8 +41,8 @@ const TARGETS: ReadonlyArray<{
     | "mcp_trust"
     | "hooks_trust"
     | "tools_trust"
-    | "telegram_trust"
     | "crons_trust"
+    | "connectors_trust"
   >
 }> = [
   {
@@ -56,12 +56,12 @@ const TARGETS: ReadonlyArray<{
     label: "Custom Tools (.meerai/tools/*.yml)",
     field: "tools_trust",
   },
-  {
-    kind: "telegram",
-    label: "Telegram Bridge (.meerai/telegram.yml)",
-    field: "telegram_trust",
-  },
   { kind: "crons", label: "Cron Definitions", field: "crons_trust" },
+  {
+    kind: "connectors",
+    label: "Connectors (.meerai/connectors/*.yml)",
+    field: "connectors_trust",
+  },
 ]
 
 export function TrustReviewDialog({
@@ -81,8 +81,11 @@ export function TrustReviewDialog({
     setBusyKind(kind)
     setError(null)
     try {
-      await trustWorkspace({ workspace: workspace.workspace, kind })
-      onTrusted()
+      const updated = await trustWorkspace({
+        workspace: workspace.workspace,
+        kind,
+      })
+      onTrusted(updated)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Trust approval failed")
     } finally {
@@ -90,8 +93,13 @@ export function TrustReviewDialog({
     }
   }
 
+  const handleClose = () => {
+    setError(null)
+    onClose()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && handleClose()}>
       <DialogContent className="sm:max-w-lg!">
         <DialogHeader>
           <div className="flex items-center gap-2">
@@ -115,7 +123,7 @@ export function TrustReviewDialog({
             return (
               <div
                 key={item.kind}
-                className="border-border bg-surface-subtle/60 flex items-center justify-between gap-2 rounded-2xl border p-3"
+                className="border-hairline bg-surface-subtle/60 flex items-center justify-between gap-2 rounded-2xl border p-3"
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-foreground font-medium">
@@ -139,6 +147,26 @@ export function TrustReviewDialog({
             )
           })}
 
+          {discovery.hub_yml_trust !== "absent" && (
+            <div className="border-hairline bg-surface-subtle/60 flex items-center justify-between gap-2 rounded-2xl border p-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-foreground font-medium">
+                  Blueprint (.meerai/hub.yml)
+                </div>
+                {discovery.hub_yml_trust === "needs_trust" && (
+                  <p className="text-muted-foreground text-2xs mt-0.5">
+                    Import in Workspace Settings → General → Blueprint
+                  </p>
+                )}
+              </div>
+              <StatusBadge tone={trustBadgeVariant(discovery.hub_yml_trust)}>
+                {discovery.hub_yml_trust === "needs_trust"
+                  ? "needs trust"
+                  : discovery.hub_yml_trust}
+              </StatusBadge>
+            </div>
+          )}
+
           {discovery.warnings.length > 0 && (
             <div className="border-warning/40 bg-status-warning-bg text-warning space-y-1 rounded-xl border p-3">
               {discovery.warnings.map((w, i) => (
@@ -151,7 +179,12 @@ export function TrustReviewDialog({
         </div>
 
         <DialogFooter>
-          <Button type="button" size="sm" variant="secondary" onClick={onClose}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={handleClose}
+          >
             Done
           </Button>
         </DialogFooter>

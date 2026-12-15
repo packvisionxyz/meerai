@@ -11,14 +11,13 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures::future::join_all;
 use futures::{Stream, StreamExt};
-use genai::Headers;
 use genai::chat::{
     CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, StopReason,
     StreamEnd, Tool, ToolCall, ToolResponse,
 };
 use meerai_common::hooks::HookEvent;
 use meerai_common::settings::{ContextSettings, EffortLevel};
-use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id, resolve_lexical_subpath};
+use meerai_core::env::{generate_opencode_session_id, resolve_lexical_subpath, session_headers};
 use meerai_core::text::floor_char_boundary;
 use meerai_core::{
     EffectClass, ObservationStatus, ToolDefinition, ToolObservation, ToolOutput,
@@ -40,14 +39,14 @@ use tokio_util::sync::CancellationToken;
 use crate::events::{
     AbortCause, AgentCommand, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, CallId,
     ErrorCode, GrantScope, ItemDelta, ItemId, ItemStatus, PromptImage, QuestionRequest, RequestId,
-    RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId, TurnTrigger,
+    RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId, TurnPhase, TurnTrigger,
 };
 use crate::harness::AgentHarness;
 use crate::hooks::{HookArgs, HookContext, HookEngine, HookReport};
 use crate::intercept::{
     SharedInterceptor, StepAction, StepPlan, ToolContext, ToolOutcome, ToolPlan, TurnStopAction,
 };
-use crate::redact::{redact_run, redact_text};
+use crate::redact::{SecretValuesProvider, redact_run_with_secrets, redact_text_with_secrets};
 use crate::subagent::{
     SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate, SubagentToolFactory, SubagentToolset,
 };
@@ -83,7 +82,7 @@ const REPEATED_READ_FAIL_COUNT: usize = 6;
 const READ_ONLY_DRIFT_DIAGNOSTIC_STEPS: usize = 16;
 const READ_ONLY_DRIFT_FAIL_STEPS: usize = 24;
 
-const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const FLEX_STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(600);
 const FLEX_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
@@ -126,6 +125,7 @@ const PLAN_USAGE_TERMINAL_CODES: [&str; 7] = [
     "chatpass_v2_invalid_authorization_context",
 ];
 
+mod activity;
 mod compaction;
 mod instructions;
 mod tools;
@@ -182,8 +182,9 @@ impl TurnClock {
         self.paused = self.paused.saturating_add(waited);
     }
 
-    pub(super) fn paused(&self) -> Duration {
-        self.paused
+    pub(super) fn restart(&mut self) {
+        self.started = Instant::now();
+        self.paused = Duration::ZERO;
     }
 }
 
@@ -204,6 +205,7 @@ pub(super) struct CollectedStream {
 
 pub(super) enum StreamFailure {
     Cancelled,
+    WallClock,
     Provider {
         error: anyhow::Error,
         items: Vec<ItemId>,
@@ -563,6 +565,8 @@ pub struct MultiTurnAgent {
     pub(super) loop_auto_continue: bool,
     pub(super) auto_recovery: bool,
     pub(super) auto_approved_notified: bool,
+    pub(super) secret_values_provider: Option<SecretValuesProvider>,
+    pub(in crate::multi_turn_agent) turn_activity: Option<activity::TurnActivityTracker>,
 }
 
 impl std::fmt::Debug for MultiTurnAgent {
@@ -635,6 +639,8 @@ impl MultiTurnAgent {
             loop_auto_continue: true,
             auto_recovery: true,
             auto_approved_notified: false,
+            secret_values_provider: None,
+            turn_activity: None,
         }
     }
 
@@ -687,6 +693,17 @@ impl MultiTurnAgent {
 
     pub fn set_hooks(&mut self, hooks: Arc<HookEngine>) {
         self.hooks = hooks;
+    }
+
+    pub fn set_secret_values_provider(&mut self, provider: SecretValuesProvider) {
+        self.secret_values_provider = Some(provider);
+    }
+
+    pub(super) fn current_secret_values(&self) -> Vec<String> {
+        self.secret_values_provider
+            .as_ref()
+            .map(|provider| provider())
+            .unwrap_or_default()
     }
 
     pub fn set_loop_handle(&mut self, state: meerai_skills::LoopHandle) {
@@ -1213,8 +1230,31 @@ impl MultiTurnAgent {
         ))
     }
 
+    pub(super) fn set_activity_step(&mut self, step: usize) {
+        if let Some(tracker) = &mut self.turn_activity {
+            tracker.set_step(step);
+        }
+    }
+
+    pub(super) fn enter_activity_phase(
+        &mut self,
+        phase: TurnPhase,
+        detail: Option<String>,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        if let Some(tracker) = &mut self.turn_activity {
+            tracker.enter(phase, detail, event_tx);
+        }
+    }
+
+    pub(super) fn finish_turn_activity(&mut self, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
+        if let Some(tracker) = &mut self.turn_activity {
+            tracker.finish(event_tx);
+        }
+    }
+
     pub(super) async fn run_hook(
-        &self,
+        &mut self,
         event: HookEvent,
         payload: HookArgs<'_>,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -1223,7 +1263,7 @@ impl MultiTurnAgent {
     }
 
     pub(super) async fn run_hook_with_error(
-        &self,
+        &mut self,
         event: HookEvent,
         payload: HookArgs<'_>,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -1234,15 +1274,22 @@ impl MultiTurnAgent {
         let Some(harness) = &self.harness else {
             return HookReport::default();
         };
+        let cwd = harness.policy.workspace_root().to_path_buf();
+        let session_id = harness.session.id().as_str().to_string();
+        self.enter_activity_phase(
+            TurnPhase::RunningHook,
+            Some(event.as_str().to_string()),
+            event_tx,
+        );
         let ctx = HookContext {
-            session_id: harness.session.id().as_str(),
+            session_id: &session_id,
             turn_id: payload.turn_id,
             tool_name: payload.tool_name,
             tool_input: payload.tool_input,
             tool_output: payload.tool_output,
             prompt: payload.prompt,
             error: payload.error,
-            cwd: harness.policy.workspace_root(),
+            cwd: &cwd,
         };
         let report = self.hooks.run(event, &ctx).await;
         for firing in &report.firings {
@@ -1823,7 +1870,7 @@ impl MultiTurnAgent {
     }
 
     pub(super) async fn enforce_turn_deadline(
-        &self,
+        &mut self,
         clock: &TurnClock,
         turn_id: &TurnId,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -1850,6 +1897,7 @@ impl MultiTurnAgent {
             },
         )
         .await;
+        self.finish_turn_activity(event_tx);
         Some(failed(event_tx, turn_id, message))
     }
 

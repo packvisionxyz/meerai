@@ -310,6 +310,14 @@ impl HubScheduler {
                 eprintln!("meerai-hub: failed to prune audit entries: {err}");
             }
         }
+        let signal_cutoff = now_ms.saturating_sub(INGRESS_RETENTION_MS);
+        if let Err(err) = self
+            .store
+            .hub_signals()
+            .prune_delivered_before(signal_cutoff)
+        {
+            eprintln!("meerai-hub: failed to prune delivered signals: {err}");
+        }
     }
 
     async fn open_thread(&self, agent: &meerai_store::HubAgent) -> Result<SessionId, HubError> {

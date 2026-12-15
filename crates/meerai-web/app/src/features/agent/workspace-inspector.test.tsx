@@ -98,9 +98,7 @@ describe("WorkspaceInspector MCP CTA", () => {
       <WorkspaceInspector
         open
         changesOpen={false}
-        diagnoseOpen={false}
         hostInfo={HOST_INFO}
-        activeTab={null}
         sessionId={null}
         fileChanges={[]}
         onToggleSection={() => undefined}

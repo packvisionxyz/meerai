@@ -30,10 +30,10 @@ export interface AnnotatedEdgeData extends Record<string, unknown> {
 export type AnnotatedFlowEdge = Edge<AnnotatedEdgeData, "annotated">
 
 const BUBBLE_TONE: Record<FlowBubbleKind, string> = {
-  idle: "border-border bg-card/95 text-muted-foreground",
+  idle: "border-hairline bg-panel/95 text-muted-foreground",
   working: "border-success/50 bg-status-success-bg text-foreground",
   thought: "border-info/50 bg-status-info-bg text-foreground",
-  inform: "border-primary/40 bg-card text-foreground shadow-sm",
+  inform: "border-primary/40 bg-panel text-foreground shadow-sm",
   question: "border-warning/60 bg-status-warning-bg text-warning",
   error: "border-destructive/60 bg-status-error-bg text-destructive",
 }

@@ -1,3 +1,5 @@
+use crate::completion::CommandGroup;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteAction {
     Slash(&'static str),
@@ -12,7 +14,7 @@ pub(crate) enum PaletteAction {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PaletteCommand {
-    pub(crate) section: &'static str,
+    pub(crate) group: CommandGroup,
     pub(crate) label: &'static str,
     pub(crate) hint: &'static str,
     pub(crate) keywords: &'static str,
@@ -27,182 +29,224 @@ impl PaletteCommand {
 
 pub(crate) const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "New session tab",
         hint: "ctrl+n",
         keywords: "create tab session new",
         action: PaletteAction::Slash("/new"),
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Switch session",
         hint: "ctrl+s",
         keywords: "open resume tab list sessions",
         action: PaletteAction::Slash("/sessions"),
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Close tab",
         hint: "ctrl+w",
         keywords: "close tab session",
         action: PaletteAction::Slash("/close"),
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Next tab",
         hint: "alt+right / ]",
         keywords: "switch tab next",
         action: PaletteAction::NextTab,
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Previous tab",
         hint: "alt+left / [",
         keywords: "switch tab previous",
         action: PaletteAction::PreviousTab,
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Move tab left",
         hint: "alt+shift+left",
         keywords: "move tab reorder left",
         action: PaletteAction::MoveTabLeft,
     },
     PaletteCommand {
-        section: "Session",
+        group: CommandGroup::Session,
         label: "Move tab right",
         hint: "alt+shift+right",
         keywords: "move tab reorder right",
         action: PaletteAction::MoveTabRight,
     },
     PaletteCommand {
-        section: "Model",
-        label: "Connect provider",
-        hint: "ctrl+a",
-        keywords: "provider api key login auth connect",
-        action: PaletteAction::Slash("/connect"),
-    },
-    PaletteCommand {
-        section: "Model",
-        label: "Set model",
-        hint: "ctrl+o",
-        keywords: "model picker provider set",
-        action: PaletteAction::Slash("/model"),
-    },
-    PaletteCommand {
-        section: "Approval",
+        group: CommandGroup::Session,
         label: "Cycle approval mode",
         hint: "shift+tab",
         keywords: "mode plan ask auto cycle permissions",
         action: PaletteAction::CycleApproval,
     },
     PaletteCommand {
-        section: "Approval",
+        group: CommandGroup::Session,
         label: "Approval mode: plan",
         hint: "/mode plan",
         keywords: "mode read only permissions plan",
         action: PaletteAction::Slash("/mode plan"),
     },
     PaletteCommand {
-        section: "Approval",
+        group: CommandGroup::Session,
         label: "Approval mode: ask",
         hint: "/mode ask",
         keywords: "mode prompt permissions ask",
         action: PaletteAction::Slash("/mode ask"),
     },
     PaletteCommand {
-        section: "Approval",
+        group: CommandGroup::Session,
         label: "Approval mode: auto",
         hint: "/mode auto",
         keywords: "mode automatic allow permissions auto",
         action: PaletteAction::Slash("/mode auto"),
     },
     PaletteCommand {
-        section: "View",
-        label: "Search files",
-        hint: "ctrl+f",
-        keywords: "find open search files",
-        action: PaletteAction::Slash("/search"),
-    },
-    PaletteCommand {
-        section: "View",
-        label: "Search file contents",
-        hint: "ctrl+shift+f",
-        keywords: "grep content search ripgrep contents",
-        action: PaletteAction::Slash("/grep"),
-    },
-    PaletteCommand {
-        section: "View",
-        label: "Review changed files",
-        hint: "ctrl+e",
-        keywords: "diff changes git review",
-        action: PaletteAction::Slash("/diff"),
-    },
-    PaletteCommand {
-        section: "View",
-        label: "Toggle sidebar",
-        hint: "ctrl+b",
-        keywords: "sidebar panel layout toggle",
-        action: PaletteAction::Slash("/sidebar"),
-    },
-    PaletteCommand {
-        section: "View",
-        label: "Toggle diagnose block",
-        hint: "/diagnose",
-        keywords: "diagnose cache hit ratio context memory tokens prompt",
-        action: PaletteAction::Slash("/diagnose"),
-    },
-    PaletteCommand {
-        section: "View",
-        label: "Toggle changed files block",
-        hint: "File Changes",
-        keywords: "changes diff git files sidebar",
-        action: PaletteAction::ToggleChanges,
-    },
-    PaletteCommand {
-        section: "Turn",
-        label: "Cycle reasoning effort",
-        hint: "/effort",
-        keywords: "effort reasoning temperature sampling low medium high",
-        action: PaletteAction::Slash("/effort"),
-    },
-    PaletteCommand {
-        section: "Turn",
-        label: "Compact context",
-        hint: "ctrl+k",
-        keywords: "compaction summarize context tokens compact",
-        action: PaletteAction::Slash("/compact"),
-    },
-    PaletteCommand {
-        section: "Turn",
+        group: CommandGroup::Session,
         label: "Reset conversation",
         hint: "ctrl+shift+r",
         keywords: "clear reset history conversation",
         action: PaletteAction::Slash("/reset"),
     },
     PaletteCommand {
-        section: "Turn",
+        group: CommandGroup::Session,
         label: "Cancel running turn",
         hint: "ctrl+c",
         keywords: "cancel stop abort turn",
         action: PaletteAction::Slash("/cancel"),
     },
     PaletteCommand {
-        section: "App",
+        group: CommandGroup::Model,
+        label: "Connect provider",
+        hint: "ctrl+a",
+        keywords: "provider api key login auth connect",
+        action: PaletteAction::Slash("/connect"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Model,
+        label: "Set model",
+        hint: "ctrl+o",
+        keywords: "model picker provider set",
+        action: PaletteAction::Slash("/model"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Model,
+        label: "Cycle reasoning effort",
+        hint: "/effort",
+        keywords: "effort reasoning temperature sampling low medium high",
+        action: PaletteAction::Slash("/effort"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Context,
+        label: "Inspect context",
+        hint: "/context",
+        keywords: "context tokens watermark headroom breakdown",
+        action: PaletteAction::Slash("/context"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Context,
+        label: "Compact context",
+        hint: "ctrl+k",
+        keywords: "compaction summarize context tokens compact",
+        action: PaletteAction::Slash("/compact"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Memory,
+        label: "Search memories",
+        hint: "/memory",
+        keywords: "memory remember project notes search",
+        action: PaletteAction::Slash("/memory"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Tools,
+        label: "Choose agent",
+        hint: "/agents",
+        keywords: "agent definition mentions apply",
+        action: PaletteAction::Slash("/agents"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Tools,
+        label: "Show skills",
+        hint: "/skills",
+        keywords: "skill definitions tokens apply",
+        action: PaletteAction::Slash("/skills"),
+    },
+    PaletteCommand {
+        group: CommandGroup::Tools,
+        label: "Manage MCP servers",
+        hint: "/mcp",
+        keywords: "mcp servers trust reload auth",
+        action: PaletteAction::Slash("/mcp"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Search files",
+        hint: "ctrl+f",
+        keywords: "find open search files",
+        action: PaletteAction::Slash("/search"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Search file contents",
+        hint: "ctrl+shift+f",
+        keywords: "grep content search ripgrep contents",
+        action: PaletteAction::Slash("/grep"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Review changed files",
+        hint: "ctrl+e",
+        keywords: "diff changes git review",
+        action: PaletteAction::Slash("/diff"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Toggle sidebar",
+        hint: "ctrl+b",
+        keywords: "sidebar panel layout toggle",
+        action: PaletteAction::Slash("/sidebar"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Toggle diagnose block",
+        hint: "/diagnose",
+        keywords: "diagnose cache hit ratio context memory tokens prompt",
+        action: PaletteAction::Slash("/diagnose"),
+    },
+    PaletteCommand {
+        group: CommandGroup::View,
+        label: "Toggle changed files block",
+        hint: "File Changes",
+        keywords: "changes diff git files sidebar",
+        action: PaletteAction::ToggleChanges,
+    },
+    PaletteCommand {
+        group: CommandGroup::App,
         label: "Copy last reply",
         hint: "y",
         keywords: "clipboard yank copy reply",
         action: PaletteAction::CopyReply,
     },
     PaletteCommand {
-        section: "App",
+        group: CommandGroup::App,
         label: "Show help",
         hint: "f1",
         keywords: "help commands shortcuts",
         action: PaletteAction::Slash("/help"),
     },
     PaletteCommand {
-        section: "App",
+        group: CommandGroup::App,
+        label: "Check for updates",
+        hint: "/update",
+        keywords: "update upgrade version release install",
+        action: PaletteAction::Slash("/update"),
+    },
+    PaletteCommand {
+        group: CommandGroup::App,
         label: "Quit meerai",
         hint: "ctrl+q",
         keywords: "exit quit close",
@@ -252,6 +296,34 @@ mod tests {
     fn every_command_has_a_shortcut_hint() {
         for command in PALETTE_COMMANDS {
             assert!(!command.hint.is_empty(), "{} has no hint", command.label);
+        }
+    }
+
+    #[test]
+    fn rows_are_ordered_by_group() {
+        let mut previous = None;
+        for command in PALETTE_COMMANDS {
+            if let Some(last) = previous {
+                assert!(
+                    last <= command.group,
+                    "{} is out of group order",
+                    command.label
+                );
+            }
+            previous = Some(command.group);
+        }
+    }
+
+    #[test]
+    fn every_group_has_a_row() {
+        for group in CommandGroup::ALL {
+            assert!(
+                PALETTE_COMMANDS
+                    .iter()
+                    .any(|command| command.group == group),
+                "{} has no palette row",
+                group.label()
+            );
         }
     }
 }

@@ -21,8 +21,8 @@ pub use acp_subagent::{AcpChild, AcpRunToolset, AcpSpawner};
 pub use events::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ErrorCode, ItemDelta, ItemId,
     ItemStatus, PlanStep, PlanStepStatus, PromptImage, QuestionAnswer, QuestionOption,
-    QuestionPrompt, QuestionRequest, RewindScope, SessionItem, SubagentSpec, TurnEndReason, TurnId,
-    Usage,
+    QuestionPrompt, QuestionRequest, RewindScope, SessionItem, StreamProbe, SubagentSpec,
+    TurnActivity, TurnEndReason, TurnId, TurnPhase, Usage,
 };
 pub use harness::{AgentHarness, HarnessConfig, TokenPricing};
 pub use hooks::{HookContext, HookDecision, HookEngine, HookFiring, HookReport};
@@ -40,9 +40,11 @@ pub use multi_turn_agent::{
 };
 pub use prompt::{BASE_SYSTEM_PROMPT, compose_system_prompt};
 pub use question::{QUESTION_TOOL, QuestionToolset, format_answers, parse_questions};
+pub use redact::{SecretValuesProvider, redact_text, redact_text_with_secrets};
 pub use routing::{
     DEFAULT_GLOBAL_CONCURRENCY, RoutingCoordinator, RoutingPermit, resolve_route, route_model,
 };
+pub use screen::screen_untrusted_text;
 pub use subagent::{
     BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory,
     SubagentToolset, builtin_agents, find_builtin_agent,

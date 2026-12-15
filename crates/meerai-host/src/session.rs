@@ -9,7 +9,10 @@ use meerai_common::hooks::HookEntry;
 use meerai_common::settings::{ContextSettings, SandboxSettings, SessionSettings, ThemeSettings};
 use meerai_policy::{ApprovalMode, PermissionRule};
 use meerai_session::{LoggedEvent, SessionId, SessionSummary};
-use meerai_store::{InstalledPack, ModelRoute, NewProjectMemory, ProjectMemory, RoutingSettings};
+use meerai_store::{
+    InstalledPack, MemoryCompactionOutcome, ModelRoute, NewProjectMemory, ProjectMemory,
+    RoutingSettings,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -220,6 +223,30 @@ pub struct HostModelItem {
     pub supports_vision: bool,
     pub supports_tools: bool,
     pub is_custom: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostCustomProviderRequest {
+    pub id: Option<String>,
+    pub display_name: String,
+    pub adapter: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub requires_api_key: Option<bool>,
+    pub model: Option<String>,
+    pub context_window_tokens: Option<u64>,
+    pub effort: Option<meerai_common::settings::EffortLevel>,
+    pub temperature: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HostCustomProviderOutcome {
+    pub provider_id: String,
+    pub display_model: Option<String>,
+    pub context_window_tokens: Option<u64>,
+    pub effort: Option<meerai_common::settings::EffortLevel>,
+    pub temperature: Option<f32>,
+    pub reload: Option<HostReloadOutcome>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +516,26 @@ pub trait SessionOpener: Send + Sync {
         anyhow::bail!("updating provider settings is not supported by this client")
     }
 
+    async fn set_model_context_window(
+        &self,
+        _provider_id: &str,
+        _model_id: &str,
+        _context_window_tokens: Option<u64>,
+    ) -> Result<()> {
+        anyhow::bail!("updating model context windows is not supported by this client")
+    }
+
+    async fn save_custom_provider(
+        &self,
+        _req: HostCustomProviderRequest,
+    ) -> Result<HostCustomProviderOutcome> {
+        anyhow::bail!("custom providers are not supported by this client")
+    }
+
+    async fn delete_custom_provider(&self, _provider_id: &str) -> Result<String> {
+        anyhow::bail!("custom providers are not supported by this client")
+    }
+
     fn resolve_model_selection(
         &self,
         _provider_id: &str,
@@ -556,6 +603,21 @@ pub trait SessionOpener: Send + Sync {
 
     async fn delete_memory(&self, _project_root: &str, _id: &str) -> Result<bool> {
         Ok(false)
+    }
+
+    async fn compact_memories(
+        &self,
+        _project_root: &str,
+        _include_pinned: bool,
+    ) -> Result<MemoryCompactionOutcome> {
+        Ok(MemoryCompactionOutcome {
+            before_count: 0,
+            after_count: 0,
+            removed_count: 0,
+            merged_count: 0,
+            used_model: false,
+            memories: Vec::new(),
+        })
     }
 
     async fn routes(&self) -> Result<RoutingSettings> {

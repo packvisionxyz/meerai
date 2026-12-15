@@ -185,9 +185,9 @@ export function ToolInput({ raw }: { raw: string }) {
   return (
     <CodeBlock
       size="sm"
-      className="bg-surface border-border rounded-xl border ring-0"
+      className="bg-panel border-hairline rounded-xl border ring-0"
     >
-      <CodeBlockHeader className="border-border/60 border-b px-3 py-1.5">
+      <CodeBlockHeader className="border-hairline border-b px-3 py-1.5">
         <CodeBlockTitle className="text-muted-foreground text-2xs font-mono">
           Input
         </CodeBlockTitle>
@@ -221,9 +221,9 @@ export function ToolOutput({
       {editDiff && editDiff.length > 0 && (
         <CodeBlock
           size="sm"
-          className="bg-surface border-border rounded-xl border ring-0"
+          className="bg-panel border-hairline rounded-xl border ring-0"
         >
-          <CodeBlockHeader className="border-border/60 border-b px-3 py-1.5">
+          <CodeBlockHeader className="border-hairline border-b px-3 py-1.5">
             <CodeBlockTitle className="text-muted-foreground text-2xs font-mono">
               Diff
             </CodeBlockTitle>
@@ -256,9 +256,9 @@ export function ToolOutput({
       {output && (
         <CodeBlock
           size="sm"
-          className="bg-surface border-border rounded-xl border ring-0"
+          className="bg-panel border-hairline rounded-xl border ring-0"
         >
-          <CodeBlockHeader className="border-border/60 border-b px-3 py-1.5">
+          <CodeBlockHeader className="border-hairline border-b px-3 py-1.5">
             <CodeBlockTitle className="text-muted-foreground text-2xs font-mono">
               Output
             </CodeBlockTitle>

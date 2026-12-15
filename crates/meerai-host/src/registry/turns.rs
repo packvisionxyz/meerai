@@ -458,6 +458,7 @@ impl SessionRegistry {
             record.usage = UsageStatsSnapshot::default();
             record.last_est_cost_usd = None;
             record.metrics = TurnMetricsSnapshot::default();
+            record.turn_activity = None;
             record.summary.active_turn_id = None;
             record.summary.active_tool = None;
             record.summary.turn_started_at_ms = None;

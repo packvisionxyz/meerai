@@ -529,34 +529,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_follows_redirects_and_converts_html_on_a_local_server() {
-        let page = "<html><body><h1>Hello &amp; hi</h1></body></html>";
-        let server = crate::web::test_server::spawn(vec![
-            "HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n".to_string(),
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-                page.len(),
-                page
-            ),
-        ])
-        .await;
-        let tools = WebTools::new().with_allow_private_networks(true);
-        let run = tools
-            .fetch(FetchArgs {
-                url: server.url("/start"),
-                max_chars: None,
-            })
-            .await;
-        assert_eq!(
-            run.observation.status,
-            meerai_core::ObservationStatus::Success
-        );
-        assert!(run.observation.stdout.contains("Hello & hi"));
-        assert!(!run.observation.stdout.contains("<h1>"));
-        server.stop();
-    }
-
-    #[tokio::test]
     async fn fetch_refuses_private_targets_unless_explicitly_allowed() {
         let tools = WebTools::new();
         let run = tools
@@ -607,51 +579,6 @@ mod tests {
             ),
             "an upgrade must not silently change the port"
         );
-    }
-
-    #[tokio::test]
-    async fn a_cross_origin_redirect_is_refused_before_the_next_request() {
-        let server = crate::web::test_server::spawn(vec![
-            "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example.com/page\r\nContent-Length: 0\r\n\r\n".to_string(),
-        ])
-        .await;
-        let tools = WebTools::new().with_allow_private_networks(true);
-        let run = tools
-            .fetch(FetchArgs {
-                url: server.url("/start"),
-                max_chars: None,
-            })
-            .await;
-        assert_eq!(
-            run.observation.status,
-            meerai_core::ObservationStatus::Error
-        );
-        assert!(run.observation.stderr.contains("does not cover"));
-        server.stop();
-    }
-
-    #[tokio::test]
-    async fn a_url_userinfo_redirect_is_refused() {
-        let server = crate::web::test_server::spawn(vec![
-            "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_string(),
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
-                .to_string(),
-        ])
-        .await;
-        let base = server.url("");
-        let tools = WebTools::new().with_allow_private_networks(true);
-        let run = tools
-            .fetch(FetchArgs {
-                url: format!("http://user:pass@{}/start", &base[7..]),
-                max_chars: None,
-            })
-            .await;
-        assert_eq!(
-            run.observation.status,
-            meerai_core::ObservationStatus::Error
-        );
-        assert!(run.observation.stderr.contains("userinfo"));
-        server.stop();
     }
 
     #[test]

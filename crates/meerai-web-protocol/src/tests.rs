@@ -168,6 +168,7 @@ fn snapshot_response_round_trip() {
             metrics: TurnMetricsDto::default(),
             context: None,
             loop_state: None,
+            turn_activity: None,
         }),
         file_changes: vec![FileChangeDto {
             status: "M".to_owned(),
@@ -254,6 +255,30 @@ fn view_event_round_trip() {
             session_id: "sess-1".to_owned(),
             turn_id: "turn-1".to_owned(),
             reason: "completed".to_owned(),
+        },
+        ViewEvent::TurnActivityUpdated {
+            session_id: "sess-1".to_owned(),
+            activity: TurnActivityDto {
+                turn_id: "turn-1".to_owned(),
+                step: 2,
+                phase: TurnPhaseDto::LlmWaiting,
+                detail: Some("openai".to_owned()),
+                phase_started_at_ms: 1_700_000_000_000,
+                llm_ms: 12_000,
+                tool_ms: 350,
+                llm_requests: 2,
+                llm_retries: 1,
+                tool_calls: 1,
+                last_provider_event_at_ms: Some(1_700_000_005_000),
+                last_retry_error: Some("503 Service Unavailable".to_owned()),
+                stream: Some(StreamProbeDto {
+                    raw_frames: 4,
+                    first_frame_ms: Some(1_200),
+                    first_token_ms: Some(18_000),
+                    first_frame_event: Some("message_start".to_owned()),
+                    last_frame_event: Some("content_block_delta".to_owned()),
+                }),
+            },
         },
         ViewEvent::ChatGptLoginUpdated {
             attempt_id: "att-1".to_owned(),

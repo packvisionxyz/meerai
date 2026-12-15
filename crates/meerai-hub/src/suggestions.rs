@@ -82,7 +82,16 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         aliases: &["uv", "uvx", "python", "pip"],
         source_url: Some("https://docs.astral.sh/uv/"),
         install_hint: "Install uv (`curl -LsSf https://astral.sh/uv/install.sh | sh` or `brew install uv`).",
-        usage_note: "Fast Python environment manager and `uvx` runner for Python tools and MCP servers.",
+        usage_note: "Fast Python project manager (`uv run`) and `uvx` runner for workspace tools and MCP servers.",
+    },
+    BuiltinSpec {
+        id: "bun",
+        name: "Bun (JS/TS runtime & package manager)",
+        category: SuggestionCategory::Runtime,
+        aliases: &["bun", "bunx", "ts", "typescript", "js", "javascript"],
+        source_url: Some("https://bun.sh/"),
+        install_hint: "Install Bun (`curl -fsSL https://bun.sh/install | bash` or `brew install oven-sh/tap/bun`).",
+        usage_note: "Fast TypeScript/JavaScript project runner, package manager, and `bunx` tool runner.",
     },
     BuiltinSpec {
         id: "browse",
@@ -291,6 +300,24 @@ fn evaluate_builtin(
                 None => (false, "uv not found on PATH".to_string()),
             }
         }
+        "bun" => {
+            let bun = find_binary_in_path("bun", path_env);
+            let bunx = find_binary_in_path("bunx", path_env);
+            match bun {
+                Some(path) => {
+                    let bunx_note = if bunx.is_some() {
+                        " (bunx available)"
+                    } else {
+                        ""
+                    };
+                    (
+                        true,
+                        format!("found bun at {}{}", path.display(), bunx_note),
+                    )
+                }
+                None => (false, "bun not found on PATH".to_string()),
+            }
+        }
         "browse" => check_browse_mcp(workspace),
         "coding" => check_coding_agents(path_env),
         _ => (false, "not checked".to_string()),
@@ -463,7 +490,7 @@ mod tests {
             None,
         );
         let ids: Vec<&str> = report.suggestions.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["nodejs", "nvm", "uv", "browse", "coding"]);
+        assert_eq!(ids, vec!["nodejs", "nvm", "uv", "bun", "browse", "coding"]);
         let browse = report
             .suggestions
             .iter()
@@ -491,7 +518,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let bin_dir = dir.path().join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
-        for name in ["node", "uv", "agy", "claude"] {
+        for name in ["node", "uv", "bun", "agy", "claude"] {
             fs::write(bin_dir.join(name), "#!/bin/sh\n").unwrap();
         }
         let nvm_dir = dir.path().join(".nvm");
@@ -513,6 +540,7 @@ mod tests {
                 "node".to_string(),
                 "nvm".to_string(),
                 "uv".to_string(),
+                "bun".to_string(),
                 "browse".to_string(),
                 "acp".to_string(),
             ],
@@ -521,7 +549,7 @@ mod tests {
             Some(&nvm_dir),
             Some(dir.path()),
         );
-        assert_eq!(report.suggestions.len(), 5);
+        assert_eq!(report.suggestions.len(), 6);
         assert!(report.suggestions.iter().all(|item| item.installed));
         let coding = report
             .suggestions

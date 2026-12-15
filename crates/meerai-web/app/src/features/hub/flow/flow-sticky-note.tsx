@@ -24,7 +24,7 @@ const COLOR_CYCLE: BoardColor[] = [
 ]
 
 const NOTE_TONE: Record<BoardColor, string> = {
-  neutral: "border-border bg-card",
+  neutral: "border-hairline bg-panel",
   accent: "border-primary/60 bg-surface-selected",
   info: "border-info/40 bg-status-info-bg",
   success: "border-success/40 bg-status-success-bg",

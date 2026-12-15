@@ -368,7 +368,7 @@ struct ToolCallEnv<'a> {
     tools: &'a [Box<dyn Toolset>],
     timeout_ms: Option<u64>,
     max_retries: usize,
-    clock: TurnClock,
+    clock: &'a mut TurnClock,
 }
 
 async fn request_sandbox_escape(
@@ -384,7 +384,7 @@ async fn request_sandbox_escape(
         tools,
         timeout_ms,
         max_retries,
-        mut clock,
+        clock,
     } = env;
     let StepChannel {
         event_tx,
@@ -435,18 +435,22 @@ async fn request_sandbox_escape(
             .await;
     }
 
-    let outcome = ctx
-        .await_decision(
-            &request_id,
+    if let Some(tracker) = ctx.turn_activity.as_mut() {
+        tracker.enter(
+            TurnPhase::WaitingApproval,
+            Some(fn_name.to_string()),
             event_tx,
-            cancel,
-            inbox.as_deref_mut(),
-            &mut clock,
-        )
+        );
+    }
+    let outcome = ctx
+        .await_decision(&request_id, event_tx, cancel, inbox.as_deref_mut(), clock)
         .await;
 
     match outcome.decision {
         ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
+            if let Some(tracker) = ctx.turn_activity.as_mut() {
+                tracker.enter(TurnPhase::RunningTools, Some(fn_name.to_string()), event_tx);
+            }
             let rerun = run_with_bridge(
                 ctx,
                 event_tx,
@@ -683,31 +687,27 @@ impl MultiTurnAgent {
         turn_id: &TurnId,
         step_index: usize,
         channel: StepChannel<'_>,
-        clock: TurnClock,
-    ) -> Result<(StepExecutionSummary, std::time::Duration), TurnError> {
+        clock: &mut TurnClock,
+    ) -> Result<StepExecutionSummary, TurnError> {
         let StepChannel {
             event_tx,
             cancel,
             inbox,
         } = channel;
-        let mut clock = clock;
         let mut inbox = inbox;
         self.file_changes_this_step = 0;
         let mut plans: Vec<CallPlan> = Vec::with_capacity(tool_calls.len());
 
         for tc in tool_calls {
             if cancel.is_cancelled() {
-                return Ok((
-                    StepExecutionSummary {
-                        stop_reason: None,
-                        had_mutating_call: false,
-                        succeeded_mutating_delegation: false,
-                        succeeded_non_file_action: false,
-                        attempted_file_edit: false,
-                        attempted_execute_or_external: false,
-                    },
-                    clock.paused(),
-                ));
+                return Ok(StepExecutionSummary {
+                    stop_reason: None,
+                    had_mutating_call: false,
+                    succeeded_mutating_delegation: false,
+                    succeeded_non_file_action: false,
+                    attempted_file_edit: false,
+                    attempted_execute_or_external: false,
+                });
             }
 
             let normalized_args = normalized_tool_args(&tc.fn_arguments);
@@ -757,7 +757,7 @@ impl MultiTurnAgent {
                         cancel,
                         inbox: inbox.as_deref_mut(),
                     },
-                    &mut clock,
+                    clock,
                 )
                 .await
             } else {
@@ -781,6 +781,11 @@ impl MultiTurnAgent {
             });
         }
 
+        let authorized_count = plans.iter().filter(|plan| plan.authorized()).count();
+        if let Some(tracker) = &mut self.turn_activity {
+            tracker.record_tool_calls(authorized_count);
+        }
+
         let questions_registered = self.tools.iter().any(|tool| tool.contain(QUESTION_TOOL));
         for plan in plans.iter_mut() {
             if questions_registered && plan.authorized() && plan.tool_call.fn_name == QUESTION_TOOL
@@ -792,7 +797,7 @@ impl MultiTurnAgent {
                         event_tx,
                         cancel,
                         inbox.as_deref_mut(),
-                        &mut clock,
+                        clock,
                     )
                     .await;
                 plan.outcome = Some(CallOutcome::Run(run));
@@ -862,6 +867,7 @@ impl MultiTurnAgent {
             cumulative_usage: &mut self.cumulative_usage,
             cumulative_cost_usd: &mut self.cumulative_cost_usd,
             shared_used_tokens: self.token_counter.used().clone(),
+            turn_activity: &mut self.turn_activity,
         };
         let mut halted = false;
         let mut cursor = 0;
@@ -889,6 +895,9 @@ impl MultiTurnAgent {
                         self.sandbox_escape_grants.contains_key(cmd)
                             || pending_escapes.iter().any(|(granted, _)| granted == cmd)
                     });
+                    if let Some(tracker) = ctx.turn_activity.as_mut() {
+                        tracker.enter(TurnPhase::RunningTools, Some(fn_name.clone()), event_tx);
+                    }
                     let result = {
                         run_with_bridge(
                             &mut ctx,
@@ -960,6 +969,15 @@ impl MultiTurnAgent {
                 end += 1;
             }
 
+            let count = end - cursor;
+            let batch_detail = if count <= 1 {
+                plans[cursor].tool_call.fn_name.clone()
+            } else {
+                format!("{} (+{})", plans[cursor].tool_call.fn_name, count - 1)
+            };
+            if let Some(tracker) = ctx.turn_activity.as_mut() {
+                tracker.enter(TurnPhase::RunningTools, Some(batch_detail), event_tx);
+            }
             let results = {
                 let reads = (cursor..end).map(|index| {
                     let fn_name = &plans[index].tool_call.fn_name;
@@ -1038,33 +1056,107 @@ impl MultiTurnAgent {
             let effect = plan.effect;
             let item_id = plan.item_id.clone();
 
-            let (status, item_output, model_text, observation, run, failure) =
-                match &plan.authorization {
-                    Authorization::Cancelled => {
-                        let observation = ToolObservation::refused("approval cancelled");
-                        let text = observation.render();
+            let (status, item_output, model_text, observation, run, failure) = match &plan
+                .authorization
+            {
+                Authorization::Cancelled => {
+                    let observation = ToolObservation::refused("approval cancelled");
+                    let text = observation.render();
+                    (
+                        ItemStatus::Cancelled,
+                        text.clone(),
+                        text,
+                        observation,
+                        None,
+                        None,
+                    )
+                }
+                Authorization::Refused(reason) => {
+                    let observation = ToolObservation::refused(reason.clone());
+                    let text = observation.render();
+                    (
+                        ItemStatus::Denied,
+                        text.clone(),
+                        text.clone(),
+                        observation,
+                        None,
+                        Some(text),
+                    )
+                }
+                Authorization::Allowed if stop_reason.is_some() && plan.outcome.is_none() => {
+                    let observation = ToolObservation::error(NOT_EXECUTED_STOPPED);
+                    let text = observation.render();
+                    (
+                        ItemStatus::Cancelled,
+                        text.clone(),
+                        text,
+                        observation,
+                        None,
+                        None,
+                    )
+                }
+                Authorization::Allowed => match plan.outcome.take() {
+                    Some(CallOutcome::Run(mut run)) => {
+                        let secrets = self.current_secret_values();
+                        redact_run_with_secrets(&mut run, &secrets);
+                        crate::screen::screen_run(&mut run);
+                        run.observation = self
+                            .spill_observation(
+                                &tool_call.fn_name,
+                                run.observation,
+                                &call_id,
+                                event_tx,
+                            )
+                            .await;
+                        let observation = run.observation.clone();
+                        let mut failure = None;
+                        let (status, item_output, model_text) = match &run.output {
+                            ToolOutput::Text(_) => (
+                                ItemStatus::Succeeded,
+                                observation.stdout.clone(),
+                                observation.stdout.clone(),
+                            ),
+                            ToolOutput::Fail(text) => {
+                                failure = Some(text.clone());
+                                (
+                                    ItemStatus::Failed,
+                                    text.clone(),
+                                    format!("Tool failed: {text}"),
+                                )
+                            }
+                            ToolOutput::Stop(_) => (
+                                ItemStatus::Stopped,
+                                observation.stdout.clone(),
+                                observation.stdout.clone(),
+                            ),
+                        };
+                        if matches!(run.output, ToolOutput::Stop(_)) {
+                            stop_reason = Some(observation.stdout.clone());
+                        }
                         (
-                            ItemStatus::Cancelled,
-                            text.clone(),
-                            text,
+                            status,
+                            item_output,
+                            model_text,
                             observation,
-                            None,
-                            None,
+                            Some(run),
+                            failure,
                         )
                     }
-                    Authorization::Refused(reason) => {
-                        let observation = ToolObservation::refused(reason.clone());
-                        let text = observation.render();
+                    Some(CallOutcome::Failed(error)) => {
+                        let secrets = self.current_secret_values();
+                        let redacted =
+                            redact_text_with_secrets(&format!("Tool error: {error:#}"), &secrets);
+                        let text = crate::screen::screen_untrusted_text("tool_output", &redacted);
                         (
-                            ItemStatus::Denied,
+                            ItemStatus::Failed,
                             text.clone(),
                             text.clone(),
-                            observation,
+                            ToolObservation::error(text.clone()),
                             None,
                             Some(text),
                         )
                     }
-                    Authorization::Allowed if stop_reason.is_some() && plan.outcome.is_none() => {
+                    None => {
                         let observation = ToolObservation::error(NOT_EXECUTED_STOPPED);
                         let text = observation.render();
                         (
@@ -1076,80 +1168,8 @@ impl MultiTurnAgent {
                             None,
                         )
                     }
-                    Authorization::Allowed => match plan.outcome.take() {
-                        Some(CallOutcome::Run(mut run)) => {
-                            redact_run(&mut run);
-                            crate::screen::screen_run(&mut run);
-                            run.observation = self
-                                .spill_observation(
-                                    &tool_call.fn_name,
-                                    run.observation,
-                                    &call_id,
-                                    event_tx,
-                                )
-                                .await;
-                            let observation = run.observation.clone();
-                            let mut failure = None;
-                            let (status, item_output, model_text) = match &run.output {
-                                ToolOutput::Text(_) => (
-                                    ItemStatus::Succeeded,
-                                    observation.stdout.clone(),
-                                    observation.stdout.clone(),
-                                ),
-                                ToolOutput::Fail(text) => {
-                                    failure = Some(text.clone());
-                                    (
-                                        ItemStatus::Failed,
-                                        text.clone(),
-                                        format!("Tool failed: {text}"),
-                                    )
-                                }
-                                ToolOutput::Stop(_) => (
-                                    ItemStatus::Stopped,
-                                    observation.stdout.clone(),
-                                    observation.stdout.clone(),
-                                ),
-                            };
-                            if matches!(run.output, ToolOutput::Stop(_)) {
-                                stop_reason = Some(observation.stdout.clone());
-                            }
-                            (
-                                status,
-                                item_output,
-                                model_text,
-                                observation,
-                                Some(run),
-                                failure,
-                            )
-                        }
-                        Some(CallOutcome::Failed(error)) => {
-                            let text = crate::screen::screen_untrusted_text(
-                                "tool_output",
-                                &redact_text(&format!("Tool error: {error:#}")),
-                            );
-                            (
-                                ItemStatus::Failed,
-                                text.clone(),
-                                text.clone(),
-                                ToolObservation::error(text.clone()),
-                                None,
-                                Some(text),
-                            )
-                        }
-                        None => {
-                            let observation = ToolObservation::error(NOT_EXECUTED_STOPPED);
-                            let text = observation.render();
-                            (
-                                ItemStatus::Cancelled,
-                                text.clone(),
-                                text,
-                                observation,
-                                None,
-                                None,
-                            )
-                        }
-                    },
-                };
+                },
+            };
 
             let outcome = ToolOutcome {
                 turn_id: turn_id.clone(),
@@ -1462,17 +1482,14 @@ impl MultiTurnAgent {
             stop_reason
         };
 
-        Ok((
-            StepExecutionSummary {
-                stop_reason,
-                had_mutating_call,
-                succeeded_mutating_delegation,
-                succeeded_non_file_action,
-                attempted_file_edit,
-                attempted_execute_or_external,
-            },
-            clock.paused(),
-        ))
+        Ok(StepExecutionSummary {
+            stop_reason,
+            had_mutating_call,
+            succeeded_mutating_delegation,
+            succeeded_non_file_action,
+            attempted_file_edit,
+            attempted_execute_or_external,
+        })
     }
 
     fn diagnostics_allowed(&self, path: &str) -> bool {
@@ -1628,6 +1645,11 @@ impl MultiTurnAgent {
         )
         .await;
 
+        self.enter_activity_phase(
+            TurnPhase::WaitingQuestion,
+            Some(QUESTION_TOOL.to_string()),
+            event_tx,
+        );
         let waiting_since = Instant::now();
         let answers = self
             .await_answer(&request_id, event_tx, cancel, inbox)
@@ -1807,6 +1829,11 @@ impl MultiTurnAgent {
                 )
                 .await;
 
+                self.enter_activity_phase(
+                    TurnPhase::WaitingApproval,
+                    Some(check.tool_name.clone()),
+                    event_tx,
+                );
                 let outcome = self
                     .await_decision(&request_id, event_tx, cancel, inbox, clock)
                     .await;
@@ -1946,6 +1973,7 @@ impl MultiTurnAgent {
             cumulative_usage: &mut self.cumulative_usage,
             cumulative_cost_usd: &mut self.cumulative_cost_usd,
             shared_used_tokens: self.token_counter.used().clone(),
+            turn_activity: &mut self.turn_activity,
         }
     }
 
@@ -2049,6 +2077,7 @@ struct DecisionCtx<'a> {
     cumulative_usage: &'a mut Usage,
     cumulative_cost_usd: &'a mut Option<f64>,
     shared_used_tokens: Arc<AtomicU64>,
+    turn_activity: &'a mut Option<super::activity::TurnActivityTracker>,
 }
 
 impl DecisionCtx<'_> {
@@ -2604,7 +2633,7 @@ async fn run_with_bridge<F, T>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: &CancellationToken,
     mut inbox: Option<&mut mpsc::UnboundedReceiver<AgentCommand>>,
-    mut clock: TurnClock,
+    clock: &mut TurnClock,
     fut: F,
 ) -> std::result::Result<T, ()>
 where
@@ -2746,7 +2775,7 @@ where
                                 event_tx,
                                 cancel,
                                 inbox.as_deref_mut(),
-                                &mut clock,
+                                clock,
                             )
                             .await;
                         let _ = req.reply.send((outcome.decision, outcome.scope));

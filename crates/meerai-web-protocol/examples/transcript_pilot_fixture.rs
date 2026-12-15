@@ -65,6 +65,7 @@ fn main() -> Result<(), serde_json::Error> {
         metrics: Default::default(),
         context: None,
         loop_state: None,
+        turn_activity: None,
     };
     let reply = TranscriptEntryDto::Assistant {
         id: ITEM.into(),

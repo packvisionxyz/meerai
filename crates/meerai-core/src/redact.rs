@@ -2,8 +2,10 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub const SENSITIVE_ENV_NAMES: [&str; 43] = [
+pub const SENSITIVE_ENV_NAMES: [&str; 56] = [
     "MEERAI_API_KEY",
+    "MEERAI_VAULT_PASSPHRASE",
+    "MEERAI_HUB_VAULT_PASSPHRASE",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
     "OPEN_ROUTER_API_KEY",
@@ -31,6 +33,8 @@ pub const SENSITIVE_ENV_NAMES: [&str; 43] = [
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
     "STRIPE_API_KEY",
     "STRIPE_SECRET_KEY",
     "DATADOG_API_KEY",
@@ -39,6 +43,7 @@ pub const SENSITIVE_ENV_NAMES: [&str; 43] = [
     "NETLIFY_AUTH_TOKEN",
     "DIGITALOCEAN_ACCESS_TOKEN",
     "PGPASSWORD",
+    "PGPASSFILE",
     "MYSQL_PWD",
     "DATABASE_URL",
     "POSTGRES_URL",
@@ -46,9 +51,17 @@ pub const SENSITIVE_ENV_NAMES: [&str; 43] = [
     "MONGODB_URI",
     "MONGO_URI",
     "KUBECONFIG",
+    "DOCKER_CONFIG",
+    "NPM_CONFIG_USERCONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "NETRC",
+    "CURL_HOME",
+    "SSH_AUTH_SOCK",
+    "GIT_ASKPASS",
 ];
 
-pub const SENSITIVE_ENV_SUFFIXES: [&str; 21] = [
+pub const SENSITIVE_ENV_SUFFIXES: [&str; 22] = [
     "_API_KEY",
     "_ACCESS_KEY",
     "_SECRET_ACCESS_KEY",
@@ -67,6 +80,7 @@ pub const SENSITIVE_ENV_SUFFIXES: [&str; 21] = [
     "_SIGNING_KEY",
     "_PASSWORD",
     "_PASSWD",
+    "_PASSPHRASE",
     "_CREDENTIAL",
     "_CREDENTIALS",
     "_CONNECTION_STRING",
@@ -155,6 +169,17 @@ mod tests {
         assert!(is_sensitive_env_with("DATABASE_URL", &[]));
         assert!(is_sensitive_env_with("GOOGLE_APPLICATION_CREDENTIALS", &[]));
         assert!(is_sensitive_env_with("WEBHOOK_SIGNING_KEY", &[]));
+        assert!(is_sensitive_env_with("MEERAI_VAULT_PASSPHRASE", &[]));
+        assert!(is_sensitive_env_with("MEERAI_HUB_VAULT_PASSPHRASE", &[]));
+        assert!(is_sensitive_env_with("SOME_PASSPHRASE", &[]));
+        assert!(is_sensitive_env_with("AWS_SHARED_CREDENTIALS_FILE", &[]));
+        assert!(is_sensitive_env_with("DOCKER_CONFIG", &[]));
+        assert!(is_sensitive_env_with("PGPASSFILE", &[]));
+        assert!(is_sensitive_env_with("NPM_CONFIG_USERCONFIG", &[]));
+        assert!(is_sensitive_env_with("GIT_CONFIG_GLOBAL", &[]));
+        assert!(is_sensitive_env_with("NETRC", &[]));
+        assert!(is_sensitive_env_with("SSH_AUTH_SOCK", &[]));
+        assert!(is_sensitive_env_with("GIT_ASKPASS", &[]));
         assert!(!is_sensitive_env_with("PATH", &[]));
         assert!(!is_sensitive_env_with("HOME", &[]));
     }

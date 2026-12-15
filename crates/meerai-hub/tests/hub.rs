@@ -3,8 +3,12 @@ mod common;
 
 #[path = "hub/audit_and_mcp.rs"]
 mod audit_and_mcp;
+#[path = "hub/autonomy.rs"]
+mod autonomy;
 #[path = "hub/checkpoints.rs"]
 mod checkpoints;
+#[path = "hub/connectors.rs"]
+mod connectors;
 #[path = "hub/delegation.rs"]
 mod delegation;
 #[path = "hub/engine.rs"]
@@ -23,9 +27,9 @@ mod phase4;
 mod phase5;
 #[path = "hub/phase6.rs"]
 mod phase6;
+#[path = "hub/signals.rs"]
+mod signals;
 #[path = "hub/starter_workers.rs"]
 mod starter_workers;
-#[path = "hub/telegram_and_autonomy.rs"]
-mod telegram_and_autonomy;
 #[path = "hub/workspace_catalog.rs"]
 mod workspace_catalog;

@@ -15,7 +15,7 @@ ts = ["dep:ts-rs"]
 
 [dependencies]
 serde = { workspace = true }
-ts-rs = { version = "12", optional = true, features = ["no-serde-warnings"] }
+ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

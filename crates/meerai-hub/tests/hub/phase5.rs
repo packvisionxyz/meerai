@@ -10,8 +10,8 @@ use meerai_common::secrets::MemorySecretStore;
 use meerai_core::{ApprovalPreview, EffectClass, Toolset};
 use meerai_host::SessionRegistry;
 use meerai_hub::{
-    ContinueRunRequest, CreateAgentRequest, DeleteWorkspaceLinkRequest, HubError,
-    HubManagerToolset, HubRuntimeConfig, InboxItemKind, RegisterWorkspaceRequest,
+    AmendRunRequest, ContinueRunRequest, CreateAgentRequest, DeleteWorkspaceLinkRequest, HubError,
+    HubManagerToolset, HubRuntimeConfig, HubSseEvent, InboxItemKind, RegisterWorkspaceRequest,
     WorkspaceLinkRequest,
 };
 use meerai_policy::ApprovalMode;
@@ -717,6 +717,113 @@ async fn queued_chat_prompts_can_be_edited_steered_and_drain_in_order() {
         next_cmd(&hw).await,
         AgentCommand::SubmitPrompt(prompt) if prompt == "third"
     ));
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn submit_session_prompt_sets_title_on_untitled_thread() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-untitled-thread")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let opened = meerai_host::SessionOpener::create_hub_session(opener.as_ref(), &ws, &orch.id, 0)
+        .await
+        .unwrap();
+    let session_id = opened.session_id.to_string();
+    store
+        .hub()
+        .attach_session_to_agent(&session_id, &orch.id, Some("untitled-key"))
+        .unwrap();
+    assert_eq!(store.hub().thread_title(&session_id).unwrap(), None);
+
+    let run = runner
+        .submit_session_prompt(&session_id, "Check telegram bridge logs".into())
+        .await
+        .unwrap();
+    assert_eq!(run.session_id, session_id);
+    assert_eq!(
+        store.hub().thread_title(&session_id).unwrap().as_deref(),
+        Some("Check telegram bridge logs")
+    );
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn amend_run_with_steer_emits_session_updated_sse_event() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("store.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener.clone());
+
+    let orch = register_ws(&engine, &ws, "orch-steer-sse")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let run = runner
+        .run_manual(&orch.id, "initial work".into())
+        .await
+        .unwrap();
+    let hw = wait_for_worker(&opener, &run.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    let mut sse_rx = engine.subscribe_events();
+    runner
+        .amend_run(
+            &run.id,
+            AmendRunRequest {
+                steer: Some("Focus on mobile layout".into()),
+                approval_mode: None,
+                max_session_tokens: None,
+                max_cost_usd: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::Steer(ref text) if text == "Focus on mobile layout"
+    ));
+
+    let mut saw_session_updated = false;
+    for _ in 0..8 {
+        match tokio::time::timeout(Duration::from_secs(2), sse_rx.recv()).await {
+            Ok(Ok(HubSseEvent::SessionUpdated { session_id })) if session_id == run.session_id => {
+                saw_session_updated = true;
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(
+        saw_session_updated,
+        "expected HubSseEvent::SessionUpdated for {}",
+        run.session_id
+    );
+
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t-steer-sse"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
     engine.shutdown();
 }
 
@@ -1666,6 +1773,36 @@ async fn cancelled_run_skips_chain_wakeup_tags_prompt_source_and_clears_jsonc_no
         .unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
 
+    let approval_chains: Vec<_> = store
+        .hub()
+        .list_runs(Some(&orch.workspace), Some(&orch.id), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.origin == HubRunOrigin::Chain)
+        .collect();
+    assert!(
+        approval_chains.is_empty(),
+        "human-only approval parks must not wake orchestrator: {approval_chains:?}"
+    );
+
+    w_hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::QuestionAsked {
+            request: QuestionRequest {
+                request_id: RequestId::from_raw("q-park-1"),
+                turn_id: TurnId::from("t-park-1"),
+                questions: vec![QuestionPrompt {
+                    header: "Scope".into(),
+                    question: "Confirm next step?".into(),
+                    options: Vec::new(),
+                    multiple: false,
+                }],
+            },
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
     let parked_chains: Vec<_> = store
         .hub()
         .list_runs(Some(&orch.workspace), Some(&orch.id), 50)
@@ -1676,7 +1813,7 @@ async fn cancelled_run_skips_chain_wakeup_tags_prompt_source_and_clears_jsonc_no
     assert_eq!(
         parked_chains.len(),
         1,
-        "repeated same-reason parked events must emit only one wakeup"
+        "question park must emit one chain wakeup"
     );
 
     let chain_events = engine

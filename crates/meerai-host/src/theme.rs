@@ -86,23 +86,23 @@ pub struct HostPalette {
 impl Default for HostPalette {
     fn default() -> Self {
         Self {
-            background: HostColor::rgb(18, 18, 18),
-            surface: HostColor::rgb(23, 23, 23),
-            surface_high: HostColor::rgb(33, 33, 33),
-            text: HostColor::rgb(232, 232, 232),
-            muted: HostColor::rgb(160, 160, 160),
-            faint: HostColor::rgb(115, 115, 115),
-            accent: HostColor::rgb(212, 212, 212),
-            interactive: HostColor::rgb(196, 196, 196),
-            border: HostColor::rgb(42, 42, 42),
-            error: HostColor::rgb(201, 138, 138),
-            warning: HostColor::rgb(201, 172, 122),
-            success: HostColor::rgb(147, 173, 151),
-            info: HostColor::rgb(143, 163, 173),
-            diff_added: HostColor::rgb(147, 173, 151),
-            diff_removed: HostColor::rgb(201, 138, 138),
-            diff_context: HostColor::rgb(126, 126, 126),
-            code_function: HostColor::rgb(192, 174, 200),
+            background: HostColor::rgb(9, 9, 9),
+            surface: HostColor::rgb(17, 17, 17),
+            surface_high: HostColor::rgb(26, 26, 26),
+            text: HostColor::rgb(245, 245, 245),
+            muted: HostColor::rgb(153, 153, 153),
+            faint: HostColor::rgb(140, 140, 140),
+            accent: HostColor::rgb(45, 212, 191),
+            interactive: HostColor::rgb(94, 234, 212),
+            border: HostColor::rgb(97, 97, 97),
+            error: HostColor::rgb(255, 100, 103),
+            warning: HostColor::rgb(251, 191, 36),
+            success: HostColor::rgb(74, 222, 128),
+            info: HostColor::rgb(81, 162, 255),
+            diff_added: HostColor::rgb(74, 222, 128),
+            diff_removed: HostColor::rgb(255, 100, 103),
+            diff_context: HostColor::rgb(140, 140, 140),
+            code_function: HostColor::rgb(167, 135, 246),
         }
     }
 }
@@ -173,31 +173,31 @@ impl HostPalette {
     pub fn to_hex_tokens(self) -> ResolvedThemeHex {
         let def = Self::default();
         ResolvedThemeHex {
-            background: self.background.to_hex(&def.background.to_hex("#121212")),
-            surface: self.surface.to_hex(&def.surface.to_hex("#171717")),
+            background: self.background.to_hex(&def.background.to_hex("#090909")),
+            surface: self.surface.to_hex(&def.surface.to_hex("#111111")),
             surface_high: self
                 .surface_high
-                .to_hex(&def.surface_high.to_hex("#212121")),
-            text: self.text.to_hex(&def.text.to_hex("#e8e8e8")),
-            muted: self.muted.to_hex(&def.muted.to_hex("#a0a0a0")),
-            faint: self.faint.to_hex(&def.faint.to_hex("#737373")),
-            accent: self.accent.to_hex(&def.accent.to_hex("#d4d4d4")),
-            interactive: self.interactive.to_hex(&def.interactive.to_hex("#c4c4c4")),
-            border: self.border.to_hex(&def.border.to_hex("#2a2a2a")),
-            error: self.error.to_hex(&def.error.to_hex("#c98a8a")),
-            warning: self.warning.to_hex(&def.warning.to_hex("#c9ac7a")),
-            success: self.success.to_hex(&def.success.to_hex("#93ad97")),
-            info: self.info.to_hex(&def.info.to_hex("#8fa3ad")),
-            diff_added: self.diff_added.to_hex(&def.diff_added.to_hex("#93ad97")),
+                .to_hex(&def.surface_high.to_hex("#1a1a1a")),
+            text: self.text.to_hex(&def.text.to_hex("#f5f5f5")),
+            muted: self.muted.to_hex(&def.muted.to_hex("#999999")),
+            faint: self.faint.to_hex(&def.faint.to_hex("#8c8c8c")),
+            accent: self.accent.to_hex(&def.accent.to_hex("#2dd4bf")),
+            interactive: self.interactive.to_hex(&def.interactive.to_hex("#5eead4")),
+            border: self.border.to_hex(&def.border.to_hex("#616161")),
+            error: self.error.to_hex(&def.error.to_hex("#ff6467")),
+            warning: self.warning.to_hex(&def.warning.to_hex("#fbbf24")),
+            success: self.success.to_hex(&def.success.to_hex("#4ade80")),
+            info: self.info.to_hex(&def.info.to_hex("#51a2ff")),
+            diff_added: self.diff_added.to_hex(&def.diff_added.to_hex("#4ade80")),
             diff_removed: self
                 .diff_removed
-                .to_hex(&def.diff_removed.to_hex("#c98a8a")),
+                .to_hex(&def.diff_removed.to_hex("#ff6467")),
             diff_context: self
                 .diff_context
-                .to_hex(&def.diff_context.to_hex("#7e7e7e")),
+                .to_hex(&def.diff_context.to_hex("#8c8c8c")),
             code_function: self
                 .code_function
-                .to_hex(&def.code_function.to_hex("#c0aec8")),
+                .to_hex(&def.code_function.to_hex("#a787f6")),
         }
     }
 }

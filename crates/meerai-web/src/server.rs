@@ -36,16 +36,18 @@ use meerai_web_protocol::{
     ApiError, ApiErrorCode, ApplyDefinitionRequest, ApprovalDecisionRequest, AuthLoginRequest,
     AuthStatusResponse, BackendKind, BlobResponse, BootstrapTokenResponse, BtwSessionRequest,
     ChatGptLoginPasteRequest, ChatGptLoginStartResponse, CreateSessionRequest,
-    CreateSessionResponse, DaemonStatusResponse, ForkSessionRequest, FsEntryDto, FsEntryKindDto,
-    FsListResponse, FsShortcutDto, HealthResponse, HostActionRequest, HostActionResponse,
-    McpAuthActionResponse, McpAuthClearRequest, McpAuthStatusResponse, McpAuthStoreRequest,
-    McpOAuthCompleteRequest, McpOAuthStartRequest, McpOAuthStartResponse, McpServerInfoDto,
-    MemoriesResponse, PacksResponse, PromptAttachmentDto, PromptAttachmentKindDto,
-    QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse, RoutesResponse,
-    RunShellRequest, RunShellResponse, SessionEventsResponse, SessionHistoryResponse,
-    SetApiKeyRequest, SetModeRequest, SetModelRequest, SetModelResponse, SetProviderBaseUrlRequest,
-    SetSamplingRequest, SetSamplingResponse, StoredSessionDto, SubmitPromptRequest,
-    SubmitPromptResponse, UpdateSettingsRequest, ViewEvent, WorkspaceFilesResponse,
+    CreateSessionResponse, DaemonStatusResponse, DeleteCustomProviderResponse, ForkSessionRequest,
+    FsEntryDto, FsEntryKindDto, FsListResponse, FsShortcutDto, HealthResponse, HostActionRequest,
+    HostActionResponse, McpAuthActionResponse, McpAuthClearRequest, McpAuthStatusResponse,
+    McpAuthStoreRequest, McpOAuthCompleteRequest, McpOAuthStartRequest, McpOAuthStartResponse,
+    McpServerInfoDto, MemoriesResponse, PacksResponse, PromptAttachmentDto,
+    PromptAttachmentKindDto, QuestionAnswerRequest, ReloadResponse, RewindRequest, RewindResponse,
+    RoutesResponse, RunShellRequest, RunShellResponse, SaveCustomProviderRequest,
+    SaveCustomProviderResponse, SessionEventsResponse, SessionHistoryResponse, SetApiKeyRequest,
+    SetModeRequest, SetModelContextWindowRequest, SetModelRequest, SetModelResponse,
+    SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse, StoredSessionDto,
+    SubmitPromptRequest, SubmitPromptResponse, UpdateSettingsRequest, ViewEvent,
+    WorkspaceFilesResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -391,7 +393,11 @@ pub async fn start_server(
             while conns.try_join_next().is_some() {}
         }
 
+        drop(listener);
         while conns.join_next().await.is_some() {}
+        if let Some(hub) = state.hub.as_ref() {
+            hub.engine.shutdown_wait().await;
+        }
         Ok(())
     });
 
@@ -979,6 +985,9 @@ async fn dispatch_privileged_route(
             if let Some(pid) = extract_provider_action(path, "credential") {
                 return handle_remove_credential(state, pid).await;
             }
+            if let Some(pid) = extract_single_provider_id(path) {
+                return handle_delete_custom_provider(state, pid).await;
+            }
             not_found()
         }
         Method::POST => {
@@ -987,6 +996,7 @@ async fn dispatch_privileged_route(
                 "/api/actions" => return handle_host_action(state, req).await,
                 "/api/settings" => return handle_update_settings(state, req).await,
                 "/api/reload" => return handle_reload(state).await,
+                "/api/providers/custom" => return handle_save_custom_provider(state, req).await,
                 "/api/mcp/auth/start" => return handle_mcp_auth_start(state, req).await,
                 "/api/mcp/auth/complete" => return handle_mcp_auth_complete(state, req).await,
                 "/api/mcp/auth/credentials" => {
@@ -1010,6 +1020,9 @@ async fn dispatch_privileged_route(
             }
             if let Some(pid) = extract_provider_action(path, "base-url") {
                 return handle_set_base_url(state, pid, req).await;
+            }
+            if let Some(pid) = extract_provider_action(path, "context-window") {
+                return handle_set_model_context_window(state, pid, req).await;
             }
             if let Some(pid) = extract_provider_action(path, "chatgpt/start") {
                 return handle_chatgpt_start(state, pid).await;

@@ -45,6 +45,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace.tsx"
+import { cn } from "@/lib/utils.ts"
 import {
   activitySummary,
   activityVerb,
@@ -253,6 +254,8 @@ function ToolRowView({
   )
 }
 
+const MAX_VISIBLE_DIGEST_STEPS = 8
+
 function DigestSection({
   digestId,
   items,
@@ -270,27 +273,73 @@ function DigestSection({
   onCopy?: (text: string) => void
   onPathClick?: (command: string) => void
 }) {
+  const [showAllSteps, setShowAllSteps] = useState(false)
   const expanded = Boolean(tab.expandedDigests[digestId])
   const toolPairs: Array<readonly [string, boolean]> = []
   let thoughts = 0
+  let noticeCount = 0
   let anyRunning = false
+  const actionItems: Array<
+    | Extract<DigestItem, { kind: "toolCall" }>
+    | Extract<DigestItem, { kind: "subagent" }>
+  > = []
+  const thoughtItems: Array<Extract<DigestItem, { kind: "reasoning" }>> = []
+
   for (const item of items) {
     if (item.kind === "reasoning") {
       thoughts += 1
+      thoughtItems.push(item)
     } else if (item.kind === "toolCall") {
       const running =
         item.entry.data.status === "running" ||
         item.entry.data.status === "pending"
       if (running) anyRunning = true
       toolPairs.push([item.entry.data.name, running])
-    } else {
+      actionItems.push(item)
+    } else if (item.kind === "subagent") {
       const running = item.entry.data.status === "running"
       if (running) anyRunning = true
       toolPairs.push(["subagent-run", running])
+      actionItems.push(item)
+    } else if (item.kind === "notice") {
+      noticeCount += 1
     }
   }
   const summary =
-    activitySummary(toolPairs, thoughts) || `${items.length} step(s)`
+    activitySummary(toolPairs, thoughts) ||
+    (noticeCount > 0
+      ? `${noticeCount} auto-allowed`
+      : `${items.length} step(s)`)
+
+  const hiddenStepCount =
+    !showAllSteps && actionItems.length > MAX_VISIBLE_DIGEST_STEPS
+      ? actionItems.length - MAX_VISIBLE_DIGEST_STEPS
+      : 0
+  const visibleActionItems =
+    hiddenStepCount > 0 ? actionItems.slice(hiddenStepCount) : actionItems
+
+  const renderThoughtItem = (
+    item: Extract<DigestItem, { kind: "reasoning" }>,
+  ) => {
+    const id = item.entry.data.id
+    const thoughtOpen = Boolean(tab.expandedReasoning[id])
+    return (
+      <Reasoning
+        key={`thought-${id}`}
+        open={thoughtOpen}
+        onOpenChange={() => onToggleExpand(sessionId, "reasoning", id)}
+      >
+        <ReasoningTrigger />
+        <ReasoningContent>
+          <Markdown
+            source={item.entry.data.reasoning}
+            onCopy={onCopy}
+            onPathClick={onPathClick}
+          />
+        </ReasoningContent>
+      </Reasoning>
+    )
+  }
 
   return (
     <Trace className="transcript-block gap-1">
@@ -298,7 +347,7 @@ function DigestSection({
         open={expanded}
         onOpenChange={() => onToggleExpand(sessionId, "digest", digestId)}
       >
-        <TraceCollapsibleTrigger>
+        <TraceCollapsibleTrigger chevronVisibility="subtle">
           <TraceLine status={anyRunning ? "running" : undefined}>
             <TraceIcon>
               {anyRunning ? (
@@ -319,8 +368,18 @@ function DigestSection({
             <TraceTitle>{summary}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="space-y-1.5">
-          {items.map((item) => {
+        <TraceCollapsibleContent className="space-y-1">
+          {hiddenStepCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllSteps(true)}
+              className="text-muted-foreground hover:text-foreground text-2xs py-0.5 text-left transition-colors"
+            >
+              Show {hiddenStepCount} earlier step
+              {hiddenStepCount === 1 ? "" : "s"}
+            </button>
+          )}
+          {visibleActionItems.map((item) => {
             if (item.kind === "toolCall") {
               const id = item.entry.data.id
               return (
@@ -331,28 +390,6 @@ function DigestSection({
                   onToggle={() => onToggleExpand(sessionId, "tool", id)}
                   onCopy={onCopy}
                 />
-              )
-            }
-            if (item.kind === "reasoning") {
-              const id = item.entry.data.id
-              const thoughtOpen = Boolean(tab.expandedReasoning[id])
-              return (
-                <Reasoning
-                  key={`thought-${id}`}
-                  open={thoughtOpen}
-                  onOpenChange={() =>
-                    onToggleExpand(sessionId, "reasoning", id)
-                  }
-                >
-                  <ReasoningTrigger />
-                  <ReasoningContent>
-                    <Markdown
-                      source={item.entry.data.reasoning}
-                      onCopy={onCopy}
-                      onPathClick={onPathClick}
-                    />
-                  </ReasoningContent>
-                </Reasoning>
               )
             }
             const sub = item.entry.data
@@ -404,6 +441,12 @@ function DigestSection({
               </Trace>
             )
           })}
+          {thoughtItems.map(renderThoughtItem)}
+          {noticeCount > 0 && (
+            <p className="text-faint text-2xs py-0.5">
+              {noticeCount} auto-allowed
+            </p>
+          )}
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
@@ -575,7 +618,7 @@ function renderBlock(
       return (
         <div
           key={block.entry.data.id}
-          className="transcript-block border-info/40 bg-status-info-bg text-foreground flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs"
+          className="transcript-block border-info/40 bg-status-info-bg text-foreground flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs"
         >
           <HugeiconsIcon
             icon={HelpCircleIcon}
@@ -585,7 +628,10 @@ function renderBlock(
           />
           <span className="min-w-0 flex-1 space-y-1">
             {block.entry.data.questions.map((q) => (
-              <span key={q.header} className="block whitespace-pre-wrap break-words">
+              <span
+                key={q.header}
+                className="block break-words whitespace-pre-wrap"
+              >
                 {q.question}
               </span>
             ))}
@@ -942,7 +988,9 @@ export function TranscriptScroll({
   )
   const firstBlockKey = blocks.length > 0 ? blockKey(blocks[0], 0) : null
   const lastBlockKey =
-    blocks.length > 0 ? blockKey(blocks[blocks.length - 1], blocks.length - 1) : null
+    blocks.length > 0
+      ? blockKey(blocks[blocks.length - 1], blocks.length - 1)
+      : null
 
   return (
     <TranscriptScrollContainer
@@ -1050,8 +1098,11 @@ export function TranscriptScroll({
                       <span className="text-foreground font-medium">
                         meerai
                       </span>
-                      <StatusBadge tone="info" className="gap-1">
-                        <span className="bg-info size-1.5 animate-pulse rounded-full" />
+                      <StatusBadge tone="info" className="gap-1.5">
+                        <span
+                          className="bg-info text-info live-dot size-1.5"
+                          aria-hidden="true"
+                        />
                         <span>streaming</span>
                       </StatusBadge>
                     </MessageHeader>

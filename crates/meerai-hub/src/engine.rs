@@ -100,4 +100,10 @@ impl HubEngine {
         self.runner.shutdown();
         sent
     }
+
+    pub async fn shutdown_wait(&self) -> bool {
+        let sent = self.stop_tx.send(true).is_ok();
+        self.runner.shutdown_wait().await;
+        sent
+    }
 }

@@ -105,6 +105,24 @@ pub fn build_orchestrator_runtime_context(
         }
     }
 
+    let pending_signals = store
+        .hub_signals()
+        .list_pending(workspace)
+        .unwrap_or_default();
+    if !pending_signals.is_empty() {
+        let _ = writeln!(out, "[PendingSignals]");
+        for signal in &pending_signals {
+            let _ = writeln!(
+                out,
+                "- id={} kind={} run={} payload={}",
+                signal.id,
+                signal.kind.as_str(),
+                signal.run_id.as_deref().unwrap_or("-"),
+                collapse_signal_payload(&signal.payload),
+            );
+        }
+    }
+
     if let Ok(Some(brain)) = store
         .memories()
         .prompt_block(workspace, ORCHESTRATOR_BRAIN_PROMPT_BYTES)
@@ -200,6 +218,17 @@ pub fn build_orchestrator_runtime_context(
 
     let _ = write!(out, "</hub_runtime_context>");
     Ok(out)
+}
+
+fn collapse_signal_payload(payload: &str) -> String {
+    let collapsed = payload.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= 200 {
+        collapsed
+    } else {
+        let mut out: String = collapsed.chars().take(200).collect();
+        out.push('…');
+        out
+    }
 }
 
 pub(crate) fn append_checkpoints_section(

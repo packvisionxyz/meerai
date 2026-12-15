@@ -7,6 +7,7 @@ import { useWorkbenchStore } from "@/state/workbench-store.ts"
 import {
   fetchProviders,
   setModel,
+  setModelContextWindow,
   setSampling,
   updateSettings,
 } from "@/transport/agent-api.ts"
@@ -91,6 +92,25 @@ export function ModelPickerDialog({
     [session, dispatchWb],
   )
 
+  const handleChangeContextWindow = useCallback(
+    async (
+      provider: string,
+      model: string,
+      contextWindowTokens: number | null,
+    ) => {
+      const data = await setModelContextWindow(
+        provider,
+        model,
+        contextWindowTokens,
+      )
+      dispatchWb({ type: "setProvidersData", data })
+      if (session) {
+        await setModel(session.id, { provider, model })
+      }
+    },
+    [dispatchWb, session],
+  )
+
   const handleForgetModel = useCallback(
     async (provider: string, model: string) => {
       await updateSettings({
@@ -113,6 +133,7 @@ export function ModelPickerDialog({
       onSelectModel={handleSelectModel}
       onChangeEffort={handleChangeEffort}
       onChangeTemperature={handleChangeTemperature}
+      onChangeContextWindow={handleChangeContextWindow}
       onForgetModel={handleForgetModel}
       onOpenProviders={onOpenProviders}
       onClose={onClose}

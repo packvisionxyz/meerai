@@ -96,6 +96,10 @@ impl HubRunner {
             })
             .transpose()?
             .flatten();
+        match state {
+            HubWorkspaceState::Active => self.reload_connector_workspace(&canonical),
+            HubWorkspaceState::Stopped => self.stop_connector_workspace(&canonical),
+        }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
@@ -163,11 +167,11 @@ impl HubRunner {
         if let Some(record) = hub.get_workspace_by_path(&canonical)? {
             deleted_record = hub.delete_workspace(&record.id)?;
         }
+        let _ = self.store.hub_signals().delete_for_workspace(&canonical);
         let removed = hub.remove_workspace(&canonical)?;
         self.emit_sse(HubSseEvent::WorkspaceRemoved {
             workspace: canonical.clone(),
         });
-        self.stop_telegram_workspace(&canonical);
         Ok(removed || deleted_record || deleted_agents)
     }
 

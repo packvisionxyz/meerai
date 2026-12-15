@@ -5,7 +5,8 @@ import type { LoopDto } from "./LoopDto";
 import type { QuestionRequestDto } from "./QuestionRequestDto";
 import type { SessionSummaryDto } from "./SessionSummaryDto";
 import type { TranscriptEntryDto } from "./TranscriptEntryDto";
+import type { TurnActivityDto } from "./TurnActivityDto";
 import type { TurnMetricsDto } from "./TurnMetricsDto";
 import type { UsageDto } from "./UsageDto";
 
-export type SessionDetailDto = { summary: SessionSummaryDto, entries: Array<TranscriptEntryDto>, streamingItemId?: string | null, streamingText: string, streamingReasoning: string, pendingApprovals: Array<ApprovalRequestDto>, pendingQuestions: Array<QuestionRequestDto>, usage: UsageDto, metrics: TurnMetricsDto, context?: ContextBreakdownDto | null, loopState?: LoopDto | null, };
+export type SessionDetailDto = { summary: SessionSummaryDto, entries: Array<TranscriptEntryDto>, streamingItemId?: string | null, streamingText: string, streamingReasoning: string, pendingApprovals: Array<ApprovalRequestDto>, pendingQuestions: Array<QuestionRequestDto>, usage: UsageDto, metrics: TurnMetricsDto, context?: ContextBreakdownDto | null, loopState?: LoopDto | null, turnActivity?: TurnActivityDto | null, };

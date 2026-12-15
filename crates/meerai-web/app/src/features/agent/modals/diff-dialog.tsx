@@ -12,6 +12,7 @@ import { useEffect, useState } from "react"
 import type { FileChangeDto, FileDiffResponse } from "@/protocol/generated"
 
 import { EmptyPanel } from "@/components/empty-panel.tsx"
+import { ResizeHandle } from "@/components/resize-handle.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -23,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog.tsx"
+import { useResizablePanel } from "@/lib/use-resizable-panel.ts"
 import { cn } from "@/lib/utils.ts"
 import { useAgentStore } from "@/state/agent-store.ts"
 import {
@@ -53,6 +55,15 @@ export function DiffDialog({
   const [diff, setDiff] = useState<FileDiffResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { size: fileListWidth, handleProps: fileListHandleProps } =
+    useResizablePanel({
+      storageKey: "diff-dialog-files",
+      defaultSize: 240,
+      minSize: 160,
+      maxSize: 420,
+      edge: "right",
+      label: "Resize changed files list",
+    })
 
   useEffect(() => {
     if (!open) {
@@ -131,7 +142,7 @@ export function DiffDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-4xl!">
+      <DialogContent className="sm:max-w-5xl!">
         <DialogHeader>
           <div className="flex items-center gap-2.5 pr-8">
             <span className="bg-muted text-primary flex size-7 shrink-0 items-center justify-center rounded-full">
@@ -157,8 +168,11 @@ export function DiffDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="border-border bg-surface-subtle/50 divide-border/60 grid min-h-85 grid-cols-1 divide-y overflow-hidden rounded-2xl border text-xs md:grid-cols-[220px_1fr] md:divide-x md:divide-y-0">
-          <div className="max-h-[60svh] space-y-1 overflow-y-auto p-2">
+        <div className="border-hairline bg-surface-subtle/50 divide-border/60 flex min-h-85 flex-col divide-y overflow-hidden rounded-2xl border text-xs md:flex-row md:divide-y-0">
+          <div
+            style={{ ["--pane-w" as string]: `${fileListWidth}px` }}
+            className="md:border-hairline max-h-48 w-full space-y-1 overflow-y-auto p-2 md:max-h-[60svh] md:w-[var(--pane-w)] md:shrink-0 md:border-r"
+          >
             {fileChanges.length === 0 ? (
               <EmptyPanel title="No modified files." className="py-6" />
             ) : (
@@ -186,7 +200,13 @@ export function DiffDialog({
             )}
           </div>
 
-          <div className="bg-surface text-2xs max-h-[60svh] overflow-auto font-mono">
+          <ResizeHandle
+            orientation="vertical"
+            handleProps={fileListHandleProps}
+            className="hidden md:flex"
+          />
+
+          <div className="bg-surface text-2xs max-h-[60svh] min-w-0 flex-1 overflow-auto font-mono">
             {loading ? (
               <p className="text-muted-foreground p-4">Loading diff…</p>
             ) : error ? (
@@ -212,7 +232,7 @@ export function DiffDialog({
                     const isRemoved = row.kind.type === "removed"
                     const isModified = row.kind.type === "modified"
                     return (
-                      <tr key={idx} className="border-border/30 border-b">
+                      <tr key={idx} className="border-hairline/30 border-b">
                         <td className="text-faint w-10 px-2 py-0.5 text-right tabular-nums select-none">
                           {row.left?.lineNo ?? ""}
                         </td>
@@ -226,7 +246,7 @@ export function DiffDialog({
                         >
                           {row.left?.text ?? ""}
                         </td>
-                        <td className="border-border/50 text-faint w-10 border-l px-2 py-0.5 text-right tabular-nums select-none">
+                        <td className="border-hairline/50 text-faint w-10 border-l px-2 py-0.5 text-right tabular-nums select-none">
                           {row.right?.lineNo ?? ""}
                         </td>
                         <td

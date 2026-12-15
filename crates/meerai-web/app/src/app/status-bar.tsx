@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   Folder01Icon,
   GitBranchIcon,
   HelpCircleIcon,
@@ -21,6 +22,12 @@ import type {
 
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
+import {
+  computeLiveTurnTiming,
+  formatCompactDuration,
+  formatStatusWireHint,
+  formatTurnPhaseLabel,
+} from "@/lib/turn-activity.ts"
 import { cn } from "@/lib/utils.ts"
 
 export interface StatusBarProps {
@@ -31,14 +38,15 @@ export interface StatusBarProps {
   queuedCount: number
   gitBranch: string | null | undefined
   workspacePath?: string | null
-  workingRootPath?: string | null
   showMcp?: boolean
+  diagnoseOpen?: boolean
   statusNotice: string | null
   onOpenModelPicker: () => void
   onCycleMode: () => void
   onOpenControlPanel: () => void
   onOpenMcpServers: () => void
   onOpenQueue: () => void
+  onToggleDiagnose?: () => void
   onOpenHelp: () => void
 }
 
@@ -95,12 +103,10 @@ function StatusPath({
   path,
   label,
   className,
-  showRootLabel = false,
 }: {
   path: string
   label: string
   className: string
-  showRootLabel?: boolean
 }) {
   return (
     <span
@@ -110,16 +116,12 @@ function StatusPath({
       )}
       title={`${label}: ${path}`}
     >
-      {showRootLabel ? (
-        <span className="text-3xs tracking-wide uppercase">root</span>
-      ) : (
-        <HugeiconsIcon
-          icon={Folder01Icon}
-          strokeWidth={2}
-          className="size-3 shrink-0"
-          aria-hidden="true"
-        />
-      )}
+      <HugeiconsIcon
+        icon={Folder01Icon}
+        strokeWidth={2}
+        className="size-3 shrink-0"
+        aria-hidden="true"
+      />
       <span className="max-w-55 truncate">{path}</span>
       <span className="sr-only">
         {label}: {path}
@@ -171,14 +173,15 @@ export function StatusBar({
   queuedCount,
   gitBranch,
   workspacePath,
-  workingRootPath,
   showMcp = true,
+  diagnoseOpen = false,
   statusNotice,
   onOpenModelPicker,
   onCycleMode,
   onOpenControlPanel,
   onOpenMcpServers,
   onOpenQueue,
+  onToggleDiagnose,
   onOpenHelp,
 }: StatusBarProps) {
   const mcp = mcpSummary(mcpServers)
@@ -196,20 +199,38 @@ export function StatusBar({
   const tokensPerSec = activeTab?.metrics.tokensPerSec ?? null
   const lastTurnMs = activeTab?.metrics.lastTurnMs ?? null
   const turnStartedAtMs = activeSession?.turnStartedAtMs ?? null
+  const turnActivity = activeTab?.turnActivity ?? null
   const isRunning = activeSession?.status === "running"
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!isRunning || !turnStartedAtMs) return
+    if (!isRunning || (!turnStartedAtMs && !turnActivity)) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [isRunning, turnStartedAtMs])
+  }, [isRunning, turnStartedAtMs, turnActivity])
 
   const elapsedMs =
     isRunning && turnStartedAtMs ? Math.max(0, now - turnStartedAtMs) : null
+  const phaseLabel =
+    isRunning && turnActivity ? formatTurnPhaseLabel(turnActivity) : null
+  const phaseElapsedStr =
+    isRunning && turnActivity
+      ? formatCompactDuration(Math.max(0, now - turnActivity.phaseStartedAtMs))
+      : null
+  const wireHint =
+    isRunning && turnActivity
+      ? formatStatusWireHint(
+          turnActivity,
+          computeLiveTurnTiming(turnActivity, true, now).providerIdleMs,
+        )
+      : null
+  const phaseDisplay =
+    phaseLabel && phaseElapsedStr
+      ? `${phaseLabel} ${phaseElapsedStr}${wireHint ? ` (${wireHint})` : ""}`
+      : null
 
   return (
-    <footer className="border-border bg-card text-muted-foreground text-2xs flex h-[var(--statusbar-h)] shrink-0 items-center justify-between gap-2 border-t px-3 tabular-nums">
+    <footer className="border-sidebar-border bg-sidebar text-muted-foreground text-2xs flex h-[var(--statusbar-h)] shrink-0 items-center justify-between gap-2 border-t px-3 tabular-nums">
       <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
         <span
           role="status"
@@ -251,24 +272,8 @@ export function StatusBar({
             <Separator orientation="vertical" className="hidden h-3 sm:block" />
             <StatusPath
               path={workspacePath}
-              label={
-                workingRootPath === workspacePath
-                  ? "Workspace & working root"
-                  : "Workspace"
-              }
+              label="Workspace"
               className="text-muted-foreground sm:inline-flex"
-            />
-          </>
-        ) : null}
-
-        {workingRootPath && workingRootPath !== workspacePath ? (
-          <>
-            <Separator orientation="vertical" className="hidden h-3 md:block" />
-            <StatusPath
-              path={workingRootPath}
-              label="Working root"
-              className="text-faint md:inline-flex"
-              showRootLabel={Boolean(workspacePath)}
             />
           </>
         ) : null}
@@ -317,13 +322,21 @@ export function StatusBar({
           </>
         )}
 
-        {elapsedMs !== null && (
+        {(phaseDisplay !== null || elapsedMs !== null) && (
           <span
             className="text-info inline-flex h-6 shrink-0 items-center gap-1 font-mono leading-none"
-            title="Elapsed time for the running turn"
+            title={
+              phaseDisplay
+                ? `Current phase: ${phaseDisplay}${elapsedMs !== null ? `; total turn: ${formatDuration(elapsedMs)}` : ""}`
+                : "Elapsed time for the running turn"
+            }
           >
             <span className="bg-info size-1.5 animate-pulse rounded-full" />
-            {formatDuration(elapsedMs)}
+            {phaseDisplay
+              ? elapsedMs !== null
+                ? `${phaseDisplay} · ${formatDuration(elapsedMs)}`
+                : phaseDisplay
+              : formatDuration(elapsedMs!)}
           </span>
         )}
 
@@ -418,6 +431,31 @@ export function StatusBar({
                   )}
               </span>
             )}
+          </button>
+        )}
+
+        {onToggleDiagnose && (
+          <button
+            type="button"
+            onClick={onToggleDiagnose}
+            aria-label="Session diagnostics"
+            aria-expanded={Boolean(diagnoseOpen)}
+            aria-controls={
+              diagnoseOpen ? "session-diagnose-overlay" : undefined
+            }
+            title="Session diagnostics (/diagnose)"
+            className={cn(
+              "hover:bg-surface-hover focus-visible:ring-ring/40 inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 leading-none transition-colors outline-none focus-visible:ring-2",
+              diagnoseOpen && "bg-accent text-foreground",
+            )}
+          >
+            <HugeiconsIcon
+              icon={ActivityIcon}
+              strokeWidth={2}
+              className="size-3"
+              aria-hidden="true"
+            />
+            <span>Diagnose</span>
           </button>
         )}
 

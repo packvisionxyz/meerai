@@ -1,7 +1,10 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use meerai_core::network::{NetworkAccessMode, validate_network_allowlist};
+use meerai_core::network::{
+    NetworkAccessMode, host_target_to_allowlist_pattern, network_allowlist_covers_target,
+    normalize_network_host_target, validate_network_allowlist,
+};
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubEnvGrant,
     HubMcpGrant, HubNetworkPolicy, HubPermissionLevel, HubPermissionRequestKind, HubSubagentGrant,
@@ -502,9 +505,51 @@ pub fn clamp_worker_capabilities_with_ceiling(
     }
 }
 
+pub fn widen_network_policy_with_target(
+    existing: Option<&HubNetworkPolicy>,
+    target: &str,
+) -> Result<HubNetworkPolicy, String> {
+    let pattern = host_target_to_allowlist_pattern(target)?;
+    Ok(match existing {
+        None => HubNetworkPolicy::allowlist(vec![pattern]),
+        Some(policy) => match policy.mode {
+            NetworkAccessMode::Deny => HubNetworkPolicy::allowlist(vec![pattern]),
+            NetworkAccessMode::AllowAll => HubNetworkPolicy::allow_all(),
+            NetworkAccessMode::Allowlist => {
+                let mut list = policy.allowlist.clone();
+                if !list
+                    .iter()
+                    .any(|item| item.trim().eq_ignore_ascii_case(&pattern))
+                {
+                    list.push(pattern);
+                }
+                HubNetworkPolicy::allowlist(list)
+            }
+        },
+    })
+}
+
 pub fn check_request_within_orchestrator_ceiling(
     orch: &HubAgent,
     workspace_dirs: &[HubWorkspaceDir],
+    kind: HubPermissionRequestKind,
+    target: &str,
+    requested_level: &str,
+) -> Result<(), String> {
+    check_request_within_orchestrator_ceiling_with_network(
+        orch,
+        workspace_dirs,
+        None,
+        kind,
+        target,
+        requested_level,
+    )
+}
+
+pub fn check_request_within_orchestrator_ceiling_with_network(
+    orch: &HubAgent,
+    workspace_dirs: &[HubWorkspaceDir],
+    workspace_network: Option<HubNetworkPolicy>,
     kind: HubPermissionRequestKind,
     target: &str,
     requested_level: &str,
@@ -564,6 +609,30 @@ pub fn check_request_within_orchestrator_ceiling(
                 ));
             }
         }
+        HubPermissionRequestKind::Network => {
+            if !requested_level.trim().eq_ignore_ascii_case("allow") {
+                return Err(format!(
+                    "403 forbidden: network permission level must be 'allow', got '{}'; use decision='ask_user' to ask the operator",
+                    requested_level.trim()
+                ));
+            }
+            let norm = normalize_network_host_target(target)?;
+            let net_ceiling = ceiling
+                .with_workspace_network(workspace_network)
+                .network_ceiling();
+            let covered = match net_ceiling.mode {
+                NetworkAccessMode::AllowAll => true,
+                NetworkAccessMode::Allowlist => {
+                    network_allowlist_covers_target(&net_ceiling.allowlist, &norm)
+                }
+                NetworkAccessMode::Deny => false,
+            };
+            if !covered {
+                return Err(format!(
+                    "403 ceiling exceeded: network egress to '{norm}' exceeds workspace/orchestrator ceiling; use decision='ask_user' to ask the operator"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -598,6 +667,15 @@ pub fn apply_grant_to_capabilities(
             }
             let perm = HubPermissionLevel::parse(level).map_err(|e| e.to_string())?;
             upsert_tool_grant(&mut caps.tools, trimmed.to_string(), perm);
+        }
+        HubPermissionRequestKind::Network => {
+            if !level.trim().eq_ignore_ascii_case("allow") {
+                return Err("network permission level must be 'allow'".to_string());
+            }
+            caps.network = Some(widen_network_policy_with_target(
+                caps.network.as_ref(),
+                trimmed,
+            )?);
         }
     }
     Ok(())
@@ -1658,6 +1736,66 @@ mod tests {
         assert_eq!(
             match_tool_permission(&trailing_deny, "code-read_file"),
             Some(HubPermissionLevel::Deny)
+        );
+    }
+
+    #[test]
+    fn network_permission_ceiling_and_widening_respect_workspace_and_reject_invalid() {
+        let orch = sample_orch("auto", HubToolProfile::Full);
+        let err = check_request_within_orchestrator_ceiling_with_network(
+            &orch,
+            &[],
+            Some(HubNetworkPolicy::deny()),
+            HubPermissionRequestKind::Network,
+            "graph.facebook.com",
+            "allow",
+        )
+        .unwrap_err();
+        assert!(err.contains("ask_user"), "{err}");
+
+        check_request_within_orchestrator_ceiling_with_network(
+            &orch,
+            &[],
+            Some(HubNetworkPolicy::allowlist(vec![
+                r"^(?:[^.]+\.)+facebook\.com$".into(),
+            ])),
+            HubPermissionRequestKind::Network,
+            "graph.facebook.com",
+            "allow",
+        )
+        .unwrap();
+
+        let err_level = check_request_within_orchestrator_ceiling_with_network(
+            &orch,
+            &[],
+            Some(HubNetworkPolicy::allow_all()),
+            HubPermissionRequestKind::Network,
+            "graph.facebook.com",
+            "allow_all",
+        )
+        .unwrap_err();
+        assert!(err_level.contains("must be 'allow'"), "{err_level}");
+
+        let mut caps = HubAgentCapabilities::default();
+        apply_grant_to_capabilities(
+            &mut caps,
+            HubPermissionRequestKind::Network,
+            "graph.facebook.com",
+            "allow",
+        )
+        .unwrap();
+        apply_grant_to_capabilities(
+            &mut caps,
+            HubPermissionRequestKind::Network,
+            "graph.facebook.com",
+            "allow",
+        )
+        .unwrap();
+        assert_eq!(
+            caps.network,
+            Some(HubNetworkPolicy::allowlist(vec![
+                r"^graph\.facebook\.com$".into()
+            ]))
         );
     }
 }

@@ -1,0 +1,150 @@
+id: telegram
+title: Telegram
+description: Official Telegram bridge server (hub_v1 over uv/python-telegram-bot) for Hub alerts, approvals, questions, and two-way orchestrator chat.
+enabled: true
+pack:
+  id: telegram
+  version: 1.0.0
+transport: poll
+protocol: hub_v1
+server:
+  command: uv
+  args:
+    - run
+    - --no-project
+    - --with-requirements
+    - requirements.txt
+    - python
+    - server.py
+  cwd: .meerai/connectors/telegram
+  health_path: /health
+  startup_timeout_secs: 90
+  restart_policy: on_failure
+  env: {}
+secrets:
+  - key: TELEGRAM_BOT_TOKEN
+    description: Bot token from @BotFather (format 123456789:AA...).
+    is_secret: true
+config:
+  - key: chat_id
+    label: Default chat ID
+    default: ""
+    description: Telegram chat ID that receives Hub alerts. Send /whoami to the bot to read your chat ID.
+    placeholder: "123456789"
+  - key: allowed_chats
+    label: Allowed chat IDs
+    default: ""
+    description: Comma-separated Telegram chat IDs allowed to send commands to the Hub.
+    placeholder: "123456789,-1001234567890"
+  - key: allowed_senders
+    label: Allowed sender IDs
+    default: ""
+    description: Comma-separated Telegram user IDs allowed to answer approvals and questions. Leave empty to authorize by chat ID only.
+    placeholder: "123456789"
+  - key: suppress_events
+    label: Suppress outbound events
+    default: completion
+    description: Comma-separated outbound event kinds dropped by the bridge (default completion).
+    placeholder: completion
+poll:
+  path: /events
+  method: GET
+  interval_secs: 2
+  long_poll_secs: 25
+  timeout_secs: 35
+  limit: 50
+inbound:
+  sender_policy: allowlist
+  allowed_senders_config: allowed_senders
+  allowed_chats_config: allowed_chats
+  target_agent: null
+  reply_mode: final
+outbound:
+  notify:
+    - approval
+    - question
+    - permission
+    - failed_run
+  path: /messages
+  resolved_path: /resolved
+  method: POST
+  actions:
+    - id: accept
+      label: Approve
+      decision: accept
+    - id: accept_session
+      label: Approve (session)
+      decision: accept_session
+    - id: decline
+      label: Decline
+      decision: decline
+    - id: grant
+      label: Grant
+      decision: grant
+    - id: deny
+      label: Deny
+      decision: deny
+ui:
+  panel:
+    - kind: section
+      label: Setup
+      description: Create a bot with @BotFather, save the bot token below, send /whoami to the bot, and add your chat ID to Allowed chat IDs.
+    - kind: status
+      label: Bot
+      source: ui.bot
+    - kind: info
+      label: Bot username
+      source: ui.bot_username
+    - kind: info
+      label: Pack version
+      source: ui.pack_version
+    - kind: info
+      label: Extensions
+      source: ui.extensions
+    - kind: secret
+      label: Bot token
+      key: TELEGRAM_BOT_TOKEN
+      description: Stored in the Hub AEAD vault; never written to workspace files.
+    - kind: config
+      label: Default chat ID
+      key: chat_id
+    - kind: config
+      label: Allowed chat IDs
+      key: allowed_chats
+    - kind: config
+      label: Allowed sender IDs
+      key: allowed_senders
+    - kind: config
+      label: Suppress outbound events
+      key: suppress_events
+    - kind: stats
+      label: Traffic
+      source: ui.counts
+    - kind: info
+      label: Last poll
+      source: runtime.last_poll_at
+    - kind: info
+      label: Last error
+      source: runtime.last_error
+    - kind: action
+      label: Test connection
+      endpoint: test
+    - kind: action
+      label: Send test message
+      endpoint: custom
+      action_id: send_test
+      description: Sends a real Telegram message to the default chat ID.
+    - kind: action
+      label: Send test approval
+      endpoint: custom
+      action_id: send_test_approval
+      description: Sends an approval card with inline buttons to verify round-trip callbacks.
+    - kind: action
+      label: Restart server
+      endpoint: restart_server
+    - kind: action
+      label: Reset cursor
+      endpoint: reset_cursor
+      confirm: Reset the stored poll cursor for Telegram?
+    - kind: logs
+      label: Server logs

@@ -4,6 +4,36 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MEERAI_USER_AGENT: &str = concat!("meerai/", env!("CARGO_PKG_VERSION"));
 
+pub fn is_opencode_provider(provider_id: Option<&str>, model_spec: Option<&str>) -> bool {
+    let matches_opencode = |raw: &str| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "opencode" | "opencode-go" | "opencode_go"
+        )
+    };
+    if let Some(provider_id) = provider_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return matches_opencode(provider_id);
+    }
+    model_spec
+        .and_then(|spec| spec.split_once("::"))
+        .is_some_and(|(ns, _)| matches_opencode(ns))
+}
+
+pub fn session_headers(
+    provider_id: Option<&str>,
+    model_spec: Option<&str>,
+    session_id: &str,
+) -> genai::Headers {
+    let mut headers = vec![
+        ("x-session-id", session_id),
+        ("user-agent", MEERAI_USER_AGENT),
+    ];
+    if is_opencode_provider(provider_id, model_spec) {
+        headers.push(("x-opencode-session", session_id));
+    }
+    genai::Headers::from(headers)
+}
+
 pub fn generate_opencode_session_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     let millis = now_millis();
@@ -112,4 +142,52 @@ pub fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Op
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header_value<'a>(headers: &'a genai::Headers, key: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn is_opencode_provider_matches_opencode_and_opencode_go_only() {
+        assert!(is_opencode_provider(
+            Some("opencode"),
+            Some("openai::gpt-5")
+        ));
+        assert!(is_opencode_provider(Some("opencode-go"), None));
+        assert!(is_opencode_provider(Some("OpenCode_Go"), None));
+        assert!(is_opencode_provider(None, Some("opencode::gpt-5")));
+        assert!(is_opencode_provider(None, Some("opencode_go::glm-5")));
+
+        assert!(!is_opencode_provider(Some("openai"), Some("openai::gpt-5")));
+        assert!(!is_opencode_provider(Some("acme"), Some("openai::gpt-5")));
+        assert!(!is_opencode_provider(None, Some("gemini::gemini-2.5-pro")));
+        assert!(!is_opencode_provider(None, Some("gpt-4o-mini")));
+    }
+
+    #[test]
+    fn session_headers_include_opencode_session_only_for_opencode_providers() {
+        let opencode = session_headers(Some("opencode"), Some("openai::gpt-5"), "ses_abc");
+        assert_eq!(header_value(&opencode, "x-session-id"), Some("ses_abc"));
+        assert_eq!(
+            header_value(&opencode, "x-opencode-session"),
+            Some("ses_abc")
+        );
+        assert_eq!(
+            header_value(&opencode, "user-agent"),
+            Some(MEERAI_USER_AGENT)
+        );
+
+        let other = session_headers(Some("acme"), Some("openai::gpt-5"), "ses_abc");
+        assert_eq!(header_value(&other, "x-session-id"), Some("ses_abc"));
+        assert_eq!(header_value(&other, "x-opencode-session"), None);
+        assert_eq!(header_value(&other, "user-agent"), Some(MEERAI_USER_AGENT));
+    }
 }

@@ -4,6 +4,27 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
+enum DesktopThemeMode {
+  system('system', 'System'),
+  light('light', 'Light'),
+  dark('dark', 'Dark');
+
+  const DesktopThemeMode(this.wireName, this.label);
+  final String wireName;
+  final String label;
+
+  static DesktopThemeMode fromWire(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'light':
+        return DesktopThemeMode.light;
+      case 'dark':
+        return DesktopThemeMode.dark;
+      default:
+        return DesktopThemeMode.system;
+    }
+  }
+}
+
 enum DesktopPluginId {
   cloudflared('cloudflared');
 
@@ -132,9 +153,11 @@ class CloudflaredPluginConfig {
 
 class DesktopConfig {
   const DesktopConfig({
+    this.themeMode = DesktopThemeMode.system,
     this.cloudflared = const CloudflaredPluginConfig(),
   });
 
+  final DesktopThemeMode themeMode;
   final CloudflaredPluginConfig cloudflared;
 
   bool isPluginEnabled(DesktopPluginId id) {
@@ -152,9 +175,11 @@ class DesktopConfig {
   }
 
   DesktopConfig copyWith({
+    DesktopThemeMode? themeMode,
     CloudflaredPluginConfig? cloudflared,
   }) {
     return DesktopConfig(
+      themeMode: themeMode ?? this.themeMode,
       cloudflared: cloudflared ?? this.cloudflared,
     );
   }
@@ -166,6 +191,7 @@ class DesktopConfig {
     if (doc is! YamlMap) {
       throw const FormatException('desktop.yml root must be a YAML mapping');
     }
+    final themeMode = DesktopThemeMode.fromWire(doc['theme']?.toString());
     final pluginsNode = doc['plugins'];
     var cloudflared = const CloudflaredPluginConfig();
     if (pluginsNode is YamlMap) {
@@ -174,11 +200,12 @@ class DesktopConfig {
         cloudflared = CloudflaredPluginConfig.fromYamlMap(cfNode);
       }
     }
-    return DesktopConfig(cloudflared: cloudflared);
+    return DesktopConfig(themeMode: themeMode, cloudflared: cloudflared);
   }
 
   String toYaml() {
     final buf = StringBuffer();
+    buf.writeln('theme: ${themeMode.wireName}');
     buf.writeln('plugins:');
     buf.writeln('  cloudflared:');
     for (final line in cloudflared.toYamlLines()) {
@@ -190,11 +217,13 @@ class DesktopConfig {
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    return other is DesktopConfig && other.cloudflared == cloudflared;
+    return other is DesktopConfig &&
+        other.themeMode == themeMode &&
+        other.cloudflared == cloudflared;
   }
 
   @override
-  int get hashCode => cloudflared.hashCode;
+  int get hashCode => Object.hash(themeMode, cloudflared);
 }
 
 class DesktopConfigRepository {

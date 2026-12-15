@@ -1,17 +1,15 @@
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use meerai_core::{
-    EffectClass, ObservationStatus, PermissionAction, ToolDefinition, ToolError, ToolObservation,
-    ToolOutput, ToolPermissionSpec, ToolRun, Toolset, async_trait,
+    EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
+    ToolRun, Toolset, async_trait,
 };
 
 use crate::code::paths::PathIssue;
-use crate::code::{
-    CodeTools, alias_field, definition_for, failure_run, parse_args, refused_run, truncate_middle,
-};
+use crate::code::{CodeTools, alias_field, definition_for, failure_run, parse_args};
+use crate::exec::{complete, ensure_workspace_root, require_sandbox_refusal};
 use crate::world::{ExecutionWorld, HostWorld, SandboxPolicy, WorldCommand, WorldExecOutcome};
 
 const TOOLSET_NAME: &str = "sac";
@@ -148,6 +146,7 @@ pub struct SearchAsCodeToolset {
     require_sandbox: bool,
     strict_env: bool,
     network_policy: meerai_core::network::NetworkPolicy,
+    network_policy_resolver: Option<crate::world::SharedNetworkPolicyResolver>,
     env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
@@ -156,11 +155,14 @@ impl SearchAsCodeToolset {
         Self {
             workspace_root: workspace_root.into(),
             sensitive_env_vars: Vec::new(),
-            execution_world: Arc::new(HostWorld::new()),
+            execution_world: Arc::new(HostWorld::with_warning(
+                "no ExecutionWorld injected; using host execution with path guards only",
+            )),
             runtime: None,
             require_sandbox: false,
             strict_env: false,
             network_policy: meerai_core::network::NetworkPolicy::Deny,
+            network_policy_resolver: None,
             env_resolver: None,
         }
     }
@@ -201,6 +203,14 @@ impl SearchAsCodeToolset {
         &self.network_policy
     }
 
+    pub fn with_network_policy_resolver(
+        mut self,
+        resolver: crate::world::SharedNetworkPolicyResolver,
+    ) -> Self {
+        self.network_policy_resolver = Some(resolver);
+        self
+    }
+
     pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {
         self.env_resolver = Some(resolver);
         self
@@ -229,29 +239,18 @@ impl SearchAsCodeToolset {
     }
 
     async fn run_script(&self, args: RunScriptArgs) -> ToolRun {
-        if self.require_sandbox && !self.execution_world.is_sandboxed() {
-            let suffix = self
-                .execution_world
-                .warning()
-                .map(|w| format!(" ({w})"))
-                .unwrap_or_default();
-            return refused_run(format!(
-                "OS sandbox required for sac-run_script, but execution world is `{}`{suffix}",
-                self.execution_world.kind()
-            ));
+        if self.require_sandbox
+            && let Some(refusal) =
+                require_sandbox_refusal("sac-run_script", self.execution_world.as_ref())
+        {
+            return refusal;
         }
 
         let cwd = CodeTools::new(&self.workspace_root)
             .canonical_workspace_root()
             .await;
-        match tokio::fs::metadata(&cwd).await {
-            Ok(meta) if meta.is_dir() => {}
-            _ => {
-                return failure_run(format!(
-                    "workspace root is not a directory: {}",
-                    cwd.display()
-                ));
-            }
+        if let Some(failure) = ensure_workspace_root(&cwd).await {
+            return failure;
         }
 
         let timeout_ms = args
@@ -355,7 +354,11 @@ impl SearchAsCodeToolset {
         };
         let policy = SandboxPolicy::ReadOnly {
             workspace_root: cwd.clone(),
-            network: self.network_policy.clone(),
+            network: self
+                .network_policy_resolver
+                .as_ref()
+                .map(crate::world::SharedNetworkPolicyResolver::resolve)
+                .unwrap_or_else(|| self.network_policy.clone()),
         };
 
         match self
@@ -371,65 +374,11 @@ impl SearchAsCodeToolset {
                     Some("Narrow the script scope, or raise timeout_ms (up to 60000).".to_string());
                 run
             }
-            Ok(WorldExecOutcome::Output(output)) => complete(output),
+            Ok(WorldExecOutcome::Output { output, .. }) => {
+                complete(output, MAX_OUTPUT_BYTES, "script")
+            }
             Err(error) => failure_run(format!("cannot start {program}: {error}")),
         }
-    }
-}
-
-fn complete(output: Output) -> ToolRun {
-    let exit_code = output.status.code();
-    let stdout = truncate_middle(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_BYTES);
-    let stderr = truncate_middle(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT_BYTES);
-    let combined = truncate_middle(&combine(&stdout, &stderr), MAX_OUTPUT_BYTES);
-    let succeeded = output.status.success();
-
-    let observation = ToolObservation {
-        status: if succeeded {
-            ObservationStatus::Success
-        } else {
-            ObservationStatus::Error
-        },
-        exit_code,
-        stdout,
-        stderr,
-        hint: None,
-    };
-
-    if succeeded {
-        let text = if combined.is_empty() {
-            "(no output)".to_string()
-        } else {
-            combined
-        };
-        ToolRun {
-            output: ToolOutput::Text(text),
-            observation,
-            file_changes: Vec::new(),
-        }
-    } else {
-        let status = exit_code
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        let mut text = format!("script failed with exit code {status}");
-        if !combined.is_empty() {
-            text.push('\n');
-            text.push_str(&combined);
-        }
-        ToolRun {
-            output: ToolOutput::Fail(text),
-            observation,
-            file_changes: Vec::new(),
-        }
-    }
-}
-
-fn combine(stdout: &str, stderr: &str) -> String {
-    match (stdout.is_empty(), stderr.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => stdout.to_string(),
-        (true, false) => stderr.to_string(),
-        (false, false) => format!("{stdout}\n{stderr}"),
     }
 }
 
@@ -527,10 +476,14 @@ impl Toolset for SearchAsCodeToolset {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::fs;
+    use std::process::Output;
+
+    use meerai_core::ObservationStatus;
     use tempfile::TempDir;
     use tokio::sync::Mutex;
+
+    use super::*;
 
     static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -764,11 +717,14 @@ mod tests {
                     _timeout: Duration,
                 ) -> std::io::Result<WorldExecOutcome> {
                     self.policies.lock().unwrap().push(policy.clone());
-                    Ok(WorldExecOutcome::Output(Output {
-                        status: std::process::ExitStatus::from_raw(0),
-                        stdout: b"ok".to_vec(),
-                        stderr: Vec::new(),
-                    }))
+                    Ok(WorldExecOutcome::Output {
+                        output: Output {
+                            status: std::process::ExitStatus::from_raw(0),
+                            stdout: b"ok".to_vec(),
+                            stderr: Vec::new(),
+                        },
+                        blocked_network_hosts: Vec::new(),
+                    })
                 }
             }
 
@@ -868,11 +824,14 @@ mod tests {
                     _policy: &SandboxPolicy,
                     _timeout: Duration,
                 ) -> std::io::Result<WorldExecOutcome> {
-                    Ok(WorldExecOutcome::Output(Output {
-                        status: std::process::ExitStatus::from_raw(0),
-                        stdout: b"sandboxed-ok".to_vec(),
-                        stderr: Vec::new(),
-                    }))
+                    Ok(WorldExecOutcome::Output {
+                        output: Output {
+                            status: std::process::ExitStatus::from_raw(0),
+                            stdout: b"sandboxed-ok".to_vec(),
+                            stderr: Vec::new(),
+                        },
+                        blocked_network_hosts: Vec::new(),
+                    })
                 }
             }
 

@@ -158,6 +158,7 @@ string_enum!(HubPermissionRequestKind {
     WorkingDir => "working_dir",
     Subagent => "subagent",
     Tool => "tool",
+    Network => "network",
 });
 
 string_enum!(HubPermissionRequestStatus {

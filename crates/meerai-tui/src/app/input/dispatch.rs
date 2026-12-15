@@ -193,8 +193,9 @@ impl AppState {
                         self.completion.reset();
                         self.submit_input();
                     } else {
+                        let requires_arg = is_slash && self.completion.selected_requires_arg();
                         self.accept_completion();
-                        if is_slash && !self.tab().input.ends_with(' ') {
+                        if is_slash && !requires_arg {
                             self.submit_input();
                         }
                     }

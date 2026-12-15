@@ -92,7 +92,7 @@ export function Composer({
       canSubmit={
         !isSubmitting && (draft.trim().length > 0 || attachments.length > 0)
       }
-      placeholder="Describe what you want to work on…"
+      placeholder="Describe what you want to work on… (/ commands, @ mentions, ! shell)"
       queue={queue.map((item) => ({ id: item.id, label: item.display }))}
       onSteerQueued={(idx) => {
         const item = queue[idx]
@@ -113,7 +113,7 @@ export function Composer({
       enableCommands
       notice={
         isReadOnly ? (
-          <div className="border-border bg-surface-subtle text-muted-foreground mb-2 rounded-xl border px-3.5 py-2 text-xs">
+          <div className="border-border bg-muted/40 text-muted-foreground mb-2 rounded-lg border px-3 py-1.5 text-xs">
             Side (/btw) session is active — workspace shell commands are
             read-only.
           </div>
@@ -155,12 +155,6 @@ export function Composer({
             ) : null
           }
         />
-      }
-      hint={
-        <span className="hidden sm:inline">
-          Enter to send · Shift+Enter newline · / commands · @ mentions · !
-          shell
-        </span>
       }
     />
   )

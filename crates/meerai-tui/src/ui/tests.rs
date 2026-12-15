@@ -340,6 +340,157 @@ fn diagnose_block_reports_cache_hit_and_context_use() {
 }
 
 #[test]
+fn statusline_and_diagnose_show_live_turn_phase_stall_and_retry_error() {
+    use meerai_agents::{StreamProbe, TurnActivity, TurnPhase};
+
+    let now = meerai_core::env::now_millis();
+    let mut app = test_app();
+    app.sidebar_diagnose_open = true;
+    app.tab_mut().is_running = true;
+    app.tab_mut().metrics.turn_started_at = Some(std::time::Instant::now());
+    app.tab_mut().live_turn_activity = Some(TurnActivity {
+        turn_id: TurnId::from_raw("t-stall"),
+        step: 3,
+        phase: TurnPhase::LlmWaiting,
+        detail: Some("openai".to_string()),
+        phase_started_at_ms: now.saturating_sub(12_000),
+        llm_ms: 45_000,
+        tool_ms: 1_500,
+        llm_requests: 3,
+        llm_retries: 2,
+        tool_calls: 2,
+        last_provider_event_at_ms: Some(now.saturating_sub(8_000)),
+        last_retry_error: Some("503 Service Unavailable".to_string()),
+        stream: Some(StreamProbe {
+            raw_frames: 1,
+            first_frame_ms: Some(1_200),
+            first_token_ms: None,
+            first_frame_event: Some("message_start".to_string()),
+            last_frame_event: Some("message_start".to_string()),
+        }),
+    });
+
+    let rendered = render_to_string_with_size(&mut app, 120, 40);
+    assert!(
+        rendered.contains("llm: waiting"),
+        "statusline must show current LLM waiting phase:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("1st 1.2s · 1f · idle "),
+        "statusline must show wire first-frame timing and stream stall:\n{rendered}"
+    );
+    assert!(rendered.contains("phase     stall "));
+    assert!(rendered.contains("llm       57.0s · 3q/2r"));
+    assert!(rendered.contains("wire      1st 1.2s · 1f"));
+    assert!(rendered.contains("tool run  1.5s · 2c · s3"));
+    assert!(rendered.contains("last err  503 Service U"));
+
+    app.tab_mut().live_turn_activity = Some(TurnActivity {
+        turn_id: TurnId::from_raw("t-tool"),
+        step: 3,
+        phase: TurnPhase::RunningTools,
+        detail: Some("code-shell".to_string()),
+        phase_started_at_ms: now.saturating_sub(2_000),
+        llm_ms: 57_000,
+        tool_ms: 1_500,
+        llm_requests: 3,
+        llm_retries: 0,
+        tool_calls: 3,
+        last_provider_event_at_ms: Some(now.saturating_sub(2_000)),
+        last_retry_error: None,
+        stream: Some(StreamProbe {
+            raw_frames: 12,
+            first_frame_ms: Some(1_200),
+            first_token_ms: Some(18_000),
+            first_frame_event: Some("message_start".to_string()),
+            last_frame_event: Some("message_stop".to_string()),
+        }),
+    });
+    let tool_rendered = render_to_string_with_size(&mut app, 120, 40);
+    assert!(tool_rendered.contains("tool: code-shell"));
+    assert!(tool_rendered.contains("wire      1.2s/18.0s · 12f"));
+
+    app.tab_mut().is_running = false;
+    let settled = render_to_string_with_size(&mut app, 120, 40);
+    assert!(settled.contains("idle · step 3"));
+    assert!(settled.contains("57.0s · 3 req"));
+}
+
+#[test]
+fn diagnose_phase_keeps_colon_across_compact_threshold() {
+    use meerai_agents::{TurnActivity, TurnPhase};
+
+    let now = meerai_core::env::now_millis();
+    let mut app = test_app();
+    app.sidebar_diagnose_open = true;
+    app.tab_mut().is_running = true;
+
+    app.tab_mut().live_turn_activity = Some(TurnActivity {
+        turn_id: TurnId::from_raw("t-stream-short"),
+        step: 1,
+        phase: TurnPhase::LlmStreaming,
+        detail: None,
+        phase_started_at_ms: now.saturating_sub(3_000),
+        llm_ms: 3_000,
+        tool_ms: 0,
+        llm_requests: 1,
+        llm_retries: 0,
+        tool_calls: 0,
+        last_provider_event_at_ms: Some(now),
+        last_retry_error: None,
+        stream: None,
+    });
+    let short_rendered = render_to_string_with_size(&mut app, 132, 40);
+    assert!(
+        short_rendered.contains("phase     llm: streaming 3.0s"),
+        "{short_rendered}"
+    );
+
+    app.tab_mut().live_turn_activity = Some(TurnActivity {
+        turn_id: TurnId::from_raw("t-stream-long"),
+        step: 1,
+        phase: TurnPhase::LlmStreaming,
+        detail: None,
+        phase_started_at_ms: now.saturating_sub(10_900),
+        llm_ms: 10_900,
+        tool_ms: 0,
+        llm_requests: 1,
+        llm_retries: 0,
+        tool_calls: 0,
+        last_provider_event_at_ms: Some(now),
+        last_retry_error: None,
+        stream: None,
+    });
+    let long_rendered = render_to_string_with_size(&mut app, 132, 40);
+    assert!(
+        long_rendered.contains("phase     llm: stream 10.9s"),
+        "{long_rendered}"
+    );
+
+    app.tab_mut().live_turn_activity = Some(TurnActivity {
+        turn_id: TurnId::from_raw("t-stream-stall"),
+        step: 1,
+        phase: TurnPhase::LlmStreaming,
+        detail: None,
+        phase_started_at_ms: now.saturating_sub(12_000),
+        llm_ms: 12_000,
+        tool_ms: 0,
+        llm_requests: 1,
+        llm_retries: 0,
+        tool_calls: 0,
+        last_provider_event_at_ms: Some(now.saturating_sub(8_000)),
+        last_retry_error: None,
+        stream: None,
+    });
+    let stall_rendered = render_to_string_with_size(&mut app, 148, 40);
+    assert!(
+        stall_rendered.contains("phase     llm: stream idle "),
+        "{stall_rendered}"
+    );
+    assert!(!stall_rendered.contains("phase     wait "));
+}
+
+#[test]
 fn clicking_the_diagnose_header_toggles_the_block() {
     use crossterm::event::{MouseButton, MouseEventKind};
 
@@ -1786,9 +1937,33 @@ fn renders_provider_apikey_masked_and_model_modals() {
         input: TextInput::default(),
         selected: None,
         error: None,
+        context_window: TextInput::default(),
+        editing_context: false,
     });
     let model_screen = render_to_string(&mut app);
     assert!(model_screen.contains("Set model [gemini] (/model)"));
+
+    app.modal = Some(ActiveModal::CustomProvider(Box::new(
+        crate::app::CustomProviderPanel {
+            editing_id: None,
+            name: TextInput::new("Acme"),
+            base_url: TextInput::new("https://api.example.com/v1/"),
+            adapter_idx: 0,
+            api_key: TextInput::new("sk-acme-secret"),
+            model: TextInput::new("acme-1"),
+            context_window: TextInput::new("128000"),
+            effort: meerai_common::settings::EffortLevel::High,
+            temperature: TextInput::new("0.45"),
+            field: 3,
+            error: None,
+        },
+    )));
+    let custom_screen = render_to_string(&mut app);
+    assert!(custom_screen.contains("Add custom provider (/connect custom)"));
+    assert!(custom_screen.contains("Acme"));
+    assert!(custom_screen.contains("https://api.example.com/v1/"));
+    assert!(custom_screen.contains("••••••••••••••"));
+    assert!(!custom_screen.contains("sk-acme-secret"));
 
     app.modal = Some(ActiveModal::DiffView {
         file_index: 0,
@@ -1848,6 +2023,8 @@ fn renders_the_local_server_hint_for_a_keyless_provider() {
         input: TextInput::default(),
         selected: None,
         error: None,
+        context_window: TextInput::default(),
+        editing_context: false,
     });
     let empty_screen = render_to_string(&mut app);
     assert!(empty_screen.contains("Hugging Face repo"));
@@ -1858,10 +2035,46 @@ fn renders_the_local_server_hint_for_a_keyless_provider() {
         input: TextInput::new("ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
         selected: None,
         error: None,
+        context_window: TextInput::default(),
+        editing_context: false,
     });
     let screen = render_to_string(&mut app);
     assert!(screen.contains("llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port"));
     assert!(screen.contains("9931"));
+}
+
+#[test]
+fn renders_the_max_context_field_and_its_launch_flag() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::new("ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
+        selected: None,
+        error: None,
+        context_window: TextInput::new("32768"),
+        editing_context: true,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("Max context"));
+    assert!(screen.contains("32768"));
+    assert!(screen.contains("--ctx-size 32768"));
+    assert!(screen.contains("shift+Tab"));
+}
+
+#[test]
+fn renders_the_ollama_context_environment_hint() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "ollama".to_string();
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::new("qwen3:8b"),
+        selected: None,
+        error: None,
+        context_window: TextInput::new("16384"),
+        editing_context: false,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("OLLAMA_CONTEXT_LENGTH=16384 ollama serve"));
+    assert!(screen.contains("ollama run qwen3:8b"));
 }
 
 #[test]
@@ -1872,6 +2085,8 @@ fn a_remote_provider_has_no_local_server_hint() {
         input: TextInput::default(),
         selected: None,
         error: None,
+        context_window: TextInput::default(),
+        editing_context: false,
     });
     let screen = render_to_string(&mut app);
     assert!(!screen.contains("Start llama-server"));
@@ -3719,6 +3934,44 @@ fn wrapped_selection_joins_rows_without_the_hang_prefix() {
     assert!(copied.starts_with("• alpha"), "{copied:?}");
     assert!(!copied.contains("    "), "{copied:?}");
     assert_eq!(copied.matches("alpha").count(), 1);
+}
+
+#[test]
+fn wrapped_error_selection_preserves_continuation_text_without_clipping() {
+    let mut app = test_app();
+    let error_text = "provider error: LLM stream error: Web stream error for model 'anthropic::deepseek-v4.1-flash-1214 (adapter: Anthropic)'.\nCause: error sending request for url (https://api.example.com/messages): client error (SendRequest): http2 error: keep-alive timed out".to_string();
+    app.tab_mut().transcript.push(TranscriptEntry::Error {
+        text: error_text.clone(),
+        expanded: true,
+    });
+    let _ = render_to_string_with_size(&mut app, 60, 24);
+
+    let start = app
+        .transcript_wrapped_lines
+        .iter()
+        .position(|row| row.text.contains("provider error:"))
+        .expect("error start row");
+    let end = app
+        .transcript_wrapped_lines
+        .iter()
+        .rposition(|row| row.text.contains("keep-alive timed out"))
+        .expect("error end row");
+    assert!(end > start + 1, "expected wrapped rows");
+    assert_eq!(app.transcript_wrapped_lines[start].gutter_len, 4);
+    assert_eq!(app.transcript_wrapped_lines[start + 1].gutter_len, 0);
+
+    let copied = app.extract_doc_selected_text(crate::app::DocSelection {
+        anchor: crate::app::DocPos {
+            line: start,
+            col: 0,
+        },
+        head: crate::app::DocPos {
+            line: end,
+            col: 200,
+        },
+        active: false,
+    });
+    assert_eq!(copied, error_text);
 }
 
 #[test]

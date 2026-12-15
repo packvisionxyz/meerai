@@ -131,7 +131,7 @@ export function DirBrowserDialog({
 
           {error && <p className="text-destructive">{error}</p>}
 
-          <div className="border-border bg-surface max-h-64 space-y-1 overflow-y-auto rounded-2xl border p-2">
+          <div className="border-hairline bg-surface max-h-64 space-y-1 overflow-y-auto rounded-2xl border p-2">
             {loading && !listing ? (
               <p className="text-muted-foreground p-3 text-center">Loading…</p>
             ) : (listing?.entries.length ?? 0) === 0 ? (

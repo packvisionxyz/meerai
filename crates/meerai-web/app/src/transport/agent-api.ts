@@ -6,6 +6,7 @@ import type {
   CreateSessionRequest,
   CreateSessionResponse,
   DefinitionsDiagnosticsDto,
+  DeleteCustomProviderResponse,
   FileChangeDto,
   FileDiffResponse,
   FsListResponse,
@@ -25,6 +26,8 @@ import type {
   RewindResponse,
   RoutesResponse,
   RunShellResponse,
+  SaveCustomProviderRequest,
+  SaveCustomProviderResponse,
   SearchModeDto,
   SessionHistoryResponse,
   SessionSummaryDto,
@@ -457,6 +460,43 @@ export async function setProviderBaseUrl(
   return apiRequest<ProvidersResponse>(
     `/api/providers/${encodeURIComponent(providerId)}/base-url`,
     { method: "POST", body: { baseUrl }, ...opts(fetchImpl) },
+  )
+}
+
+export async function setModelContextWindow(
+  providerId: string,
+  model: string,
+  contextWindowTokens: number | null,
+  fetchImpl?: FetchImpl,
+): Promise<ProvidersResponse> {
+  return apiRequest<ProvidersResponse>(
+    `/api/providers/${encodeURIComponent(providerId)}/context-window`,
+    {
+      method: "POST",
+      body: { model, contextWindowTokens },
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export async function saveCustomProvider(
+  body: SaveCustomProviderRequest,
+  fetchImpl?: FetchImpl,
+): Promise<SaveCustomProviderResponse> {
+  return apiRequest<SaveCustomProviderResponse>("/api/providers/custom", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export async function deleteCustomProvider(
+  providerId: string,
+  fetchImpl?: FetchImpl,
+): Promise<DeleteCustomProviderResponse> {
+  return apiRequest<DeleteCustomProviderResponse>(
+    `/api/providers/${encodeURIComponent(providerId)}`,
+    { method: "DELETE", ...opts(fetchImpl) },
   )
 }
 

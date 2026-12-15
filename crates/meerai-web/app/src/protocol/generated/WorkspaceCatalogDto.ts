@@ -2,10 +2,11 @@
 import type { HubCostWindow } from "./HubCostWindow";
 import type { HubNetworkPolicy } from "./HubNetworkPolicy";
 import type { HubWorkspaceDirDto } from "./HubWorkspaceDirDto";
+import type { WorkspaceConnectorDto } from "./WorkspaceConnectorDto";
+import type { WorkspaceConnectorPackDto } from "./WorkspaceConnectorPackDto";
 import type { WorkspaceEnvEntryDto } from "./WorkspaceEnvEntryDto";
 import type { WorkspaceMcpItemDto } from "./WorkspaceMcpItemDto";
 import type { WorkspaceSubagentItemDto } from "./WorkspaceSubagentItemDto";
-import type { WorkspaceTelegramStatusDto } from "./WorkspaceTelegramStatusDto";
 import type { WorkspaceToolItemDto } from "./WorkspaceToolItemDto";
 
-export type WorkspaceCatalogDto = { workspace: string, default_provider?: string | null, default_model?: string | null, default_effort?: string | null, default_temperature?: number | null, max_cost_usd?: number | null, cost_window: HubCostWindow, network_policy?: HubNetworkPolicy | null, telegram: WorkspaceTelegramStatusDto, mcp_servers: Array<WorkspaceMcpItemDto>, subagents: Array<WorkspaceSubagentItemDto>, tools: Array<WorkspaceToolItemDto>, env_vars: Array<WorkspaceEnvEntryDto>, external_dirs: Array<HubWorkspaceDirDto>, warnings: Array<string>, };
+export type WorkspaceCatalogDto = { workspace: string, default_provider?: string | null, default_model?: string | null, default_effort?: string | null, default_temperature?: number | null, max_cost_usd?: number | null, cost_window: HubCostWindow, network_policy?: HubNetworkPolicy | null, dispatch_held: boolean, connectors: Array<WorkspaceConnectorDto>, connector_packs: Array<WorkspaceConnectorPackDto>, mcp_servers: Array<WorkspaceMcpItemDto>, subagents: Array<WorkspaceSubagentItemDto>, tools: Array<WorkspaceToolItemDto>, env_vars: Array<WorkspaceEnvEntryDto>, external_dirs: Array<HubWorkspaceDirDto>, warnings: Array<string>, };

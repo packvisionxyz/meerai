@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +143,139 @@ pub fn is_local_hostname(host: &str) -> bool {
     norm == "localhost" || norm.ends_with(".localhost") || norm.ends_with(".local")
 }
 
+fn split_target_port(raw: &str) -> Result<(&str, Option<u16>), String> {
+    if let Some((host, port_raw)) = raw.rsplit_once(':')
+        && !host.contains(':')
+    {
+        let port = port_raw
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port > 0)
+            .ok_or_else(|| format!("invalid network port: {port_raw}"))?;
+        return Ok((host, Some(port)));
+    }
+    if raw.contains(':') {
+        return Err("invalid network target host".to_string());
+    }
+    Ok((raw, None))
+}
+
+fn is_valid_host_labels(host: &str) -> bool {
+    if host.is_empty() || host.contains("..") {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+pub fn normalize_network_host_target(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("network target host cannot be empty".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("network target host cannot contain whitespace".to_string());
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("network target cannot contain userinfo".to_string());
+    }
+    let (raw_host, port) = split_target_port(authority)?;
+    let lower = raw_host.to_ascii_lowercase();
+    let trimmed_dot = lower.trim_end_matches('.');
+    if trimmed_dot.is_empty() {
+        return Err("network target host cannot be empty".to_string());
+    }
+    if trimmed_dot == "*" || trimmed_dot == "*.*" {
+        return Err("wildcard '*' is too broad; specify a domain like *.example.com".to_string());
+    }
+    let normalized_host = if let Some(suffix) = trimmed_dot.strip_prefix("*.") {
+        if suffix.contains('*') || !is_valid_host_labels(suffix) || is_local_hostname(suffix) {
+            return Err(format!("invalid wildcard network target: {raw}"));
+        }
+        if suffix.parse::<IpAddr>().is_ok() {
+            return Err("IP literals cannot be used as network targets".to_string());
+        }
+        format!("*.{suffix}")
+    } else {
+        if trimmed_dot.contains('*') {
+            return Err(format!(
+                "invalid wildcard placement in network target: {raw}"
+            ));
+        }
+        let unbracketed = trimmed_dot
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed_dot);
+        if unbracketed.parse::<IpAddr>().is_ok() {
+            return Err("IP literals cannot be used as network targets".to_string());
+        }
+        if !is_valid_host_labels(unbracketed) || is_local_hostname(unbracketed) {
+            return Err(format!("invalid or local network target: {raw}"));
+        }
+        unbracketed.to_string()
+    };
+    Ok(match port {
+        Some(port) => format!("{normalized_host}:{port}"),
+        None => normalized_host,
+    })
+}
+
+pub fn host_target_to_allowlist_pattern(target: &str) -> Result<String, String> {
+    let normalized = normalize_network_host_target(target)?;
+    let (host, port) = split_target_port(&normalized)?;
+    let port_suffix = port.map(|p| format!(":{p}")).unwrap_or_default();
+    let pattern = if let Some(suffix) = host.strip_prefix("*.") {
+        let escaped = regex::escape(suffix);
+        format!(r"^(?:[^.]+\.)+{escaped}{port_suffix}$")
+    } else {
+        let escaped = regex::escape(host);
+        format!(r"^{escaped}{port_suffix}$")
+    };
+    let _ = compile_network_allowlist_pattern(&pattern)?;
+    Ok(pattern)
+}
+
+pub fn network_allowlist_covers_target(allowlist: &[String], target: &str) -> bool {
+    let Ok(normalized) = normalize_network_host_target(target) else {
+        return false;
+    };
+    if let Ok(exact_pattern) = host_target_to_allowlist_pattern(&normalized)
+        && allowlist
+            .iter()
+            .any(|pat| pat.trim().eq_ignore_ascii_case(&exact_pattern))
+    {
+        return true;
+    }
+    let Ok(compiled) = CompiledNetworkAllowlist::compile(&[allowlist.to_vec()]) else {
+        return false;
+    };
+    let Ok((host, port_opt)) = split_target_port(&normalized) else {
+        return false;
+    };
+    let port = port_opt.unwrap_or(443);
+    if let Some(suffix) = host.strip_prefix("*.") {
+        compiled.is_allowed(&format!("sub.{suffix}"), port)
+            && compiled.is_allowed(&format!("a.b.{suffix}"), port)
+    } else {
+        compiled.is_allowed(host, port)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CompiledNetworkAllowlist {
     groups: Vec<Vec<Regex>>,
@@ -245,5 +380,41 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(valid, vec![r"^graph\.facebook\.com$"]);
+    }
+
+    #[test]
+    fn normalizes_targets_converts_patterns_and_checks_coverage() {
+        assert_eq!(
+            normalize_network_host_target("https://Graph.Facebook.com/v20.0/me?a=1").unwrap(),
+            "graph.facebook.com"
+        );
+        assert_eq!(
+            normalize_network_host_target("*.facebook.com:443").unwrap(),
+            "*.facebook.com:443"
+        );
+        assert!(normalize_network_host_target("*").is_err());
+        assert!(normalize_network_host_target("*.com").is_err());
+        assert!(normalize_network_host_target("localhost").is_err());
+        assert!(normalize_network_host_target("127.0.0.1").is_err());
+        assert!(normalize_network_host_target("192.168.1.1:443").is_err());
+
+        let exact = host_target_to_allowlist_pattern("graph.facebook.com").unwrap();
+        assert_eq!(exact, r"^graph\.facebook\.com$");
+        let wild = host_target_to_allowlist_pattern("*.facebook.com").unwrap();
+        assert_eq!(wild, r"^(?:[^.]+\.)+facebook\.com$");
+
+        assert!(network_allowlist_covers_target(
+            std::slice::from_ref(&wild),
+            "graph.facebook.com"
+        ));
+        assert!(network_allowlist_covers_target(
+            std::slice::from_ref(&wild),
+            "*.facebook.com"
+        ));
+        assert!(!network_allowlist_covers_target(&[exact], "*.facebook.com"));
+        assert!(!network_allowlist_covers_target(
+            &[wild],
+            "evilfacebook.com"
+        ));
     }
 }

@@ -130,12 +130,17 @@ pub(super) fn build_header_lines(app: &AppState) -> Vec<TaggedTranscriptLine> {
         tagged_line(Line::from(spans), None, 0)
     };
 
+    let command_groups = crate::completion::CommandGroup::ALL
+        .iter()
+        .map(|group| group.label())
+        .collect::<Vec<_>>()
+        .join(", ");
     let lines = vec![
         tagged_line(Line::from(identity), None, 0),
         logo_line(
             1,
             Span::styled(
-                "  Commands: /sessions, /new, /connect, /model, /help, @ (files).",
+                format!("  Commands: {command_groups} · /help"),
                 Style::default().fg(theme::p().muted),
             ),
         ),

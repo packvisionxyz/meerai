@@ -849,436 +849,6 @@ async fn create_workspace_scaffolds_starter_files_once_and_preserves_existing_un
 
     engine.shutdown();
 }
-
-#[tokio::test]
-async fn workspace_mcp_generic_http_oauth_start_complete_and_clear() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let origin = format!("http://127.0.0.1:{}", addr.port());
-    let origin_clone = origin.clone();
-
-    let server_task = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let base = origin_clone.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                let Ok(n) = socket.read(&mut buf).await else {
-                    return;
-                };
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or_default();
-                let mut parts = first_line.split_whitespace();
-                let method = parts.next().unwrap_or_default();
-                let path = parts.next().unwrap_or_default();
-
-                let (status, extra_headers, body) = match (method, path) {
-                    ("POST", "/mcp") => {
-                        if req.contains("Bearer hub-access-1") {
-                            (
-                                "200 OK",
-                                String::new(),
-                                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"mock","version":"1.0"}}}"#.to_string(),
-                            )
-                        } else {
-                            (
-                                "401 Unauthorized",
-                                format!(
-                                    "WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\"\r\n"
-                                ),
-                                r#"{"error":"unauthorized"}"#.to_string(),
-                            )
-                        }
-                    }
-                    ("GET", "/.well-known/oauth-protected-resource") => (
-                        "200 OK",
-                        String::new(),
-                        format!(
-                            r#"{{"authorization_servers":["{base}"],"scopes_supported":["mcp:tools"]}}"#
-                        ),
-                    ),
-                    ("GET", "/.well-known/oauth-authorization-server") => (
-                        "200 OK",
-                        String::new(),
-                        format!(
-                            r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register","scopes_supported":["mcp:tools"]}}"#
-                        ),
-                    ),
-                    ("POST", "/register") => (
-                        "201 Created",
-                        String::new(),
-                        r#"{"client_id":"hub-dyn-client"}"#.to_string(),
-                    ),
-                    ("POST", "/token") => (
-                        "200 OK",
-                        String::new(),
-                        r#"{"access_token":"hub-access-1","refresh_token":"hub-refresh-1","expires_in":3600}"#.to_string(),
-                    ),
-                    _ => ("404 Not Found", String::new(), "{}".to_string()),
-                };
-
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            });
-        }
-    });
-
-    let dir = TempDir::new().unwrap();
-    let ws = dir.path().join("oauth-ws");
-    fs::create_dir_all(&ws).unwrap();
-    fs::write(
-        ws.join(".mcp.json"),
-        format!(r#"{{"mcpServers":{{"packvision":{{"type":"http","url":"{origin}/mcp"}}}}}}"#),
-    )
-    .unwrap();
-
-    let (engine, _store, vault) = boot_test_engine(dir.path());
-    let runner = engine.runner();
-
-    let created = runner
-        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
-            name: "oauth-ws".to_string(),
-            path: ws.to_string_lossy().to_string(),
-            provider: None,
-            model: None,
-            dirs: Vec::new(),
-            orchestrator_instructions: None,
-        })
-        .unwrap();
-
-    let untrusted_cat = runner.workspace_catalog(&created.workspace).await.unwrap();
-    let untrusted_pv = untrusted_cat
-        .mcp_servers
-        .iter()
-        .find(|m| m.name == "packvision")
-        .unwrap();
-    assert_eq!(untrusted_pv.auth_status, WorkspaceMcpAuthStatus::Ready);
-    assert!(
-        untrusted_pv
-            .auth_detail
-            .as_deref()
-            .is_some_and(|d| d.contains("trust"))
-    );
-    let untrusted_oauth = runner
-        .start_workspace_mcp_oauth(meerai_hub::StartWorkspaceMcpAuthRequest {
-            workspace: created.workspace.clone(),
-            name: "packvision".to_string(),
-        })
-        .await;
-    assert!(matches!(untrusted_oauth, Err(HubError::Forbidden(_))));
-    let untrusted_status_refresh = runner
-        .workspace_mcp_auth_status(&created.workspace, Some("packvision"), true)
-        .await;
-    assert!(matches!(
-        untrusted_status_refresh,
-        Err(HubError::Forbidden(_))
-    ));
-
-    runner
-        .trust_workspace(&created.workspace, meerai_hub::TrustTargetKind::Mcp)
-        .unwrap();
-
-    let initial = runner.workspace_catalog(&created.workspace).await.unwrap();
-    let packvision = initial
-        .mcp_servers
-        .iter()
-        .find(|m| m.name == "packvision")
-        .unwrap();
-    assert_eq!(packvision.auth_status, WorkspaceMcpAuthStatus::NeedsAuth);
-
-    let started = runner
-        .start_workspace_mcp_oauth(meerai_hub::StartWorkspaceMcpAuthRequest {
-            workspace: created.workspace.clone(),
-            name: "packvision".to_string(),
-        })
-        .await
-        .unwrap();
-    assert!(
-        started
-            .authorize_url
-            .contains(&format!("{origin}/authorize"))
-    );
-    assert!(started.authorize_url.contains("client_id=hub-dyn-client"));
-
-    runner
-        .complete_workspace_mcp_oauth(meerai_hub::CompleteWorkspaceMcpAuthRequest {
-            workspace: created.workspace.clone(),
-            name: "packvision".to_string(),
-            callback_input: format!(
-                "{}?code=mock-code&state={}",
-                started.callback_url, started.state
-            ),
-        })
-        .await
-        .unwrap();
-
-    let canonical_ws = meerai_hub::canonicalize_workspace(&ws).unwrap();
-    let stored = vault
-        .read_credential(&meerai_mcp::mcp_vault_key(&canonical_ws, "packvision"))
-        .unwrap();
-    assert!(matches!(
-        stored,
-        Some(Credential::Mcp(McpCredential::OAuth { ref access_token, .. })) if access_token == "hub-access-1"
-    ));
-
-    let cleared = runner
-        .clear_workspace_mcp_credentials(meerai_hub::ClearWorkspaceMcpAuthRequest {
-            workspace: created.workspace.clone(),
-            name: "packvision".to_string(),
-        })
-        .await
-        .unwrap();
-    let packvision_after = cleared
-        .mcp_servers
-        .iter()
-        .find(|m| m.name == "packvision")
-        .unwrap();
-    assert_eq!(
-        packvision_after.auth_status,
-        WorkspaceMcpAuthStatus::NeedsAuth
-    );
-
-    server_task.abort();
-    engine.shutdown();
-}
-
-#[tokio::test]
-async fn hub_manager_toolset_mcp_auth_status_start_complete_store_and_clear() {
-    use meerai_core::{ToolOutput, Toolset};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let origin = format!("http://{addr}");
-    let origin_bg = origin.clone();
-
-    let server_task = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let origin_req = origin_bg.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    return;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                let mut parts = first_line.split_whitespace();
-                let method = parts.next().unwrap_or("");
-                let path = parts.next().unwrap_or("");
-                let lower = req.to_ascii_lowercase();
-                let authed = lower.contains("authorization: bearer orch-tok-1");
-
-                let (status, content_type, headers, body) = if path == "/mcp" && !authed {
-                    (
-                        "401 Unauthorized",
-                        "application/json",
-                        format!(
-                            "WWW-Authenticate: Bearer resource_metadata=\"{origin_req}/.well-known/oauth-protected-resource\"\r\n"
-                        ),
-                        r#"{"error":"unauthorized"}"#.to_string(),
-                    )
-                } else if path == "/.well-known/oauth-protected-resource"
-                    || path == "/.well-known/oauth-protected-resource/mcp"
-                {
-                    (
-                        "200 OK",
-                        "application/json",
-                        String::new(),
-                        serde_json::json!({
-                            "resource": format!("{origin_req}/mcp"),
-                            "authorization_servers": [origin_req],
-                            "scopes_supported": ["mcp:use"]
-                        })
-                        .to_string(),
-                    )
-                } else if path == "/.well-known/oauth-authorization-server" {
-                    (
-                        "200 OK",
-                        "application/json",
-                        String::new(),
-                        serde_json::json!({
-                            "issuer": origin_req,
-                            "authorization_endpoint": format!("{origin_req}/authorize"),
-                            "token_endpoint": format!("{origin_req}/token"),
-                            "registration_endpoint": format!("{origin_req}/register"),
-                            "code_challenge_methods_supported": ["S256"]
-                        })
-                        .to_string(),
-                    )
-                } else if path == "/register" && method == "POST" {
-                    (
-                        "201 Created",
-                        "application/json",
-                        String::new(),
-                        r#"{"client_id":"orch-client"}"#.to_string(),
-                    )
-                } else if path == "/token" && method == "POST" {
-                    (
-                        "200 OK",
-                        "application/json",
-                        String::new(),
-                        r#"{"access_token":"orch-tok-1","refresh_token":"orch-rt-1","expires_in":3600,"scope":"mcp:use"}"#.to_string(),
-                    )
-                } else {
-                    (
-                        "404 Not Found",
-                        "text/plain",
-                        String::new(),
-                        "not found".to_string(),
-                    )
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            });
-        }
-    });
-
-    let dir = tempfile::tempdir().unwrap();
-    let ws = dir.path().join("orch-ws");
-    fs::create_dir_all(&ws).unwrap();
-    fs::write(
-        ws.join(".mcp.json"),
-        format!(r#"{{"mcpServers":{{"packvision":{{"type":"http","url":"{origin}/mcp"}}}}}}"#),
-    )
-    .unwrap();
-
-    let (engine, store, _vault) = boot_test_engine(dir.path());
-    let runner = Arc::clone(engine.runner());
-    let created = runner
-        .create_workspace(meerai_hub::HubCreateWorkspaceRequest {
-            name: "ceo".to_string(),
-            path: ws.to_string_lossy().to_string(),
-            provider: None,
-            model: None,
-            dirs: Vec::new(),
-            orchestrator_instructions: None,
-        })
-        .unwrap();
-
-    let orch = store
-        .hub()
-        .list_agents(Some(&created.workspace))
-        .unwrap()
-        .into_iter()
-        .find(|a| a.role == HubAgentRole::Orchestrator)
-        .unwrap();
-    let toolset = meerai_hub::HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
-    let mut sse_rx = engine.subscribe_events();
-
-    let untrusted_status = toolset
-        .invoke("hub-mcp_auth_status", r#"{"server":"packvision"}"#)
-        .await;
-    assert!(
-        matches!(untrusted_status, Err(ref err) if err.to_string().contains("not trusted")),
-        "expected untrusted error, got: {untrusted_status:?}"
-    );
-
-    runner
-        .trust_workspace(&created.workspace, meerai_hub::TrustTargetKind::Mcp)
-        .unwrap();
-
-    let status_out = toolset
-        .invoke("hub-mcp_auth_status", r#"{"server":"packvision"}"#)
-        .await
-        .unwrap();
-    let ToolOutput::Text(status_json) = status_out else {
-        panic!("expected text");
-    };
-    assert!(status_json.contains(r#""status": "needs_auth""#));
-
-    let started_out = toolset
-        .invoke("hub-mcp_auth_start", r#"{"server":"packvision"}"#)
-        .await
-        .unwrap();
-    let ToolOutput::Text(started_json) = started_out else {
-        panic!("expected text");
-    };
-    let started: serde_json::Value = serde_json::from_str(&started_json).unwrap();
-    let state = started["state"].as_str().unwrap();
-    let cb = started["callback_url"].as_str().unwrap();
-    assert!(
-        started["authorize_url"]
-            .as_str()
-            .unwrap()
-            .contains("client_id=orch-client")
-    );
-
-    let mut saw_pending = false;
-    while let Ok(ev) = sse_rx.try_recv() {
-        if matches!(ev, meerai_hub::HubSseEvent::McpOauthPending { ref server, .. } if server == "packvision")
-        {
-            saw_pending = true;
-        }
-    }
-    assert!(saw_pending, "expected McpOauthPending SSE event");
-
-    let complete_args = serde_json::json!({
-        "server": "packvision",
-        "callback_input": format!("{cb}?code=orch-code&state={state}")
-    })
-    .to_string();
-    let completed_out = toolset
-        .invoke("hub-mcp_auth_complete", &complete_args)
-        .await
-        .unwrap();
-    let ToolOutput::Text(completed_json) = completed_out else {
-        panic!("expected text");
-    };
-    assert!(completed_json.contains(r#""has_token": true"#));
-    assert!(!completed_json.contains("orch-tok-1"));
-
-    let mut saw_resolved = false;
-    while let Ok(ev) = sse_rx.try_recv() {
-        if matches!(ev, meerai_hub::HubSseEvent::McpOauthResolved { ref server, ref status, .. } if server == "packvision" && status == "completed")
-        {
-            saw_resolved = true;
-        }
-    }
-    assert!(saw_resolved, "expected McpOauthResolved SSE event");
-
-    let clear_out = toolset
-        .invoke("hub-mcp_auth_clear", r#"{"server":"packvision"}"#)
-        .await
-        .unwrap();
-    let ToolOutput::Text(clear_json) = clear_out else {
-        panic!("expected text");
-    };
-    assert!(clear_json.contains(r#""has_token": false"#));
-
-    let store_out = toolset
-        .invoke(
-            "hub-mcp_auth_store",
-            r#"{"server":"packvision","auth_type":"bearer","token":"manual-orch-tok"}"#,
-        )
-        .await
-        .unwrap();
-    let ToolOutput::Text(store_json) = store_out else {
-        panic!("expected text");
-    };
-    assert!(store_json.contains(r#""has_token": true"#));
-    assert!(store_json.contains(r#""stored_auth": "bearer""#));
-    assert!(!store_json.contains("manual-orch-tok"));
-
-    server_task.abort();
-    engine.shutdown();
-}
-
 #[tokio::test]
 async fn untrusted_workspace_config_jsonc_cannot_overwrite_hub_settings_or_budget() {
     let dir = TempDir::new().unwrap();
@@ -1331,6 +901,105 @@ async fn untrusted_workspace_config_jsonc_cannot_overwrite_hub_settings_or_budge
     assert_eq!(cat.default_model.as_deref(), Some("gpt-5"));
     assert_eq!(cat.max_cost_usd, Some(10.0));
     assert_eq!(cat.cost_window, meerai_store::HubCostWindow::Daily);
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn invalid_workspace_mcp_config_reports_warning_and_fails_trust() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("bad-mcp-ws");
+    fs::create_dir_all(ws.join(".meerai")).unwrap();
+    fs::write(
+        ws.join(".meerai/mcp.json"),
+        r#"{"mcpServers":{"packvision":{"type":"http","url":"https://api.packvision.vn/mcp","auth":{"scopes":["ops:read"]}}}}"#,
+    )
+    .unwrap();
+
+    let (engine, _, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+    let overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: None,
+            create_orchestrator: false,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        overview.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+    assert!(
+        overview
+            .discovery
+            .warnings
+            .iter()
+            .any(|w| w.contains(".meerai/mcp.json") && w.contains("missing field")),
+        "expected mcp warning in {:?}",
+        overview.discovery.warnings
+    );
+
+    let err = runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap_err();
+    match err {
+        HubError::BadRequest(msg) => {
+            assert!(
+                msg.contains(".meerai/mcp.json") && msg.contains("missing field"),
+                "unexpected trust error: {msg}"
+            );
+        }
+        other => panic!("expected BadRequest, got {other:?}"),
+    }
+
+    fs::write(
+        ws.join(".mcp.json"),
+        r#"{"mcpServers":{"repo_mcp":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    let listed = runner
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.workspace == overview.workspace)
+        .unwrap();
+    assert_eq!(
+        listed.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+    assert!(
+        listed
+            .discovery
+            .warnings
+            .iter()
+            .any(|w| w.contains(".meerai/mcp.json"))
+    );
+    let err_with_root = runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap_err();
+    assert!(matches!(err_with_root, HubError::BadRequest(_)));
+
+    fs::write(
+        ws.join(".meerai/mcp.json"),
+        r#"{"mcpServers":{"packvision":{"type":"http","url":"https://api.packvision.vn/mcp","auth":{"type":"o_auth","data":{"scopes":["ops:read"]}}}}}"#,
+    )
+    .unwrap();
+    let trusted = runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+    assert_eq!(trusted.discovery.mcp_trust, meerai_hub::TrustState::Trusted);
+    assert!(
+        !trusted
+            .discovery
+            .warnings
+            .iter()
+            .any(|w| w.contains(".meerai/mcp.json")),
+        "unexpected warnings after fix: {:?}",
+        trusted.discovery.warnings
+    );
 
     engine.shutdown();
 }

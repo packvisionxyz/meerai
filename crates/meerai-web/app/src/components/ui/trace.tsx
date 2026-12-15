@@ -106,21 +106,35 @@ function TraceCollapsible({
 
 function TraceCollapsibleTrigger({
   className,
+  chevronVisibility = "hover",
   children,
   ...props
-}: React.ComponentProps<typeof CollapsibleTrigger>) {
+}: React.ComponentProps<typeof CollapsibleTrigger> & {
+  chevronVisibility?: "hover" | "subtle"
+}) {
   return (
     <CollapsibleTrigger
       data-slot="trace-collapsible-trigger"
       className={cn(
-        "group/trace-collapsible-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30 has-[[data-status=error]]:text-destructive",
+        "group/trace-collapsible-trigger -mx-1.5 flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-muted-foreground transition-colors outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 has-[[data-status=error]]:text-destructive",
         className
       )}
       {...props}
     >
       {children}
-      <TraceIcon className="transition-transform group-aria-expanded/trace-collapsible-trigger:rotate-90">
-        <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} />
+      <TraceIcon
+        className={cn(
+          "size-3.5 text-muted-foreground/60 transition-[transform,opacity] group-aria-expanded/trace-collapsible-trigger:rotate-90",
+          chevronVisibility === "subtle"
+            ? "opacity-45 group-hover/trace-collapsible-trigger:opacity-90 group-focus-visible/trace-collapsible-trigger:opacity-90 group-aria-expanded/trace-collapsible-trigger:opacity-80"
+            : "opacity-0 group-hover/trace-collapsible-trigger:opacity-70 group-focus-visible/trace-collapsible-trigger:opacity-70 group-aria-expanded/trace-collapsible-trigger:opacity-70 [@media(hover:none)]:opacity-60"
+        )}
+      >
+        <HugeiconsIcon
+          icon={ArrowRight01Icon}
+          strokeWidth={2}
+          className="size-3"
+        />
       </TraceIcon>
     </CollapsibleTrigger>
   )
@@ -140,7 +154,7 @@ function TraceCollapsibleContent({
       <div
         data-slot="trace-collapsible-content-inner"
         className={cn(
-          "mt-2 mb-2 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed wrap-break-word text-muted-foreground",
+          "mt-1.5 mb-1.5 ml-[calc(--spacing(2)-1px)] min-w-0 border-l border-border/70 pr-1 pl-3.5 leading-relaxed wrap-break-word text-muted-foreground",
           className
         )}
       >

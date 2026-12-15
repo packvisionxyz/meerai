@@ -29,6 +29,7 @@ class DesktopPluginManager extends ChangeNotifier {
   bool _disposed = false;
 
   DesktopConfig get config => _config;
+  DesktopThemeMode get themeMode => _config.themeMode;
   List<DesktopPlugin> get plugins => _plugins;
   String? get lastError => _lastError;
 
@@ -64,15 +65,29 @@ class DesktopPluginManager extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> setThemeMode(DesktopThemeMode mode) {
+    final previous = _config;
+    final next = _config.copyWith(themeMode: mode);
+    _config = next;
+    _notify();
+    return updateConfig(next, fallback: previous);
+  }
+
   Future<void> setPluginEnabled(DesktopPluginId id, bool enabled) {
     return updateConfig(_config.setPluginEnabled(id, enabled));
   }
 
-  Future<void> updateConfig(DesktopConfig next) async {
+  Future<void> updateConfig(
+    DesktopConfig next, {
+    DesktopConfig? fallback,
+  }) async {
     try {
       await configRepository.save(next);
       _lastError = null;
     } catch (err) {
+      if (fallback != null) {
+        _config = fallback;
+      }
       _lastError = 'Failed to save desktop.yml: $err';
       _notify();
       return;

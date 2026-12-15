@@ -326,7 +326,9 @@ impl HubRunner {
             .as_ref()
             .map_or(HubCostWindow::Lifetime, |ws| ws.cost_window);
         let network_policy = hub_ws.as_ref().and_then(|ws| ws.network_policy.clone());
-        let telegram = self.workspace_telegram_status(&canonical);
+        let dispatch_held = hub_ws.as_ref().is_some_and(|ws| ws.dispatch_held);
+        let connectors = self.workspace_connectors(&canonical);
+        let connector_packs = self.workspace_connector_packs(&canonical);
         let env_vars = self.list_workspace_env_canonical(&canonical)?;
 
         Ok(WorkspaceCatalogDto {
@@ -338,7 +340,9 @@ impl HubRunner {
             max_cost_usd,
             cost_window,
             network_policy,
-            telegram,
+            dispatch_held,
+            connectors,
+            connector_packs,
             mcp_servers,
             subagents,
             tools,

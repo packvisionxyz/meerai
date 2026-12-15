@@ -3,6 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../daemon/daemon_controller.dart';
 import '../plugins/desktop_plugin.dart';
 import '../plugins/plugin_manager.dart';
+import '../theme/meerai_theme.dart';
+import 'widgets/meerai_banner.dart';
+import 'widgets/meerai_card.dart';
+import 'widgets/meerai_page_body.dart';
+import 'widgets/meerai_section_header.dart';
+import 'widgets/meerai_status_badge.dart';
+import 'widgets/meerai_switch.dart';
 
 class PluginsTab extends StatelessWidget {
   const PluginsTab({
@@ -20,158 +27,98 @@ class PluginsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final colors = MeeraiColors.of(context);
     final manager = pluginManager;
 
     if (manager == null) {
-      return ListView(
-        padding: const EdgeInsets.all(24),
+      return const MeeraiPageBody(
         children: [
-          Text('Plugins', style: theme.textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(
-            'Plugin manager is not initialized.',
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(color: scheme.onSurfaceVariant),
+          MeeraiSectionHeader(
+            title: 'Plugins',
+            description:
+                'Optional desktop integrations. Plugin manager is not initialized.',
+            icon: Icons.extension_outlined,
           ),
         ],
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.all(24),
+    return MeeraiPageBody(
       children: [
-        Text('Plugins', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 4),
-        Text(
-          'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: scheme.onSurfaceVariant),
+        const MeeraiSectionHeader(
+          title: 'Plugins',
+          description:
+              'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
+          icon: Icons.extension_outlined,
         ),
         if (manager.lastError != null) ...[
-          const SizedBox(height: 16),
-          Card(
-            color: scheme.errorContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                manager.lastError!,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: scheme.onErrorContainer),
-              ),
-            ),
+          const SizedBox(height: MeeraiSpacing.lg),
+          MeeraiBanner(
+            tone: MeeraiTone.destructive,
+            message: manager.lastError!,
           ),
         ],
-        const SizedBox(height: 20),
-        for (final plugin in manager.plugins) ...[
-          Card.outlined(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  plugin.displayName,
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                _PluginStatusChip(status: plugin.runtimeStatus),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              plugin.summary,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Switch(
-                        value: plugin.isEnabled,
-                        onChanged: (enabled) =>
-                            manager.setPluginEnabled(plugin.id, enabled),
-                      ),
-                    ],
+        const SizedBox(height: MeeraiSpacing.lg),
+        for (var i = 0; i < manager.plugins.length; i++) ...[
+          if (i > 0) const SizedBox(height: MeeraiSpacing.lg),
+          MeeraiCard(
+            title: manager.plugins[i].displayName,
+            subtitle: manager.plugins[i].summary,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _PluginStatusBadge(status: manager.plugins[i].runtimeStatus),
+                const SizedBox(width: MeeraiSpacing.md),
+                MeeraiSwitch(
+                  value: manager.plugins[i].isEnabled,
+                  onChanged: (enabled) => manager.setPluginEnabled(
+                    manager.plugins[i].id,
+                    enabled,
                   ),
-                  if (plugin.isEnabled) ...[
-                    const SizedBox(height: 12),
-                    plugin.buildSettingsPanel(
-                      context,
-                      daemon: controller,
-                      manager: manager,
-                      onNavigateTab: onNavigateTab,
-                      pickFile: pickFile,
-                    ),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
+            child: manager.plugins[i].isEnabled
+                ? manager.plugins[i].buildSettingsPanel(
+                    context,
+                    daemon: controller,
+                    manager: manager,
+                    onNavigateTab: onNavigateTab,
+                    pickFile: pickFile,
+                  )
+                : Text(
+                    'Enable this plugin to configure and supervise it with Meerai.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
           ),
-          const SizedBox(height: 16),
         ],
       ],
     );
   }
 }
 
-class _PluginStatusChip extends StatelessWidget {
-  const _PluginStatusChip({required this.status});
+class _PluginStatusBadge extends StatelessWidget {
+  const _PluginStatusBadge({required this.status});
 
   final PluginRuntimeStatus status;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final (Color bg, Color fg) = switch (status) {
-      PluginRuntimeStatus.disabled => (
-          scheme.surfaceContainerHighest,
-          scheme.onSurfaceVariant,
-        ),
-      PluginRuntimeStatus.ready => (
-          scheme.secondaryContainer,
-          scheme.onSecondaryContainer,
-        ),
-      PluginRuntimeStatus.starting => (
-          scheme.tertiaryContainer,
-          scheme.onTertiaryContainer,
-        ),
-      PluginRuntimeStatus.running => (
-          scheme.primaryContainer,
-          scheme.onPrimaryContainer,
-        ),
-      PluginRuntimeStatus.error => (
-          scheme.errorContainer,
-          scheme.onErrorContainer,
-        ),
+    final (MeeraiTone tone, bool pulse) = switch (status) {
+      PluginRuntimeStatus.disabled => (MeeraiTone.neutral, false),
+      PluginRuntimeStatus.ready => (MeeraiTone.info, false),
+      PluginRuntimeStatus.starting => (MeeraiTone.warning, true),
+      PluginRuntimeStatus.running => (MeeraiTone.success, true),
+      PluginRuntimeStatus.error => (MeeraiTone.destructive, false),
     };
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        status.label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: fg),
-      ),
+    return MeeraiStatusBadge(
+      label: status.label,
+      tone: tone,
+      pulse: pulse,
     );
   }
 }

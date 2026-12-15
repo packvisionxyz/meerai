@@ -303,26 +303,24 @@ describe("AgentFlow", () => {
     useWorkbenchStore
       .getState()
       .dispatch({ type: "toggleInspector", open: false })
+    useWorkbenchStore
+      .getState()
+      .dispatch({ type: "toggleDiagnose", open: false })
     mountWorkbench()
 
-    const diagnose = screen.getByRole("button", {
-      name: "Session diagnostics",
-    })
-    expect(diagnose.getAttribute("aria-expanded")).toBe("false")
-    fireEvent.click(diagnose)
-    expect(diagnose.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByText("25%")).toBeTruthy()
     expect(
-      screen.getByText("Last request cache writes").nextElementSibling
-        ?.textContent,
-    ).toBe("0")
-    expect(
-      screen.getByText("Last request output").nextElementSibling?.textContent,
-    ).toBe("—")
+      screen.queryByRole("button", { name: "Session diagnostics" }),
+    ).toBeNull()
+    expect(screen.queryByText("Diagnose")).toBeNull()
     const textarea = screen.getByLabelText("Prompt composer")
     fireEvent.change(textarea, { target: { value: "/diagnose" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
-    expect(diagnose.getAttribute("aria-expanded")).toBe("false")
+    expect(useWorkbenchStore.getState().wb.diagnoseOpen).toBe(true)
+    expect(useWorkbenchStore.getState().wb.inspectorOpen).toBe(false)
+
+    fireEvent.change(textarea, { target: { value: "/diagnose" } })
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(useWorkbenchStore.getState().wb.diagnoseOpen).toBe(false)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
@@ -643,18 +641,61 @@ describe("AgentFlow", () => {
       eventId: 3,
     })
 
+    useWorkbenchStore
+      .getState()
+      .dispatch({ type: "toggleInspector", open: true })
     mountWorkbench()
 
     const inspector = screen.getByRole("complementary", {
       name: "Workspace inspector",
     })
     expect(inspector.querySelector('[role="progressbar"]')).toBeNull()
-    expect(screen.getByText("21,050 / 1,048,576")).toBeTruthy()
-    expect(screen.getByText("Estimated cost")).toBeTruthy()
-    expect(screen.getByText("$0.0042")).toBeTruthy()
-    expect(screen.getByText("Output speed")).toBeTruthy()
-    expect(screen.getByText("42.5 tok/s")).toBeTruthy()
-    expect(screen.getByText("Last turn")).toBeTruthy()
-    expect(screen.getByText("12.4s")).toBeTruthy()
+    expect(screen.queryByText("Diagnose")).toBeNull()
+    expect(screen.queryByText("Estimated cost")).toBeNull()
+  })
+
+  it("does not render live turn diagnostics inside WorkspaceInspector", () => {
+    const now = Date.now()
+    useAgentStore
+      .getState()
+      .dispatch({ type: "applySnapshot", snapshot: makeSnapshot("running") })
+    useAgentStore.getState().dispatch({
+      type: "applyViewEvent",
+      event: {
+        type: "turnActivityUpdated",
+        data: {
+          sessionId: "sess-1",
+          activity: {
+            turnId: "turn-1",
+            step: 3,
+            phase: "llmWaiting",
+            detail: "openai",
+            phaseStartedAtMs: now - 12_000,
+            llmMs: 45_000,
+            toolMs: 1_500,
+            llmRequests: 3,
+            llmRetries: 1,
+            toolCalls: 2,
+            lastProviderEventAtMs: now - 8_000,
+            lastRetryError: "503 Service Unavailable",
+            stream: {
+              rawFrames: 1,
+              firstFrameMs: 1_200,
+              firstFrameEvent: "message_start",
+              lastFrameEvent: "message_start",
+            },
+          },
+        },
+      },
+      eventId: 2,
+    })
+
+    useWorkbenchStore
+      .getState()
+      .dispatch({ type: "toggleInspector", open: true })
+    mountWorkbench()
+
+    expect(screen.queryByText("Diagnose")).toBeNull()
+    expect(screen.queryByText("Wire / TTFT")).toBeNull()
   })
 })

@@ -913,6 +913,106 @@ async fn workspace_brain_crud_and_runtime_context_injection() {
 }
 
 #[tokio::test]
+async fn workspace_brain_compaction_supports_llm_json_and_deterministic_fallback() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-brain-compact");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-brain-compact.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(dir.path(), default_runtime(), store.clone(), opener);
+
+    register_ws(&engine, &ws, "orch-brain-compact");
+    let canonical = ws.canonicalize().unwrap().to_string_lossy().to_string();
+    let runner = engine.runner();
+
+    let pinned = runner
+        .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
+            workspace: canonical.clone(),
+            id: None,
+            kind: "decision".into(),
+            title: "Pinned rule".into(),
+            body: "Keep Brain pinned rules intact.".into(),
+            pinned: Some(true),
+        })
+        .unwrap();
+    for (title, body) in [
+        ("Run step 1", "Completed migration 1"),
+        ("Run step 2", "Completed migration 2"),
+        ("Run step 3", "Completed migration 3"),
+    ] {
+        runner
+            .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
+                workspace: canonical.clone(),
+                id: None,
+                kind: "progress".into(),
+                title: title.into(),
+                body: body.into(),
+                pinned: Some(false),
+            })
+            .unwrap();
+    }
+
+    let prepared = runner
+        .prepare_brain_compaction(&canonical, false, Some("migrations"))
+        .unwrap();
+    assert_eq!(prepared.before_count, 4);
+    assert_eq!(prepared.candidate_ids.len(), 3);
+    assert!(!prepared.candidate_ids.contains(&pinned.id));
+
+    let concurrent = runner
+        .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
+            workspace: canonical.clone(),
+            id: None,
+            kind: "notice".into(),
+            title: "Concurrent notice".into(),
+            body: "Inserted mid-compaction".into(),
+            pinned: Some(false),
+        })
+        .unwrap();
+
+    let llm_outcome = runner
+        .commit_brain_compaction(
+            &prepared,
+            Some(
+                r#"[{"kind":"progress","title":"Migrations completed","body":"Migrations 1 through 3 completed."}]"#,
+            ),
+        )
+        .unwrap();
+    assert!(llm_outcome.used_model);
+    assert_eq!(llm_outcome.after_count, 3);
+    assert!(llm_outcome.memories.iter().any(|m| m.id == pinned.id));
+    assert!(llm_outcome.memories.iter().any(|m| m.id == concurrent.id));
+    assert!(
+        llm_outcome
+            .memories
+            .iter()
+            .any(|m| m.title == "Migrations completed")
+    );
+
+    let fallback_outcome = runner
+        .compact_workspace_brain_deterministic(meerai_hub::CompactHubBrainRequest {
+            workspace: canonical.clone(),
+            include_pinned: false,
+            focus: None,
+        })
+        .unwrap();
+    assert!(!fallback_outcome.used_model);
+    assert_eq!(fallback_outcome.after_count, 3);
+    assert!(fallback_outcome.memories.iter().any(|m| m.id == pinned.id));
+
+    let audits = store
+        .hub_audit()
+        .list(&meerai_store::HubAuditQuery {
+            workspace: Some(canonical),
+            action: Some(meerai_hub::audit::ACTION_BRAIN_COMPACT.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!audits.is_empty());
+    engine.shutdown();
+}
+
+#[tokio::test]
 async fn summarize_and_delete_thread_saves_memory_keeps_tasks_and_rejects_active_run() {
     let dir = TempDir::new().unwrap();
     let ws = dir.path().join("ws-sum-del");
@@ -1134,6 +1234,317 @@ async fn dismiss_run_hides_failed_count_while_preserving_continue_run() {
         .unwrap();
     assert_eq!(retried.parent_run_id.as_deref(), Some(run.id.as_str()));
     assert_eq!(retried.task_id.as_deref(), Some(task.id.as_str()));
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn network_egress_request_dedups_approves_live_and_resolves_dynamically() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-net");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("delegation-net.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    let orch = register_ws(&engine, &ws, "orch-net").orchestrator.unwrap();
+    let worker = create_worker_with(&engine, worker_req(&ws, "w-net"));
+    let runner = engine.runner();
+
+    assert_eq!(
+        runner.resolve_agent_network_policy(&orch.id),
+        meerai_core::network::NetworkPolicy::Deny
+    );
+    assert_eq!(
+        runner.resolve_agent_network_policy(&worker.id),
+        meerai_core::network::NetworkPolicy::Deny
+    );
+
+    let err = runner
+        .request_network_egress(
+            &orch.id,
+            None,
+            vec!["localhost".to_string()],
+            "bad".to_string(),
+        )
+        .unwrap_err();
+    assert!(matches!(err, meerai_hub::HubError::BadRequest(_)));
+
+    let r1 = runner
+        .request_network_egress(
+            &orch.id,
+            None,
+            vec!["https://graph.facebook.com/v20.0".to_string()],
+            "Publish reels".to_string(),
+        )
+        .unwrap();
+    let r2 = runner
+        .request_network_egress(
+            &orch.id,
+            None,
+            vec!["graph.facebook.com".to_string()],
+            "Duplicate".to_string(),
+        )
+        .unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].id, r2[0].id);
+    assert_eq!(
+        r1[0].status,
+        meerai_store::HubPermissionRequestStatus::Escalated
+    );
+    assert_eq!(r1[0].target, "graph.facebook.com");
+
+    let w_req = runner
+        .request_worker_permission(
+            &worker.id,
+            None,
+            meerai_store::HubPermissionRequestKind::Network,
+            "rupload.facebook.com".to_string(),
+            "allow".to_string(),
+            "Upload video".to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        w_req.status,
+        meerai_store::HubPermissionRequestStatus::PendingOrchestrator
+    );
+
+    runner
+        .decide_permission_request_as_operator(
+            &r1[0].id,
+            meerai_hub::DecidePermissionRequest {
+                approve: true,
+                granted_level: None,
+                note: None,
+                resume_worker: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        runner.resolve_agent_network_policy(&orch.id),
+        meerai_core::network::NetworkPolicy::AllowHosts {
+            allow_groups: vec![vec![r"^graph\.facebook\.com$".to_string()]]
+        }
+    );
+
+    runner
+        .decide_permission_request_as_operator(
+            &w_req.id,
+            meerai_hub::DecidePermissionRequest {
+                approve: true,
+                granted_level: None,
+                note: None,
+                resume_worker: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    let worker_net = runner.resolve_agent_network_policy(&worker.id);
+    let meerai_core::network::NetworkPolicy::AllowHosts { allow_groups } = worker_net else {
+        panic!("expected AllowHosts, got {worker_net:?}");
+    };
+    let compiled = meerai_core::network::CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
+    assert!(compiled.is_allowed("rupload.facebook.com", 443));
+    assert!(!compiled.is_allowed("evil.com", 443));
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn live_network_request_parks_in_turn_and_resumes_without_queuing_prompts() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-live-net-wait");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("live-net-wait.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    let orch = register_ws(&engine, &ws, "orch-live-net")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let started = runner
+        .run_manual(&orch.id, "Publish reel".to_string())
+        .await
+        .unwrap();
+    let worker = wait_for_worker(&opener, &started.session_id).await;
+    assert!(matches!(
+        next_cmd(&worker).await,
+        meerai_agents::AgentCommand::SubmitPrompt(ref p) if p == "Publish reel"
+    ));
+    wait_for_run_state(&engine, &started.id, HubRunState::Running).await;
+
+    let runner_wait = Arc::clone(runner);
+    let orch_id = orch.id.clone();
+    let sid = started.session_id.clone();
+    let wait_task = tokio::spawn(async move {
+        runner_wait
+            .request_network_egress_and_wait(
+                &orch_id,
+                Some(&sid),
+                vec![
+                    "graph.facebook.com".to_string(),
+                    "blocked.example.com".to_string(),
+                ],
+                "Need Facebook Graph API".to_string(),
+            )
+            .await
+            .unwrap()
+    });
+
+    let parked = wait_for_run_state(&engine, &started.id, HubRunState::Parked).await;
+    assert_eq!(
+        parked.parked_reason,
+        Some(meerai_store::HubParkedReason::Permission)
+    );
+
+    let pending = runner
+        .list_permission_requests(
+            Some(&orch.workspace),
+            Some(meerai_store::HubPermissionRequestStatus::Escalated),
+        )
+        .unwrap();
+    assert_eq!(pending.len(), 2);
+    let allow_req = pending
+        .iter()
+        .find(|r| r.target == "graph.facebook.com")
+        .unwrap();
+    let deny_req = pending
+        .iter()
+        .find(|r| r.target == "blocked.example.com")
+        .unwrap();
+
+    runner
+        .decide_permission_request_as_operator(
+            &deny_req.id,
+            meerai_hub::DecidePermissionRequest {
+                approve: false,
+                granted_level: None,
+                note: Some("Not needed".to_string()),
+                resume_worker: false,
+            },
+        )
+        .await
+        .unwrap();
+    runner
+        .decide_permission_request_as_operator(
+            &allow_req.id,
+            meerai_hub::DecidePermissionRequest {
+                approve: true,
+                granted_level: None,
+                note: None,
+                resume_worker: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    let outcomes = wait_task.await.unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(
+        outcomes[0].status,
+        meerai_store::HubPermissionRequestStatus::Approved
+    );
+    assert_eq!(
+        outcomes[1].status,
+        meerai_store::HubPermissionRequestStatus::Denied
+    );
+
+    wait_for_run_state(&engine, &started.id, HubRunState::Running).await;
+    let all_runs = store
+        .hub()
+        .list_runs(Some(&orch.workspace), None, 20)
+        .unwrap();
+    assert_eq!(
+        all_runs.len(),
+        1,
+        "waking a parked permission waiter must not enqueue extra user prompts: {all_runs:?}"
+    );
+    assert!(worker.cmd_rx.lock().await.try_recv().is_err());
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn operator_permission_resume_coalesces_multiple_decisions_into_single_queued_notice() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-coalesce-net");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("coalesce-net.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let engine = start_engine(
+        dir.path(),
+        default_runtime(),
+        store.clone(),
+        Arc::clone(&opener),
+    );
+
+    let orch = register_ws(&engine, &ws, "orch-coalesce")
+        .orchestrator
+        .unwrap();
+    let runner = engine.runner();
+    let started = runner
+        .run_manual(&orch.id, "Publish".to_string())
+        .await
+        .unwrap();
+    let worker = wait_for_worker(&opener, &started.session_id).await;
+    let _ = next_cmd(&worker).await;
+    wait_for_run_state(&engine, &started.id, HubRunState::Running).await;
+
+    let created = runner
+        .request_network_egress(
+            &orch.id,
+            Some(&started.session_id),
+            vec![
+                "graph.facebook.com".to_string(),
+                "rupload.facebook.com".to_string(),
+                "pypi.org".to_string(),
+            ],
+            "Offline approvals".to_string(),
+        )
+        .unwrap();
+    assert_eq!(created.len(), 3);
+
+    for req in &created {
+        runner
+            .decide_permission_request_as_operator(
+                &req.id,
+                meerai_hub::DecidePermissionRequest {
+                    approve: true,
+                    granted_level: None,
+                    note: None,
+                    resume_worker: true,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let all_runs = store
+        .hub()
+        .list_runs(Some(&orch.workspace), None, 20)
+        .unwrap();
+    assert_eq!(all_runs.len(), 2);
+    let queued = all_runs
+        .into_iter()
+        .find(|r| r.id != started.id)
+        .expect("expected single coalesced queued notice run");
+    assert_eq!(queued.state, HubRunState::Queued);
+    assert!(queued.prompt.contains("graph.facebook.com"));
+    assert!(queued.prompt.contains("rupload.facebook.com"));
+    assert!(queued.prompt.contains("pypi.org"));
 
     engine.shutdown();
 }

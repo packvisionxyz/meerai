@@ -86,7 +86,9 @@ yourself.
 you close its task.
 - Reserve questions to the human for strategic ambiguity or irreversible risk.
 - If a worker fails twice on the same blocker, diagnose, pivot, or escalate instead of retrying.
-- Keep the workspace brain current with durable decisions and notices.";
+- Keep the workspace brain current with durable decisions and notices.
+- Use hub-connector_schema, hub-connector_create, and hub-connector_update for channels (trust \
+schema; never read host or meerai source).";
 
 pub const EXPLORER_INSTRUCTIONS: &str =
     "Read-only investigation. Never edit files or run mutating commands.";
@@ -104,8 +106,9 @@ pub const REVIEWER_INSTRUCTIONS: &str = "Read-only review. Group findings by sev
                                          deliverable is clean and name what you could not verify.";
 
 pub const INTEGRATOR_INSTRUCTIONS: &str = "Build and verify workspace tools, skills, MCP config, \
-                                           and hub config. Never hardcode secrets. Tell the \
-                                           operator which files need trust approval.";
+                                           and hub config. Prefer project-based multi-command \
+                                           tools with uv or bun over ad-hoc shell scripts. \
+                                           Never hardcode secrets. Note files needing trust.";
 
 pub const SUPPORT_INSTRUCTIONS: &str = "Triage and operations with read-only inspection, granted \
                                         MCPs, and trusted workspace tools. Escalate a missing \
@@ -158,6 +161,14 @@ pub const SESSION_SUMMARY_PROMPT: &str = "Summarize a completed or retired Hub a
                                           verified outcomes and decisions, and any errors, \
                                           blockers, or pitfalls. Keep under 300 words. Do not add a \
                                           preamble.";
+
+pub const MEMORY_COMPACT_PROMPT: &str = "Consolidate the project memories below into fewer, \
+                                         non-redundant entries. Merge overlapping decisions, \
+                                         facts, conventions, notices, and progress snapshots; drop \
+                                         obsolete or superseded items; keep concrete paths, rules, \
+                                         and caveats. Return only a JSON array of objects with \
+                                         keys kind (decision|progress|fact|convention|notice), \
+                                         title, and body (at most 12 entries).";
 
 pub const STEP_LIMIT_NOTICE: &str =
     "Step limit reached. Provide a final summary of what was done and what remains.";
@@ -220,12 +231,6 @@ pub const WORKSPACE_INSTRUCTIONS_SCAFFOLD: &str = "# Workspace instructions\n\nS
                                                    every agent in this workspace. Edit this file to \
                                                    change them.\n";
 
-pub const AUTONOMY_WAKE_PROMPT: &str = "Autonomy supervisor started on current branch '{branch}' \
-                                        (commit {commit}). Work directly on this branch without \
-                                        creating a new branch; commit checkpoints when needed, \
-                                        especially before destructive changes, for later human \
-                                        review. Review repository status and continue.";
-
 pub const ACP_PERMISSION_DETAIL: &str = "ACP permission request from the external agent. meerai \
                                          policy, path guards, redaction, and sandbox do not apply.";
 
@@ -254,12 +259,6 @@ pub fn script_guidance(runtime: &str) -> String {
 
 pub fn recovery_prompt(message: &str) -> String {
     RECOVERY_PROMPT.replace("{message}", message)
-}
-
-pub fn autonomy_wake_prompt(branch: &str, commit: &str) -> String {
-    AUTONOMY_WAKE_PROMPT
-        .replace("{branch}", branch)
-        .replace("{commit}", commit)
 }
 
 #[cfg(test)]
@@ -499,6 +498,7 @@ mod lint {
             ("SUMMARY_INSTRUCTION", SUMMARY_INSTRUCTION, 320),
             ("INSTRUCTION_WRITER_PROMPT", INSTRUCTION_WRITER_PROMPT, 400),
             ("SESSION_SUMMARY_PROMPT", SESSION_SUMMARY_PROMPT, 400),
+            ("MEMORY_COMPACT_PROMPT", MEMORY_COMPACT_PROMPT, 420),
         ] {
             assert!(
                 value.len() <= budget,

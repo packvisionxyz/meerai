@@ -19,6 +19,7 @@ import type {
 } from "@/protocol/generated"
 import type { ControlPanelTab } from "@/state/workbench-reducer.ts"
 
+import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyPanel } from "@/components/empty-panel.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
@@ -33,6 +34,7 @@ import {
 } from "@/components/ui/dialog.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { Progress } from "@/components/ui/progress.tsx"
+import { Switch } from "@/components/ui/switch.tsx"
 import {
   Tabs,
   TabsContent,
@@ -81,6 +83,8 @@ export function ControlPanelDialog({
   const [memQuery, setMemQuery] = useState("")
   const [memTitle, setMemTitle] = useState("")
   const [memBody, setMemBody] = useState("")
+  const [compactOpen, setCompactOpen] = useState(false)
+  const [compactIncludePinned, setCompactIncludePinned] = useState(false)
   const [routes, setRoutes] = useState<RouteDto[]>([])
   const [packs, setPacks] = useState<PackDto[]>([])
   const [diagnostics, setDiagnostics] =
@@ -171,7 +175,8 @@ export function ControlPanelDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <>
+      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="sm:max-w-4xl!">
         <DialogHeader>
           <div className="flex items-center gap-2.5">
@@ -226,7 +231,7 @@ export function ControlPanelDialog({
               {ctx ? (
                 <>
                   {ctx.contextWindowTokens > 0 && (
-                    <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+                    <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
                       <Progress value={ctxPct} className="gap-1.5">
                         <span className="text-muted-foreground text-2xs font-medium">
                           Context usage
@@ -239,14 +244,14 @@ export function ControlPanelDialog({
                   )}
 
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+                    <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
                       <div className="text-faint text-2xs">Estimated total</div>
                       <div className="mt-0.5 font-mono font-medium tabular-nums">
                         {ctx.estimatedTotalTokens.toLocaleString()} /{" "}
                         {ctx.contextWindowTokens.toLocaleString()}
                       </div>
                     </div>
-                    <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+                    <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
                       <div className="text-faint text-2xs">System + Tools</div>
                       <div className="mt-0.5 font-mono font-medium tabular-nums">
                         {(
@@ -254,14 +259,14 @@ export function ControlPanelDialog({
                         ).toLocaleString()}
                       </div>
                     </div>
-                    <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+                    <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
                       <div className="text-faint text-2xs">Verbatim window</div>
                       <div className="mt-0.5 font-mono font-medium tabular-nums">
                         {ctx.turnsInVerbatimWindow}/{ctx.verbatimWindowTurns}{" "}
                         turns
                       </div>
                     </div>
-                    <div className="border-border bg-surface-subtle/60 rounded-2xl border p-3">
+                    <div className="border-hairline bg-surface-subtle/60 rounded-2xl border p-3">
                       <div className="text-faint text-2xs">
                         Cleared / Spilled
                       </div>
@@ -306,7 +311,7 @@ export function ControlPanelDialog({
                           return (
                             <div
                               key={tid}
-                              className="border-border bg-surface-subtle/40 flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                              className="border-hairline bg-surface-subtle/40 flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
                             >
                               <span className="text-2xs font-mono">
                                 #{idx + 1} · {tid}
@@ -382,7 +387,7 @@ export function ControlPanelDialog({
                         ))}
                       </div>
                       {blobText && (
-                        <pre className="border-border bg-surface text-2xs max-h-40 overflow-auto rounded-xl border p-3 font-mono">
+                        <pre className="border-hairline bg-surface text-2xs max-h-40 overflow-auto rounded-xl border p-3 font-mono">
                           {blobText.content}
                         </pre>
                       )}
@@ -400,7 +405,7 @@ export function ControlPanelDialog({
             <TabsContent value="loop" className="space-y-3">
               {loopState ? (
                 <>
-                  <div className="border-border bg-surface-subtle/60 flex items-center justify-between rounded-2xl border p-3.5">
+                  <div className="border-hairline bg-surface-subtle/60 flex items-center justify-between rounded-2xl border p-3.5">
                     <div>
                       <div className="text-foreground font-medium">
                         {loopState.objective || "Active loop"}
@@ -429,7 +434,7 @@ export function ControlPanelDialog({
                     {loopState.items.map((item) => (
                       <div
                         key={item.id}
-                        className="border-border bg-surface-subtle/40 space-y-1 rounded-xl border p-3"
+                        className="border-hairline bg-surface-subtle/40 space-y-1 rounded-xl border p-3"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-foreground font-medium">
@@ -475,8 +480,20 @@ export function ControlPanelDialog({
                 >
                   Search
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={memories.length < 2}
+                  onClick={() => {
+                    setCompactIncludePinned(false)
+                    setCompactOpen(true)
+                  }}
+                >
+                  Compact
+                </Button>
               </div>
-              <div className="border-border bg-surface-subtle/60 grid grid-cols-1 gap-2 rounded-2xl border p-3 sm:grid-cols-[1fr_2fr_auto]">
+              <div className="border-hairline bg-surface-subtle/60 grid grid-cols-1 gap-2 rounded-2xl border p-3 sm:grid-cols-[1fr_2fr_auto]">
                 <Input
                   aria-label="Memory title"
                   value={memTitle}
@@ -518,7 +535,7 @@ export function ControlPanelDialog({
                 {memories.map((m) => (
                   <div
                     key={m.id}
-                    className="border-border bg-surface-subtle/40 flex items-start justify-between gap-2 rounded-xl border p-3"
+                    className="border-hairline bg-surface-subtle/40 flex items-start justify-between gap-2 rounded-xl border p-3"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -562,7 +579,7 @@ export function ControlPanelDialog({
                 routes.map((r) => (
                   <div
                     key={r.taskType}
-                    className="border-border bg-surface-subtle/40 flex items-center justify-between rounded-xl border p-3"
+                    className="border-hairline bg-surface-subtle/40 flex items-center justify-between rounded-xl border p-3"
                   >
                     <div>
                       <div className="text-foreground font-medium">
@@ -609,7 +626,7 @@ export function ControlPanelDialog({
                 {packs.map((p) => (
                   <div
                     key={p.id}
-                    className="border-border bg-surface-subtle/40 flex flex-wrap items-center gap-2 rounded-xl border p-3"
+                    className="border-hairline bg-surface-subtle/40 flex flex-wrap items-center gap-2 rounded-xl border p-3"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -682,7 +699,7 @@ export function ControlPanelDialog({
               </div>
 
               {diagnostics && (
-                <div className="border-border space-y-2 border-t pt-3">
+                <div className="border-hairline space-y-2 border-t pt-3">
                   <div className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
                     Definitions Diagnostics
                   </div>
@@ -699,7 +716,7 @@ export function ControlPanelDialog({
                       (def) => (
                         <div
                           key={`${def.kind}:${def.id}`}
-                          className="border-border bg-surface-subtle/60 rounded-xl border p-2.5"
+                          className="border-hairline bg-surface-subtle/60 rounded-xl border p-2.5"
                         >
                           <div className="flex items-center gap-1.5">
                             <span className="text-foreground font-mono font-medium">
@@ -797,7 +814,7 @@ export function ControlPanelDialog({
             </TabsContent>
           </div>
           {statusMsg && (
-            <div className="border-border bg-surface-subtle text-muted-foreground text-2xs mt-2 rounded-xl border px-3 py-2">
+            <div className="border-hairline bg-surface-subtle text-muted-foreground text-2xs mt-2 rounded-xl border px-3 py-2">
               {statusMsg}
             </div>
           )}
@@ -810,5 +827,34 @@ export function ControlPanelDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <ConfirmDialog
+      open={compactOpen}
+      title="Compact project memories?"
+      description="Merges duplicate and related project memories into fewer entries."
+      confirmLabel="Compact"
+      onCancel={() => setCompactOpen(false)}
+      onConfirm={() => {
+        const includePinned = compactIncludePinned
+        setCompactOpen(false)
+        void runActionAndRefresh(
+          includePinned ? "/compact-memory all" : "/compact-memory",
+          "memory",
+        )
+      }}
+    >
+      <label
+        htmlFor="agent-compact-pinned"
+        className="flex cursor-pointer items-center justify-between gap-2 pt-1 text-xs"
+      >
+        <span className="text-muted-foreground">Include pinned memories</span>
+        <Switch
+          id="agent-compact-pinned"
+          checked={compactIncludePinned}
+          onCheckedChange={setCompactIncludePinned}
+        />
+      </label>
+    </ConfirmDialog>
+    </>
   )
 }

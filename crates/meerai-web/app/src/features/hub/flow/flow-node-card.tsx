@@ -12,8 +12,10 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { Handle, type Node, type NodeProps, Position } from "@xyflow/react"
 import { memo } from "react"
 
-import { Badge } from "@/components/ui/badge.tsx"
+import { IconBadge } from "@/components/icon-badge.tsx"
 import { IconButton } from "@/components/icon-button.tsx"
+import { StatusBadge } from "@/components/status-badge.tsx"
+import { Badge } from "@/components/ui/badge.tsx"
 import { cn } from "@/lib/utils.ts"
 
 import type { FlowNodeItem, FlowNodeStatus } from "./projection.ts"
@@ -38,8 +40,8 @@ const STATUS_DOT: Record<FlowNodeStatus, string> = {
 
 const STATUS_BORDER: Record<FlowNodeStatus, string> = {
   idle: "border-border",
-  running: "border-success/60 shadow-sm",
-  paused: "border-warning/40 opacity-85",
+  running: "border-success/50",
+  paused: "border-warning/40 opacity-90",
   blocked: "border-warning/60",
   error: "border-destructive/60",
   disabled: "border-border opacity-70",
@@ -47,11 +49,11 @@ const STATUS_BORDER: Record<FlowNodeStatus, string> = {
 
 function activityLabel(item: FlowNodeItem): string | null {
   if (item.activeTool) {
-    return `Tool: ${item.activeTool}`
+    return `Running ${item.activeTool}`
   }
   if (item.liveSummary) {
     if (item.liveActivityKind === "thinking") {
-      return `Thinking: ${item.liveSummary}`
+      return item.liveSummary
     }
     return item.liveSummary
   }
@@ -92,6 +94,10 @@ export const FlowNodeCard = memo(function FlowNodeCard({
   const acceptsInput = item.kind === "worker" || item.kind === "subagent"
   const emitsOutput = item.kind === "orchestrator" || item.kind === "worker"
   const liveLine = activityLabel(item)
+  const isThinking =
+    !item.activeTool &&
+    item.liveActivityKind === "thinking" &&
+    Boolean(item.liveSummary)
 
   if (isSubagent) {
     return (
@@ -101,9 +107,9 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         aria-label={item.title}
         aria-description={nodeDescription(item)}
         className={cn(
-          "bg-card text-card-foreground w-36 rounded-xl border px-2.5 py-1.5 shadow-xs transition-all",
+          "bg-card text-card-foreground w-40 overflow-hidden rounded-xl border shadow-none transition-colors",
           STATUS_BORDER[item.status],
-          selected && "ring-ring ring-2",
+          selected && "ring-primary ring-2",
         )}
       >
         <Handle
@@ -113,16 +119,16 @@ export const FlowNodeCard = memo(function FlowNodeCard({
           aria-label={`Connect to ${item.title}`}
           className="!border-card !bg-primary !size-2 !border-2"
         />
-        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="border-info/30 bg-status-info-bg text-info flex size-5 shrink-0 items-center justify-center rounded-md border">
+            <IconBadge tone="info" size="sm" className="size-5 rounded-md">
               <HugeiconsIcon
                 icon={CpuIcon}
                 strokeWidth={2}
                 className="size-3"
                 aria-hidden="true"
               />
-            </span>
+            </IconBadge>
             <span className="text-foreground truncate text-xs font-medium">
               {item.title}
             </span>
@@ -137,11 +143,11 @@ export const FlowNodeCard = memo(function FlowNodeCard({
           />
         </div>
         {liveLine && (
-          <div className="border-success/30 bg-status-success-bg text-foreground text-3xs mt-1.5 flex items-center gap-1 rounded-md border px-1.5 py-0.5">
+          <div className="border-border bg-muted/20 text-muted-foreground text-3xs flex items-center gap-1.5 border-t px-2.5 py-1.5">
             <HugeiconsIcon
               icon={item.activeTool ? Wrench01Icon : SparklesIcon}
               strokeWidth={2}
-              className="size-2.5 shrink-0"
+              className="text-info size-2.5 shrink-0"
               aria-hidden="true"
             />
             <span className="truncate">{liveLine}</span>
@@ -158,10 +164,10 @@ export const FlowNodeCard = memo(function FlowNodeCard({
       aria-label={item.title}
       aria-description={nodeDescription(item)}
       className={cn(
-        "bg-card text-card-foreground w-56 rounded-2xl border px-3 py-2.5 shadow-sm transition-all",
-        isCeo && "border-primary/60 bg-surface-subtle",
+        "bg-card text-card-foreground w-60 overflow-hidden rounded-xl border shadow-none transition-colors",
+        isCeo && "border-primary/40",
         STATUS_BORDER[item.status],
-        selected && "ring-ring ring-2",
+        selected && "ring-primary ring-2",
       )}
     >
       {acceptsInput && (
@@ -174,29 +180,22 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         />
       )}
 
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-2 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              "flex size-6 shrink-0 items-center justify-center rounded-lg border",
-              isCeo
-                ? "border-primary/40 bg-primary/10 text-primary"
-                : "border-border bg-muted text-foreground",
-            )}
-          >
+          <IconBadge tone={isCeo ? "primary" : "neutral"} size="sm">
             <HugeiconsIcon
               icon={isCeo ? ShieldCheckIcon : BotIcon}
               strokeWidth={2}
               className="size-3.5"
               aria-hidden="true"
             />
-          </span>
+          </IconBadge>
           <div className="min-w-0">
             <div className="text-foreground truncate text-xs font-semibold">
               {item.title}
             </div>
             {item.subtitle && (
-              <div className="text-muted-foreground text-3xs truncate">
+              <div className="text-muted-foreground text-3xs truncate font-mono">
                 {item.subtitle}
               </div>
             )}
@@ -204,12 +203,9 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {item.pendingCount > 0 && (
-            <Badge
-              variant="outline"
-              className="border-warning/40 bg-status-warning-bg text-warning text-3xs"
-            >
+            <StatusBadge tone="warning" dot className="text-3xs px-1.5 py-0">
               {item.pendingCount}
-            </Badge>
+            </StatusBadge>
           )}
           <span
             aria-label={`Status ${item.status}`}
@@ -222,53 +218,70 @@ export const FlowNodeCard = memo(function FlowNodeCard({
         </div>
       </div>
 
-      {liveLine && (
+      {(liveLine || item.pendingCount > 0) && (
         <div
           className={cn(
-            "text-3xs mt-2 flex items-center gap-1.5 rounded-lg border px-2 py-1",
+            "border-border border-t px-3 py-2 text-xs",
             item.status === "error"
-              ? "border-destructive/30 bg-status-error-bg text-destructive"
-              : item.status === "blocked"
-                ? "border-warning/30 bg-status-warning-bg text-warning"
-                : item.status === "running"
-                  ? "border-success/30 bg-status-success-bg text-foreground"
-                  : "border-border/70 bg-background/70 text-muted-foreground",
+              ? "bg-status-error-bg text-destructive"
+              : item.status === "blocked" || item.pendingCount > 0
+                ? "bg-status-warning-bg text-warning"
+                : isThinking
+                  ? "bg-status-info-bg/70 text-foreground"
+                  : "bg-muted/20 text-muted-foreground",
           )}
         >
-          <HugeiconsIcon
-            icon={item.activeTool ? Wrench01Icon : SparklesIcon}
-            strokeWidth={2}
-            className="size-2.5 shrink-0"
-            aria-hidden="true"
-          />
-          <span className="truncate">{liveLine}</span>
+          {isThinking && (
+            <div className="text-info text-3xs mb-0.5 flex items-center gap-1 font-semibold uppercase">
+              <span
+                aria-hidden="true"
+                className="bg-info size-1.5 animate-pulse rounded-full"
+              />
+              <span>Thinking</span>
+            </div>
+          )}
+          {item.activeTool ? (
+            <div className="text-primary text-3xs flex items-center gap-1 font-medium">
+              <HugeiconsIcon
+                icon={Wrench01Icon}
+                strokeWidth={2}
+                className="size-2.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="truncate">{liveLine}</span>
+            </div>
+          ) : liveLine ? (
+            <p className="text-3xs line-clamp-2 leading-snug">{liveLine}</p>
+          ) : (
+            <p className="text-3xs font-medium">
+              {item.pendingCount} waiting for approval
+            </p>
+          )}
         </div>
       )}
 
-      <div className="mt-2 flex items-center justify-between gap-1.5">
+      <div className="border-border bg-muted/15 flex items-center justify-between gap-1.5 border-t px-3 py-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {isCeo && item.badge && (
-            <Badge variant="default" className="text-3xs">
+            <StatusBadge tone="primary" className="text-3xs px-1.5 py-0">
               {item.badge}
-            </Badge>
+            </StatusBadge>
           )}
           {(item.ongoingTaskCount > 0 || item.doneTaskCount > 0) && (
-            <Badge variant="outline" className="text-3xs tabular-nums">
+            <Badge
+              variant="outline"
+              className="border-border bg-card text-3xs tabular-nums"
+            >
               {item.ongoingTaskCount} open · {item.doneTaskCount} done
             </Badge>
           )}
           {costTint && item.costUsd > 0 && (
-            <Badge
-              variant="outline"
-              className={cn(
-                "text-3xs tabular-nums",
-                item.costUsd >= 1
-                  ? "border-warning/40 bg-status-warning-bg text-warning"
-                  : "border-info/40 bg-status-info-bg text-info",
-              )}
+            <StatusBadge
+              tone={item.costUsd >= 1 ? "warning" : "info"}
+              className="text-3xs px-1.5 py-0 tabular-nums"
             >
               ${item.costUsd.toFixed(2)}
-            </Badge>
+            </StatusBadge>
           )}
         </div>
 
@@ -293,10 +306,10 @@ export const FlowNodeCard = memo(function FlowNodeCard({
                     : "Show managed subagents"
                 }
                 className={cn(
-                  "text-3xs inline-flex h-6 items-center gap-0.5 rounded-full border px-1.5 transition-colors",
+                  "text-3xs inline-flex h-6 items-center gap-0.5 rounded-md border px-1.5 transition-colors",
                   item.subagentsExpanded
-                    ? "border-primary/50 bg-primary/10 text-foreground"
-                    : "border-border bg-background hover:bg-surface-hover text-muted-foreground",
+                    ? "border-primary/30 bg-accent text-foreground"
+                    : "border-border bg-card hover:bg-muted/40 text-muted-foreground",
                 )}
               >
                 <HugeiconsIcon
@@ -323,7 +336,7 @@ export const FlowNodeCard = memo(function FlowNodeCard({
                 e.stopPropagation()
                 if (item.agentId) onOpenSetup?.(item.agentId)
               }}
-              className="border-border bg-background hover:bg-surface-hover text-muted-foreground hover:text-foreground rounded-full border"
+              className="border-border bg-card hover:bg-muted/40 text-muted-foreground hover:text-foreground rounded-md border"
               icon={
                 <HugeiconsIcon
                   icon={Settings02Icon}

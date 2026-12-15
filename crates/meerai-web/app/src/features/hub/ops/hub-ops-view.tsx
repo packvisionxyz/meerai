@@ -17,8 +17,13 @@ import {
 
 import { AttentionItemCard } from "@/components/attention-item.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
+import { SectionCard } from "@/components/section-card.tsx"
+import { StatStrip } from "@/components/stat-strip.tsx"
 import { HubPage } from "@/features/hub/hub-page.tsx"
-import { useAttentionActions } from "@/features/hub/use-attention-actions.ts"
+import {
+  type AttentionActionsController,
+  useAttentionActions,
+} from "@/features/hub/use-attention-actions.ts"
 
 export interface HubOpsViewProps {
   workspace: string
@@ -29,8 +34,11 @@ export interface HubOpsViewProps {
   runs?: ReadonlyArray<HubRunDto>
   workspaces?: ReadonlyArray<WorkspaceOverviewDto>
   onOpenRecovery: (item: InboxItemDto) => void
-  onRefresh: () => void
-  onRefreshRuns?: () => void
+  sharedActions?: AttentionActionsController
+  onInspectApproval?: (item: InboxItemDto) => void
+  onAnswerQuestion?: (item: InboxItemDto) => void
+  onRefresh: () => void | Promise<void>
+  onRefreshRuns?: () => void | Promise<void>
   onError: (msg: string) => void
   onTrust?: (workspace: WorkspaceOverviewDto) => void
   onOpenSession?: (sessionId: string) => void
@@ -45,6 +53,9 @@ export function HubOpsView({
   runs,
   workspaces,
   onOpenRecovery,
+  sharedActions,
+  onInspectApproval,
+  onAnswerQuestion,
   onRefresh,
   onRefreshRuns,
   onError,
@@ -75,6 +86,13 @@ export function HubOpsView({
     ],
   )
 
+  const localActions = useAttentionActions({
+    items,
+    scopeKey: workspace,
+    onRefresh,
+    onRefreshRuns,
+    onError,
+  })
   const {
     busyKeys,
     errorByKey,
@@ -85,13 +103,7 @@ export function HubOpsView({
     onDecline,
     onProvideEnv,
     onDismiss,
-  } = useAttentionActions({
-    items,
-    scopeKey: workspace,
-    onRefresh,
-    onRefreshRuns,
-    onError,
-  })
+  } = sharedActions ?? localActions
 
   const recoveryItems = useMemo(
     () => items.filter((item) => item.kind === "stale_session"),
@@ -124,51 +136,105 @@ export function HubOpsView({
         candidate.request_id === item.requestId,
     ) ?? null
 
-  const renderItem = (item: AttentionItem) => (
-    <AttentionItemCard
-      key={item.id}
-      item={item}
-      busy={busyKeys.has(item.id)}
-      error={errorByKey[item.id] ?? null}
-      envDraft={envDraftByKey[item.id] ?? ""}
-      onEnvDraftChange={(value) => onEnvDraftChange(item.id, value)}
-      onApprove={onApprove}
-      onAllowSession={onAllowSession}
-      onDecline={onDecline}
-      onProvideEnv={onProvideEnv}
-      onRecover={(target) => {
-        const recovery = findRecovery(target)
-        if (recovery) onOpenRecovery(recovery)
-      }}
-      onAnswer={(target) => {
-        if (target.sessionId && onOpenSession) {
-          onOpenSession(target.sessionId)
-          return
+  const renderItem = (item: AttentionItem) => {
+    const recovery = findRecovery(item)
+    return (
+      <AttentionItemCard
+        key={item.id}
+        item={item}
+        busy={busyKeys.has(item.id)}
+        error={errorByKey[item.id] ?? null}
+        envDraft={envDraftByKey[item.id] ?? ""}
+        onEnvDraftChange={(value) => onEnvDraftChange(item.id, value)}
+        onApprove={onApprove}
+        onAllowSession={onAllowSession}
+        onDecline={onDecline}
+        onInspectApproval={
+          recovery && onInspectApproval
+            ? () => onInspectApproval(recovery)
+            : undefined
         }
-        const recovery = findRecovery(target)
-        if (recovery) onOpenRecovery(recovery)
-      }}
-      onTrust={(target) => {
-        const ws = workspaces?.find((w) => w.workspace === target.workspace)
-        if (ws && onTrust) onTrust(ws)
-        else if (!onTrust) onError("Trust review is not available here.")
-      }}
-      onOpenSession={
-        onOpenSession
-          ? (target) => {
-              if (target.sessionId) onOpenSession(target.sessionId)
+        onProvideEnv={onProvideEnv}
+        onRecover={() => {
+          if (recovery) onOpenRecovery(recovery)
+        }}
+        onAnswer={(target) => {
+          const match = findRecovery(target)
+          if (match) {
+            if (match.stale || match.interrupted) {
+              onOpenRecovery(match)
+              return
             }
-          : undefined
-      }
-      onDismiss={onDismiss}
-    />
-  )
+            if (onAnswerQuestion) {
+              onAnswerQuestion(match)
+              return
+            }
+          }
+          if (target.sessionId && onOpenSession) {
+            onOpenSession(target.sessionId)
+          }
+        }}
+        onTrust={(target) => {
+          const ws = workspaces?.find((w) => w.workspace === target.workspace)
+          if (ws && onTrust) onTrust(ws)
+          else if (!onTrust) onError("Trust review is not available here.")
+        }}
+        onOpenSession={
+          onOpenSession
+            ? (target) => {
+                if (target.sessionId) onOpenSession(target.sessionId)
+              }
+            : undefined
+        }
+        onDismiss={onDismiss}
+      />
+    )
+  }
 
   return (
     <HubPage
+      icon={
+        <HugeiconsIcon
+          icon={ShieldAlertIcon}
+          strokeWidth={2}
+          className="size-4"
+          aria-hidden="true"
+        />
+      }
       title="Operations"
       description="Live approvals, worker permission escalations, and environment secret requests."
     >
+      <StatStrip
+        variant="strip"
+        ariaLabel="Operations summary"
+        items={[
+          {
+            id: "live",
+            label: "Approvals & Env",
+            value: liveItems.length,
+            tone: liveItems.length > 0 ? "warning" : "neutral",
+          },
+          {
+            id: "recovery",
+            label: "Recovery",
+            value: recoveryItems.length,
+            tone: recoveryItems.length > 0 ? "warning" : "neutral",
+          },
+          {
+            id: "failures",
+            label: "Failed runs",
+            value: failureItems.length,
+            tone: failureItems.length > 0 ? "error" : "neutral",
+          },
+          {
+            id: "trust",
+            label: "Trust",
+            value: trustItems.length,
+            tone: trustItems.length > 0 ? "info" : "neutral",
+          },
+        ]}
+      />
+
       {items.length === 0 && (
         <EmptyState
           title="All clear"
@@ -177,51 +243,54 @@ export function HubOpsView({
       )}
 
       {recoveryItems.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="text-warning flex items-center gap-1.5 text-xs font-semibold">
+        <SectionCard
+          title={`Session Recovery (${recoveryItems.length})`}
+          iconTone="warning"
+          icon={
             <HugeiconsIcon
               icon={ShieldAlertIcon}
               strokeWidth={2}
               className="size-3.5"
               aria-hidden="true"
             />
-            <span>Session Recovery ({recoveryItems.length})</span>
-          </h3>
+          }
+        >
           <div className="space-y-2">{recoveryItems.map(renderItem)}</div>
-        </section>
+        </SectionCard>
       )}
 
       {liveItems.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="text-foreground text-xs font-semibold">
-            Live Approvals &amp; Questions ({liveItems.length})
-          </h3>
+        <SectionCard
+          title={`Live Approvals & Questions (${liveItems.length})`}
+        >
           <div className="space-y-2">{liveItems.map(renderItem)}</div>
-        </section>
+        </SectionCard>
       )}
 
       {failureItems.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="text-destructive text-xs font-semibold">
-            Failed runs ({failureItems.length})
-          </h3>
+        <SectionCard
+          title={`Failed runs (${failureItems.length})`}
+          tone="danger"
+        >
           <div className="space-y-2">{failureItems.map(renderItem)}</div>
-        </section>
+        </SectionCard>
       )}
 
       {trustItems.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="text-warning flex items-center gap-1.5 text-xs font-semibold">
+        <SectionCard
+          title={`Trust review (${trustItems.length})`}
+          iconTone="warning"
+          icon={
             <HugeiconsIcon
               icon={Key01Icon}
               strokeWidth={2}
               className="size-3.5"
               aria-hidden="true"
             />
-            <span>Trust review ({trustItems.length})</span>
-          </h3>
+          }
+        >
           <div className="space-y-2">{trustItems.map(renderItem)}</div>
-        </section>
+        </SectionCard>
       )}
     </HubPage>
   )

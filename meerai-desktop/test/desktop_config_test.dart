@@ -6,6 +6,7 @@ import 'package:meerai_desktop/config/desktop_config.dart';
 void main() {
   test('DesktopConfig defaults all plugins to disabled', () {
     const cfg = DesktopConfig();
+    expect(cfg.themeMode, DesktopThemeMode.system);
     expect(cfg.cloudflared.enabled, isFalse);
     expect(cfg.isPluginEnabled(DesktopPluginId.cloudflared), isFalse);
     expect(cfg.cloudflared.runMode, CloudflaredRunMode.managedToken);
@@ -15,8 +16,9 @@ void main() {
     expect(parsedEmpty, cfg);
   });
 
-  test('DesktopConfig round-trips YAML across run modes', () {
+  test('DesktopConfig round-trips YAML across run modes and theme modes', () {
     const original = DesktopConfig(
+      themeMode: DesktopThemeMode.light,
       cloudflared: CloudflaredPluginConfig(
         enabled: true,
         runMode: CloudflaredRunMode.configFile,
@@ -30,6 +32,7 @@ void main() {
     final yaml = original.toYaml();
     final reparsed = DesktopConfig.fromYaml(yaml);
     expect(reparsed, original);
+    expect(reparsed.themeMode, DesktopThemeMode.light);
     expect(reparsed.isPluginEnabled(DesktopPluginId.cloudflared), isTrue);
   });
 

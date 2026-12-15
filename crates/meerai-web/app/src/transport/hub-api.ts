@@ -9,7 +9,8 @@ import type {
   CleanupWorkspaceResponse,
   ClearNotificationsRequest,
   ClearWorkspaceMcpAuthRequest,
-  ClearWorkspaceTelegramTokenRequest,
+  CompactHubMemoriesRequest,
+  CompactHubMemoriesResponse,
   CompactSessionRequest,
   CompleteWorkspaceMcpAuthRequest,
   ContinueRunRequest,
@@ -20,6 +21,7 @@ import type {
   DecideApprovalRequest,
   DecideHubEnvRequest,
   DecidePermissionRequest,
+  DeleteCustomProviderResponse,
   DeleteWorkspaceEnvRequest,
   DeleteWorkspaceLinkRequest,
   DeleteWorkspaceMcpRequest,
@@ -47,6 +49,7 @@ import type {
   ImportBlueprintRequest,
   InboxActionResponse,
   InboxItemDto,
+  InstallWorkspaceConnectorPackRequest,
   PinHubMemoryRequest,
   PromptAttachmentDto,
   ProvideHubEnvRequest,
@@ -56,10 +59,18 @@ import type {
   RewindSessionRequest,
   RunNowRequest,
   RunStartedResponse,
+  SaveCustomProviderRequest,
+  SaveCustomProviderResponse,
   SaveHubMemoryRequest,
   SaveWorkspaceBoardRequest,
   SaveWorkspaceMcpCredentialsRequest,
-  SaveWorkspaceTelegramRequest,
+  ConnectorActionRequest,
+  ConnectorActionResponse,
+  SaveWorkspaceConnectorRequest,
+  TestWorkspaceConnectorRequest,
+  TestWorkspaceConnectorResponse,
+  DeleteWorkspaceConnectorRequest,
+  TrustWorkspaceConnectorRequest,
   SeedStarterWorkersRequest,
   SeedStarterWorkersResponse,
   SetHubSessionModelRequest,
@@ -70,8 +81,6 @@ import type {
   StartWorkspaceMcpAuthResponse,
   SummarizeAndDeleteSessionRequest,
   SummarizeAndDeleteSessionResponse,
-  TestWorkspaceTelegramRequest,
-  TestWorkspaceTelegramResponse,
   ToggleTriggerRequest,
   ToggleWorkspaceMcpRequest,
   ToggleWorkspaceSubagentRequest,
@@ -83,6 +92,7 @@ import type {
   UpdateWorkspaceBudgetRequest,
   UpdateWorkspaceDirsRequest,
   UpdateWorkspaceModelsRequest,
+  UpdateWorkspaceHoldRequest,
   UpdateWorkspaceNetworkRequest,
   UpsertTaskRequest,
   UpsertWorkspaceMcpRequest,
@@ -666,23 +676,34 @@ export function updateWorkspaceNetwork(
   })
 }
 
-export function saveWorkspaceTelegram(
-  body: SaveWorkspaceTelegramRequest,
+export function updateWorkspaceHold(
+  body: UpdateWorkspaceHoldRequest,
   fetchImpl?: FetchImpl,
 ): Promise<WorkspaceCatalogDto> {
-  return apiRequest<WorkspaceCatalogDto>("/api/hub/workspaces/telegram/save", {
+  return apiRequest<WorkspaceCatalogDto>("/api/hub/workspaces/hold", {
     method: "POST",
     body,
     ...opts(fetchImpl),
   })
 }
 
-export function testWorkspaceTelegram(
-  body: TestWorkspaceTelegramRequest,
+export function saveWorkspaceConnector(
+  body: SaveWorkspaceConnectorRequest,
   fetchImpl?: FetchImpl,
-): Promise<TestWorkspaceTelegramResponse> {
-  return apiRequest<TestWorkspaceTelegramResponse>(
-    "/api/hub/workspaces/telegram/test",
+): Promise<WorkspaceCatalogDto> {
+  return apiRequest<WorkspaceCatalogDto>("/api/hub/workspaces/connectors/save", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export function testWorkspaceConnector(
+  body: TestWorkspaceConnectorRequest,
+  fetchImpl?: FetchImpl,
+): Promise<TestWorkspaceConnectorResponse> {
+  return apiRequest<TestWorkspaceConnectorResponse>(
+    "/api/hub/workspaces/connectors/test",
     {
       method: "POST",
       body,
@@ -691,12 +712,54 @@ export function testWorkspaceTelegram(
   )
 }
 
-export function clearWorkspaceTelegramToken(
-  body: ClearWorkspaceTelegramTokenRequest,
+export function deleteWorkspaceConnector(
+  body: DeleteWorkspaceConnectorRequest,
   fetchImpl?: FetchImpl,
 ): Promise<WorkspaceCatalogDto> {
   return apiRequest<WorkspaceCatalogDto>(
-    "/api/hub/workspaces/telegram/clear-token",
+    "/api/hub/workspaces/connectors/delete",
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export function trustWorkspaceConnector(
+  body: TrustWorkspaceConnectorRequest,
+  fetchImpl?: FetchImpl,
+): Promise<WorkspaceCatalogDto> {
+  return apiRequest<WorkspaceCatalogDto>(
+    "/api/hub/workspaces/connectors/trust",
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export function runWorkspaceConnectorAction(
+  body: ConnectorActionRequest,
+  fetchImpl?: FetchImpl,
+): Promise<ConnectorActionResponse> {
+  return apiRequest<ConnectorActionResponse>(
+    "/api/hub/workspaces/connectors/action",
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export function installWorkspaceConnectorPack(
+  body: InstallWorkspaceConnectorPackRequest,
+  fetchImpl?: FetchImpl,
+): Promise<WorkspaceCatalogDto> {
+  return apiRequest<WorkspaceCatalogDto>(
+    "/api/hub/workspaces/connectors/install-pack",
     {
       method: "POST",
       body,
@@ -1146,6 +1209,43 @@ export function setHubProviderBaseUrl(
   )
 }
 
+export function setHubModelContextWindow(
+  providerId: string,
+  model: string,
+  contextWindowTokens: number | null,
+  fetchImpl?: FetchImpl,
+): Promise<ProvidersResponse> {
+  return apiRequest<ProvidersResponse>(
+    `/api/hub/providers/${encodeURIComponent(providerId)}/context-window`,
+    {
+      method: "POST",
+      body: { model, contextWindowTokens },
+      ...opts(fetchImpl),
+    },
+  )
+}
+
+export function saveHubCustomProvider(
+  body: SaveCustomProviderRequest,
+  fetchImpl?: FetchImpl,
+): Promise<SaveCustomProviderResponse> {
+  return apiRequest<SaveCustomProviderResponse>("/api/hub/providers/custom", {
+    method: "POST",
+    body,
+    ...opts(fetchImpl),
+  })
+}
+
+export function deleteHubCustomProvider(
+  providerId: string,
+  fetchImpl?: FetchImpl,
+): Promise<DeleteCustomProviderResponse> {
+  return apiRequest<DeleteCustomProviderResponse>(
+    `/api/hub/providers/${encodeURIComponent(providerId)}`,
+    { method: "DELETE", ...opts(fetchImpl) },
+  )
+}
+
 export function removeHubProviderCredential(
   providerId: string,
   fetchImpl?: FetchImpl,
@@ -1391,6 +1491,20 @@ export function deleteWorkspaceMemory(
   return apiRequest<{ deleted: boolean }>(
     `/api/hub/workspaces/memories/${encodeURIComponent(memoryId)}?${params.toString()}`,
     { method: "DELETE", ...opts(fetchImpl) },
+  )
+}
+
+export function compactWorkspaceMemories(
+  body: CompactHubMemoriesRequest,
+  fetchImpl?: FetchImpl,
+): Promise<CompactHubMemoriesResponse> {
+  return apiRequest<CompactHubMemoriesResponse>(
+    "/api/hub/workspaces/memories/compact",
+    {
+      method: "POST",
+      body,
+      ...opts(fetchImpl),
+    },
   )
 }
 

@@ -15,8 +15,8 @@ use crate::code::shell::scrub_command_env;
 use crate::net_proxy::AllowlistProxy;
 
 const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
-const MAX_WORKSPACE_SENSITIVE_FILES: usize = 256;
-const WORKSPACE_SENSITIVE_SCAN_DEPTH: usize = 5;
+const MAX_WORKSPACE_SENSITIVE_FILES: usize = 1024;
+const WORKSPACE_SENSITIVE_SCAN_DEPTH: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SandboxPolicy {
@@ -63,6 +63,28 @@ impl std::fmt::Debug for SharedEnvResolver {
     }
 }
 
+#[derive(Clone)]
+pub struct SharedNetworkPolicyResolver(Arc<dyn Fn() -> NetworkPolicy + Send + Sync>);
+
+impl SharedNetworkPolicyResolver {
+    pub fn new<F>(resolver: F) -> Self
+    where
+        F: Fn() -> NetworkPolicy + Send + Sync + 'static,
+    {
+        Self(Arc::new(resolver))
+    }
+
+    pub fn resolve(&self) -> NetworkPolicy {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for SharedNetworkPolicyResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedNetworkPolicyResolver").finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldCommand {
     pub program: String,
@@ -75,7 +97,10 @@ pub struct WorldCommand {
 
 #[derive(Debug)]
 pub enum WorldExecOutcome {
-    Output(Output),
+    Output {
+        output: Output,
+        blocked_network_hosts: Vec<String>,
+    },
     TimedOut,
 }
 
@@ -134,13 +159,15 @@ impl ExecutionWorld for HostWorld {
         let proxy = start_allowlist_proxy_if_needed(policy).await?;
         let mut cmd = Command::new(&command.program);
         cmd.args(&command.args).current_dir(&command.cwd);
-        run_command(
+        let outcome = run_command(
             cmd,
             command,
             proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+            &[],
             timeout,
         )
-        .await
+        .await?;
+        Ok(attach_blocked_hosts(outcome, proxy.as_ref()))
     }
 }
 
@@ -174,7 +201,7 @@ impl ExecutionWorld for SeatbeltWorld {
             if matches!(policy, SandboxPolicy::Unrestricted) {
                 let mut cmd = Command::new(&command.program);
                 cmd.args(&command.args).current_dir(&command.cwd);
-                return run_command(cmd, command, None, timeout).await;
+                return run_command(cmd, command, None, &[], timeout).await;
             }
 
             let proxy = start_allowlist_proxy_if_needed(policy).await?;
@@ -190,13 +217,17 @@ impl ExecutionWorld for SeatbeltWorld {
                 .arg(&command.program)
                 .args(&command.args)
                 .current_dir(&command.cwd);
-            run_command(
+            let mut sandbox_env = vec![("GIT_CONFIG_GLOBAL", "/dev/null".to_string())];
+            sandbox_env.extend(sandbox_cache_env(policy, command, &std::env::temp_dir()));
+            let outcome = run_command(
                 cmd,
                 command,
                 proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+                &sandbox_env,
                 timeout,
             )
-            .await
+            .await?;
+            Ok(attach_blocked_hosts(outcome, proxy.as_ref()))
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -240,20 +271,23 @@ impl ExecutionWorld for BubblewrapWorld {
             if matches!(policy, SandboxPolicy::Unrestricted) {
                 let mut cmd = Command::new(&command.program);
                 cmd.args(&command.args).current_dir(&command.cwd);
-                return run_command(cmd, command, None, timeout).await;
+                return run_command(cmd, command, None, &[], timeout).await;
             }
 
             let proxy = start_allowlist_proxy_if_needed(policy).await?;
             let args = bwrap_args(policy, command);
             let mut cmd = Command::new("bwrap");
             cmd.args(args);
-            run_command(
+            let sandbox_env = sandbox_cache_env(policy, command, Path::new("/tmp"));
+            let outcome = run_command(
                 cmd,
                 command,
                 proxy.as_ref().map(AllowlistProxy::proxy_url).as_deref(),
+                &sandbox_env,
                 timeout,
             )
-            .await
+            .await?;
+            Ok(attach_blocked_hosts(outcome, proxy.as_ref()))
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -297,6 +331,32 @@ fn collect_host_sensitive_paths(workspace_root: &Path, out: &mut SensitivePaths)
             ".azure",
             ".config/op",
             ".config/helm",
+            ".config/git",
+            ".config/hub",
+            ".config/heroku",
+            ".config/vercel",
+            ".config/netlify",
+            ".config/wrangler",
+            ".config/fly",
+            ".config/doctl",
+            ".config/terraform",
+            ".terraform.d",
+            ".config/rclone",
+            ".config/restic",
+            ".config/borg",
+            ".config/age",
+            ".config/sops",
+            ".config/1password",
+            ".config/Bitwarden",
+            ".config/Code",
+            ".config/google-chrome",
+            ".config/Signal",
+            ".config/Slack",
+            ".config/discord",
+            ".password-store",
+            ".local/share/keyrings",
+            ".mozilla",
+            ".cache/meerai",
             "Library/Keychains",
         ] {
             let dir = home.join(rel);
@@ -311,6 +371,9 @@ fn collect_host_sensitive_paths(workspace_root: &Path, out: &mut SensitivePaths)
             ".npmrc",
             ".pypirc",
             ".git-credentials",
+            ".gitconfig",
+            ".bash_history",
+            ".zsh_history",
             ".cargo/credentials",
             ".cargo/credentials.toml",
             ".gem/credentials",
@@ -476,6 +539,19 @@ async fn read_capped_stream<R: AsyncRead + Unpin>(mut reader: R) -> std::io::Res
     Ok(buf)
 }
 
+fn attach_blocked_hosts(
+    outcome: WorldExecOutcome,
+    proxy: Option<&AllowlistProxy>,
+) -> WorldExecOutcome {
+    match outcome {
+        WorldExecOutcome::Output { output, .. } => WorldExecOutcome::Output {
+            output,
+            blocked_network_hosts: proxy.map(AllowlistProxy::blocked_hosts).unwrap_or_default(),
+        },
+        WorldExecOutcome::TimedOut => WorldExecOutcome::TimedOut,
+    }
+}
+
 async fn start_allowlist_proxy_if_needed(
     policy: &SandboxPolicy,
 ) -> std::io::Result<Option<AllowlistProxy>> {
@@ -487,10 +563,31 @@ async fn start_allowlist_proxy_if_needed(
     }
 }
 
+fn sandbox_cache_env(
+    policy: &SandboxPolicy,
+    command: &WorldCommand,
+    tmp_root: &Path,
+) -> Vec<(&'static str, String)> {
+    if !matches!(policy, SandboxPolicy::WorkspaceWrite { .. }) {
+        return Vec::new();
+    }
+    let mut env = Vec::new();
+    for (key, subdir) in [
+        ("UV_CACHE_DIR", "meerai-uv-cache"),
+        ("BUN_INSTALL_CACHE_DIR", "meerai-bun-cache"),
+    ] {
+        if !command.injected_env.contains_key(key) {
+            env.push((key, tmp_root.join(subdir).to_string_lossy().into_owned()));
+        }
+    }
+    env
+}
+
 async fn run_command(
     mut cmd: Command,
     command: &WorldCommand,
     proxy_url: Option<&str>,
+    sandbox_env: &[(&str, String)],
     timeout: Duration,
 ) -> std::io::Result<WorldExecOutcome> {
     cmd.stdin(Stdio::null())
@@ -508,6 +605,9 @@ async fn run_command(
     scrub_command_env(&mut cmd, &command.removed_env_vars);
     for var in &command.removed_env_vars {
         cmd.env_remove(var);
+    }
+    for (key, value) in sandbox_env {
+        cmd.env(key, value);
     }
     for (key, value) in &command.injected_env {
         cmd.env(key, value);
@@ -558,10 +658,20 @@ async fn run_command(
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Err(_) => {
             #[cfg(unix)]
-            if let Some(pid) = child.id() {
+            if let Some(pid) = child.id().filter(|&pid| pid > 0) {
                 unsafe {
                     libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
                 }
+            }
+            #[cfg(windows)]
+            if let Some(pid) = child.id().filter(|&pid| pid > 0) {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
             }
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -594,11 +704,14 @@ async fn run_command(
         None => Vec::new(),
     };
 
-    Ok(WorldExecOutcome::Output(Output {
-        status,
-        stdout,
-        stderr,
-    }))
+    Ok(WorldExecOutcome::Output {
+        output: Output {
+            status,
+            stdout,
+            stderr,
+        },
+        blocked_network_hosts: Vec::new(),
+    })
 }
 
 pub fn strict_env_allowlist() -> Vec<String> {
@@ -903,14 +1016,17 @@ pub async fn detect_execution_world(enabled: bool) -> Arc<dyn ExecutionWorld> {
 
     #[cfg(target_os = "macos")]
     {
-        let ok = Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|status| status.success());
+        let ok = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok_and(|status| status.success()));
         if ok {
             return Arc::new(SeatbeltWorld::new());
         }
@@ -921,14 +1037,17 @@ pub async fn detect_execution_world(enabled: bool) -> Arc<dyn ExecutionWorld> {
 
     #[cfg(target_os = "linux")]
     {
-        let ok = Command::new("bwrap")
-            .args(["--ro-bind", "/", "/", "--", "true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|status| status.success());
+        let ok = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("bwrap")
+                .args(["--ro-bind", "/", "/", "--", "true"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok_and(|status| status.success()));
         if ok {
             return Arc::new(BubblewrapWorld::new());
         }
@@ -1222,7 +1341,7 @@ mod tests {
                 .await
                 .unwrap();
             match outcome {
-                WorldExecOutcome::Output(out) => {
+                WorldExecOutcome::Output { output: out, .. } => {
                     assert!(out.status.success());
                     assert_eq!(String::from_utf8_lossy(&out.stdout), "NONE:NONE");
                 }
@@ -1254,7 +1373,7 @@ mod tests {
                 .await
                 .unwrap();
             match injected_outcome {
-                WorldExecOutcome::Output(out) => {
+                WorldExecOutcome::Output { output: out, .. } => {
                     assert!(out.status.success());
                     assert_eq!(
                         String::from_utf8_lossy(&out.stdout),
@@ -1370,5 +1489,152 @@ mod strict_env_tests {
         let allow = strict_env_allowlist();
         assert!(allow.iter().any(|key| key == "PATH"));
         assert!(!allow.iter().any(|key| key == "SUPER_SECRET"));
+    }
+
+    #[tokio::test]
+    async fn run_command_preserves_sandbox_env_under_allowlist_and_scrub() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = WorldCommand {
+            program: "sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "printf '%s' \"$GIT_CONFIG_GLOBAL\"".to_string(),
+            ],
+            cwd: dir.path().to_path_buf(),
+            removed_env_vars: vec!["GIT_CONFIG_GLOBAL".to_string()],
+            env_allowlist: Some(strict_env_allowlist()),
+            injected_env: BTreeMap::new(),
+        };
+        let mut cmd = Command::new(&command.program);
+        cmd.args(&command.args).current_dir(&command.cwd);
+        let outcome = run_command(
+            cmd,
+            &command,
+            None,
+            &[("GIT_CONFIG_GLOBAL", "/dev/null".to_string())],
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let WorldExecOutcome::Output { output, .. } = outcome else {
+            panic!("expected command output");
+        };
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "/dev/null");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn seatbelt_git_status_succeeds_while_gitconfig_stays_unreadable() {
+        let world = detect_execution_world(true).await;
+        if !world.is_sandboxed() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            workspace_root: repo.clone(),
+            writable_roots: vec![repo.clone()],
+            network: NetworkPolicy::Deny,
+        };
+        let git_cmd = WorldCommand {
+            program: "git".to_string(),
+            args: vec!["status".to_string(), "--short".to_string()],
+            cwd: repo.clone(),
+            removed_env_vars: Vec::new(),
+            env_allowlist: Some(strict_env_allowlist()),
+            injected_env: BTreeMap::new(),
+        };
+        let WorldExecOutcome::Output { output, .. } = SeatbeltWorld::new()
+            .spawn_command(&git_cmd, &policy, Duration::from_secs(10))
+            .await
+            .unwrap()
+        else {
+            panic!("expected git status output");
+        };
+        assert!(
+            output.status.success(),
+            "git status failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("README.md"));
+
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+            && home.join(".gitconfig").exists()
+        {
+            let read_cmd = WorldCommand {
+                program: "cat".to_string(),
+                args: vec![home.join(".gitconfig").display().to_string()],
+                cwd: repo,
+                removed_env_vars: Vec::new(),
+                env_allowlist: Some(strict_env_allowlist()),
+                injected_env: BTreeMap::new(),
+            };
+            let WorldExecOutcome::Output {
+                output: cat_out, ..
+            } = SeatbeltWorld::new()
+                .spawn_command(&read_cmd, &policy, Duration::from_secs(5))
+                .await
+                .unwrap()
+            else {
+                panic!("expected cat output");
+            };
+            assert!(!cat_out.status.success());
+        }
+    }
+
+    #[test]
+    fn sandbox_cache_env_targets_tmp_for_workspace_write_unless_overridden() {
+        let mut command = WorldCommand {
+            program: "uv".to_string(),
+            args: vec!["--version".to_string()],
+            cwd: PathBuf::from("/repo"),
+            removed_env_vars: Vec::new(),
+            env_allowlist: None,
+            injected_env: BTreeMap::new(),
+        };
+        let tmp = Path::new("/tmp/test-sandbox");
+        let write_policy = SandboxPolicy::WorkspaceWrite {
+            workspace_root: PathBuf::from("/repo"),
+            writable_roots: vec![PathBuf::from("/repo")],
+            network: NetworkPolicy::Deny,
+        };
+        let read_policy = SandboxPolicy::ReadOnly {
+            workspace_root: PathBuf::from("/repo"),
+            network: NetworkPolicy::Deny,
+        };
+
+        assert!(sandbox_cache_env(&read_policy, &command, tmp).is_empty());
+        assert!(sandbox_cache_env(&SandboxPolicy::Unrestricted, &command, tmp).is_empty());
+        assert_eq!(
+            sandbox_cache_env(&write_policy, &command, tmp),
+            vec![
+                (
+                    "UV_CACHE_DIR",
+                    "/tmp/test-sandbox/meerai-uv-cache".to_string()
+                ),
+                (
+                    "BUN_INSTALL_CACHE_DIR",
+                    "/tmp/test-sandbox/meerai-bun-cache".to_string()
+                ),
+            ]
+        );
+
+        command
+            .injected_env
+            .insert("UV_CACHE_DIR".to_string(), "/repo/.uv-cache".to_string());
+        assert_eq!(
+            sandbox_cache_env(&write_policy, &command, tmp),
+            vec![(
+                "BUN_INSTALL_CACHE_DIR",
+                "/tmp/test-sandbox/meerai-bun-cache".to_string()
+            )]
+        );
     }
 }

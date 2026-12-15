@@ -242,7 +242,7 @@ export function WorkspaceMcpFormDialog({
           </div>
 
           {authKind === "oauth" && (
-            <div className="border-border/60 bg-surface-subtle/50 space-y-2.5 rounded-xl border p-3">
+            <div className="border-hairline bg-surface-subtle/50 space-y-2.5 rounded-xl border p-3">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label
@@ -381,7 +381,7 @@ export function WorkspaceMcpFormDialog({
             </div>
             <label
               htmlFor="mcp-form-read-only"
-              className="border-border/60 flex h-8 cursor-pointer items-center justify-between gap-3 rounded-xl border px-3"
+              className="border-hairline flex h-8 cursor-pointer items-center justify-between gap-3 rounded-xl border px-3"
             >
               <span>Read-only tools only</span>
               <Switch

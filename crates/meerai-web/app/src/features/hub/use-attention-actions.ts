@@ -6,6 +6,18 @@ import * as hubApi from "@/transport/hub-api.ts"
 
 import { useHubActionMap } from "./use-hub-action.ts"
 
+export interface AttentionActionsController {
+  busyKeys: ReadonlySet<string>
+  errorByKey: Readonly<Record<string, string>>
+  envDraftByKey: Readonly<Record<string, string>>
+  onEnvDraftChange: (key: string, value: string) => void
+  onApprove: (item: AttentionItem) => void
+  onAllowSession: (item: AttentionItem) => void
+  onDecline: (item: AttentionItem) => void
+  onProvideEnv: (item: AttentionItem, value: string) => void
+  onDismiss: (item: AttentionItem) => void
+}
+
 export function useAttentionActions({
   items,
   scopeKey,
@@ -15,10 +27,10 @@ export function useAttentionActions({
 }: {
   items: ReadonlyArray<AttentionItem>
   scopeKey?: string | null
-  onRefresh: () => void
-  onRefreshRuns?: () => void
+  onRefresh: () => void | Promise<void>
+  onRefreshRuns?: () => void | Promise<void>
   onError?: (message: string) => void
-}) {
+}): AttentionActionsController {
   const actions = useHubActionMap()
   const [draftState, setDraftState] = useState<{
     scope: string | null | undefined
@@ -70,169 +82,181 @@ export function useAttentionActions({
     return map
   }, [actions, items])
 
-  const run = actions.run
+  const { run, statusOf } = actions
 
   const onApprove = useCallback(
     (item: AttentionItem) => {
-      if (!item.requestId) return
+      if (!item.requestId || statusOf(item.id) === "pending") return
+      const requestId = item.requestId
       if (item.kind === "permission") {
         void run(
           item.id,
-          () =>
-            hubApi.decidePermissionRequest(item.requestId as string, {
+          async () => {
+            await hubApi.decidePermissionRequest(requestId, {
               approve: true,
               note: null,
               resume_worker: true,
-            }),
+            })
+            await onRefresh()
+          },
           "Permission approval failed",
           onError,
-        ).then((ok) => {
-          if (ok !== undefined) onRefresh()
-        })
+        )
+        return
+      }
+      if (item.kind === "env" && item.envKind === "request_access") {
+        void run(
+          item.id,
+          async () => {
+            await hubApi.decideEnvRequest(requestId, { approve: true })
+            await onRefresh()
+          },
+          "Env approval failed",
+          onError,
+        )
         return
       }
       if (!item.sessionId) return
+      const sessionId = item.sessionId
       void run(
         item.id,
-        () =>
-          hubApi.decideHubApproval(
-            item.sessionId as string,
-            item.requestId as string,
-            {
-              decision: { type: "accept" },
-              scope: "turn",
-              rerun: false,
-              prompt: null,
-            },
-          ),
+        async () => {
+          await hubApi.decideHubApproval(sessionId, requestId, {
+            decision: { type: "accept" },
+            scope: "turn",
+            rerun: false,
+            prompt: null,
+          })
+          await onRefresh()
+        },
         "Approval failed",
         onError,
-      ).then((ok) => {
-        if (ok !== undefined) onRefresh()
-      })
+      )
     },
-    [onError, onRefresh, run],
+    [onError, onRefresh, run, statusOf],
   )
 
   const onAllowSession = useCallback(
     (item: AttentionItem) => {
-      if (!item.sessionId || !item.requestId) return
+      if (!item.sessionId || !item.requestId || statusOf(item.id) === "pending") {
+        return
+      }
+      const sessionId = item.sessionId
+      const requestId = item.requestId
       void run(
         item.id,
-        () =>
-          hubApi.decideHubApproval(
-            item.sessionId as string,
-            item.requestId as string,
-            {
-              decision: { type: "accept_for_session" },
-              scope: "session",
-              rerun: false,
-              prompt: null,
-            },
-          ),
+        async () => {
+          await hubApi.decideHubApproval(sessionId, requestId, {
+            decision: { type: "accept_for_session" },
+            scope: "session",
+            rerun: false,
+            prompt: null,
+          })
+          await onRefresh()
+        },
         "Approval failed",
         onError,
-      ).then((ok) => {
-        if (ok !== undefined) onRefresh()
-      })
+      )
     },
-    [onError, onRefresh, run],
+    [onError, onRefresh, run, statusOf],
   )
 
   const onDecline = useCallback(
     (item: AttentionItem) => {
-      if (!item.requestId) return
+      if (!item.requestId || statusOf(item.id) === "pending") return
+      const requestId = item.requestId
       if (item.kind === "permission") {
         void run(
           item.id,
-          () =>
-            hubApi.decidePermissionRequest(item.requestId as string, {
+          async () => {
+            await hubApi.decidePermissionRequest(requestId, {
               approve: false,
               note: null,
               resume_worker: false,
-            }),
+            })
+            await onRefresh()
+          },
           "Permission denial failed",
           onError,
-        ).then((ok) => {
-          if (ok !== undefined) onRefresh()
-        })
+        )
         return
       }
       if (item.kind === "env") {
         void run(
           item.id,
-          () =>
-            hubApi.decideEnvRequest(item.requestId as string, {
-              approve: false,
-            }),
+          async () => {
+            await hubApi.decideEnvRequest(requestId, { approve: false })
+            clearEnvDraft(item.id)
+            await onRefresh()
+          },
           "Env decision failed",
           onError,
-        ).then((ok) => {
-          if (ok === undefined) return
-          clearEnvDraft(item.id)
-          onRefresh()
-        })
+        )
         return
       }
       if (!item.sessionId) return
+      const sessionId = item.sessionId
       void run(
         item.id,
-        () =>
-          hubApi.decideHubApproval(
-            item.sessionId as string,
-            item.requestId as string,
-            {
-              decision: { type: "decline" },
-              scope: null,
-              rerun: false,
-              prompt: null,
-            },
-          ),
+        async () => {
+          await hubApi.decideHubApproval(sessionId, requestId, {
+            decision: { type: "decline" },
+            scope: null,
+            rerun: false,
+            prompt: null,
+          })
+          await onRefresh()
+        },
         "Decline failed",
         onError,
-      ).then((ok) => {
-        if (ok !== undefined) onRefresh()
-      })
+      )
     },
-    [clearEnvDraft, onError, onRefresh, run],
+    [clearEnvDraft, onError, onRefresh, run, statusOf],
   )
 
   const onProvideEnv = useCallback(
     (item: AttentionItem, value: string) => {
-      if (!item.requestId || !value) return
+      if (!item.requestId || !value || statusOf(item.id) === "pending") return
+      const requestId = item.requestId
       void run(
         item.id,
-        () =>
-          hubApi.provideEnvRequest(item.requestId as string, {
+        async () => {
+          await hubApi.provideEnvRequest(requestId, {
             value,
             is_secret: item.isSecret ?? true,
             grant_to_worker: true,
-          }),
+          })
+          clearEnvDraft(item.id)
+          await onRefresh()
+        },
         "Failed to provide env",
         onError,
-      ).then((ok) => {
-        if (ok === undefined) return
-        clearEnvDraft(item.id)
-        onRefresh()
-      })
+      )
     },
-    [clearEnvDraft, onError, onRefresh, run],
+    [clearEnvDraft, onError, onRefresh, run, statusOf],
   )
 
   const onDismiss = useCallback(
     (item: AttentionItem) => {
-      if (item.kind !== "failed_run" || !item.runId) return
+      if (
+        item.kind !== "failed_run" ||
+        !item.runId ||
+        statusOf(item.id) === "pending"
+      ) {
+        return
+      }
       const runId = item.runId
       void run(
         item.id,
-        () => hubApi.dismissHubRun(runId),
+        async () => {
+          await hubApi.dismissHubRun(runId)
+          await (onRefreshRuns ?? onRefresh)()
+        },
         "Failed to dismiss run",
         onError,
-      ).then((ok) => {
-        if (ok !== undefined) (onRefreshRuns ?? onRefresh)()
-      })
+      )
     },
-    [onError, onRefresh, onRefreshRuns, run],
+    [onError, onRefresh, onRefreshRuns, run, statusOf],
   )
 
   return {

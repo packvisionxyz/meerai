@@ -64,7 +64,7 @@ function NodeConnections({
             "text-2xs inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 transition-colors",
             selectedEdgeId === edge.id
               ? "border-ring bg-surface-selected text-foreground"
-              : "border-border bg-surface-subtle text-muted-foreground hover:bg-surface-hover",
+              : "border-hairline bg-surface-subtle text-muted-foreground hover:bg-surface-hover",
           )}
         >
           <HugeiconsIcon
@@ -237,7 +237,7 @@ export function FlowOutlineView({
                 <section
                   key={lane}
                   aria-label={label}
-                  className="border-border bg-card rounded-2xl border p-3"
+                  className="border-hairline bg-panel rounded-2xl border p-3"
                 >
                   <div className="mb-2 flex items-center justify-between">
                     <button
@@ -282,7 +282,7 @@ export function FlowOutlineView({
                           "rounded-xl border p-2",
                           selectedNodeId === node.id
                             ? "border-ring bg-surface-selected"
-                            : "border-border bg-background",
+                            : "border-hairline bg-background",
                         )}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -380,7 +380,7 @@ export function FlowOutlineView({
               {envVars.map((env) => (
                 <div
                   key={env.key}
-                  className="border-border bg-background flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-xs"
+                  className="border-hairline bg-background flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-xs"
                 >
                   <span className="truncate font-mono">{env.key}</span>
                   <Badge variant="outline" className="text-3xs">

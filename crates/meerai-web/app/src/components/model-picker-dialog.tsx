@@ -49,6 +49,11 @@ export interface ModelPickerDialogProps {
   onSelectModel: (provider: string, model: string) => Promise<void>
   onChangeEffort: (effort: EffortDto) => Promise<void>
   onChangeTemperature: (temperature: number | null) => Promise<void>
+  onChangeContextWindow?: (
+    provider: string,
+    model: string,
+    contextWindowTokens: number | null,
+  ) => Promise<void>
   onForgetModel?: (provider: string, model: string) => Promise<void>
   onOpenProviders: (providerId?: string) => void
   onClose: () => void
@@ -72,12 +77,14 @@ export function SharedModelPickerDialog({
   onSelectModel,
   onChangeEffort,
   onChangeTemperature,
+  onChangeContextWindow,
   onForgetModel,
   onOpenProviders,
   onClose,
 }: ModelPickerDialogProps) {
   const [query, setQuery] = useState("")
   const [tempDraft, setTempDraft] = useState("")
+  const [contextDraft, setContextDraft] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -89,6 +96,22 @@ export function SharedModelPickerDialog({
       setError(err instanceof Error ? err.message : "Failed to load models"),
     )
   }, [open, target?.temperature, onLoadProviders])
+
+  const activeContextWindow = useMemo(() => {
+    if (!target?.provider || !target?.model) return null
+    return (
+      (providersData?.models ?? []).find(
+        (m) => m.provider === target.provider && m.id === target.model,
+      )?.contextWindowTokens ?? null
+    )
+  }, [providersData?.models, target?.provider, target?.model])
+
+  useEffect(() => {
+    if (!open) return
+    setContextDraft(
+      activeContextWindow != null ? String(activeContextWindow) : "",
+    )
+  }, [open, activeContextWindow, target?.provider, target?.model])
 
   const providerMap = useMemo(() => {
     const map = new Map<string, { displayName: string; configured: boolean }>()
@@ -134,11 +157,37 @@ export function SharedModelPickerDialog({
     [providersData, target?.provider],
   )
 
+  const customModelChoice = useMemo(() => {
+    const trimmed = query.trim()
+    if (!trimmed) return null
+    const slash = trimmed.indexOf("/")
+    let provider = target?.provider ?? null
+    let model = trimmed
+    if (slash > 0) {
+      const prefix = trimmed.slice(0, slash).trim()
+      const rest = trimmed.slice(slash + 1).trim()
+      if (providerMap.has(prefix) && rest) {
+        provider = prefix
+        model = rest
+      }
+    }
+    if (!provider || !model) return null
+    const exactMatch = (providersData?.models ?? []).some(
+      (item) => item.provider === provider && item.id === model,
+    )
+    return exactMatch ? null : { provider, model }
+  }, [query, target?.provider, providerMap, providersData?.models])
+
   const [localModelDraft, setLocalModelDraft] = useState("")
 
   const localHint = useMemo(
-    () => localServerHint(activeProvider, localModelDraft),
-    [activeProvider, localModelDraft],
+    () =>
+      localServerHint(
+        activeProvider,
+        localModelDraft,
+        contextDraft.trim() === "" ? null : Number(contextDraft.trim()),
+      ),
+    [activeProvider, localModelDraft, contextDraft],
   )
   useEffect(() => {
     if (!open) return
@@ -203,6 +252,33 @@ export function SharedModelPickerDialog({
     }
   }
 
+  const handleApplyContext = async () => {
+    if (!target?.provider || !target?.model || !onChangeContextWindow || busy) {
+      return
+    }
+    const raw = contextDraft.trim()
+    let value: number | null = null
+    if (raw !== "") {
+      const n = Number(raw)
+      if (!Number.isInteger(n) || n <= 0) {
+        setError("Max context must be a whole number of tokens")
+        return
+      }
+      value = n
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await onChangeContextWindow(target.provider, target.model, value)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to update max context",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const renderModelRow = (m: ModelItemDto) => {
     const active = target?.provider === m.provider && target?.model === m.id
     const provInfo = providerMap.get(m.provider)
@@ -215,7 +291,7 @@ export function SharedModelPickerDialog({
         className={cn(
           "flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors",
           active
-            ? "border-border bg-surface-active text-foreground"
+            ? "border-hairline bg-surface-active text-foreground"
             : "hover:bg-surface-hover border-transparent",
         )}
       >
@@ -290,7 +366,7 @@ export function SharedModelPickerDialog({
 
         <div className="max-h-[65svh] space-y-3.5 overflow-y-auto text-xs">
           {target && (
-            <div className="border-border bg-surface-subtle/70 flex flex-wrap items-center gap-3 rounded-2xl border p-3">
+            <div className="border-hairline bg-surface-subtle/70 flex flex-wrap items-center gap-3 rounded-2xl border p-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-muted-foreground mr-1 font-medium">
                   Effort
@@ -333,8 +409,35 @@ export function SharedModelPickerDialog({
             </div>
           )}
 
+          {target?.provider && target?.model && onChangeContextWindow && (
+            <div className="border-hairline bg-surface-subtle/70 flex flex-wrap items-center gap-3 rounded-2xl border p-3">
+              <label
+                htmlFor="model-picker-context"
+                className="text-muted-foreground font-medium"
+              >
+                Max context (tokens)
+              </label>
+              <Input
+                id="model-picker-context"
+                value={contextDraft}
+                onChange={(e) => setContextDraft(e.target.value)}
+                placeholder="catalog default"
+                className="w-40 font-mono"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void handleApplyContext()}
+              >
+                Apply
+              </Button>
+            </div>
+          )}
+
           {localHint && (
-            <div className="border-border bg-surface-subtle/70 space-y-2 rounded-2xl border p-3">
+            <div className="border-hairline bg-surface-subtle/70 space-y-2 rounded-2xl border p-3">
               <div className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
                 Local model
               </div>
@@ -394,6 +497,30 @@ export function SharedModelPickerDialog({
             />
           </div>
 
+          {customModelChoice && (
+            <div className="border-hairline bg-surface-subtle/70 flex items-center justify-between gap-2 rounded-xl border px-3 py-2">
+              <span className="text-muted-foreground truncate font-mono">
+                Use{" "}
+                <strong className="text-foreground">
+                  {customModelChoice.provider}/{customModelChoice.model}
+                </strong>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy}
+                onClick={() =>
+                  void applyModelChoice(
+                    customModelChoice.provider,
+                    customModelChoice.model,
+                  )
+                }
+              >
+                Use model
+              </Button>
+            </div>
+          )}
+
           {recentPairs.length > 0 && !query && (
             <div className="space-y-1.5">
               <div className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
@@ -403,7 +530,7 @@ export function SharedModelPickerDialog({
                 {recentPairs.map((pair) => (
                   <div
                     key={`${pair.provider}/${pair.model}`}
-                    className="border-border bg-surface-subtle inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1"
+                    className="border-hairline bg-surface-subtle inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1"
                   >
                     <button
                       type="button"

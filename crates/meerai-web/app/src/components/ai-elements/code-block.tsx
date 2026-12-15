@@ -72,7 +72,7 @@ export const CodeBlock = memo(function CodeBlock({
   return (
     <CodeBlockRoot
       size="sm"
-      className="bg-surface border-border my-2.5 rounded-xl border ring-0"
+      className="bg-surface border-hairline my-2.5 rounded-xl border ring-0"
     >
       <CodeBlockHeader className="border-divider bg-surface-subtle/60 border-b py-2">
         <CodeBlockTitle className="text-muted-foreground text-2xs flex items-center gap-1.5 font-mono font-normal">

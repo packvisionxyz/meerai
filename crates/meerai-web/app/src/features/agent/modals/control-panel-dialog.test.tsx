@@ -96,6 +96,16 @@ describe("control panel dialog host commands", () => {
             { status: 200 },
           )
         }
+        if (body.command === "/compact-memory" || body.command === "/compact-memory all") {
+          memories = [memories[0]].filter(Boolean)
+          return new Response(
+            JSON.stringify({
+              text: "Compacted memories (dedup): 2 -> 1 (2 removed, 1 merged)",
+              mcpServers: null,
+            }),
+            { status: 200 },
+          )
+        }
         return new Response(
           JSON.stringify({
             text: `Executed: ${body.command}`,
@@ -167,6 +177,44 @@ describe("control panel dialog host commands", () => {
       )
     })
     expect(await screen.findByText("Repo rule")).toBeTruthy()
+  })
+
+  it("confirms and compacts project memories via /compact-memory", async () => {
+    render(
+      <ControlPanelDialog
+        open
+        sessionId="sess-1"
+        initialTab="memory"
+        context={null}
+        loopState={null}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText("Use bun")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Memory title"), {
+      target: { value: "Repo rule" },
+    })
+    fireEvent.change(screen.getByLabelText("Memory note"), {
+      target: { value: "Run tests before pushing" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add" }))
+    expect(await screen.findByText("Repo rule")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }))
+    expect(
+      await screen.findByText("Compact project memories?"),
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }))
+
+    await waitFor(() => {
+      expect(postedCommands()).toContain("/compact-memory")
+    })
+    expect(
+      await screen.findByText(
+        "Compacted memories (dedup): 2 -> 1 (2 removed, 1 merged)",
+      ),
+    ).toBeTruthy()
   })
 
   it("uses /pin-turn and /summarize --from on context turns", async () => {

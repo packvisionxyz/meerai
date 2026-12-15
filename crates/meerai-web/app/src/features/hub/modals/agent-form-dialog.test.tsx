@@ -54,22 +54,8 @@ const AGENT: HubAgentDto = {
 const CATALOG: WorkspaceCatalogDto = {
   workspace: "/repo/hub-demo",
   cost_window: "daily",
-  telegram: {
-    configured: false,
-    enabled: false,
-    trust_state: "absent",
-    token_stored: false,
-    chat_id: 0,
-    allowed_user_ids: [],
-    notify_approvals: true,
-    notify_permissions: true,
-    notify_questions: true,
-    notify_failures: true,
-    notify_completions: true,
-    allow_chat: true,
-    poll_timeout_secs: 25,
-    connected: false,
-  },
+  dispatch_held: false,  connectors: [],
+  connector_packs: [],
   mcp_servers: [
     {
       name: "browse",

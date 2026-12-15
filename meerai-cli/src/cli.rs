@@ -84,6 +84,10 @@ const COMMANDS: &[HelpRow] = &[
         description: "Delete or pin a project memory",
     },
     HelpRow {
+        usage: "memory compact [--project PATH] [--all]",
+        description: "Deduplicate and compact stored project memories",
+    },
+    HelpRow {
         usage: "routes [list] | routes set <task> <provider::model> [max_cost] [max_tokens] [concurrency]",
         description: "List or edit task-type model routes",
     },
@@ -357,6 +361,10 @@ pub(crate) enum MemoryCommand {
         project: Option<String>,
         id: String,
         pinned: bool,
+    },
+    Compact {
+        project: Option<String>,
+        include_pinned: bool,
     },
 }
 
@@ -1141,6 +1149,26 @@ where
                             project,
                             id,
                             pinned,
+                        }));
+                    }
+                    Some("compact") => {
+                        let mut project = None;
+                        let mut include_pinned = false;
+                        while let Some(arg) = iter.next() {
+                            match arg.as_str() {
+                                "--project" => {
+                                    project = Some(iter.next().ok_or_else(|| {
+                                        anyhow::anyhow!("--project needs a path")
+                                    })?);
+                                }
+                                "--all" | "all" => include_pinned = true,
+                                "-h" | "--help" => show_help = true,
+                                other => bail!("unknown option for memory compact: {other}"),
+                            }
+                        }
+                        subcommand = Some(CliSubcommand::Memory(MemoryCommand::Compact {
+                            project,
+                            include_pinned,
                         }));
                     }
                     Some(other) => bail!("unknown memory subcommand: {other}"),

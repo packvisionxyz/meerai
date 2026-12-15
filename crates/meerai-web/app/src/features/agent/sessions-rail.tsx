@@ -17,6 +17,13 @@ import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
 import { IconButton } from "@/components/icon-button.tsx"
 import { Pending } from "@/components/pending.tsx"
+import { ResizeHandle } from "@/components/resize-handle.tsx"
+import {
+  RailBody,
+  RailFooter,
+  RailHeader,
+  RailRow,
+} from "@/components/shell/rail.tsx"
 import { StatusBadge, type StatusTone } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -26,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx"
 import { Input } from "@/components/ui/input.tsx"
+import { useResizablePanel } from "@/lib/use-resizable-panel.ts"
 import { cn } from "@/lib/utils.ts"
 
 export interface SessionsRailProps {
@@ -212,6 +220,15 @@ export function SessionsRail({
     }
   }
 
+  const { size: railWidth, handleProps: railHandleProps } = useResizablePanel({
+    storageKey: "agent-sessions-rail",
+    defaultSize: 256,
+    minSize: 200,
+    maxSize: 440,
+    edge: "right",
+    label: "Resize sessions sidebar",
+  })
+
   if (!open) return null
 
   return (
@@ -223,32 +240,42 @@ export function SessionsRail({
       />
       <aside
         aria-label="Sessions sidebar"
-        className="border-border bg-sidebar text-sidebar-foreground fixed inset-y-0 left-0 z-40 flex w-[min(88vw,var(--rail-w))] shrink-0 flex-col border-r shadow-xl lg:static lg:z-auto lg:w-[var(--rail-w)] lg:shadow-none"
+        style={{ ["--rail-w" as string]: `${railWidth}px` }}
+        className="border-sidebar-border bg-sidebar text-sidebar-foreground fixed inset-y-0 left-0 z-40 flex w-[min(88vw,var(--rail-w))] shrink-0 flex-col border-r shadow-xl lg:static lg:z-auto lg:w-[var(--rail-w)] lg:shadow-none"
       >
-        <div className="flex items-center justify-between gap-2 px-3.5 py-3">
-          <span className="text-muted-foreground text-2xs font-semibold tracking-wider uppercase">
-            History
-          </span>
-          <Pending status={creating ? "pending" : "idle"} label={creating ? "Creating session…" : undefined} />
-          <IconButton
-            label="New session"
-            shortcut="/new"
-            disabled={creating}
-            onClick={() => {
-              setCreating(true)
-              void runFooterAction("create", "Creating session…", onNewSession)
-                .finally(() => setCreating(false))
-            }}
-            icon={
-              <HugeiconsIcon
-                icon={Add01Icon}
-                strokeWidth={2}
-                className="size-3.5"
-                aria-hidden="true"
+        <RailHeader
+          label="History"
+          count={rows.length > 0 ? rows.length : undefined}
+          actions={
+            <>
+              <Pending
+                status={creating ? "pending" : "idle"}
+                label={creating ? "Creating session…" : undefined}
               />
-            }
-          />
-        </div>
+              <IconButton
+                label="New session"
+                shortcut="/new"
+                disabled={creating}
+                onClick={() => {
+                  setCreating(true)
+                  void runFooterAction(
+                    "create",
+                    "Creating session…",
+                    onNewSession,
+                  ).finally(() => setCreating(false))
+                }}
+                icon={
+                  <HugeiconsIcon
+                    icon={Add01Icon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                }
+              />
+            </>
+          }
+        />
 
         <div className="px-3 pb-2.5">
           <div className="relative">
@@ -263,12 +290,12 @@ export function SessionsRail({
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter sessions…"
               aria-label="Filter sessions"
-              className="h-8 pl-8.5 text-xs"
+              className="border-hairline bg-background/60 h-8 pl-8.5 text-xs"
             />
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <RailBody>
           {visibleRows.length === 0 ? (
             <EmptyState
               variant="inline"
@@ -293,155 +320,151 @@ export function SessionsRail({
                   ? `Session ${held}. Close it there first.`
                   : undefined
                 return (
-                  <div
+                  <RailRow
                     key={item.id}
-                    title={heldLabel}
-                    className={cn(
-                      "group relative flex items-center rounded-xl text-xs transition-colors",
-                      active
-                        ? "bg-surface-active text-foreground"
-                        : "text-muted-foreground",
-                      !active &&
-                        (disabled
-                          ? "cursor-not-allowed"
-                          : "hover:bg-surface-row-hover hover:text-foreground"),
-                    )}
+                    active={active}
+                    disabled={disabled}
+                    className="flex-col items-stretch"
                   >
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      aria-disabled={disabled || undefined}
-                      onClick={() =>
-                        void runRowAction(actionKey, "Opening…", () =>
-                          onOpenStoredSession(item.id),
-                        )
-                      }
-                      className={cn(
-                        "flex min-w-0 flex-1 flex-col gap-0.5 rounded-xl px-2.5 py-2 text-left outline-none focus-visible:ring-ring/40 focus-visible:ring-2",
-                        disabled && "opacity-45",
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            "size-1.5 shrink-0 rounded-full",
-                            active
-                              ? "bg-primary"
-                              : disabled
-                                ? "ring-faint bg-transparent ring-1"
-                                : "bg-faint/40",
+                    <div title={heldLabel} className="flex items-center">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-disabled={disabled || undefined}
+                        onClick={() =>
+                          void runRowAction(actionKey, "Opening…", () =>
+                            onOpenStoredSession(item.id),
+                          )
+                        }
+                        className={cn(
+                          "focus-visible:ring-ring/40 flex min-w-0 flex-1 flex-col gap-0.5 rounded-xl px-2.5 py-2 text-left outline-none focus-visible:ring-2",
+                          disabled && "opacity-45",
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              active
+                                ? "bg-primary"
+                                : disabled
+                                  ? "ring-faint bg-transparent ring-1"
+                                  : "bg-faint/40",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-medium">{label}</span>
+                        </span>
+                        <span className="text-faint text-2xs flex items-center gap-1.5 pl-3.5 tabular-nums">
+                          {rowAction ? (
+                            <Pending status="pending" label={rowAction} />
+                          ) : item.activity ? (
+                            <StatusBadge
+                              tone={item.activity.tone}
+                              className="text-3xs gap-1 px-1.5 py-0"
+                            >
+                              {item.activity.live && (
+                                <span
+                                  className={cn(
+                                    "size-1 shrink-0 rounded-full",
+                                    item.activity.tone === "warning"
+                                      ? "bg-warning"
+                                      : item.activity.tone === "info"
+                                        ? "bg-info animate-pulse"
+                                        : "bg-faint",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {item.activity.label}
+                            </StatusBadge>
+                          ) : (
+                            <span>
+                              {heldElsewhere
+                                ? "held by another process"
+                                : formatAge(item.updatedAtMs, now)}
+                            </span>
                           )}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate font-medium">{label}</span>
-                      </span>
-                      <span className="text-faint text-2xs flex items-center gap-1.5 pl-3.5 tabular-nums">
-                        {rowAction ? (
-                          <Pending status="pending" label={rowAction} />
-                        ) : item.activity ? (
-                          <StatusBadge
-                            tone={item.activity.tone}
-                            className="text-3xs gap-1 px-1.5 py-0"
-                          >
-                            {item.activity.live && (
-                              <span
-                                className={cn(
-                                  "size-1 shrink-0 rounded-full",
-                                  item.activity.tone === "warning"
-                                    ? "bg-warning"
-                                    : item.activity.tone === "info"
-                                      ? "bg-info animate-pulse"
-                                      : "bg-faint",
-                                )}
+                          {!heldElsewhere && item.model && (
+                            <span className="ml-auto truncate">
+                              {item.model}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Actions for ${label}`}
+                              disabled={Boolean(rowAction)}
+                              className="text-faint hover:text-foreground mr-1 shrink-0 rounded-full"
+                            >
+                              <HugeiconsIcon
+                                icon={MoreHorizontalIcon}
+                                strokeWidth={2}
+                                className="size-3.5"
                                 aria-hidden="true"
                               />
-                            )}
-                            {item.activity.label}
-                          </StatusBadge>
-                        ) : (
-                          <span>
-                            {heldElsewhere
-                              ? "held by another process"
-                              : formatAge(item.updatedAtMs, now)}
-                          </span>
-                        )}
-                        {!heldElsewhere && item.model && (
-                          <span className="ml-auto truncate">
-                            {item.model}
-                          </span>
-                        )}
-                      </span>
-                      {rowError && (
-                        <span
-                          role="alert"
-                          className="text-destructive text-2xs pl-3.5"
-                        >
-                          {rowError}
-                        </span>
-                      )}
-                    </button>
-
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={`Actions for ${label}`}
-                            disabled={Boolean(rowAction)}
-                            className="text-faint hover:text-foreground mr-1 shrink-0 rounded-full"
+                            </Button>
+                          }
+                        />
+                        <DropdownMenuContent align="end" className="w-44">
+                          <DropdownMenuItem
+                            className="text-xs"
+                            onClick={() =>
+                              void runRowAction(actionKey, "Forking…", () =>
+                                onForkSession(item.id),
+                              )
+                            }
                           >
                             <HugeiconsIcon
-                              icon={MoreHorizontalIcon}
+                              icon={GitBranchIcon}
                               strokeWidth={2}
                               className="size-3.5"
                               aria-hidden="true"
                             />
-                          </Button>
-                        }
-                      />
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem
-                          className="text-xs"
-                          onClick={() =>
-                            void runRowAction(actionKey, "Forking…", () =>
-                              onForkSession(item.id),
-                            )
-                          }
-                        >
-                          <HugeiconsIcon
-                            icon={GitBranchIcon}
-                            strokeWidth={2}
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>Fork session</span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className="text-xs"
-                          onClick={() => setDeleteTarget({ id: item.id, label })}
-                        >
-                          <HugeiconsIcon
-                            icon={Delete02Icon}
-                            strokeWidth={2}
-                            className="text-destructive size-3.5"
-                            aria-hidden="true"
-                          />
-                          <span className="text-destructive">
-                            Delete session
-                          </span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
+                            <span>Fork session</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className="text-xs"
+                            onClick={() =>
+                              setDeleteTarget({ id: item.id, label })
+                            }
+                          >
+                            <HugeiconsIcon
+                              icon={Delete02Icon}
+                              strokeWidth={2}
+                              className="text-destructive size-3.5"
+                              aria-hidden="true"
+                            />
+                            <span className="text-destructive">
+                              Delete session
+                            </span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                    {rowError && (
+                      <span
+                        role="alert"
+                        className="text-destructive text-2xs px-2.5 pb-2 pl-6"
+                      >
+                        {rowError}
+                      </span>
+                    )}
+                  </RailRow>
                 )
               })}
             </div>
           )}
-        </div>
+        </RailBody>
 
-        <div className="border-border border-t p-2.5">
+        <RailFooter>
           {footerError && (
             <p role="alert" className="text-destructive text-2xs mb-1.5 px-1">
               {footerError}
@@ -452,10 +475,8 @@ export function SessionsRail({
               onSubmit={(e) => {
                 e.preventDefault()
                 if (cwdDraft.trim()) {
-                  void runFooterAction(
-                    "switch",
-                    "Switching workspace…",
-                    () => onSwitchWorkspace(activeSessionId, cwdDraft.trim()),
+                  void runFooterAction("switch", "Switching workspace…", () =>
+                    onSwitchWorkspace(activeSessionId, cwdDraft.trim()),
                   )
                   setShowCwdInput(false)
                 }
@@ -532,7 +553,7 @@ export function SessionsRail({
               />
             </div>
           )}
-        </div>
+        </RailFooter>
 
         <ConfirmDialog
           open={deleteTarget !== null}
@@ -557,6 +578,11 @@ export function SessionsRail({
           }}
         />
       </aside>
+      <ResizeHandle
+        orientation="vertical"
+        handleProps={railHandleProps}
+        className="hidden lg:flex"
+      />
     </>
   )
 }

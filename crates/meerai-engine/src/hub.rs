@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
 use anyhow::{Context, Result};
@@ -17,7 +16,6 @@ use crate::runtime::{ProfileBootConfig, ProfileRuntime, boot_profile_runtime};
 #[derive(Default)]
 pub struct HubBootConfig {
     pub paths: Option<RuntimePaths>,
-    pub launch_workspace: Option<PathBuf>,
     pub cli_provider: Option<String>,
     pub cli_model: Option<String>,
     pub runtime: HubRuntimeConfig,
@@ -33,10 +31,6 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
     let paths = cfg
         .paths
         .unwrap_or_else(|| RuntimePaths::resolve(RuntimeProfile::Hub));
-    let workspace_root = cfg
-        .launch_workspace
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     let pre_store = paths.open_store()?;
     let routing_settings = load_user_settings(&pre_store)
@@ -78,11 +72,29 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
             }))
         },
     );
+    let net_slot = Arc::clone(&runner_slot);
+    let hub_network_resolver_factory = Arc::new(
+        move |agent_id: &str| -> Option<meerai_tools::SharedNetworkPolicyResolver> {
+            let runner = net_slot.get()?.upgrade()?;
+            let aid = agent_id.to_string();
+            Some(meerai_tools::SharedNetworkPolicyResolver::new(move || {
+                runner.resolve_agent_network_policy(&aid)
+            }))
+        },
+    );
+    let secret_slot = Arc::clone(&runner_slot);
+    let hub_secret_values_factory = Arc::new(
+        move |agent_id: &str| -> Option<meerai_agents::SecretValuesProvider> {
+            let runner = secret_slot.get()?.upgrade()?;
+            let aid = agent_id.to_string();
+            Some(Arc::new(move || runner.resolve_agent_secret_values(&aid)))
+        },
+    );
 
     let profile = boot_profile_runtime(ProfileBootConfig {
         profile: RuntimeProfile::Hub,
         paths: Some(paths),
-        workspace_root,
+        workspace_root: None,
         cli_provider: cfg.cli_provider,
         cli_model: cfg.cli_model,
         cli_mode: None,
@@ -92,6 +104,8 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
         shared_routing: Some(shared_routing),
         hub_toolset_factory: Some(hub_toolset_factory),
         hub_env_resolver_factory: Some(hub_env_resolver_factory),
+        hub_network_resolver_factory: Some(hub_network_resolver_factory),
+        hub_secret_values_factory: Some(hub_secret_values_factory),
     })
     .await?;
 
@@ -149,7 +163,6 @@ fn merge_hub_settings(
         notifications_enabled: hub
             .notifications_enabled
             .unwrap_or(base.notifications_enabled),
-        telegram_enabled: base.telegram_enabled,
         run_retention_days: hub.run_retention_days.unwrap_or(base.run_retention_days),
         audit_retention_days: hub
             .audit_retention_days
@@ -192,7 +205,6 @@ mod tests {
         );
         let hub = boot_hub_runtime(HubBootConfig {
             paths: Some(hub_paths),
-            launch_workspace: Some(ws),
             cli_provider: None,
             cli_model: None,
             runtime: HubRuntimeConfig {
@@ -231,7 +243,7 @@ mod tests {
         let agent = boot_profile_runtime(ProfileBootConfig {
             profile: RuntimeProfile::Agent,
             paths: Some(agent_paths),
-            workspace_root: ws.clone(),
+            workspace_root: Some(ws.clone()),
             cli_provider: None,
             cli_model: None,
             cli_mode: None,
@@ -241,13 +253,14 @@ mod tests {
             shared_routing: None,
             hub_toolset_factory: None,
             hub_env_resolver_factory: None,
+            hub_network_resolver_factory: None,
+            hub_secret_values_factory: None,
         })
         .await
         .unwrap();
 
         let hub = boot_hub_runtime(HubBootConfig {
             paths: Some(hub_paths),
-            launch_workspace: Some(ws.clone()),
             cli_provider: None,
             cli_model: None,
             runtime: HubRuntimeConfig {
@@ -310,7 +323,6 @@ mod tests {
         );
         let hub = boot_hub_runtime(HubBootConfig {
             paths: Some(hub_paths),
-            launch_workspace: Some(ws.clone()),
             cli_provider: None,
             cli_model: None,
             runtime: HubRuntimeConfig {
@@ -367,7 +379,6 @@ mod tests {
         );
         let hub = boot_hub_runtime(HubBootConfig {
             paths: Some(hub_paths),
-            launch_workspace: Some(ws.clone()),
             cli_provider: None,
             cli_model: None,
             runtime: HubRuntimeConfig {
@@ -420,7 +431,6 @@ mod tests {
         );
         let hub = boot_hub_runtime(HubBootConfig {
             paths: Some(hub_paths),
-            launch_workspace: Some(ws.clone()),
             cli_provider: None,
             cli_model: None,
             runtime: HubRuntimeConfig {
@@ -507,6 +517,96 @@ mod tests {
         assert_eq!(summary.model, "deepseek-v4.1-flash-1017");
 
         let _ = orch;
+        hub.registry.shutdown_all().await;
+        hub.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn hub_runtime_is_workspace_agnostic_at_boot_and_sessions_use_target_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("project");
+        std::fs::create_dir_all(&ws).unwrap();
+        let canon_ws = canonicalize_workspace(&ws).unwrap();
+
+        let hub_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(tmp.path().join("cfg/hub")),
+            Some(tmp.path().join("data/hub")),
+            Some(tmp.path().join("data/hub/meerai.db")),
+        );
+        let hub = boot_hub_runtime(HubBootConfig {
+            paths: Some(hub_paths),
+            cli_provider: None,
+            cli_model: None,
+            runtime: HubRuntimeConfig {
+                scheduler_enabled: false,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            SessionOpener::workspace_root(hub.profile.host.as_ref()),
+            None
+        );
+        assert!(hub.profile.definitions.agents.is_empty());
+        assert!(hub.profile.definitions.skills.is_empty());
+        assert!(hub.profile.host.hooks.entries().is_empty());
+        assert!(!hub.profile.host.base_system.contains("Workspace root:"));
+
+        let info = SessionOpener::host_info(hub.profile.host.as_ref()).await;
+        assert!(info.workspace_root.is_empty());
+        assert!(info.git_branch.is_none());
+        assert!(info.agents.is_empty());
+        assert!(info.skills.is_empty());
+        assert!(info.mcp_servers.is_empty());
+
+        let reload = SessionOpener::reload_config(hub.profile.host.as_ref())
+            .await
+            .unwrap();
+        assert!(reload.host_info.workspace_root.is_empty());
+        assert!(reload.payload.hooks.is_empty());
+        assert!(!reload.payload.system_prompt.contains("Workspace root:"));
+
+        register_project(&hub, &ws);
+        let runner = hub.engine.runner();
+        let overview = runner.list_workspaces().unwrap().remove(0);
+        let orch = overview.orchestrator.expect("orchestrator");
+        let opened = SessionOpener::create_hub_session(hub.profile.host.as_ref(), &ws, &orch.id, 0)
+            .await
+            .unwrap();
+        let store = hub.profile.store.as_ref().unwrap();
+        let project_root: String = store
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT project_root FROM sessions WHERE id = ?1",
+                    [opened.session_id.as_str()],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(project_root, canon_ws);
+
+        let outcome = SessionOpener::save_custom_provider(
+            hub.profile.host.as_ref(),
+            meerai_host::HostCustomProviderRequest {
+                id: Some("custom-probe".to_string()),
+                display_name: "Custom Probe".to_string(),
+                adapter: "openai".to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                api_key: None,
+                requires_api_key: Some(false),
+                model: Some("probe-model".to_string()),
+                context_window_tokens: None,
+                effort: Some(meerai_common::settings::EffortLevel::High),
+                temperature: Some(0.4),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(outcome.reload.is_none());
+
         hub.registry.shutdown_all().await;
         hub.engine.shutdown();
     }

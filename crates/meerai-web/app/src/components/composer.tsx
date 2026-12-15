@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   type DragEvent,
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useMemo,
@@ -491,10 +492,14 @@ export function Composer({
   return (
     <div
       className={cn(
-        "mx-auto w-full max-w-[var(--thread-max)] px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5",
+        "relative mx-auto w-full max-w-[var(--thread-max)] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5",
         className,
       )}
     >
+      <span
+        aria-hidden="true"
+        className="from-background pointer-events-none absolute inset-x-0 -top-6 h-6 bg-linear-to-t to-transparent"
+      />
       {notice}
 
       <div
@@ -505,8 +510,8 @@ export function Composer({
         onDrop={handleDrop}
       >
         {suggestions.length > 0 && (
-          <div className="border-border bg-popover/95 absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-2xl border shadow-xl backdrop-blur-md">
-            <div className="text-faint text-3xs border-border/60 flex items-center justify-between border-b px-3.5 py-2 font-semibold tracking-wider uppercase">
+          <div className="border-hairline-strong bg-popover/95 shadow-2 absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-2xl border backdrop-blur-md">
+            <div className="text-faint text-3xs border-hairline flex items-center justify-between border-b px-3.5 py-2 font-semibold tracking-wider uppercase">
               <span className="inline-flex items-center gap-1.5">
                 {!isCommandList && (
                   <HugeiconsIcon
@@ -534,31 +539,44 @@ export function Composer({
                   choice.kind === "mention"
                     ? `m:${choice.item.kind}:${choice.item.insertToken}`
                     : `c:${choice.item.name}`
+                const group =
+                  choice.kind === "command" ? choice.item.group : null
+                const previousGroup =
+                  idx > 0 && suggestions[idx - 1].kind === "command"
+                    ? (suggestions[idx - 1].item as CommandItem).group
+                    : null
+                const showGroup = group !== null && group !== previousGroup
                 return (
-                  <button
-                    key={key}
-                    id={optionId(idx)}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onMouseDown={(ev) => {
-                      ev.preventDefault()
-                      applySuggestion(choice)
-                    }}
-                    className={cn(
-                      "flex w-full items-baseline gap-3 rounded-xl px-3 py-1.5 text-left text-xs transition-colors",
-                      active
-                        ? "bg-surface-active text-foreground"
-                        : "text-muted-foreground hover:bg-surface-hover",
+                  <Fragment key={key}>
+                    {showGroup && (
+                      <div className="text-faint text-3xs px-3 pt-2 pb-1 font-semibold tracking-wider uppercase">
+                        {group}
+                      </div>
                     )}
-                  >
-                    <span className="text-foreground shrink-0 font-mono font-medium">
-                      {choice.item.label}
-                    </span>
-                    <span className="text-faint min-w-0 flex-1 truncate">
-                      {choice.item.description}
-                    </span>
-                  </button>
+                    <button
+                      id={optionId(idx)}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseDown={(ev) => {
+                        ev.preventDefault()
+                        applySuggestion(choice)
+                      }}
+                      className={cn(
+                        "flex w-full items-baseline gap-3 rounded-xl px-3 py-1.5 text-left text-xs transition-colors",
+                        active
+                          ? "bg-surface-active text-foreground"
+                          : "text-muted-foreground hover:bg-surface-hover",
+                      )}
+                    >
+                      <span className="text-foreground shrink-0 font-mono font-medium">
+                        {choice.item.label}
+                      </span>
+                      <span className="text-faint min-w-0 flex-1 truncate">
+                        {choice.item.description}
+                      </span>
+                    </button>
+                  </Fragment>
                 )
               })}
             </div>
@@ -588,7 +606,7 @@ export function Composer({
           )}
           <PromptInputQueue
             items={queue.map((item) => item.label)}
-            onSteer={(idx) => onSteerQueued?.(idx)}
+            onSteer={onSteerQueued}
             onEdit={(idx) => onEditQueued?.(idx)}
             onRemove={(idx) => onRemoveQueued?.(idx)}
           />
@@ -836,7 +854,7 @@ export function Composer({
       </div>
 
       {hint && (
-        <div className="text-faint text-2xs mt-1.5 flex items-center justify-center px-2">
+        <div className="text-faint text-2xs mt-2 flex items-center justify-center px-2">
           {hint}
         </div>
       )}

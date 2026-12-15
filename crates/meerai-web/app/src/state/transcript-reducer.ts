@@ -10,6 +10,7 @@ import type {
   SessionSummaryDto,
   SnapshotResponse,
   TranscriptEntryDto,
+  TurnActivityDto,
   TurnMetricsDto,
   UsageDto,
   ViewEvent,
@@ -39,6 +40,7 @@ export interface SessionTabState {
   metrics: TurnMetricsDto
   context: ContextBreakdownDto | null
   loopState: LoopDto | null
+  turnActivity: TurnActivityDto | null
   expandedDigests: Record<string, true>
   expandedTools: Record<string, true>
   expandedReasoning: Record<string, true>
@@ -123,6 +125,7 @@ export function createEmptyTab(): SessionTabState {
     metrics: EMPTY_METRICS,
     context: null,
     loopState: null,
+    turnActivity: null,
     expandedDigests: {},
     expandedTools: {},
     expandedReasoning: {},
@@ -308,6 +311,7 @@ function applyDetailToState(
     metrics: detail.metrics,
     context: detail.context ?? null,
     loopState: detail.loopState ?? null,
+    turnActivity: detail.turnActivity ?? null,
     unread: isActive ? false : prevTab.unread,
   }
   return {
@@ -480,6 +484,7 @@ function reduceViewEvent(
         pendingQuestions: [],
         usage: EMPTY_USAGE,
         metrics: EMPTY_METRICS,
+        turnActivity: null,
       }
       nextState = {
         ...nextState,
@@ -524,6 +529,7 @@ function reduceViewEvent(
       const prevTab = getTab(nextState, sessionId)
       const nextTab: SessionTabState = {
         ...clearStreaming(prevTab),
+        turnActivity: null,
         unread: nextState.activeSessionId !== sessionId ? true : prevTab.unread,
       }
       nextState = {
@@ -769,6 +775,18 @@ function reduceViewEvent(
         sessionTabs: {
           ...nextState.sessionTabs,
           [sessionId]: { ...prevTab, loopState },
+        },
+      }
+      break
+    }
+    case "turnActivityUpdated": {
+      const { sessionId, activity } = event.data
+      const prevTab = getTab(nextState, sessionId)
+      nextState = {
+        ...nextState,
+        sessionTabs: {
+          ...nextState.sessionTabs,
+          [sessionId]: { ...prevTab, turnActivity: activity },
         },
       }
       break

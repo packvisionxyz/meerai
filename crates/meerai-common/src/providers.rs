@@ -2,13 +2,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::llm_network::LlmNetwork;
 use crate::profile::RuntimePaths;
 use crate::settings::{
-    AppSettings, EffortLevel, ProviderOptions, resolve_config_api_key, user_providers_path,
+    AppSettings, EffortLevel, ProviderOptions, Temperature, resolve_config_api_key,
+    user_providers_path,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::secrets::{Credential, SecretStore};
@@ -67,14 +69,23 @@ pub enum LocalServerKind {
 
 impl LocalServerKind {
     pub fn for_provider(provider: &ProviderInfo) -> Option<Self> {
-        match provider.id.as_str() {
+        Self::for_provider_id(&provider.id)
+    }
+
+    pub fn for_provider_id(provider_id: &str) -> Option<Self> {
+        match canonical_provider_id(provider_id).as_str() {
             "llama-cpp" => Some(Self::LlamaCpp),
             "ollama" => Some(Self::Ollama),
             _ => None,
         }
     }
 
-    pub fn launch_command(self, model: &str, base_url: Option<&str>) -> Option<String> {
+    pub fn launch_command(
+        self,
+        model: &str,
+        base_url: Option<&str>,
+        context_window: Option<u64>,
+    ) -> Option<String> {
         let model = model.trim();
         if model.is_empty() {
             return None;
@@ -85,9 +96,17 @@ impl LocalServerKind {
                     .and_then(|url| url::Url::parse(url).ok())
                     .and_then(|url| url.port())
                     .unwrap_or(9931);
-                Some(format!("llama-server -hf {model} --port {port}"))
+                let ctx = context_window
+                    .map(|tokens| format!(" --ctx-size {tokens}"))
+                    .unwrap_or_default();
+                Some(format!("llama-server -hf {model} --port {port}{ctx}"))
             }
-            Self::Ollama => Some(format!("ollama run {model}")),
+            Self::Ollama => match context_window {
+                Some(tokens) => Some(format!(
+                    "OLLAMA_CONTEXT_LENGTH={tokens} ollama serve\nollama run {model}"
+                )),
+                None => Some(format!("ollama run {model}")),
+            },
         }
     }
 
@@ -158,6 +177,15 @@ impl ModelInfo {
     pub fn supports_reasoning(&self) -> bool {
         !matches!(self.effort_levels.as_deref(), Some([]))
     }
+
+    fn is_empty(&self) -> bool {
+        self.context_window.is_none()
+            && self.max_output_tokens.is_none()
+            && self.input_cost_per_mtok.is_none()
+            && self.output_cost_per_mtok.is_none()
+            && self.cache_read_cost_per_mtok.is_none()
+            && self.effort_levels.is_none()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,7 +242,22 @@ fn strip_variant(model: &str) -> &str {
     }
 }
 
-fn parse_adapter(adapter: Option<&str>) -> String {
+pub const CUSTOM_PROVIDER_ADAPTERS: &[(&str, &str)] = &[
+    ("openai", "OpenAI Compatible"),
+    ("openai_resp", "OpenAI Responses"),
+    ("anthropic", "Anthropic"),
+    ("gemini", "Google Gemini"),
+    ("open_router", "OpenRouter"),
+    ("deepseek", "DeepSeek"),
+    ("xai", "xAI"),
+    ("mistral", "Mistral"),
+    ("moonshot", "Moonshot"),
+    ("zai", "Z.AI"),
+    ("qwen_cloud", "Qwen Cloud"),
+    ("ollama", "Ollama"),
+];
+
+pub fn parse_adapter(adapter: Option<&str>) -> String {
     match adapter
         .unwrap_or("openai")
         .trim()
@@ -240,6 +283,144 @@ fn parse_adapter(adapter: Option<&str>) -> String {
     .to_string()
 }
 
+pub fn custom_provider_adapter_label(adapter: &str) -> &str {
+    CUSTOM_PROVIDER_ADAPTERS
+        .iter()
+        .find(|(id, _)| *id == adapter)
+        .map(|(_, label)| *label)
+        .unwrap_or(adapter)
+}
+
+pub fn normalize_custom_provider_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Provider name or id is required");
+    }
+    let mut slug = String::with_capacity(trimmed.len());
+    let mut last_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if ch == '_' {
+            slug.push('_');
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        bail!("Provider name must contain at least one letter or digit");
+    }
+    Ok(canonical_provider_id(&slug))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomProviderSpec {
+    pub id: Option<String>,
+    pub display_name: String,
+    pub adapter: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub requires_api_key: Option<bool>,
+    pub model: Option<String>,
+    pub context_window_tokens: Option<u64>,
+    pub effort: Option<EffortLevel>,
+    pub temperature: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidatedCustomProvider {
+    pub info: ProviderInfo,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub requires_api_key: bool,
+    pub model: Option<String>,
+    pub context_window_tokens: Option<u64>,
+    pub effort: Option<EffortLevel>,
+    pub temperature: Option<Temperature>,
+}
+
+pub fn validate_custom_provider_spec(
+    spec: CustomProviderSpec,
+    has_existing_credential: bool,
+) -> Result<ValidatedCustomProvider> {
+    let display_name = spec.display_name.trim().to_string();
+    if display_name.is_empty() {
+        bail!("Provider name is required");
+    }
+    let id = match spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if raw.contains('/') || raw.contains("::") {
+                bail!("Provider id cannot contain '/' or '::'");
+            }
+            normalize_custom_provider_id(raw)?
+        }
+        None => normalize_custom_provider_id(&display_name)?,
+    };
+    let base_url = spec.base_url.trim().to_string();
+    if base_url.is_empty() {
+        bail!("Base URL is required");
+    }
+    let parsed_url =
+        url::Url::parse(&base_url).with_context(|| format!("Invalid base URL '{base_url}'"))?;
+    if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host_str().is_none() {
+        bail!("Base URL must use http:// or https:// with a host");
+    }
+    let adapter = parse_adapter(Some(&spec.adapter));
+    let api_key = spec
+        .api_key
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty());
+    let requires_api_key = spec
+        .requires_api_key
+        .unwrap_or_else(|| api_key.is_some() || has_existing_credential);
+    let model = spec
+        .model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    let context_window_tokens = match spec.context_window_tokens {
+        Some(0) => bail!("Max context must be greater than 0"),
+        Some(tokens) => Some(tokens),
+        None => None,
+    };
+    let temperature = match spec.temperature {
+        Some(value) => Some(
+            Temperature::new(value)
+                .effective()
+                .map(|_| Temperature::new(value))
+                .context("Temperature must be between 0.0 and 2.0")?,
+        ),
+        None => None,
+    };
+
+    let mut info = synthesize_provider(&id);
+    info.display_name = display_name;
+    info.adapter = adapter;
+    info.default_base_url = Some(base_url.clone());
+    info.auth = if requires_api_key {
+        ProviderAuthKind::ApiKey
+    } else {
+        ProviderAuthKind::None
+    };
+    info.default_model = model.clone();
+
+    Ok(ValidatedCustomProvider {
+        info,
+        base_url,
+        api_key,
+        requires_api_key,
+        model,
+        context_window_tokens,
+        effort: spec.effort,
+        temperature,
+    })
+}
+
 fn parse_auth_kind(raw: Option<&str>, requires_api_key: Option<bool>) -> ProviderAuthKind {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("api_key" | "api-key" | "apikey") => ProviderAuthKind::ApiKey,
@@ -263,6 +444,40 @@ fn synthesize_provider(provider_id: &str) -> ProviderInfo {
         default_model: None,
         config_api_key: None,
     }
+}
+
+pub fn is_bundled_provider(provider_id: &str) -> bool {
+    static BUNDLED_IDS: OnceLock<HashSet<String>> = OnceLock::new();
+    let ids = BUNDLED_IDS.get_or_init(|| {
+        ProviderCatalog::from_yaml(BUNDLED_PROVIDERS_YAML)
+            .map(|catalog| {
+                catalog
+                    .providers()
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default()
+    });
+    ids.contains(&canonical_provider_id(provider_id))
+}
+
+fn bundled_context_window(provider_id: &str, model_id: &str) -> Option<u64> {
+    static BUNDLED_MODELS: OnceLock<Vec<ModelInfo>> = OnceLock::new();
+    let models = BUNDLED_MODELS.get_or_init(|| {
+        serde_yaml::from_str::<ProvidersFile>(BUNDLED_MODELS_YAML)
+            .map(|file| file.models)
+            .unwrap_or_default()
+    });
+    let provider = canonical_provider_id(provider_id);
+    let model = model_id.trim();
+    models
+        .iter()
+        .find(|info| {
+            canonical_provider_id(&info.provider) == provider
+                && (info.id == model || strip_variant(&info.id) == strip_variant(model))
+        })
+        .and_then(|info| info.context_window)
 }
 
 #[derive(Clone, Debug)]
@@ -439,13 +654,147 @@ impl ProviderCatalog {
                 if resolved_key.is_some() {
                     existing.config_api_key = resolved_key;
                 }
-            } else if resolved_key.is_some() {
+                if let Some(name) = saved
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    existing.display_name = name.to_string();
+                }
+                if let Some(adapter) = saved.adapter.as_deref() {
+                    existing.adapter = parse_adapter(Some(adapter));
+                }
+                if saved.base_url.is_some() {
+                    existing.default_base_url = saved.base_url.clone();
+                }
+                if let Some(req_key) = saved.requires_api_key {
+                    existing.auth = if req_key {
+                        ProviderAuthKind::ApiKey
+                    } else {
+                        ProviderAuthKind::None
+                    };
+                }
+                if existing.default_model.is_none() {
+                    existing.default_model = saved
+                        .model
+                        .clone()
+                        .or_else(|| saved.recent_models.first().cloned());
+                }
+            } else if resolved_key.is_some()
+                || saved.display_name.is_some()
+                || saved.adapter.is_some()
+                || saved.base_url.is_some()
+                || saved.requires_api_key.is_some()
+                || saved.model.is_some()
+                || !saved.recent_models.is_empty()
+                || !saved.models.is_empty()
+            {
                 let mut synthesized = synthesize_provider(&id);
+                if let Some(name) = saved
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    synthesized.display_name = name.to_string();
+                }
+                if let Some(adapter) = saved.adapter.as_deref() {
+                    synthesized.adapter = parse_adapter(Some(adapter));
+                }
                 synthesized.default_base_url = saved.base_url.clone();
-                synthesized.default_model = saved.model.clone();
+                if saved.requires_api_key == Some(false) {
+                    synthesized.auth = ProviderAuthKind::None;
+                }
+                synthesized.default_model = saved
+                    .model
+                    .clone()
+                    .or_else(|| saved.recent_models.first().cloned());
                 synthesized.config_api_key = resolved_key;
                 self.providers.push(synthesized);
             }
+        }
+        for (raw_id, saved) in &settings.providers {
+            let provider = canonical_provider_id(raw_id);
+            for (model_id, model) in &saved.models {
+                let Some(context_window) = model.context_window_tokens else {
+                    continue;
+                };
+                let id = model_id.trim().to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = self
+                    .models
+                    .iter_mut()
+                    .find(|info| info.provider == provider && info.id == id)
+                {
+                    existing.context_window = Some(context_window);
+                } else {
+                    self.models.push(ModelInfo {
+                        provider: provider.clone(),
+                        id,
+                        context_window: Some(context_window),
+                        ..ModelInfo::default()
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn upsert_provider(&mut self, mut info: ProviderInfo) {
+        if let Some(existing) = self.providers.iter_mut().find(|p| p.id == info.id) {
+            if info.config_api_key.is_none() {
+                info.config_api_key = existing.config_api_key.clone();
+            }
+            if info.default_model.is_none() {
+                info.default_model = existing.default_model.clone();
+            }
+            *existing = info;
+        } else {
+            self.providers.push(info);
+        }
+    }
+
+    pub fn remove_provider(&mut self, provider_id: &str) -> bool {
+        let canonical = canonical_provider_id(provider_id);
+        let before = self.providers.len();
+        self.providers.retain(|p| p.id != canonical);
+        self.models.retain(|m| m.provider != canonical);
+        self.providers.len() != before
+    }
+
+    pub fn set_model_context_window(
+        &mut self,
+        provider_id: &str,
+        model_id: &str,
+        context_window: Option<u64>,
+    ) {
+        let provider = canonical_provider_id(provider_id);
+        let id = model_id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let context_window = context_window.or_else(|| bundled_context_window(&provider, &id));
+        if let Some(existing) = self
+            .models
+            .iter_mut()
+            .find(|info| info.provider == provider && info.id == id)
+        {
+            existing.context_window = context_window;
+            if existing.is_empty() {
+                self.models
+                    .retain(|info| !(info.provider == provider && info.id == id));
+            }
+            return;
+        }
+        if let Some(context_window) = context_window {
+            self.models.push(ModelInfo {
+                provider,
+                id,
+                context_window: Some(context_window),
+                ..ModelInfo::default()
+            });
         }
     }
 
@@ -600,10 +949,7 @@ pub fn resolve_api_key(
         resolve_credential(provider, secrets)?.and_then(|credential| match credential {
             Credential::ApiKey(key) => Some(key),
             Credential::OAuth(oauth) => Some(oauth.access),
-            Credential::Webhook(_)
-            | Credential::Mcp(_)
-            | Credential::Telegram(_)
-            | Credential::Env(_) => None,
+            Credential::Webhook(_) | Credential::Mcp(_) | Credential::Env(_) => None,
         }),
     )
 }
@@ -684,6 +1030,36 @@ impl RuntimeProviderState {
         }
         provider.default_base_url.clone()
     }
+
+    pub fn apply_custom_provider(&mut self, info: ProviderInfo, base_url: String) {
+        self.base_urls.insert(info.id.clone(), base_url);
+        self.catalog.upsert_provider(info);
+    }
+
+    pub fn set_model_context_window(
+        &mut self,
+        provider_id: &str,
+        model_id: &str,
+        context_window: Option<u64>,
+    ) {
+        self.catalog
+            .set_model_context_window(provider_id, model_id, context_window);
+    }
+
+    pub fn remove_custom_provider(&mut self, provider_id: &str) -> bool {
+        let canonical = canonical_provider_id(provider_id);
+        self.base_urls.remove(&canonical);
+        let removed = self.catalog.remove_provider(&canonical);
+        if self.active_provider == canonical {
+            self.active_provider = self
+                .catalog
+                .providers()
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "opencode-go".to_string());
+        }
+        removed
+    }
 }
 
 fn now_ms() -> u64 {
@@ -761,10 +1137,7 @@ fn format_auth_list_with_env(
                 provider.id,
                 plan_summary(oauth)
             ),
-            Credential::Webhook(_)
-            | Credential::Mcp(_)
-            | Credential::Telegram(_)
-            | Credential::Env(_) => continue,
+            Credential::Webhook(_) | Credential::Mcp(_) | Credential::Env(_) => continue,
         };
         seen_stored.insert(provider.id.clone());
         stored_count += 1;
@@ -781,10 +1154,7 @@ fn format_auth_list_with_env(
             let line = match &credential {
                 Credential::ApiKey(key) => format!("  {}  api  {}", id, mask_secret(key)),
                 Credential::OAuth(oauth) => format!("  {}  plan  {}", id, plan_summary(oauth)),
-                Credential::Webhook(_)
-                | Credential::Mcp(_)
-                | Credential::Telegram(_)
-                | Credential::Env(_) => continue,
+                Credential::Webhook(_) | Credential::Mcp(_) | Credential::Env(_) => continue,
             };
             stored_count += 1;
             let _ = writeln!(out, "{line}");
@@ -985,31 +1355,86 @@ mod tests {
             Some(LocalServerKind::Ollama)
         );
         assert_eq!(LocalServerKind::for_provider(openai), None);
+        for id in ["ollama", "Ollama"] {
+            assert_eq!(
+                LocalServerKind::for_provider_id(id),
+                Some(LocalServerKind::Ollama)
+            );
+        }
+        for id in ["llama-cpp", "llamacpp", "llama.cpp", "llama-server"] {
+            assert_eq!(
+                LocalServerKind::for_provider_id(id),
+                Some(LocalServerKind::LlamaCpp)
+            );
+        }
+        for id in ["openai", "acme"] {
+            assert_eq!(LocalServerKind::for_provider_id(id), None);
+        }
 
         assert_eq!(
             LocalServerKind::LlamaCpp
                 .launch_command(
                     "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
                     llama_cpp.default_base_url.as_deref(),
+                    None,
                 )
                 .as_deref(),
             Some("llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port 9931")
         );
         assert_eq!(
-            LocalServerKind::LlamaCpp.launch_command("  ", None),
+            LocalServerKind::LlamaCpp.launch_command("  ", None, None),
             None,
             "a blank model has no launch command"
         );
         assert_eq!(
             LocalServerKind::Ollama
-                .launch_command("qwen3:8b", None)
+                .launch_command("qwen3:8b", None, None)
                 .as_deref(),
             Some("ollama run qwen3:8b")
         );
         assert_eq!(
-            LocalServerKind::for_provider(openai)
-                .and_then(|kind| kind.launch_command("gpt-6.2-sol", None)),
+            LocalServerKind::for_provider(openai).and_then(|kind| kind.launch_command(
+                "gpt-6.2-sol",
+                None,
+                None
+            )),
             None
+        );
+    }
+
+    #[test]
+    fn clearing_a_model_context_window_restores_the_bundled_default() {
+        let mut catalog = ProviderCatalog::new();
+        catalog.set_model_context_window("gemini", "gemini-2.5-pro", Some(64_000));
+        assert_eq!(
+            catalog
+                .model_info("gemini", "gemini-2.5-pro")
+                .and_then(|info| info.context_window),
+            Some(64_000)
+        );
+
+        catalog.set_model_context_window("gemini", "gemini-2.5-pro", None);
+        assert_eq!(
+            catalog
+                .model_info("gemini", "gemini-2.5-pro")
+                .and_then(|info| info.context_window),
+            Some(1_048_576)
+        );
+    }
+
+    #[test]
+    fn local_server_launch_command_carries_the_configured_context_window() {
+        assert_eq!(
+            LocalServerKind::LlamaCpp
+                .launch_command("org/model:Q4_K_M", None, Some(32_768))
+                .as_deref(),
+            Some("llama-server -hf org/model:Q4_K_M --port 9931 --ctx-size 32768")
+        );
+        assert_eq!(
+            LocalServerKind::Ollama
+                .launch_command("qwen3:8b", None, Some(32_768))
+                .as_deref(),
+            Some("OLLAMA_CONTEXT_LENGTH=32768 ollama serve\nollama run qwen3:8b")
         );
     }
 
@@ -1017,13 +1442,13 @@ mod tests {
     fn llama_cpp_launch_command_follows_the_configured_port() {
         assert_eq!(
             LocalServerKind::LlamaCpp
-                .launch_command("org/model:Q4_K_M", Some("http://127.0.0.1:8080/v1/"))
+                .launch_command("org/model:Q4_K_M", Some("http://127.0.0.1:8080/v1/"), None)
                 .as_deref(),
             Some("llama-server -hf org/model:Q4_K_M --port 8080")
         );
         assert_eq!(
             LocalServerKind::LlamaCpp
-                .launch_command("org/model:Q4_K_M", Some("not a url"))
+                .launch_command("org/model:Q4_K_M", Some("not a url"), None)
                 .as_deref(),
             Some("llama-server -hf org/model:Q4_K_M --port 9931")
         );
@@ -1431,5 +1856,118 @@ mod model_metadata_tests {
         assert!(!output.contains("hub:webhook:trg-1"));
         assert!(!output.contains("whsec-super-secret-token"));
         assert!(!output.contains("webhook"));
+    }
+
+    #[test]
+    fn custom_provider_validation_and_history_preserve_recent_models() {
+        let validated = validate_custom_provider_spec(
+            CustomProviderSpec {
+                id: None,
+                display_name: "Acme".to_string(),
+                adapter: "openai".to_string(),
+                base_url: "https://api.example.com/v1/".to_string(),
+                api_key: Some("sk-acme-123".to_string()),
+                requires_api_key: None,
+                model: Some("acme-coder".to_string()),
+                context_window_tokens: Some(200_000),
+                effort: Some(EffortLevel::High),
+                temperature: Some(0.4),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(validated.info.id, "acme");
+        assert_eq!(validated.info.display_name, "Acme");
+        assert_eq!(validated.info.adapter, "openai");
+        assert_eq!(validated.info.auth, ProviderAuthKind::ApiKey);
+        assert_eq!(
+            validated.info.default_base_url.as_deref(),
+            Some("https://api.example.com/v1/")
+        );
+        assert_eq!(validated.model.as_deref(), Some("acme-coder"));
+        assert_eq!(validated.context_window_tokens, Some(200_000));
+        assert_eq!(validated.effort, Some(EffortLevel::High));
+        assert_eq!(validated.temperature.and_then(|t| t.effective()), Some(0.4));
+
+        let mut settings = AppSettings::default();
+        settings.upsert_custom_provider(
+            &validated.info.id,
+            Some(validated.info.display_name.clone()),
+            Some(validated.info.adapter.clone()),
+            Some(validated.base_url.clone()),
+            Some(validated.requires_api_key),
+            Some("acme-coder"),
+        );
+        settings.upsert_custom_provider(
+            &validated.info.id,
+            Some(validated.info.display_name.clone()),
+            Some(validated.info.adapter.clone()),
+            Some(validated.base_url.clone()),
+            Some(validated.requires_api_key),
+            Some("acme-pro"),
+        );
+
+        let mut catalog = ProviderCatalog::new();
+        catalog.apply_settings(&settings);
+        let provider = catalog
+            .provider("acme")
+            .expect("custom provider must load from settings without plaintext key");
+        assert_eq!(provider.display_name, "Acme");
+        assert_eq!(
+            provider.default_base_url.as_deref(),
+            Some("https://api.example.com/v1/")
+        );
+        assert_eq!(
+            settings.recent_models_for("acme"),
+            &["acme-pro".to_string(), "acme-coder".to_string()]
+        );
+
+        let bad_temp = validate_custom_provider_spec(
+            CustomProviderSpec {
+                id: None,
+                display_name: "Acme".to_string(),
+                adapter: "openai".to_string(),
+                base_url: "https://api.example.com/v1/".to_string(),
+                api_key: None,
+                requires_api_key: Some(false),
+                model: None,
+                context_window_tokens: None,
+                effort: None,
+                temperature: Some(3.0),
+            },
+            false,
+        );
+        assert!(bad_temp.is_err());
+
+        let bad_window = validate_custom_provider_spec(
+            CustomProviderSpec {
+                id: None,
+                display_name: "Acme".to_string(),
+                adapter: "openai".to_string(),
+                base_url: "https://api.example.com/v1/".to_string(),
+                api_key: None,
+                requires_api_key: Some(false),
+                model: Some("acme-coder".to_string()),
+                context_window_tokens: Some(0),
+                effort: None,
+                temperature: None,
+            },
+            false,
+        );
+        assert!(bad_window.is_err());
+
+        assert!(is_bundled_provider("openai"));
+        assert!(!is_bundled_provider("acme"));
+
+        let mut runtime = RuntimeProviderState::from_settings(&settings, ProviderCatalog::new());
+        runtime.active_provider = "acme".to_string();
+        assert!(runtime.remove_custom_provider("acme"));
+        assert!(runtime.catalog.provider("acme").is_none());
+        assert_ne!(runtime.active_provider, "acme");
+
+        assert!(settings.remove_custom_provider("acme"));
+        assert!(!settings.providers.contains_key("acme"));
+        assert!(settings.active_provider.is_none());
+        assert!(settings.active_model.is_none());
     }
 }

@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+
 use anyhow::{Result, ensure};
 use meerai_core::env::now_millis;
+use meerai_core::text::floor_char_boundary;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +10,8 @@ use crate::Store;
 
 pub const DEFAULT_MEMORY_PROMPT_BYTES: usize = 2 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
+const MAX_COMPACT_TITLE_CHARS: usize = 120;
+const MAX_COMPACT_BODY_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +75,24 @@ pub struct NewProjectMemory {
     pub body: String,
     pub source_session_id: Option<String>,
     pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryCompactionDraft {
+    pub kind: ProjectMemoryKind,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryCompactionOutcome {
+    pub before_count: usize,
+    pub after_count: usize,
+    pub removed_count: usize,
+    pub merged_count: usize,
+    pub used_model: bool,
+    pub memories: Vec<ProjectMemory>,
 }
 
 impl Store {
@@ -248,6 +271,248 @@ impl MemoryRepo {
         })
     }
 
+    pub fn upsert_dedup(&self, draft: &NewProjectMemory) -> Result<ProjectMemory> {
+        let project = normalize_project(&draft.project_root)?;
+        let title = normalized_title(&draft.title)?;
+        let body = draft.body.trim().to_string();
+        ensure!(!body.is_empty(), "memory body is empty");
+        let target_key = normalize_dedup_key(&title);
+        let now = now_millis();
+
+        let result_id = self.store.immediate(|tx| {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {COLUMNS} FROM project_memories WHERE project_root = ?1 AND kind = ?2
+                 ORDER BY updated_at_ms DESC, id"
+            ))?;
+            let existing = stmt
+                .query_map(params![&project, draft.kind.as_str()], memory_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .find(|row| normalize_dedup_key(&row.title) == target_key);
+            drop(stmt);
+
+            if let Some(current) = existing {
+                let updated_at_ms = now.max(current.updated_at_ms);
+                let next_pinned = current.pinned || draft.pinned;
+                let next_session = draft
+                    .source_session_id
+                    .as_deref()
+                    .or(current.source_session_id.as_deref());
+                tx.execute(
+                    "UPDATE project_memories
+                     SET title = ?3, body = ?4, source_session_id = ?5, pinned = ?6,
+                         updated_at_ms = ?7
+                     WHERE id = ?1 AND project_root = ?2",
+                    params![
+                        &current.id,
+                        &project,
+                        &title,
+                        &body,
+                        next_session,
+                        next_pinned,
+                        i64::try_from(updated_at_ms)?,
+                    ],
+                )?;
+                Ok(current.id)
+            } else {
+                let id = new_id()?;
+                tx.execute(
+                    "INSERT INTO project_memories
+                     (id, project_root, kind, title, body, source_session_id, pinned,
+                      created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        &id,
+                        &project,
+                        draft.kind.as_str(),
+                        &title,
+                        &body,
+                        &draft.source_session_id,
+                        draft.pinned,
+                        i64::try_from(now)?,
+                        i64::try_from(now)?,
+                    ],
+                )?;
+                Ok(id)
+            }
+        })?;
+
+        self.get(&project, &result_id)?
+            .ok_or_else(|| anyhow::anyhow!("upserted memory {result_id} missing"))
+    }
+
+    pub fn replace_compacted(
+        &self,
+        project_root: &str,
+        remove_ids: &[String],
+        replacements: &[MemoryCompactionDraft],
+        used_model: bool,
+    ) -> Result<MemoryCompactionOutcome> {
+        let project = normalize_project(project_root)?;
+        let sanitized: Vec<MemoryCompactionDraft> = replacements
+            .iter()
+            .filter_map(|draft| {
+                let title = normalized_title(&draft.title).ok()?;
+                let body = truncate_utf8(draft.body.trim(), MAX_COMPACT_BODY_BYTES);
+                (!body.is_empty()).then_some(MemoryCompactionDraft {
+                    kind: draft.kind,
+                    title,
+                    body,
+                    pinned: draft.pinned,
+                })
+            })
+            .collect();
+        ensure!(
+            !sanitized.is_empty() || remove_ids.is_empty(),
+            "compaction replacements must not be empty"
+        );
+
+        let now = now_millis();
+        let (before_count, merged_count) = self.store.immediate(|tx| {
+            let before_count = tx.query_row(
+                "SELECT COUNT(*) FROM project_memories WHERE project_root = ?1",
+                [&project],
+                |row| row.get::<_, i64>(0),
+            )?;
+            let before_count = usize::try_from(before_count).unwrap_or(0);
+            let mut deleted = 0usize;
+            for id in remove_ids {
+                deleted += tx.execute(
+                    "DELETE FROM project_memories WHERE id = ?1 AND project_root = ?2",
+                    params![id, &project],
+                )?;
+            }
+            for (idx, draft) in sanitized.iter().enumerate() {
+                let id = new_id()?;
+                let ts = now.saturating_add(u64::try_from(sanitized.len() - idx).unwrap_or(0));
+                tx.execute(
+                    "INSERT INTO project_memories
+                     (id, project_root, kind, title, body, source_session_id, pinned,
+                      created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)",
+                    params![
+                        id,
+                        &project,
+                        draft.kind.as_str(),
+                        draft.title,
+                        draft.body,
+                        draft.pinned,
+                        i64::try_from(ts)?,
+                        i64::try_from(ts)?,
+                    ],
+                )?;
+            }
+            Ok((before_count, deleted))
+        })?;
+
+        let memories = self.list(&project)?;
+        let after_count = memories.len();
+        Ok(MemoryCompactionOutcome {
+            before_count,
+            after_count,
+            removed_count: before_count.saturating_sub(after_count),
+            merged_count,
+            used_model,
+            memories,
+        })
+    }
+
+    pub fn compact_deterministic(
+        &self,
+        project_root: &str,
+        include_pinned: bool,
+    ) -> Result<MemoryCompactionOutcome> {
+        let project = normalize_project(project_root)?;
+        let memories = self.list(&project)?;
+        let candidates: Vec<&ProjectMemory> = memories
+            .iter()
+            .filter(|m| include_pinned || !m.pinned)
+            .collect();
+        if candidates.len() <= 1 {
+            let count = memories.len();
+            return Ok(MemoryCompactionOutcome {
+                before_count: count,
+                after_count: count,
+                removed_count: 0,
+                merged_count: 0,
+                used_model: false,
+                memories,
+            });
+        }
+
+        let remove_ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+        let mut replacements = Vec::new();
+
+        for kind in ProjectMemoryKind::ALL {
+            let group: Vec<&ProjectMemory> = candidates
+                .iter()
+                .copied()
+                .filter(|m| m.kind == kind)
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            let unique = deduplicate_group(&group);
+            if unique.len() == 1 {
+                let single = unique[0];
+                replacements.push(MemoryCompactionDraft {
+                    kind,
+                    title: single.title.clone(),
+                    body: single.body.clone(),
+                    pinned: include_pinned && group.iter().any(|m| m.pinned),
+                });
+                continue;
+            }
+
+            let mut seen_lines = HashSet::new();
+            let mut merged_lines = Vec::new();
+            for item in &unique {
+                let title_key = normalize_dedup_key(&item.title);
+                let mut item_lines = Vec::new();
+                for line in item.body.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let cleaned = trimmed.trim_start_matches(['-', '*', '•']).trim();
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    let line_key = normalize_dedup_key(cleaned);
+                    if seen_lines.insert(line_key) {
+                        item_lines.push(cleaned.to_string());
+                    }
+                }
+                if item_lines.is_empty() {
+                    if seen_lines.insert(title_key.clone()) {
+                        merged_lines.push(format!("- {}", item.title));
+                    }
+                } else if item_lines.len() == 1 && normalize_dedup_key(&item_lines[0]) != title_key
+                {
+                    merged_lines.push(format!("- {}: {}", item.title, item_lines[0]));
+                } else {
+                    if seen_lines.insert(title_key) {
+                        merged_lines.push(format!("- {}:", item.title));
+                    }
+                    for line in item_lines {
+                        merged_lines.push(format!("  {line}"));
+                    }
+                }
+            }
+
+            let body = truncate_utf8(&merged_lines.join("\n"), MAX_COMPACT_BODY_BYTES);
+            let title = format!("Compacted {} ({} merged)", kind_plural(kind), group.len());
+            replacements.push(MemoryCompactionDraft {
+                kind,
+                title,
+                body,
+                pinned: include_pinned && group.iter().any(|m| m.pinned),
+            });
+        }
+
+        self.replace_compacted(&project, &remove_ids, &replacements, false)
+    }
+
     pub fn prompt_block(&self, project_root: &str, max_bytes: usize) -> Result<Option<String>> {
         if max_bytes == 0 {
             return Ok(None);
@@ -348,6 +613,131 @@ fn normalized_title(title: &str) -> Result<String> {
     ensure!(!trimmed.is_empty(), "memory title is empty");
     let title: String = trimmed.chars().take(MAX_TITLE_CHARS).collect();
     Ok(title)
+}
+
+fn normalize_dedup_key(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn deduplicate_group<'a>(group: &[&'a ProjectMemory]) -> Vec<&'a ProjectMemory> {
+    let mut seen_titles = HashSet::new();
+    let mut seen_bodies = HashSet::new();
+    let mut out = Vec::new();
+    for item in group {
+        let title_key = normalize_dedup_key(&item.title);
+        let body_key = normalize_dedup_key(&item.body);
+        if !seen_titles.insert(title_key) && !seen_bodies.insert(body_key.clone()) {
+            continue;
+        }
+        seen_bodies.insert(body_key);
+        out.push(*item);
+    }
+    out
+}
+
+fn kind_plural(kind: ProjectMemoryKind) -> &'static str {
+    match kind {
+        ProjectMemoryKind::Decision => "decisions",
+        ProjectMemoryKind::Progress => "progress",
+        ProjectMemoryKind::Fact => "facts",
+        ProjectMemoryKind::Convention => "conventions",
+        ProjectMemoryKind::Notice => "notices",
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let idx = floor_char_boundary(text, max_bytes);
+    text[..idx].trim_end().to_string()
+}
+
+pub fn render_memories_for_compaction(memories: &[ProjectMemory], max_bytes: usize) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for memory in memories {
+        let entry = format!(
+            "[{}] {} ({}):\n{}\n\n",
+            memory.kind.as_str(),
+            memory.title,
+            if memory.pinned { "pinned" } else { "unpinned" },
+            memory.body
+        );
+        if out.len() + entry.len() > max_bytes {
+            break;
+        }
+        let _ = write!(out, "{entry}");
+    }
+    if out.is_empty() && !memories.is_empty() {
+        return truncate_utf8(
+            &format!(
+                "[{}] {}: {}",
+                memories[0].kind.as_str(),
+                memories[0].title,
+                memories[0].body
+            ),
+            max_bytes,
+        );
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct RawCompactedMemory {
+    kind: String,
+    title: String,
+    body: String,
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+pub fn parse_compacted_memories_json(
+    raw: &str,
+    include_pinned: bool,
+    max_entries: usize,
+) -> Option<Vec<MemoryCompactionDraft>> {
+    let trimmed = raw.trim();
+    let without_fences = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim)
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let start = without_fences.find('[')?;
+    let end = without_fences.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let parsed: Vec<RawCompactedMemory> =
+        serde_json::from_str(&without_fences[start..=end]).ok()?;
+    let mut out = Vec::new();
+    for item in parsed.into_iter().take(max_entries.max(1)) {
+        let kind = ProjectMemoryKind::parse(&item.kind).ok()?;
+        let title: String = item
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_COMPACT_TITLE_CHARS)
+            .collect();
+        let body = truncate_utf8(item.body.trim(), MAX_COMPACT_BODY_BYTES);
+        if title.is_empty() || body.is_empty() {
+            return None;
+        }
+        out.push(MemoryCompactionDraft {
+            kind,
+            title,
+            body,
+            pinned: include_pinned && item.pinned.unwrap_or(false),
+        });
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn fts_match_query(query: &str) -> Option<String> {
@@ -569,5 +959,164 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(pinned_block.contains("- [notice] Avoid double webhook retries:"));
+    }
+
+    #[test]
+    fn upsert_dedup_updates_existing_matching_title_and_kind() {
+        let (_dir, store) = repo();
+        let repo = store.memories();
+        let first = repo
+            .upsert_dedup(&draft(
+                "/work/repo",
+                ProjectMemoryKind::Progress,
+                "Ship   Brain  Compaction",
+                "Step 1 done",
+            ))
+            .unwrap();
+        let second = repo
+            .upsert_dedup(&NewProjectMemory {
+                project_root: "/work/repo".to_string(),
+                kind: ProjectMemoryKind::Progress,
+                title: "ship brain compaction".to_string(),
+                body: "Step 1 and Step 2 done".to_string(),
+                source_session_id: Some("session-2".to_string()),
+                pinned: true,
+            })
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.body, "Step 1 and Step 2 done");
+        assert!(second.pinned);
+        assert_eq!(second.source_session_id.as_deref(), Some("session-2"));
+        assert_eq!(repo.list("/work/repo").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compact_deterministic_deduplicates_merges_unpinned_and_preserves_pinned() {
+        let (_dir, store) = repo();
+        let repo = store.memories();
+        let mut pinned = draft(
+            "/work/repo",
+            ProjectMemoryKind::Decision,
+            "Pinned invariant",
+            "Keep WAL.",
+        );
+        pinned.pinned = true;
+        let pinned = repo.insert(&pinned).unwrap();
+
+        repo.insert(&draft(
+            "/work/repo",
+            ProjectMemoryKind::Progress,
+            "Task A",
+            "- did step 1",
+        ))
+        .unwrap();
+        repo.insert(&draft(
+            "/work/repo",
+            ProjectMemoryKind::Progress,
+            "Task A",
+            "- did step 1\n- did step 2",
+        ))
+        .unwrap();
+        repo.insert(&draft(
+            "/work/repo",
+            ProjectMemoryKind::Progress,
+            "Task B",
+            "- did step 3",
+        ))
+        .unwrap();
+
+        let outcome = repo.compact_deterministic("/work/repo", false).unwrap();
+        assert_eq!(outcome.before_count, 4);
+        assert_eq!(outcome.after_count, 2);
+        assert_eq!(outcome.removed_count, 2);
+        assert_eq!(outcome.merged_count, 3);
+        assert!(!outcome.used_model);
+        assert!(
+            outcome
+                .memories
+                .iter()
+                .any(|m| m.id == pinned.id && m.pinned)
+        );
+        let compacted = outcome.memories.iter().find(|m| m.id != pinned.id).unwrap();
+        assert_eq!(compacted.kind, ProjectMemoryKind::Progress);
+        assert!(compacted.body.contains("did step 2"));
+        assert!(compacted.body.contains("did step 3"));
+
+        let include_all = repo.compact_deterministic("/work/repo", true).unwrap();
+        assert_eq!(include_all.before_count, 2);
+        assert_eq!(include_all.after_count, 2);
+    }
+
+    #[test]
+    fn replace_compacted_only_replaces_snapshot_ids_and_preserves_new_inserts() {
+        let (_dir, store) = repo();
+        let repo = store.memories();
+        let m1 = repo
+            .insert(&draft(
+                "/work/repo",
+                ProjectMemoryKind::Fact,
+                "F1",
+                "body 1",
+            ))
+            .unwrap();
+        let m2 = repo
+            .insert(&draft(
+                "/work/repo",
+                ProjectMemoryKind::Fact,
+                "F2",
+                "body 2",
+            ))
+            .unwrap();
+        let concurrent = repo
+            .insert(&draft(
+                "/work/repo",
+                ProjectMemoryKind::Notice,
+                "Concurrent",
+                "keep me",
+            ))
+            .unwrap();
+
+        let outcome = repo
+            .replace_compacted(
+                "/work/repo",
+                &[m1.id, m2.id],
+                &[MemoryCompactionDraft {
+                    kind: ProjectMemoryKind::Fact,
+                    title: "Combined facts".to_string(),
+                    body: "body 1 and 2".to_string(),
+                    pinned: false,
+                }],
+                true,
+            )
+            .unwrap();
+        assert!(outcome.used_model);
+        assert_eq!(outcome.before_count, 3);
+        assert_eq!(outcome.after_count, 2);
+        assert_eq!(outcome.removed_count, 1);
+        assert!(outcome.memories.iter().any(|m| m.id == concurrent.id));
+        assert!(outcome.memories.iter().any(|m| m.title == "Combined facts"));
+    }
+
+    #[test]
+    fn parse_compacted_memories_json_handles_fenced_and_invalid_outputs() {
+        let fenced = "```json\n[{\"kind\":\"decision\",\"title\":\"Use SQLite\",\"body\":\"Store memories in SQLite.\",\"pinned\":true}]\n```";
+        let parsed = parse_compacted_memories_json(fenced, false, 12).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].kind, ProjectMemoryKind::Decision);
+        assert!(!parsed[0].pinned);
+
+        let allow_pin = parse_compacted_memories_json(fenced, true, 12).unwrap();
+        assert!(allow_pin[0].pinned);
+
+        assert!(parse_compacted_memories_json("not json", false, 12).is_none());
+        assert!(parse_compacted_memories_json("[]", false, 12).is_none());
+        assert!(
+            parse_compacted_memories_json(
+                r#"[{"kind":"unknown","title":"x","body":"y"}]"#,
+                false,
+                12
+            )
+            .is_none()
+        );
     }
 }

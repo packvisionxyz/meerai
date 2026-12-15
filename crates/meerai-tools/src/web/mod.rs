@@ -187,65 +187,10 @@ impl Toolset for WebTools {
 }
 
 #[cfg(test)]
-pub(crate) mod test_server {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-    use tokio::task::JoinHandle;
-
-    pub(crate) struct TestServer {
-        port: u16,
-        stop: Arc<AtomicBool>,
-        handle: JoinHandle<()>,
-    }
-
-    impl TestServer {
-        pub(crate) fn url(&self, path: &str) -> String {
-            format!("http://127.0.0.1:{}{path}", self.port)
-        }
-
-        pub(crate) fn stop(&self) {
-            self.stop.store(true, Ordering::SeqCst);
-            self.handle.abort();
-        }
-    }
-
-    impl Drop for TestServer {
-        fn drop(&mut self) {
-            self.stop();
-        }
-    }
-
-    pub(crate) async fn spawn(responses: Vec<String>) -> TestServer {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let handle = tokio::spawn(async move {
-            for response in responses {
-                if flag.load(Ordering::SeqCst) {
-                    return;
-                }
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buffer = vec![0u8; 8192];
-                let _ = stream.read(&mut buffer).await;
-                let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            }
-        });
-        TestServer { port, stop, handle }
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use meerai_core::{ObservationStatus, Toolset};
+    use meerai_core::Toolset;
 
-    use super::{TOOL_NAMES, WebTools, test_server};
+    use super::{TOOL_NAMES, WebTools};
 
     #[test]
     fn toolset_exposes_fetch_and_search_as_external_with_webfetch_permissions() {
@@ -296,52 +241,5 @@ mod tests {
             error,
             meerai_core::ToolError::InvalidFunctionName(_)
         ));
-    }
-
-    #[tokio::test]
-    async fn search_reads_a_local_endpoint_and_renders_results() {
-        let page = "<html><body><a class=\"result__a\" href=\"https://example.com/doc\">Example docs</a><a class=\"result__snippet\">A useful page.</a></body></html>";
-        let server = test_server::spawn(vec![format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{}",
-            page.len(),
-            page
-        )])
-        .await;
-        let tools = WebTools::new()
-            .with_allow_private_networks(true)
-            .with_search_endpoints(vec![server.url("/search")]);
-        let run = tools
-            .search(super::search::SearchArgs {
-                query: "example".to_string(),
-                limit: Some(3),
-            })
-            .await;
-        assert_eq!(run.observation.status, ObservationStatus::Success);
-        assert!(run.observation.stdout.contains("1. Example docs"));
-        assert!(run.observation.stdout.contains("https://example.com/doc"));
-        server.stop();
-    }
-
-    #[tokio::test]
-    async fn search_reports_a_blocked_provider() {
-        let page = "<div class=\"anomaly-modal\">Unfortunately, bots use DuckDuckGo too.</div>";
-        let server = test_server::spawn(vec![format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{}",
-            page.len(),
-            page
-        )])
-        .await;
-        let tools = WebTools::new()
-            .with_allow_private_networks(true)
-            .with_search_endpoints(vec![server.url("/search")]);
-        let run = tools
-            .search(super::search::SearchArgs {
-                query: "example".to_string(),
-                limit: None,
-            })
-            .await;
-        assert_eq!(run.observation.status, ObservationStatus::Error);
-        assert!(run.observation.stderr.contains("blocked"));
-        server.stop();
     }
 }

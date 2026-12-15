@@ -18,6 +18,8 @@ export interface AgentRosterEntry {
   agent: HubAgentDto
   status: AgentChatStatus
   pendingCount: number
+  failedCount: number
+  attentionCount: number
   activityLine: string | null
 }
 
@@ -85,30 +87,49 @@ export function buildAgentRoster(input: {
     const agentRuns = input.runs.filter((r) => r.agent_id === agent.id)
     const activity = input.activitiesByAgent[agent.id]
     const pendingCount = pendingByAgent.get(agent.id) ?? 0
-    const isActiveRun = agentRuns.some(
-      (r) => r.state === "running" || r.state === "queued",
+    const failedCount = agentRuns.filter(
+      (r) => r.state === "failed" && r.dismissed_at_ms == null,
+    ).length
+    const attentionCount = pendingCount + failedCount
+    const isRunningRun = agentRuns.some((r) => r.state === "running")
+    const isQueuedRun = agentRuns.some((r) => r.state === "queued")
+    const isParkedWorker = agentRuns.some(
+      (r) => r.state === "parked" && r.parked_reason === "worker",
     )
-    const isParkedRun = agentRuns.some((r) => r.state === "parked")
-    const isFailedRun = agentRuns.some((r) => r.state === "failed")
+    const isParkedOperator = agentRuns.some(
+      (r) => r.state === "parked" && r.parked_reason !== "worker",
+    )
 
     let status: AgentChatStatus = "idle"
     if (
-      isActiveRun ||
+      isRunningRun ||
+      isQueuedRun ||
+      isParkedWorker ||
       activity?.kind === "working" ||
       activity?.kind === "thinking"
     ) {
       status = "running"
-    } else if (isParkedRun || pendingCount > 0 || activity?.kind === "waiting") {
+    } else if (
+      isParkedOperator ||
+      pendingCount > 0 ||
+      activity?.kind === "waiting"
+    ) {
       status = "blocked"
     } else if (agent.state === "paused") {
       status = "paused"
-    } else if (activity?.kind === "error" || isFailedRun) {
+    } else if (activity?.kind === "error" || failedCount > 0) {
       status = "error"
     }
 
     let activityLine: string | null = null
     if (status === "running") {
-      activityLine = clipLine(activity?.summary) ?? "Running…"
+      activityLine =
+        clipLine(activity?.summary) ??
+        (isParkedWorker && !isRunningRun
+          ? "Waiting for worker…"
+          : isQueuedRun && !isRunningRun
+            ? "Queued (waiting for lock)…"
+            : "Running…")
     } else if (status === "blocked") {
       activityLine = clipLine(activity?.summary) ?? "Needs input"
     } else if (status === "paused") {
@@ -121,6 +142,8 @@ export function buildAgentRoster(input: {
       agent,
       status,
       pendingCount,
+      failedCount,
+      attentionCount,
       activityLine,
     }
   })

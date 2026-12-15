@@ -140,13 +140,14 @@ Each fact has one owning document. Others link to it.
 | [llm-vpn-plan.md](llm-vpn-plan.md) | Native LLM proxy routing, profile isolation and VPN verification. |
 | [tui-design.md](tui-design.md) | TUI behavior: layout, modes, keybindings, overlays, rendering invariants, planned UX. |
 | [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
+| [design-tokens.md](design-tokens.md) | Cross-platform design tokens, typography, radii, elevation, flat card anatomy, and component parity for Web, Host, and Flutter desktop. |
 | [hub-ui-revamp-plan.md](hub-ui-revamp-plan.md) | Hub UI revamp record: unified attention model, shared primitives, collapsible board lanes, and routes. |
 | [hub-delegation-hardening-plan.md](hub-delegation-hardening-plan.md) | Hub delegation hardening: run controls, `hub-ops` manager thread, child permissions/cost, and atomic `hub_ingress`. |
 | [desktop-and-remote-access.md](desktop-and-remote-access.md) | Planned desktop tray/app shell, persistent server/daemon lifecycle, and single-operator remote URL / Cloudflare Access exposure. |
 | [agent-vs-hub.md](agent-vs-hub.md) | Agent and Hub profile split: shared components, isolated stores and vaults, `<workspace>/.meerai/` behavior per mode, profile invariants. |
 | [hub.md](hub.md) | Hub engine: data model, daemon lifecycle, inbox, budgets, orchestrator/worker org, `hub-*` toolset, requirements, phases. |
-| [hub-autonomy-skeleton.md](hub-autonomy-skeleton.md) | Hub autonomous kernel and per-workspace Telegram bridge: phase A scope and follow-up backlog. |
-| [autonomy.md](autonomy.md) | `meerai-autonomy`: staged upgrade and rollback protocol, loopback MCP control seam, guardrails, runtime artifacts. |
+| [hub-autonomy-skeleton.md](hub-autonomy-skeleton.md) | Hub autonomous kernel: phase A scope and follow-up backlog. |
+| [hub-connectors.md](hub-connectors.md) | Generic connector primitive: `.meerai/connectors/*.yml` manifests, `hub_v1` bridge-server protocol, generic `http` adapter, optional local server supervision, per-connector trust, `hub-connector_*` tools, and declarative panel. |
 | [acp.md](acp.md) | ACP: protocol reference, the implemented `agy` client, `acp-run`, trust boundary, planned presets and M14. |
 | [threat-model.md](threat-model.md) | Security: assets, trust boundaries, untrusted inputs, implemented controls, residual risks. |
 | [token-efficiency.md](token-efficiency.md) | Token-cost and self-healing initiative: implemented phases with evidence, decisions, planned phases. |

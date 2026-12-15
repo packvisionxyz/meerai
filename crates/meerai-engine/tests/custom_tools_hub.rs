@@ -124,6 +124,8 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,
+        hub_network_resolver_factory: None,
+        hub_secret_values_factory: None,
     };
 
     // Untrusted `.meerai/tools` keeps custom tools hidden from `support`.
@@ -616,6 +618,8 @@ async fn full_hub_worker_hides_untrusted_custom_tools_and_workspace_narrows_netw
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,
+        hub_network_resolver_factory: None,
+        hub_secret_values_factory: None,
     };
 
     let s1 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -760,6 +764,8 @@ async fn support_worker_subagent_cannot_use_tools_the_worker_lacks() {
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,
+        hub_network_resolver_factory: None,
+        hub_secret_values_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -897,6 +903,8 @@ async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,
+        hub_network_resolver_factory: None,
+        hub_secret_values_factory: None,
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws2.clone())

@@ -28,13 +28,49 @@ impl AppState {
                             }
                             *error = None;
                         }
+                        ActiveModal::CustomProvider(panel) => {
+                            match panel.field {
+                                0 => panel.name.insert_str(&clean),
+                                1 => panel.base_url.insert_str(&clean),
+                                3 => panel.api_key.insert_str(&clean),
+                                4 => panel.model.insert_str(&clean),
+                                5 => {
+                                    panel.context_window.insert_str(&clean);
+                                    panel.context_window.text.retain(|c| c.is_ascii_digit());
+                                    panel.context_window.cursor = panel
+                                        .context_window
+                                        .cursor
+                                        .min(panel.context_window.text.len());
+                                }
+                                7 => {
+                                    panel.temperature.insert_str(&clean);
+                                    panel
+                                        .temperature
+                                        .text
+                                        .retain(|c| c.is_ascii_alphanumeric() || c == '.');
+                                    panel.temperature.cursor =
+                                        panel.temperature.cursor.min(panel.temperature.text.len());
+                                }
+                                _ => {}
+                            }
+                            panel.error = None;
+                        }
                         ActiveModal::ModelInput {
                             input,
                             selected,
                             error,
+                            context_window,
+                            editing_context,
                         } => {
-                            input.insert_str(&clean);
-                            *selected = None;
+                            if *editing_context {
+                                context_window.insert_str(&clean);
+                                context_window.text.retain(|c| c.is_ascii_digit());
+                                context_window.cursor =
+                                    context_window.cursor.min(context_window.text.len());
+                            } else {
+                                input.insert_str(&clean);
+                                *selected = None;
+                            }
                             *error = None;
                         }
                         ActiveModal::ChatGptLogin { input, error, .. }
@@ -45,6 +81,7 @@ impl AppState {
                         ActiveModal::DiffView { .. }
                         | ActiveModal::AuthMethodSelect { .. }
                         | ActiveModal::ProviderConnection { .. }
+                        | ActiveModal::CustomProviderDeleteConfirm { .. }
                         | ActiveModal::Loop { .. }
                         | ActiveModal::Memory { .. }
                         | ActiveModal::Routing { .. }

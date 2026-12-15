@@ -40,4 +40,4 @@ jiff = { workspace = true }
 
 [dev-dependencies]
 git2 = { workspace = true }
-tempfile = "3"
+tempfile = { workspace = true }

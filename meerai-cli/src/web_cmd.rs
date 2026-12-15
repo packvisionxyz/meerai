@@ -1,6 +1,5 @@
 use std::io::{self, IsTerminal, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,7 +90,6 @@ pub(crate) async fn run_web(
     agent_host: Arc<SessionHost>,
     opened_agent: Option<OpenedSession>,
     agent_paths: &RuntimePaths,
-    workspace_root: PathBuf,
     cli_provider: Option<String>,
     cli_model: Option<String>,
 ) -> Result<()> {
@@ -123,13 +121,9 @@ pub(crate) async fn run_web(
     let auth_mode = derive_auth_mode(&effective, &resolved.auth);
     let hub = boot_hub_runtime(HubBootConfig {
         paths: None,
-        launch_workspace: Some(workspace_root),
         cli_provider,
         cli_model,
-        runtime: HubRuntimeConfig {
-            telegram_enabled: true,
-            ..HubRuntimeConfig::default()
-        },
+        runtime: HubRuntimeConfig::default(),
     })
     .await?;
 
@@ -192,7 +186,7 @@ pub(crate) async fn run_web(
         Err(err) => {
             agent_registry.shutdown_all().await;
             hub.registry.shutdown_all().await;
-            hub.engine.shutdown();
+            hub.engine.shutdown_wait().await;
             return Err(err);
         }
     };
@@ -235,7 +229,7 @@ pub(crate) async fn run_web(
 
     agent_registry.shutdown_all().await;
     hub.registry.shutdown_all().await;
-    hub.engine.shutdown();
+    hub.engine.shutdown_wait().await;
     server.shutdown().await?;
     Ok(())
 }
@@ -312,7 +306,7 @@ pub(crate) async fn run_daemon_stop() -> Result<()> {
             );
         }
 
-        for _ in 0..50 {
+        for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let still_alive = read_lock_status(&lock_dir).is_some_and(|s| s.alive);
             if !still_alive {

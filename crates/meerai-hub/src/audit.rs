@@ -27,15 +27,28 @@ pub const ACTION_WORKSPACE_REGISTER: &str = "workspace.register";
 pub const ACTION_WORKSPACE_REMOVE: &str = "workspace.remove";
 pub const ACTION_WORKSPACE_TRUST: &str = "workspace.trust";
 pub const ACTION_WORKSPACE_LINK: &str = "workspace.link";
+pub const ACTION_WORKSPACE_HOLD: &str = "workspace.hold";
 pub const ACTION_MCP_TOOL_CALL: &str = "mcp.tool_call";
 pub const ACTION_MCP_DENIED: &str = "mcp.denied";
+pub const ACTION_CONNECTOR_SAVE: &str = "connector.save";
+pub const ACTION_CONNECTOR_DELETE: &str = "connector.delete";
+pub const ACTION_CONNECTOR_CREATE: &str = "connector.create";
+pub const ACTION_CONNECTOR_TEST: &str = "connector.test";
+pub const ACTION_CONNECTOR_TRUST: &str = "connector.trust";
+pub const ACTION_CONNECTOR_INSTALL: &str = "connector.install";
+pub const ACTION_CONNECTOR_INBOUND: &str = "connector.inbound";
+pub const ACTION_CONNECTOR_ACTION: &str = "connector.action";
+pub const ACTION_TOOL_UPSERT: &str = "tool.upsert";
+pub const ACTION_BRAIN_COMPACT: &str = "brain.compact";
 
 pub const TARGET_RUN: &str = "run";
 pub const TARGET_AGENT: &str = "agent";
 pub const TARGET_TRIGGER: &str = "trigger";
 pub const TARGET_WORKSPACE: &str = "workspace";
+pub const TARGET_CONNECTOR: &str = "connector";
 pub const TARGET_SESSION: &str = "session";
 pub const TARGET_TOOL: &str = "tool";
+pub const TARGET_BRAIN: &str = "brain";
 
 #[derive(Clone, Debug)]
 pub struct AuditEvent {
@@ -82,6 +95,14 @@ impl AuditEvent {
     pub fn webhook(action: &'static str) -> Self {
         Self {
             actor_kind: HubAuditActorKind::Webhook,
+            ..Self::operator(action)
+        }
+    }
+
+    pub fn orchestrator(action: &'static str, orchestrator_id: impl Into<String>) -> Self {
+        Self {
+            actor_kind: HubAuditActorKind::Orchestrator,
+            actor_id: Some(orchestrator_id.into()),
             ..Self::operator(action)
         }
     }

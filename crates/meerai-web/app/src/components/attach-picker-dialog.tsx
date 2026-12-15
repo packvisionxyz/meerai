@@ -305,7 +305,7 @@ export function AttachPickerDialog({
           {error && <p className="text-destructive">{error}</p>}
 
           {showTypedAttach && (
-            <div className="border-border bg-surface-subtle/70 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2">
+            <div className="border-hairline bg-surface-subtle/70 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2">
               <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono">
                 {typedPath}
               </span>
@@ -339,7 +339,7 @@ export function AttachPickerDialog({
             </div>
           )}
 
-          <div className="border-border bg-surface-subtle/40 max-h-72 space-y-0.5 overflow-y-auto rounded-2xl border p-1.5">
+          <div className="border-hairline bg-surface-subtle/40 max-h-72 space-y-0.5 overflow-y-auto rounded-2xl border p-1.5">
             {loading && !listing ? (
               <p className="text-muted-foreground p-3 text-center">Loading…</p>
             ) : (

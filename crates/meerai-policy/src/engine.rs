@@ -173,6 +173,8 @@ const SENSITIVE_FILE_PATTERNS: &[&str] = &[
     "*secret*.yaml",
     "*secret*.toml",
     "*secret*.txt",
+    "credentials.txt",
+    "credentials.md",
     "*credential*.json",
     "*credential*.yml",
     "*credential*.yaml",

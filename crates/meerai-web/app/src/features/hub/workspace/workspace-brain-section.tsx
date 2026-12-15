@@ -9,7 +9,10 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useCallback, useEffect, useState } from "react"
 
-import type { HubMemoryDto } from "@/protocol/generated"
+import type {
+  CompactHubMemoriesResponse,
+  HubMemoryDto,
+} from "@/protocol/generated"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
@@ -91,6 +94,11 @@ function WorkspaceBrainContent({
   const [pinned, setPinned] = useState(false)
 
   const [deleteTarget, setDeleteTarget] = useState<HubMemoryDto | null>(null)
+  const [compactOpen, setCompactOpen] = useState(false)
+  const [compactIncludePinned, setCompactIncludePinned] = useState(false)
+  const [compactFocus, setCompactFocus] = useState("")
+  const [compactResult, setCompactResult] =
+    useState<CompactHubMemoriesResponse | null>(null)
   const actions = useHubActionMap()
 
   const loadMemories = useCallback(
@@ -180,6 +188,9 @@ function WorkspaceBrainContent({
   )
   const saveBusy = actions.statusOf("brain-save") === "pending"
   const saveError = actions.errorOf("brain-save")
+  const compactBusy = actions.statusOf("brain-compact") === "pending"
+  const compactError = actions.errorOf("brain-compact")
+  const pinnedCount = memories.filter((item) => item.pinned).length
 
   return (
     <div className="space-y-5">
@@ -201,29 +212,67 @@ function WorkspaceBrainContent({
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={loading}
-            onClick={() => void loadMemories(submittedQuery)}
-          >
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              strokeWidth={2}
-              className="size-3.5"
-              aria-hidden="true"
-            />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone="secondary">
+              {memories.length} records · {pinnedCount} pinned
+            </StatusBadge>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={loading || compactBusy || memories.length < 2}
+              onClick={() => {
+                setCompactIncludePinned(false)
+                setCompactFocus("")
+                setCompactOpen(true)
+              }}
+            >
+              <span>Compact Brain</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={loading}
+              onClick={() => void loadMemories(submittedQuery)}
+            >
+              <HugeiconsIcon
+                icon={RefreshIcon}
+                strokeWidth={2}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
+
+        {compactError && <Pending status="error" label={compactError} />}
+        {compactResult && (
+          <div className="border-hairline bg-surface-subtle text-muted-foreground flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+            <span>
+              Compacted Brain ({compactResult.used_model ? "model" : "dedup"}):{" "}
+              {compactResult.before_count} → {compactResult.after_count}{" "}
+              memories ({compactResult.removed_count} removed,{" "}
+              {compactResult.merged_count} merged)
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => setCompactResult(null)}
+            >
+              Dismiss
+            </Button>
+          </div>
+        )}
 
         <form
           onSubmit={(e) => {
             e.preventDefault()
             void handleSave()
           }}
-          className="border-border/60 space-y-3 border-t pt-3"
+          className="border-hairline space-y-3 border-t pt-3"
         >
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="space-y-1">
@@ -531,6 +580,68 @@ function WorkspaceBrainContent({
           </ul>
         )}
       </div>
+
+      <ConfirmDialog
+        open={compactOpen}
+        title="Compact Brain memories?"
+        description="Merges duplicate and related workspace memories into concise entries."
+        confirmLabel="Compact"
+        busy={compactBusy}
+        onCancel={() => setCompactOpen(false)}
+        onConfirm={() => {
+          const includePinned = compactIncludePinned
+          const focus = compactFocus.trim() || null
+          setCompactOpen(false)
+          void actions
+            .run(
+              "brain-compact",
+              () =>
+                hubApi.compactWorkspaceMemories({
+                  workspace,
+                  include_pinned: includePinned,
+                  focus,
+                }),
+              "Failed to compact Brain memories",
+              onError,
+            )
+            .then((res) => {
+              if (!res) return
+              setMemories(sortMemories(res.memories))
+              setCompactResult(res)
+              setEditingId(null)
+            })
+        }}
+      >
+        <div className="space-y-3 pt-1">
+          <label
+            htmlFor="brain-compact-pinned"
+            className="flex cursor-pointer items-center justify-between gap-2 text-xs"
+          >
+            <span className="text-muted-foreground">
+              Include pinned memories ({pinnedCount})
+            </span>
+            <Switch
+              id="brain-compact-pinned"
+              checked={compactIncludePinned}
+              onCheckedChange={setCompactIncludePinned}
+            />
+          </label>
+          <div className="space-y-1">
+            <label
+              htmlFor="brain-compact-focus"
+              className="text-muted-foreground text-2xs block font-medium"
+            >
+              Focus (optional)
+            </label>
+            <Input
+              id="brain-compact-focus"
+              value={compactFocus}
+              onChange={(e) => setCompactFocus(e.target.value)}
+              placeholder="e.g. preserve release & DB constraints"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={deleteTarget !== null}

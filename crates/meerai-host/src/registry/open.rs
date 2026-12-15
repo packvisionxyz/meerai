@@ -79,6 +79,7 @@ impl SessionRegistry {
             metrics,
             context: None,
             loop_state: last_loop_from_events(&opened.events),
+            turn_activity: None,
             turn_started_instant: None,
             tool_items: HashMap::new(),
             recovery_pending: false,

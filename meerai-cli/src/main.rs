@@ -871,6 +871,8 @@ async fn main() -> Result<()> {
         shared_routing: None,
         hub_toolset_factory: None,
         hub_env_resolver_factory: None,
+        hub_network_resolver_factory: None,
+        hub_secret_values_factory: None,
     });
 
     let explicit_system_override =
@@ -973,16 +975,7 @@ async fn main() -> Result<()> {
         _ => None,
     } {
         let opened = (!web_without_session).then_some(opened);
-        return web_cmd::run_web(
-            web_cmd,
-            host,
-            opened,
-            &paths,
-            workspace_root,
-            cli.provider,
-            cli.model,
-        )
-        .await;
+        return web_cmd::run_web(web_cmd, host, opened, &paths, cli.provider, cli.model).await;
     }
 
     #[cfg(feature = "tui")]

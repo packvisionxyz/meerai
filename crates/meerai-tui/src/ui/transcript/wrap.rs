@@ -282,7 +282,7 @@ pub(super) fn wrap_line(
         rows.push(WrappedRow {
             spans: row_spans,
             text,
-            gutter_len,
+            gutter_len: if first { gutter_len } else { 0 },
             hang_len: if first { 0 } else { hang_len },
             soft_wrapped_next: end < chars.len(),
         });

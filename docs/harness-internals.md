@@ -130,8 +130,6 @@ selected direct production edges. The diagram and build surfaces are in
   `SessionRegistry`, diff review, theme resolution, and workspace search.
 - `meerai-hub` — Hub engine (`HubEngine`, `HubRunner`, scheduler, dispatcher,
   `hub-*` toolset). No socket, no lock, no static assets.
-- `meerai-autonomy` — development-only supervisor binary and library for
-  staged self-upgrade and rollback ([autonomy.md](autonomy.md)).
 - `meerai-web` — `hyper` HTTP/SSE server, `ServeAuth`, `web.lock`, and the
   embedded browser bundle.
 - `meerai-web-protocol` — serde-only browser DTOs; builds for
@@ -476,10 +474,12 @@ implementation invariants.
 - `max_turn_secs` defaults to 1800 with a harness (`0` disables; without
   a harness the deadline is 0; subagent children get the parent's remaining
   deadline minus a 5 s margin, minimum 1 s, and normally fail their own turn
-  first). Provider
+  first). It is an idle deadline: each stream event and each completed step
+  restarts the clock, and human approval/question waits are paused out, so a
+  turn that keeps producing output never fails on elapsed time. Provider
   retries: 3 attempts, 250/500 ms + up to 50% jitter, status-classified
   (408/409/425/429 and 5xx transient; other 4xx permanent; message
-  blocklist fallback). Stream requests set a 30 s header timeout and a
+  blocklist fallback). Stream requests set a 120 s header timeout and a
   120 s per-chunk read timeout; heartbeats reset the read timer. A silent
   stall or a fully empty stream is transient and retried; a stream that
   fails after content discards the started `AgentMessage`/`Reasoning` items
@@ -541,6 +541,21 @@ implementation invariants.
   pinned turns, verbatim turns, and cached prompt tokens. The TUI stores
   the latest breakdown per tab; the host registry stores it per live
   session and rebroadcasts `RegistryEventKind::ContextUpdated`.
+- Turn activity telemetry: `TurnActivityTracker` emits
+  `AgentEvent::TurnActivityUpdated` (`TurnActivity` + `TurnPhase`) across turn
+  transitions (`RoutingWait`, `LlmConnecting`, `LlmWaiting`, `LlmStreaming`,
+  `LlmToolArgs`, `LlmRetrying`, `Compacting`, `WaitingApproval`,
+  `WaitingQuestion`, `RunningTools`, `RunningHook`), tracking cumulative LLM
+  and tool durations, request/retry/tool counts, wire-level SSE frame timing via
+  `WireFrameSink` implementing `genai`'s `ChatFrameSink` (`StreamProbe` recording
+  first raw SSE frame latency/event, first visible content/tool token latency,
+  raw frame count, and latest raw event so request-upload/connect time is
+  separated from silent pre-content frames such as `message_start`), the latest
+  provider stream event timestamp (throttled to 5 s heartbeats during steady
+  streaming), and any last retry error. Settled totals are emitted before
+  `TurnCompleted` and preserved until the next `TurnStarted` or reset. The TUI
+  and host registry store the latest `TurnActivity`, and the web server forwards
+  `ViewEvent::TurnActivityUpdated` to the browser.
 - Loop telemetry: `AgentEvent::LoopUpdated` carries the full `LoopState`
   after each step with an active loop. The TUI stores it per tab; the host
   stores it per record, adds it to the session detail, and rebroadcasts
@@ -554,6 +569,13 @@ implementation invariants.
   `AgentEvent::AutoApproved { tool, effect }` once per turn, and both clients
   render it as a system row. `read` and `write` effects stay silent, and
   `ask` mode never emits it because the prompt itself is the notice.
+- Lazy tool admission: `meerai_core::LazyToolset` wraps a toolset whose
+  schemas exceed 800 tokens. It exposes one `<toolset>-load_tool` loader plus
+  a one-line index, admits a schema only when the model asks, and caps loaded
+  schemas at 12 entries and 4,000 tokens. `contain()` accepts a tool only
+  after its schema is loaded. The loader is a `Read` effect. The host wraps
+  the Hub manager toolset and the MCP auth toolset; `PolicyEngine`, hooks,
+  and approvals still decide every call.
 - Routing and spend: `HarnessConfig::routing` holds `ModelRoute` entries.
   `RoutingCoordinator` owns a global and per-provider semaphore from
   `max_concurrency`, plus a USD ledger from `note_cost` and a cap from the
@@ -735,9 +757,13 @@ implementation invariants.
   `settings.yml` disables auto-approval for every chain. Keep the
   allowlist conservative. Chaining is preferred over one command per call
   (each extra call re-sends the conversation).
-- Unix `sh -c`, Windows `cmd /C`. `scrub_command_env` drops 25 named
-  credential variables and 17 secret suffixes (case-insensitive) for
-  shell, `sac`, and LSP children. `sandbox.strict_env` clears the child
+- Unix `sh -c`, Windows `cmd /C`. `scrub_command_env` drops 56 named
+  credential variables and 22 secret suffixes (case-insensitive) for
+  shell, `sac`, and LSP children. The named list includes the vault
+  passphrases and the path-pointer variables (`AWS_SHARED_CREDENTIALS_FILE`,
+  `DOCKER_CONFIG`, `PGPASSFILE`, `NPM_CONFIG_USERCONFIG`, `GIT_CONFIG_GLOBAL`,
+  `NETRC`, `CURL_HOME`, `SSH_AUTH_SOCK`, `GIT_ASKPASS`).
+  `sandbox.strict_env` clears the child
   environment to the allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`,
   `SHELL`, `TERM`, `TMPDIR`, `PWD`, `LANG`, `LC_*`), then the scrub runs.
   `run_command` caps streams at 1 MiB and sets `RLIMIT_FSIZE` (1 GiB) /

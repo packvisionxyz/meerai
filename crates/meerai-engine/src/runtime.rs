@@ -24,8 +24,8 @@ use meerai_tools::detect_execution_world;
 use meerai_tools::search_as_code::ScriptRuntime;
 
 use crate::host::{
-    FALLBACK_PROVIDER, HubEnvResolverFactory, HubToolsetFactory, SessionHost, non_empty_env,
-    pick_model, resolve_approval_mode,
+    FALLBACK_PROVIDER, HubEnvResolverFactory, HubNetworkResolverFactory, HubSecretValuesFactory,
+    HubToolsetFactory, SessionHost, non_empty_env, pick_model, resolve_approval_mode,
 };
 use crate::streamer::ProviderStreamer;
 use crate::toolsets::load_definitions_for_paths;
@@ -33,7 +33,7 @@ use crate::toolsets::load_definitions_for_paths;
 pub struct ProfileBootConfig {
     pub profile: RuntimeProfile,
     pub paths: Option<RuntimePaths>,
-    pub workspace_root: PathBuf,
+    pub workspace_root: Option<PathBuf>,
     pub cli_provider: Option<String>,
     pub cli_model: Option<String>,
     pub cli_mode: Option<String>,
@@ -43,6 +43,8 @@ pub struct ProfileBootConfig {
     pub shared_routing: Option<Arc<meerai_agents::RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
+    pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
+    pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
 }
 
 pub struct ProfileRuntime {
@@ -78,7 +80,10 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
     let paths = cfg
         .paths
         .unwrap_or_else(|| RuntimePaths::resolve(cfg.profile));
-    let project_root = find_project_root(&cfg.workspace_root);
+    let project_workspace = (cfg.profile != RuntimeProfile::Hub)
+        .then_some(cfg.workspace_root.as_deref())
+        .flatten();
+    let project_root = project_workspace.map(find_project_root);
     let mut warnings = Vec::new();
 
     let (store, secrets) = open_profile_store_and_secrets(&paths)?;
@@ -88,26 +93,35 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         .unwrap_or_default();
 
     let mut settings = user_settings.clone();
-    let project_settings_path = project_root.join(".meerai").join("settings.yml");
-    match load_project_settings(&project_root) {
-        Ok(Some(project)) => {
-            let (merged, project_warnings) = merge_project_settings(user_settings.clone(), project);
-            warnings.extend(project_warnings);
-            settings = merged;
+    if let Some(project_root) = project_root.as_deref() {
+        let project_settings_path = project_root.join(".meerai").join("settings.yml");
+        match load_project_settings(project_root) {
+            Ok(Some(project)) => {
+                let (merged, project_warnings) =
+                    merge_project_settings(user_settings.clone(), project);
+                warnings.extend(project_warnings);
+                settings = merged;
+            }
+            Ok(None) => {}
+            Err(err) => warnings.push(format!(
+                "ignoring project settings ({}): {err:#}",
+                project_settings_path.display()
+            )),
         }
-        Ok(None) => {}
-        Err(err) => warnings.push(format!(
-            "ignoring project settings ({}): {err:#}",
-            project_settings_path.display()
-        )),
     }
 
     let (mut catalog, catalog_warnings) = ProviderCatalog::load_for_profile_checked(&paths);
     warnings.extend(catalog_warnings);
     catalog.apply_settings(&settings);
 
-    let definitions = load_definitions_for_paths(&paths, &project_root);
-    warnings.extend(definitions.warnings.clone());
+    let definitions = match project_root.as_deref() {
+        Some(project_root) => {
+            let loaded = load_definitions_for_paths(&paths, project_root);
+            warnings.extend(loaded.warnings.clone());
+            loaded
+        }
+        None => DefinitionCatalog::default(),
+    };
 
     let (provider_env_key, model_env_key) = match paths.profile {
         RuntimeProfile::Agent => ("MEERAI_PROVIDER", "MEERAI_MODEL"),
@@ -167,21 +181,27 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
     }
     let script_runtime = ScriptRuntime::detect_async().await;
 
-    let memory_bytes = settings
-        .context
-        .as_ref()
-        .and_then(|context| context.memory_prompt_bytes)
-        .unwrap_or(meerai_store::DEFAULT_MEMORY_PROMPT_BYTES as u64)
-        as usize;
-    let memory_block = store
-        .as_ref()
-        .and_then(|s| meerai_agents::load_memory_prompt(s, &project_root, memory_bytes));
-    let base_system = meerai_agents::prompt::compose_system_prompt_with_memory(
-        &cfg.cli_system,
-        &cfg.workspace_root,
-        memory_block.as_deref(),
-    )
-    .await;
+    let base_system = if let (Some(workspace), Some(project_root)) =
+        (project_workspace, project_root.as_deref())
+    {
+        let memory_bytes = settings
+            .context
+            .as_ref()
+            .and_then(|context| context.memory_prompt_bytes)
+            .unwrap_or(meerai_store::DEFAULT_MEMORY_PROMPT_BYTES as u64)
+            as usize;
+        let memory_block = store
+            .as_ref()
+            .and_then(|s| meerai_agents::load_memory_prompt(s, project_root, memory_bytes));
+        meerai_agents::prompt::compose_system_prompt_with_memory(
+            &cfg.cli_system,
+            workspace,
+            memory_block.as_deref(),
+        )
+        .await
+    } else {
+        meerai_agents::prompt::BASE_SYSTEM_PROMPT.to_string()
+    };
     let base_system = meerai_agents::prompt::append_script_guidance(
         base_system,
         script_runtime.map(ScriptRuntime::program),
@@ -192,10 +212,10 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         .as_ref()
         .and_then(|hooks| hooks.enabled)
         .unwrap_or(true);
-    let hooks = if hooks_enabled {
+    let hooks = if hooks_enabled && let Some(project_root) = project_root.as_deref() {
         let (entries, hook_warnings) = load_hooks_for_run(
             paths.config_dir.as_deref(),
-            &project_root,
+            project_root,
             settings.hooks.as_ref(),
         );
         warnings.extend(hook_warnings);
@@ -204,14 +224,19 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         Arc::new(HookEngine::default())
     };
 
+    let host_workspace_root = if cfg.profile == RuntimeProfile::Hub {
+        PathBuf::new()
+    } else {
+        cfg.workspace_root.unwrap_or_default()
+    };
     let session_config = match paths.sessions_root() {
-        Some(root) => SessionConfig::with_root(root, cfg.workspace_root.clone()),
-        None => SessionConfig::new(cfg.workspace_root.clone()),
+        Some(root) => SessionConfig::with_root(root, host_workspace_root.clone()),
+        None => SessionConfig::new(host_workspace_root.clone()),
     };
 
     let host = Arc::new(SessionHost {
         paths: paths.clone(),
-        workspace_root: cfg.workspace_root,
+        workspace_root: host_workspace_root,
         session_config,
         runtime: runtime.clone(),
         secrets: secrets.clone(),
@@ -239,6 +264,8 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         shared_routing: cfg.shared_routing,
         hub_toolset_factory: cfg.hub_toolset_factory,
         hub_env_resolver_factory: cfg.hub_env_resolver_factory,
+        hub_network_resolver_factory: cfg.hub_network_resolver_factory,
+        hub_secret_values_factory: cfg.hub_secret_values_factory,
     });
 
     Ok(ProfileRuntime {
@@ -286,7 +313,7 @@ mod tests {
         let agent = boot_profile_runtime(ProfileBootConfig {
             profile: RuntimeProfile::Agent,
             paths: Some(agent_paths),
-            workspace_root: tmp.path().to_path_buf(),
+            workspace_root: Some(tmp.path().to_path_buf()),
             cli_provider: None,
             cli_model: None,
             cli_mode: None,
@@ -296,6 +323,8 @@ mod tests {
             shared_routing: None,
             hub_toolset_factory: None,
             hub_env_resolver_factory: None,
+            hub_network_resolver_factory: None,
+            hub_secret_values_factory: None,
         })
         .await
         .unwrap();
@@ -303,7 +332,7 @@ mod tests {
         let hub = boot_profile_runtime(ProfileBootConfig {
             profile: RuntimeProfile::Hub,
             paths: Some(hub_paths),
-            workspace_root: tmp.path().to_path_buf(),
+            workspace_root: None,
             cli_provider: None,
             cli_model: None,
             cli_mode: None,
@@ -313,6 +342,8 @@ mod tests {
             shared_routing: None,
             hub_toolset_factory: None,
             hub_env_resolver_factory: None,
+            hub_network_resolver_factory: None,
+            hub_secret_values_factory: None,
         })
         .await
         .unwrap();

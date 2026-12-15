@@ -102,6 +102,8 @@ string_enum!(HubParkedReason {
     Approval => "approval",
     Question => "question",
     Env => "env",
+    Permission => "permission",
+    Worker => "worker",
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -577,11 +579,7 @@ impl HubRepo {
                 [&workspace],
             )?;
             tx.execute(
-                "DELETE FROM hub_telegram_state WHERE workspace = ?1",
-                [&workspace],
-            )?;
-            tx.execute(
-                "DELETE FROM hub_telegram_items WHERE workspace = ?1",
+                "DELETE FROM hub_connector_items WHERE workspace = ?1",
                 [&workspace],
             )?;
             tx.execute(
@@ -902,19 +900,15 @@ impl HubRepo {
                 return Ok(false);
             }
             tx.execute(
-                "DELETE FROM hub_webhook_dedup WHERE trigger_id IN (SELECT id FROM hub_triggers WHERE agent_id = ?1)",
-                [id],
-            )?;
-            tx.execute(
                 "DELETE FROM hub_escalated_questions WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
                 [id],
             )?;
             tx.execute(
-                "DELETE FROM hub_telegram_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                "DELETE FROM hub_connector_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
                 [id],
             )?;
             tx.execute(
-                "DELETE FROM hub_telegram_items WHERE permission_request_id IN (SELECT id FROM hub_permission_requests WHERE worker_id = ?1)",
+                "DELETE FROM hub_connector_items WHERE permission_request_id IN (SELECT id FROM hub_permission_requests WHERE worker_id = ?1)",
                 [id],
             )?;
             tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [id])?;
@@ -927,13 +921,8 @@ impl HubRepo {
     }
 
     pub fn clear_runs_for_agent(&self, agent_id: &str) -> Result<usize> {
-        self.store.immediate(|tx| {
-            tx.execute(
-                "DELETE FROM hub_webhook_dedup WHERE run_id IN (SELECT id FROM hub_runs WHERE agent_id = ?1)",
-                [agent_id],
-            )?;
-            Ok(tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [agent_id])?)
-        })
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM hub_runs WHERE agent_id = ?1", [agent_id])?))
     }
 
     pub fn clear_tasks_for_agent(&self, agent_id: &str) -> Result<usize> {
@@ -952,7 +941,7 @@ impl HubRepo {
                 [agent_id],
             )?;
             tx.execute(
-                "DELETE FROM hub_telegram_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
+                "DELETE FROM hub_connector_items WHERE session_id IN (SELECT id FROM sessions WHERE agent_id = ?1)",
                 [agent_id],
             )?;
             Ok(tx.execute("DELETE FROM sessions WHERE agent_id = ?1", [agent_id])?)
@@ -1067,6 +1056,20 @@ impl HubRepo {
         })
     }
 
+    pub fn session_external_thread_key(&self, session_id: &str) -> Result<Option<String>> {
+        let sid = normalize_nonempty(session_id, "session id")?;
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT external_thread_key FROM sessions WHERE id = ?1",
+                [sid],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|opt| opt.flatten())
+            .map_err(Into::into)
+        })
+    }
+
     pub fn list_agent_threads(&self, agent_id: &str) -> Result<Vec<HubThreadSummary>> {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
@@ -1104,7 +1107,7 @@ impl HubRepo {
                 [&sid],
             )?;
             tx.execute(
-                "DELETE FROM hub_telegram_items WHERE session_id = ?1",
+                "DELETE FROM hub_connector_items WHERE session_id = ?1",
                 [&sid],
             )?;
             tx.execute(
@@ -1112,10 +1115,6 @@ impl HubRepo {
                 [&sid],
             )?;
             tx.execute("DELETE FROM hub_env_requests WHERE session_id = ?1", [&sid])?;
-            tx.execute(
-                "DELETE FROM hub_webhook_dedup WHERE session_id = ?1",
-                [&sid],
-            )?;
             tx.execute("DELETE FROM hub_runs WHERE session_id = ?1", [&sid])?;
             Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", [&sid])? > 0)
         })
@@ -1162,24 +1161,13 @@ impl HubRepo {
         ) {
             bail!("cannot clear an active run");
         }
-        self.store.immediate(|tx| {
-            tx.execute("DELETE FROM hub_webhook_dedup WHERE run_id = ?1", [&rid])?;
-            Ok(tx.execute("DELETE FROM hub_runs WHERE id = ?1", [&rid])? > 0)
-        })
+        self.store
+            .immediate(|tx| Ok(tx.execute("DELETE FROM hub_runs WHERE id = ?1", [&rid])? > 0))
     }
 
     pub fn delete_finished_runs_for_workspace(&self, workspace: &str) -> Result<usize> {
         let workspace = normalize_workspace(workspace)?;
         self.store.immediate(|tx| {
-            tx.execute(
-                "DELETE FROM hub_webhook_dedup
-                 WHERE run_id IN (
-                     SELECT id FROM hub_runs
-                     WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
-                       AND state IN ('done', 'failed', 'cancelled', 'interrupted')
-                 )",
-                [&workspace],
-            )?;
             Ok(tx.execute(
                 "DELETE FROM hub_runs
                  WHERE agent_id IN (SELECT id FROM hub_agents WHERE workspace = ?1)
@@ -1466,16 +1454,6 @@ impl HubRepo {
     pub fn prune_finished_runs_before(&self, cutoff_ms: u64) -> Result<usize> {
         let cutoff = i64::try_from(cutoff_ms).unwrap_or(i64::MAX);
         self.store.immediate(|tx| {
-            tx.execute(
-                "DELETE FROM hub_webhook_dedup
-                 WHERE run_id IN (
-                     SELECT id FROM hub_runs
-                     WHERE state IN ('done', 'failed', 'cancelled', 'interrupted')
-                       AND COALESCE(ended_at_ms, started_at_ms) < ?1
-                       AND id NOT IN (SELECT run_id FROM hub_ingress WHERE run_id IS NOT NULL)
-                 )",
-                [cutoff],
-            )?;
             Ok(tx.execute(
                 "DELETE FROM hub_runs
                  WHERE state IN ('done', 'failed', 'cancelled', 'interrupted')
@@ -1777,7 +1755,6 @@ impl HubRepo {
                 "UPDATE hub_runs SET trigger_id = NULL WHERE trigger_id = ?1",
                 [id],
             )?;
-            tx.execute("DELETE FROM hub_webhook_dedup WHERE trigger_id = ?1", [id])?;
             let deleted = tx.execute("DELETE FROM hub_triggers WHERE id = ?1", [id])?;
             Ok(deleted != 0)
         })
@@ -1829,6 +1806,18 @@ impl HubRepo {
                  WHERE workspace = ?1 ORDER BY updated_at_ms DESC, id"
             ))?;
             let rows = stmt.query_map([workspace], task_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn list_tasks_by_active_run(&self, run_id: &str) -> Result<Vec<HubTask>> {
+        let run_id = normalize_nonempty(run_id, "run id")?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM hub_tasks WHERE active_run_id = ?1 ORDER BY id"
+            ))?;
+            let rows = stmt.query_map([run_id], task_row)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(Into::into)
         })

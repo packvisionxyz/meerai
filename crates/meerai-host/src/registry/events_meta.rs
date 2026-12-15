@@ -38,6 +38,20 @@ impl RegistryState {
                 );
             }
 
+            AgentEvent::TurnActivityUpdated { activity } => {
+                let Some(record) = state.sessions.get_mut(session_id) else {
+                    return;
+                };
+                record.turn_activity = Some(activity.clone());
+                state.push_event(
+                    broadcast_tx,
+                    RegistryEventKind::TurnActivityUpdated {
+                        session_id: session_id.clone(),
+                        activity,
+                    },
+                );
+            }
+
             AgentEvent::LoopContinued { turn, max_turns } => {
                 let entry = LiveEntry::System {
                     id: state.next_entry_id(),
@@ -187,6 +201,7 @@ impl RegistryState {
                         record.entries.truncate(idx);
                         record.summary.active_turn_id = None;
                         record.summary.active_tool = None;
+                        record.turn_activity = None;
                         (Some(record.entries.clone()), prompt)
                     } else {
                         (None, None)

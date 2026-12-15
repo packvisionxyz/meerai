@@ -78,6 +78,14 @@ pub(super) fn extract_provider_action<'a>(path: &'a str, suffix: &str) -> Option
         Some(id)
     }
 }
+pub(super) fn extract_single_provider_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/providers/")?;
+    if rest.is_empty() || rest == "custom" || rest.contains('/') {
+        None
+    } else {
+        Some(rest)
+    }
+}
 pub(super) fn extract_provider_chatgpt_action<'a>(
     path: &'a str,
     action: &str,

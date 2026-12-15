@@ -4,12 +4,13 @@ use std::sync::Arc;
 use meerai_core::{ToolOutput, Toolset};
 use meerai_hub::{
     DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubError, HubManagerToolset,
-    HubRuntimeConfig, HubWorkerToolset,
+    HubRuntimeConfig, HubWorkerToolset, UpdateAgentRequest,
 };
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirGrant, HubMcpGrant,
-    HubNotifyMode, HubPermissionLevel, HubPermissionRequest, HubPermissionRequestStatus,
-    HubSubagentGrant, HubToolGrant, HubToolProfile, HubWorkspaceIsolation, Store,
+    HubAgent, HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirGrant, HubEnvGrant,
+    HubEnvRequestStatus, HubMcpGrant, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
+    HubPermissionRequestStatus, HubSubagentGrant, HubToolGrant, HubToolProfile,
+    HubWorkspaceIsolation, Store,
 };
 use tempfile::TempDir;
 
@@ -998,6 +999,213 @@ async fn hub_env_set_get_orchestrator_decision_and_worker_isolation() {
     assert_eq!(
         ads_env_after.get("META_PAGE_ID").map(String::as_str),
         Some("112334973863341")
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn orchestrator_gets_unrestricted_env_and_escalates_when_restricted() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("orch-env-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let store = Store::open(tmp.path().join("hub-orch-env.db")).unwrap();
+    let engine = new_engine(tmp.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "orch-env-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let create_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "ungranted-worker",
+                "template": "implementer"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let worker: HubAgent = serde_json::from_str(&ok_text(create_out)).unwrap();
+
+    runner
+        .set_workspace_env(meerai_hub::SetWorkspaceEnvRequest {
+            workspace: ws_canon.clone(),
+            key: "META_PAGE_ID".into(),
+            value: "112334".into(),
+            description: Some("Page ID".into()),
+            is_secret: Some(false),
+        })
+        .unwrap();
+    runner
+        .set_workspace_env(meerai_hub::SetWorkspaceEnvRequest {
+            workspace: ws_canon.clone(),
+            key: "R2_ACCESS_KEY_ID".into(),
+            value: "r2_key_secret_val".into(),
+            description: Some("R2 key".into()),
+            is_secret: Some(true),
+        })
+        .unwrap();
+    runner
+        .set_workspace_env(meerai_hub::SetWorkspaceEnvRequest {
+            workspace: ws_canon.clone(),
+            key: "R2_SECRET_ACCESS_KEY".into(),
+            value: "r2_secret_unused".into(),
+            description: Some("R2 secret".into()),
+            is_secret: Some(true),
+        })
+        .unwrap();
+    runner
+        .set_workspace_env(meerai_hub::SetWorkspaceEnvRequest {
+            workspace: ws_canon.clone(),
+            key: "BLOCKED_TOKEN".into(),
+            value: "blocked_secret_val".into(),
+            description: Some("Blocked".into()),
+            is_secret: Some(true),
+        })
+        .unwrap();
+
+    // Unrestricted orchestrator automatically inherits stored env vars and secret redaction,
+    // while ungranted workers stay isolated.
+    let orch_env = runner.resolve_agent_env_map(&orch.id);
+    assert_eq!(
+        orch_env.get("META_PAGE_ID").map(String::as_str),
+        Some("112334")
+    );
+    assert_eq!(
+        orch_env.get("R2_ACCESS_KEY_ID").map(String::as_str),
+        Some("r2_key_secret_val")
+    );
+    let orch_secrets = runner.resolve_agent_secret_values(&orch.id);
+    assert!(orch_secrets.contains(&"r2_key_secret_val".to_string()));
+    assert!(!orch_secrets.contains(&"112334".to_string()));
+    assert!(runner.resolve_agent_env_map(&worker.id).is_empty());
+
+    // Pin explicit env_vars on the orchestrator: only META_PAGE_ID allowed, BLOCKED_TOKEN denied,
+    // R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY left unset (`inherit`).
+    runner
+        .update_agent(
+            &orch.id,
+            UpdateAgentRequest {
+                capabilities: Some(Some(HubAgentCapabilities {
+                    env_vars: vec![
+                        HubEnvGrant {
+                            name: "META_PAGE_ID".into(),
+                            permission: HubPermissionLevel::Allow,
+                        },
+                        HubEnvGrant {
+                            name: "BLOCKED_TOKEN".into(),
+                            permission: HubPermissionLevel::Deny,
+                        },
+                    ],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let restricted_env = runner.resolve_agent_env_map(&orch.id);
+    assert_eq!(
+        restricted_env.get("META_PAGE_ID").map(String::as_str),
+        Some("112334")
+    );
+    assert!(!restricted_env.contains_key("R2_ACCESS_KEY_ID"));
+    assert!(!restricted_env.contains_key("BLOCKED_TOKEN"));
+
+    // Denied key refuses without escalating to operator.
+    let denied_out = orch_tools
+        .invoke(
+            "hub-env_get",
+            &serde_json::json!({ "key": "BLOCKED_TOKEN" }).to_string(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(denied_out, ToolOutput::Fail(msg) if msg.contains("\"denied\"")));
+
+    // Inherit (unlisted) key on restricted orchestrator escalates directly to operator.
+    let get_handle = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        let orch_id = orch.id.clone();
+        async move {
+            let tools = HubManagerToolset::new(runner, orch_id);
+            tools
+                .invoke(
+                    "hub-env_get",
+                    &serde_json::json!({
+                        "key": "R2_ACCESS_KEY_ID",
+                        "reason": "Need R2 upload credentials"
+                    })
+                    .to_string(),
+                )
+                .await
+        }
+    });
+
+    let mut escalated_id = None;
+    for _ in 0..40 {
+        let reqs = runner
+            .list_env_requests(Some(&ws_canon), Some(HubEnvRequestStatus::Escalated))
+            .unwrap();
+        if let Some(req) = reqs.into_iter().find(|r| r.key == "R2_ACCESS_KEY_ID") {
+            escalated_id = Some(req.id);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let escalated_id = escalated_id.expect("escalated operator env request for orchestrator");
+
+    runner
+        .decide_env_request_as_operator(
+            &escalated_id,
+            meerai_hub::DecideHubEnvRequest {
+                approve: true,
+                note: Some("Granted to orchestrator".into()),
+            },
+        )
+        .unwrap();
+
+    let get_res = ok_text(get_handle.await.unwrap().unwrap());
+    let get_json: serde_json::Value = serde_json::from_str(&get_res).unwrap();
+    assert_eq!(get_json["status"], "available");
+    assert_eq!(get_json["injected_in_shell"], true);
+    assert!(get_json["value"].is_null());
+    assert!(!get_res.contains("r2_key_secret_val"));
+
+    let updated_env = runner.resolve_agent_env_map(&orch.id);
+    assert_eq!(
+        updated_env.get("META_PAGE_ID").map(String::as_str),
+        Some("112334")
+    );
+    assert_eq!(
+        updated_env.get("R2_ACCESS_KEY_ID").map(String::as_str),
+        Some("r2_key_secret_val")
+    );
+    assert!(!updated_env.contains_key("R2_SECRET_ACCESS_KEY"));
+    assert!(
+        runner
+            .resolve_agent_secret_values(&orch.id)
+            .contains(&"r2_key_secret_val".to_string())
     );
 
     engine.shutdown();

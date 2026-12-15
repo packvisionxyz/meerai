@@ -89,7 +89,7 @@ async fn streams_text_and_persists_history() {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
             .map(|(_, v)| v.as_str());
-        assert_eq!(session_hdr, Some(initial_session.as_str()));
+        assert_eq!(session_hdr, None);
         let x_session_hdr = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
@@ -1240,6 +1240,71 @@ async fn stalled_stream_ends_the_turn_at_the_wall_clock_budget() {
     assert_eq!(streamer.requests.lock().unwrap().len(), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_active_stream_outlives_the_turn_budget() {
+    use futures::StreamExt;
+
+    struct TrickleStreamer {
+        gap: Duration,
+        chunks: usize,
+    }
+
+    #[async_trait]
+    impl ChatStreamer for TrickleStreamer {
+        async fn stream_chat(
+            &self,
+            _provider: Option<&str>,
+            _model: &str,
+            _request: ChatRequest,
+            _options: &ChatOptions,
+        ) -> Result<BoxedChatStream> {
+            let gap = self.gap;
+            let chunks = self.chunks;
+            let events = stream::iter(0..chunks).then(move |index| async move {
+                tokio::time::sleep(gap).await;
+                let event = if index + 1 == chunks {
+                    ChatStreamEvent::End(text_end("done"))
+                } else {
+                    ChatStreamEvent::Chunk(StreamChunk {
+                        content: "x".to_string(),
+                    })
+                };
+                Ok(event)
+            });
+            Ok(Box::pin(events))
+        }
+    }
+
+    let streamer = Arc::new(TrickleStreamer {
+        gap: Duration::from_millis(400),
+        chunks: 5,
+    });
+
+    let session = memory_session();
+    let config = HarnessConfig {
+        max_turn_secs: 1,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(streamer, vec![], "", &session, auto_mode(), config);
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let started = Instant::now();
+    let out = agent
+        .prompt_streaming("go", &tx, CancellationToken::new())
+        .await
+        .expect("a stream that keeps producing output must not hit the idle deadline");
+    assert_eq!(out, "xxxx");
+    assert!(
+        started.elapsed() > Duration::from_secs(1),
+        "the turn must have run past the 1s budget, or this test proves nothing"
+    );
+    assert!(
+        session_events(&session)
+            .iter()
+            .all(|event| !matches!(event, SessionEvent::Error { .. }))
+    );
+}
+
 #[tokio::test]
 async fn provider_stream_with_usage_but_no_content_is_not_retried() {
     let end_with_usage = StreamEnd {
@@ -2256,9 +2321,8 @@ async fn resumed_harness_keeps_stable_session_id_and_skips_duplicate_system_mess
     let second_opencode_header = second_headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
-        .map(|(_, v)| v.clone())
-        .unwrap();
-    assert_eq!(second_opencode_header, first_session_header);
+        .map(|(_, v)| v.clone());
+    assert_eq!(second_opencode_header, None);
 
     let second_system = second_streamer.requests.lock().unwrap()[0]
         .system
@@ -2286,6 +2350,50 @@ async fn resumed_harness_keeps_stable_session_id_and_skips_duplicate_system_mess
         })
         .collect();
     assert_eq!(generations, vec![0, 1]);
+}
+
+#[tokio::test]
+async fn sends_opencode_session_header_only_for_opencode_providers() {
+    for (provider, model, expect_opencode_header) in [
+        ("opencode", "openai::gpt-5", true),
+        ("opencode-go", "opencode_go::glm-5", true),
+        ("acme", "openai::gpt-5", false),
+    ] {
+        let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+            text_end("ok"),
+        )]]));
+        let mut agent = MultiTurnAgent::with_streamer(
+            streamer.clone(),
+            model,
+            vec![],
+            "Be concise.",
+            MultiTurnAgentConfig::default(),
+        );
+        agent.set_provider(provider);
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        agent
+            .prompt_streaming("hi", &tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let opts = streamer.options.lock().unwrap();
+        let headers = opts[0].extra_headers.as_ref().expect("extra_headers");
+        let x_session = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+            .map(|(_, v)| v.as_str());
+        let x_opencode = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(x_session, Some(agent.session_id()));
+        if expect_opencode_header {
+            assert_eq!(x_opencode, Some(agent.session_id()), "{provider}");
+        } else {
+            assert_eq!(x_opencode, None, "{provider}");
+        }
+    }
 }
 
 #[test]
@@ -2518,4 +2626,254 @@ async fn flex_repeated_transient_failures_fall_back_to_standard_tier() {
     );
     assert_eq!(opts[2].extra_body, None);
     assert_eq!(opts[2].stream_header_timeout, Some(STREAM_HEADER_TIMEOUT));
+}
+
+#[tokio::test]
+async fn turn_activity_tracks_llm_and_tool_phases_across_steps() {
+    let call = tool_call("c1", "echo-say");
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![
+            ChatStreamEvent::Start,
+            ChatStreamEvent::Heartbeat,
+            ChatStreamEvent::ToolCallChunk(genai::chat::ToolChunk {
+                tool_call: call.clone(),
+            }),
+            ChatStreamEvent::End(tool_end(vec![call])),
+        ],
+        vec![
+            ChatStreamEvent::Start,
+            ChatStreamEvent::Chunk(StreamChunk {
+                content: "all set".to_string(),
+            }),
+            ChatStreamEvent::End(text_end("all set")),
+        ],
+    ]));
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer,
+        "openai::gpt-5",
+        vec![Box::new(EchoToolset)],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("openai");
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("run tool", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "all set");
+    drop(tx);
+
+    let mut activities = Vec::new();
+    let mut completed_idx = None;
+    let mut last_activity_idx = None;
+    let mut idx = 0usize;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentEvent::TurnActivityUpdated { activity } => {
+                last_activity_idx = Some(idx);
+                activities.push(activity);
+            }
+            AgentEvent::TurnCompleted { .. } => {
+                completed_idx = Some(idx);
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+
+    assert!(
+        last_activity_idx < completed_idx,
+        "final settled TurnActivityUpdated must precede TurnCompleted"
+    );
+    let phases: Vec<TurnPhase> = activities.iter().map(|a| a.phase).collect();
+    assert!(phases.contains(&TurnPhase::LlmConnecting));
+    assert!(phases.contains(&TurnPhase::LlmWaiting));
+    assert!(phases.contains(&TurnPhase::LlmToolArgs));
+    assert!(phases.contains(&TurnPhase::RunningTools));
+    assert!(phases.contains(&TurnPhase::LlmStreaming));
+
+    let final_activity = activities.last().expect("final activity");
+    assert_eq!(final_activity.step, 2);
+    assert_eq!(final_activity.llm_requests, 2);
+    assert_eq!(final_activity.llm_retries, 0);
+    assert_eq!(final_activity.tool_calls, 1);
+    assert!(final_activity.last_provider_event_at_ms.is_some());
+    assert_eq!(final_activity.last_retry_error, None);
+}
+
+#[tokio::test]
+async fn turn_activity_records_provider_retry_and_error() {
+    let streamer = Arc::new(FakeStreamer::with_script(vec![
+        ScriptedStream::Error("503 Service Unavailable".to_string()),
+        ScriptedStream::Events(vec![
+            ChatStreamEvent::Chunk(StreamChunk {
+                content: "ok".to_string(),
+            }),
+            ChatStreamEvent::End(text_end("ok")),
+        ]),
+    ]));
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer,
+        "openai::gpt-5",
+        Vec::new(),
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("openai");
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "ok");
+    drop(tx);
+
+    let mut activities = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        if let AgentEvent::TurnActivityUpdated { activity } = ev {
+            activities.push(activity);
+        }
+    }
+
+    let retry = activities
+        .iter()
+        .find(|a| a.phase == TurnPhase::LlmRetrying)
+        .expect("LlmRetrying phase");
+    assert_eq!(retry.llm_retries, 1);
+    assert!(
+        retry
+            .last_retry_error
+            .as_deref()
+            .is_some_and(|err| err.contains("503 Service Unavailable"))
+    );
+    let final_activity = activities.last().unwrap();
+    assert_eq!(final_activity.llm_requests, 2);
+    assert_eq!(final_activity.llm_retries, 1);
+}
+
+#[tokio::test]
+async fn turn_activity_records_wire_frame_and_first_token_timing() {
+    struct WireTestStreamer;
+
+    #[async_trait]
+    impl ChatStreamer for WireTestStreamer {
+        async fn stream_chat(
+            &self,
+            _provider: Option<&str>,
+            model: &str,
+            _request: ChatRequest,
+            options: &ChatOptions,
+        ) -> Result<BoxedChatStream> {
+            let sink = options.raw_frame_sink.clone();
+            let model_iden = genai::ModelIden::new(genai::adapter::AdapterKind::Anthropic, model);
+            let ctx = genai::chat::FrameCtx {
+                stream_id: 1,
+                model_iden,
+            };
+            let s = async_stream_events(sink, ctx);
+            Ok(Box::pin(s))
+        }
+    }
+
+    fn async_stream_events(
+        sink: Option<Arc<dyn genai::chat::ChatFrameSink>>,
+        ctx: genai::chat::FrameCtx,
+    ) -> impl futures::Stream<Item = Result<ChatStreamEvent>> {
+        let mut items: Vec<Result<ChatStreamEvent>> = Vec::new();
+        if let Some(sink) = sink.as_ref() {
+            sink.on_frame(
+                &ctx,
+                genai::chat::RawFrameRef {
+                    index: 0,
+                    event: Some("message_start"),
+                    data: r#"{"type":"message_start"}"#,
+                    elapsed_us: 1_200_000,
+                },
+            );
+        }
+        let sink_for_later = sink.clone();
+        let ctx_for_later = ctx.clone();
+        items.push(Ok(ChatStreamEvent::Start));
+        stream::iter(items)
+            .chain(stream::once(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if let Some(sink) = sink_for_later.as_ref() {
+                    sink.on_frame(
+                        &ctx_for_later,
+                        genai::chat::RawFrameRef {
+                            index: 1,
+                            event: Some("content_block_delta"),
+                            data: r#"{"type":"content_block_delta"}"#,
+                            elapsed_us: 3_500_000,
+                        },
+                    );
+                }
+                Ok(ChatStreamEvent::Chunk(StreamChunk {
+                    content: "hello".to_string(),
+                }))
+            }))
+            .chain(stream::once(async {
+                Ok(ChatStreamEvent::End(text_end("hello")))
+            }))
+    }
+
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        Arc::new(WireTestStreamer),
+        "anthropic::deepseek-v4.1-flash-1214",
+        Vec::new(),
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("openai");
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "hello");
+    drop(tx);
+
+    let mut activities = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        if let AgentEvent::TurnActivityUpdated { activity } = ev {
+            activities.push(activity);
+        }
+    }
+
+    let waiting = activities
+        .iter()
+        .find(|a| a.phase == TurnPhase::LlmWaiting)
+        .expect("LlmWaiting on first wire frame");
+    let wait_probe = waiting.stream.as_ref().expect("wire probe during wait");
+    assert_eq!(wait_probe.raw_frames, 1);
+    assert_eq!(wait_probe.first_frame_ms, Some(1_200));
+    assert_eq!(
+        wait_probe.first_frame_event.as_deref(),
+        Some("message_start")
+    );
+    assert_eq!(wait_probe.first_token_ms, None);
+
+    let final_activity = activities.last().expect("final activity");
+    let final_probe = final_activity.stream.as_ref().expect("final wire probe");
+    assert_eq!(final_probe.raw_frames, 2);
+    assert_eq!(final_probe.first_frame_ms, Some(1_200));
+    assert!(final_probe.first_token_ms.is_some());
+    assert_eq!(
+        final_probe.first_frame_event.as_deref(),
+        Some("message_start")
+    );
+    assert_eq!(
+        final_probe.last_frame_event.as_deref(),
+        Some("content_block_delta")
+    );
 }

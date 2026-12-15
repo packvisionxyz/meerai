@@ -159,7 +159,7 @@ export function WorkspaceMcpSection({
       </div>
 
       {servers.length > 0 && (
-        <div className="divide-border/60 border-border/60 divide-y border-y">
+        <div className="divide-border/60 border-hairline divide-y border-y">
           {servers.map((m) => {
             const isHttp = m.transport === "http"
             const showOauthButton =
@@ -368,7 +368,7 @@ export function WorkspaceMcpSection({
                 )}
 
                 {activeCred && (
-                  <div className="border-border bg-surface-subtle space-y-2 rounded-xl border p-3">
+                  <div className="border-hairline bg-surface-subtle space-y-2 rounded-xl border p-3">
                     {activeCred.mode === "bearer" ? (
                       <div className="flex flex-wrap gap-2">
                         <Input

@@ -20,7 +20,9 @@ import type {
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
+import { IconBadge } from "@/components/icon-badge.tsx"
 import { Pending } from "@/components/pending.tsx"
+import { SectionCard } from "@/components/section-card.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -84,6 +86,14 @@ export function HubTriggersView({
   return (
     <>
       <HubPage
+        icon={
+          <HugeiconsIcon
+            icon={WebhookIcon}
+            strokeWidth={2}
+            className="size-4"
+            aria-hidden="true"
+          />
+        }
         title={`Triggers (${wsTriggers.length})`}
         description="Cron/interval schedules and signed HTTP webhook endpoints mapped to workspace agents."
         actions={
@@ -109,41 +119,45 @@ export function HubTriggersView({
             description="Add a cron schedule or webhook endpoint to run agents automatically."
           />
         ) : (
-          <div className="divide-border/60 border-border/60 divide-y border-y">
-            {wsTriggers.map((trig) => {
-              const target = agentMap.get(trig.agent_id)
-              const isWebhook = trig.kind === "webhook"
-              const toggleKey = `toggle:${trig.id}`
-              const rotateKey = `rotate:${trig.id}`
-              const revokeKey = `revoke:${trig.id}`
-              const busy =
-                actions.statusOf(toggleKey) === "pending" ||
-                actions.statusOf(rotateKey) === "pending" ||
-                actions.statusOf(revokeKey) === "pending"
-              const error =
-                actions.errorOf(toggleKey) ??
-                actions.errorOf(rotateKey) ??
-                actions.errorOf(revokeKey)
-              return (
-                <div key={trig.id} className="space-y-2 py-3.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="bg-muted flex size-6 shrink-0 items-center justify-center rounded-full">
-                      {isWebhook ? (
-                        <HugeiconsIcon
-                          icon={WebhookIcon}
-                          strokeWidth={2}
-                          className="text-primary size-3.5"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <HugeiconsIcon
-                          icon={ClockIcon}
-                          strokeWidth={2}
-                          className="text-info size-3.5"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </span>
+          <SectionCard contentClassName="p-0">
+            <div className="divide-border divide-y px-4">
+              {wsTriggers.map((trig) => {
+                const target = agentMap.get(trig.agent_id)
+                const isWebhook = trig.kind === "webhook"
+                const toggleKey = `toggle:${trig.id}`
+                const rotateKey = `rotate:${trig.id}`
+                const revokeKey = `revoke:${trig.id}`
+                const busy =
+                  actions.statusOf(toggleKey) === "pending" ||
+                  actions.statusOf(rotateKey) === "pending" ||
+                  actions.statusOf(revokeKey) === "pending"
+                const error =
+                  actions.errorOf(toggleKey) ??
+                  actions.errorOf(rotateKey) ??
+                  actions.errorOf(revokeKey)
+                return (
+                  <div key={trig.id} className="space-y-2 py-3.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <IconBadge
+                        tone={isWebhook ? "primary" : "info"}
+                        size="sm"
+                      >
+                        {isWebhook ? (
+                          <HugeiconsIcon
+                            icon={WebhookIcon}
+                            strokeWidth={2}
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <HugeiconsIcon
+                            icon={ClockIcon}
+                            strokeWidth={2}
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </IconBadge>
                     <span className="text-foreground font-semibold">
                       {target?.name ?? trig.agent_id}
                     </span>
@@ -252,7 +266,7 @@ export function HubTriggersView({
                   </p>
 
                   {isWebhook && (
-                    <div className="text-faint bg-surface-subtle text-2xs inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono">
+                    <div className="text-muted-foreground border-border bg-muted/30 text-2xs inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono">
                       <HugeiconsIcon
                         icon={Key01Icon}
                         strokeWidth={2}
@@ -266,7 +280,8 @@ export function HubTriggersView({
                 </div>
               )
             })}
-          </div>
+            </div>
+          </SectionCard>
         )}
       </HubPage>
 

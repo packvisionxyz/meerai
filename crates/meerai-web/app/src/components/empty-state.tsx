@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils.ts"
 export type EmptyStateTone = "neutral" | "info" | "warning" | "error"
 
 const toneClasses: Record<EmptyStateTone, string> = {
-  neutral: "border-border bg-surface-subtle/50",
+  neutral: "border-hairline bg-panel/60",
   info: "border-info/40 bg-status-info-bg",
   warning: "border-warning/40 bg-status-warning-bg",
   error: "border-destructive/40 bg-status-error-bg",
@@ -64,23 +64,25 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed px-6 py-8 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed px-6 py-9 text-center",
         toneClasses[tone],
         className,
       )}
     >
       {icon && (
         <div
-          className="bg-muted text-muted-foreground flex size-9 items-center justify-center rounded-full"
+          className="border-hairline-strong bg-panel-raised text-muted-foreground flex size-10 items-center justify-center rounded-xl border"
           aria-hidden="true"
         >
           {icon}
         </div>
       )}
-      <div className="max-w-md space-y-1">
-        <p className="text-foreground text-xs font-medium">{title}</p>
+      <div className="max-w-md space-y-1.5">
+        <p className="text-foreground text-sm font-semibold tracking-tight">
+          {title}
+        </p>
         {description && (
-          <p className="text-muted-foreground text-2xs leading-relaxed">
+          <p className="text-muted-foreground text-xs leading-relaxed">
             {description}
           </p>
         )}

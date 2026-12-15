@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, broadcast};
 
 pub const TOOL_MCP_SEARCH: &str = "mcp-search";
+pub const MCP_SEARCH_ALL_RESOURCE: &str = "_all/mcp-search";
 pub const TOOL_MCP_AUTH_STATUS: &str = "mcp-auth_status";
 pub const TOOL_MCP_AUTH_START: &str = "mcp-auth_start";
 pub const TOOL_MCP_AUTH_COMPLETE: &str = "mcp-auth_complete";
@@ -1756,6 +1757,36 @@ impl meerai_core::Toolset for McpSearchToolset {
         })
     }
 
+    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+        if fn_name != TOOL_MCP_SEARCH {
+            return None;
+        }
+        let requested_server = serde_json::from_str::<serde_json::Value>(args)
+            .ok()
+            .and_then(|v| {
+                v.get("server")
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+        if let Some(server) = requested_server {
+            return Some(format!("{server}/{TOOL_MCP_SEARCH}"));
+        }
+        if let Some(grants) = self.grants_filter.as_deref() {
+            let active: Vec<&str> = grants
+                .iter()
+                .filter(|g| g.permission != HubPermissionLevel::Deny)
+                .map(|g| g.server.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if active.len() == 1 && active[0] != "*" {
+                return Some(format!("{}/{TOOL_MCP_SEARCH}", active[0]));
+            }
+        }
+        Some(MCP_SEARCH_ALL_RESOURCE.to_string())
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         false
     }
@@ -2640,5 +2671,192 @@ mod tests {
             auth.effect_of_call(TOOL_MCP_AUTH_STORE, r#"{"server":"github"}"#),
             EffectClass::Write
         );
+    }
+
+    #[test]
+    fn mcp_search_permission_resource_and_policy_matching() {
+        use meerai_core::{GrantScope, Toolset};
+        use meerai_policy::{
+            ActionSelector, ApprovalMode, Decision, Effect, Grant, PermissionCheck, PermissionRule,
+            PolicyEngine,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = McpAuthService {
+            paths: RuntimePaths::for_dirs(
+                RuntimeProfile::Agent,
+                Some(dir.path().join("cfg")),
+                Some(dir.path().join("data")),
+                None,
+            ),
+            secrets: Arc::new(MemorySecretStore::new()),
+            mcp: Arc::new(Mutex::new(BTreeMap::new())),
+            runtime: Arc::new(McpAuthRuntime::default()),
+            fallback_settings: AppSettings::default(),
+        };
+
+        let unfiltered =
+            McpSearchToolset::new(service.clone(), dir.path().to_path_buf(), None, false);
+        assert_eq!(
+            unfiltered.permission_resource(TOOL_MCP_SEARCH, r#"{"query":"issue"}"#),
+            Some(MCP_SEARCH_ALL_RESOURCE.to_string())
+        );
+        assert_eq!(
+            unfiltered.permission_resource(TOOL_MCP_SEARCH, r#"{"server":"github"}"#),
+            Some("github/mcp-search".to_string())
+        );
+
+        let single_grant = McpSearchToolset::new(
+            service,
+            dir.path().to_path_buf(),
+            Some(vec![HubMcpGrant {
+                server: "github".to_string(),
+                permission: HubPermissionLevel::Allow,
+            }]),
+            false,
+        );
+        assert_eq!(
+            single_grant.permission_resource(TOOL_MCP_SEARCH, r#"{"query":"issue"}"#),
+            Some("github/mcp-search".to_string())
+        );
+
+        let wildcard_engine =
+            PolicyEngine::new(ApprovalMode::Ask).with_capability_allows(vec![PermissionRule {
+                action: ActionSelector::Action(PermissionAction::Mcp),
+                resource: "*/*".to_string(),
+                effect: Effect::Allow,
+            }]);
+        for resource in [MCP_SEARCH_ALL_RESOURCE, "github/mcp-search"] {
+            assert_eq!(
+                wildcard_engine.decide(&PermissionCheck {
+                    action: PermissionAction::Mcp,
+                    resource: resource.to_string(),
+                    effect: EffectClass::External,
+                    tool_name: TOOL_MCP_SEARCH.to_string(),
+                }),
+                Decision::Allow
+            );
+        }
+
+        let scoped_engine = PolicyEngine::new(ApprovalMode::Ask)
+            .with_rules(vec![PermissionRule {
+                action: ActionSelector::Action(PermissionAction::Mcp),
+                resource: "blocked/*".to_string(),
+                effect: Effect::Deny,
+            }])
+            .with_capability_allows(vec![PermissionRule {
+                action: ActionSelector::Action(PermissionAction::Mcp),
+                resource: "github/*".to_string(),
+                effect: Effect::Allow,
+            }]);
+        assert_eq!(
+            scoped_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: "github/mcp-search".to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Allow
+        );
+        assert_eq!(
+            scoped_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: MCP_SEARCH_ALL_RESOURCE.to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Ask
+        );
+        assert!(matches!(
+            scoped_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: "blocked/mcp-search".to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Deny { .. }
+        ));
+
+        let grant_engine = PolicyEngine::new(ApprovalMode::Ask);
+        grant_engine.record_grant(Grant {
+            action: PermissionAction::Mcp,
+            resource: MCP_SEARCH_ALL_RESOURCE.to_string(),
+            scope: GrantScope::Session,
+        });
+        assert_eq!(
+            grant_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: MCP_SEARCH_ALL_RESOURCE.to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Allow
+        );
+        assert_eq!(
+            grant_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: "other/mcp-search".to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Ask
+        );
+
+        let multi_engine = PolicyEngine::new(ApprovalMode::Ask)
+            .with_rules(vec![PermissionRule {
+                action: ActionSelector::Action(PermissionAction::Mcp),
+                resource: "blocked/*".to_string(),
+                effect: Effect::Deny,
+            }])
+            .with_capability_allows(vec![
+                PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource: "github/*".to_string(),
+                    effect: Effect::Allow,
+                },
+                PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource: "linear/*".to_string(),
+                    effect: Effect::Allow,
+                },
+                PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource: MCP_SEARCH_ALL_RESOURCE.to_string(),
+                    effect: Effect::Allow,
+                },
+            ]);
+        for allowed in [
+            MCP_SEARCH_ALL_RESOURCE,
+            "github/mcp-search",
+            "linear/mcp-search",
+        ] {
+            assert_eq!(
+                multi_engine.decide(&PermissionCheck {
+                    action: PermissionAction::Mcp,
+                    resource: allowed.to_string(),
+                    effect: EffectClass::External,
+                    tool_name: TOOL_MCP_SEARCH.to_string(),
+                }),
+                Decision::Allow
+            );
+        }
+        assert_eq!(
+            multi_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: "admin/mcp-search".to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Ask
+        );
+        assert!(matches!(
+            multi_engine.decide(&PermissionCheck {
+                action: PermissionAction::Mcp,
+                resource: "blocked/mcp-search".to_string(),
+                effect: EffectClass::External,
+                tool_name: TOOL_MCP_SEARCH.to_string(),
+            }),
+            Decision::Deny { .. }
+        ));
     }
 }

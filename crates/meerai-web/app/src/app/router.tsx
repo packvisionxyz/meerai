@@ -220,61 +220,69 @@ function HubRoute() {
   const attentionOpen = useHubStore((s) => s.hub.attentionOpen)
   const attentionFilter = useHubStore((s) => s.hub.attentionFilter)
   const dispatch = useHubStore((s) => s.dispatch)
-  const appliedPathRef = useRef<string | null>(null)
+  const lastSeenPathRef = useRef<string | null>(null)
+  const pendingNavPathRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!pathname.startsWith("/hub")) return
 
-    if (appliedPathRef.current !== pathname) {
-      appliedPathRef.current = pathname
-      const parsed = parseHubPath(pathname)
-      let dispatched = false
+    const pathChanged = lastSeenPathRef.current !== pathname
+    lastSeenPathRef.current = pathname
 
-      if (parsed.attention) {
-        if (!attentionOpen) {
-          dispatch({ type: "toggleAttention", open: true })
+    if (pathChanged) {
+      if (pendingNavPathRef.current === pathname) {
+        pendingNavPathRef.current = null
+      } else {
+        pendingNavPathRef.current = null
+        const parsed = parseHubPath(pathname)
+        let dispatched = false
+
+        if (parsed.attention) {
+          if (!attentionOpen) {
+            dispatch({ type: "toggleAttention", open: true })
+            dispatched = true
+          }
+          if (parsed.attention.kind !== attentionFilter) {
+            dispatch({
+              type: "setAttentionFilter",
+              filter: parsed.attention.kind,
+            })
+            dispatched = true
+          }
+        } else if (attentionOpen) {
+          dispatch({ type: "toggleAttention", open: false })
           dispatched = true
         }
-        if (parsed.attention.kind !== attentionFilter) {
+
+        if (parsed.mode && parsed.mode !== displayMode) {
+          dispatch({ type: "setDisplayMode", mode: parsed.mode })
+          dispatched = true
+        }
+        if (parsed.tab && parsed.tab !== activeTab) {
+          dispatch({ type: "setActiveTab", tab: parsed.tab })
+          dispatched = true
+        }
+        if (parsed.sessionId && parsed.sessionId !== activeChatSessionId) {
+          dispatch({ type: "openChatSession", sessionId: parsed.sessionId })
+          dispatched = true
+        }
+        if (parsed.workTab && parsed.workTab !== workTab) {
+          dispatch({ type: "setWorkTab", tab: parsed.workTab })
+          dispatched = true
+        }
+        if (
+          parsed.workspaceSection &&
+          parsed.workspaceSection !== workspaceSection
+        ) {
           dispatch({
-            type: "setAttentionFilter",
-            filter: parsed.attention.kind,
+            type: "setWorkspaceSection",
+            section: parsed.workspaceSection,
           })
           dispatched = true
         }
-      } else if (attentionOpen) {
-        dispatch({ type: "toggleAttention", open: false })
-        dispatched = true
-      }
 
-      if (parsed.mode && parsed.mode !== displayMode) {
-        dispatch({ type: "setDisplayMode", mode: parsed.mode })
-        dispatched = true
+        if (dispatched) return
       }
-      if (parsed.tab && parsed.tab !== activeTab) {
-        dispatch({ type: "setActiveTab", tab: parsed.tab })
-        dispatched = true
-      }
-      if (parsed.sessionId && parsed.sessionId !== activeChatSessionId) {
-        dispatch({ type: "openChatSession", sessionId: parsed.sessionId })
-        dispatched = true
-      }
-      if (parsed.workTab && parsed.workTab !== workTab) {
-        dispatch({ type: "setWorkTab", tab: parsed.workTab })
-        dispatched = true
-      }
-      if (
-        parsed.workspaceSection &&
-        parsed.workspaceSection !== workspaceSection
-      ) {
-        dispatch({
-          type: "setWorkspaceSection",
-          section: parsed.workspaceSection,
-        })
-        dispatched = true
-      }
-
-      if (dispatched) return
     }
 
     const targetPath = hubTargetForState({
@@ -286,8 +294,8 @@ function HubRoute() {
       attentionOpen,
       attentionFilter,
     })
-    if (pathname !== targetPath) {
-      appliedPathRef.current = targetPath
+    if (pathname !== targetPath && pendingNavPathRef.current !== targetPath) {
+      pendingNavPathRef.current = targetPath
       void navigate({ to: targetPath as never, replace: true })
     }
   }, [

@@ -16,7 +16,8 @@ use meerai_host::{
     HostSettingsUpdate, InstalledPack, LiveEntry, LiveSessionDetail, LiveSessionSummary,
     ModelRoute, ProjectMemory, PromptSourceKind, RegistryEventKind, RegistrySnapshot,
     ResolvedThemeHex, SearchMatch, SearchMode, SearchPreview, SessionStatus as HostSessionStatus,
-    TurnMetricsSnapshot, UnifiedLine, UnifiedLineKind, UsageStatsSnapshot,
+    StreamProbe, TurnActivity, TurnMetricsSnapshot, TurnPhase, UnifiedLine, UnifiedLineKind,
+    UsageStatsSnapshot,
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::replay::{
@@ -34,10 +35,11 @@ use meerai_web_protocol::{
     QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto,
     RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto,
     SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
-    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, ThemeOverrideDto,
-    ThemeTokensDto, TranscriptEntryDto, TurnMetricsDto, UnifiedLineDto, UnifiedLineKindDto,
-    UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
-    WorkspaceSearchMatchDto, WorkspaceSearchResponse,
+    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, StreamProbeDto,
+    ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto, TurnActivityDto, TurnMetricsDto,
+    TurnPhaseDto, UnifiedLineDto, UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent,
+    WorkspacePreviewLineDto, WorkspacePreviewResponse, WorkspaceSearchMatchDto,
+    WorkspaceSearchResponse,
 };
 use serde::Serialize;
 
@@ -110,6 +112,7 @@ pub fn map_detail(detail: LiveSessionDetail) -> SessionDetailDto {
         metrics: map_metrics(detail.metrics),
         context: detail.context.map(map_context_breakdown),
         loop_state: detail.loop_state.map(map_loop),
+        turn_activity: detail.turn_activity.map(map_turn_activity),
     }
 }
 
@@ -472,6 +475,13 @@ pub fn map_view_event(kind: RegistryEventKind) -> ViewEvent {
         RegistryEventKind::LoopUpdated { session_id, state } => ViewEvent::LoopUpdated {
             session_id: session_id.to_string(),
             state: map_loop(state),
+        },
+        RegistryEventKind::TurnActivityUpdated {
+            session_id,
+            activity,
+        } => ViewEvent::TurnActivityUpdated {
+            session_id: session_id.to_string(),
+            activity: map_turn_activity(activity),
         },
         RegistryEventKind::SessionActivated { session_id } => ViewEvent::SessionActivated {
             session_id: session_id.to_string(),
@@ -1278,6 +1288,50 @@ pub fn map_usage(usage: UsageStatsSnapshot) -> UsageDto {
         cached_tokens: usage.cached_tokens,
         cache_creation_tokens: usage.cache_creation_tokens,
         est_cost_usd: usage.est_cost_usd,
+    }
+}
+
+pub fn map_turn_phase(phase: TurnPhase) -> TurnPhaseDto {
+    match phase {
+        TurnPhase::RoutingWait => TurnPhaseDto::RoutingWait,
+        TurnPhase::LlmConnecting => TurnPhaseDto::LlmConnecting,
+        TurnPhase::LlmWaiting => TurnPhaseDto::LlmWaiting,
+        TurnPhase::LlmStreaming => TurnPhaseDto::LlmStreaming,
+        TurnPhase::LlmToolArgs => TurnPhaseDto::LlmToolArgs,
+        TurnPhase::LlmRetrying => TurnPhaseDto::LlmRetrying,
+        TurnPhase::Compacting => TurnPhaseDto::Compacting,
+        TurnPhase::WaitingApproval => TurnPhaseDto::WaitingApproval,
+        TurnPhase::WaitingQuestion => TurnPhaseDto::WaitingQuestion,
+        TurnPhase::RunningTools => TurnPhaseDto::RunningTools,
+        TurnPhase::RunningHook => TurnPhaseDto::RunningHook,
+    }
+}
+
+pub fn map_stream_probe(probe: StreamProbe) -> StreamProbeDto {
+    StreamProbeDto {
+        raw_frames: probe.raw_frames,
+        first_frame_ms: probe.first_frame_ms,
+        first_token_ms: probe.first_token_ms,
+        first_frame_event: probe.first_frame_event,
+        last_frame_event: probe.last_frame_event,
+    }
+}
+
+pub fn map_turn_activity(activity: TurnActivity) -> TurnActivityDto {
+    TurnActivityDto {
+        turn_id: activity.turn_id.to_string(),
+        step: activity.step,
+        phase: map_turn_phase(activity.phase),
+        detail: activity.detail,
+        phase_started_at_ms: activity.phase_started_at_ms,
+        llm_ms: activity.llm_ms,
+        tool_ms: activity.tool_ms,
+        llm_requests: activity.llm_requests,
+        llm_retries: activity.llm_retries,
+        tool_calls: activity.tool_calls,
+        last_provider_event_at_ms: activity.last_provider_event_at_ms,
+        last_retry_error: activity.last_retry_error,
+        stream: activity.stream.map(map_stream_probe),
     }
 }
 

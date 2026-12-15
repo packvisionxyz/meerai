@@ -1352,3 +1352,47 @@ fn item_discarded_removes_streaming_assistant_entry() {
         }]
     );
 }
+
+#[test]
+fn turn_activity_updates_tab_survives_completion_and_clears_on_next_turn() {
+    use meerai_agents::{TurnActivity, TurnPhase};
+
+    let (mut app, _rx, _secrets) = test_app();
+    app.handle_agent_event(AgentEvent::TurnStarted {
+        turn_id: TurnId::from_raw("turn-1"),
+        model: "openai::gpt-5".to_string(),
+    });
+    assert_eq!(app.tab().live_turn_activity, None);
+
+    let activity = TurnActivity {
+        turn_id: TurnId::from_raw("turn-1"),
+        step: 1,
+        phase: TurnPhase::LlmWaiting,
+        detail: Some("openai".to_string()),
+        phase_started_at_ms: 1_700_000_000_000,
+        llm_ms: 500,
+        tool_ms: 0,
+        llm_requests: 1,
+        llm_retries: 0,
+        tool_calls: 0,
+        last_provider_event_at_ms: None,
+        last_retry_error: None,
+        stream: None,
+    };
+    app.handle_agent_event(AgentEvent::TurnActivityUpdated {
+        activity: activity.clone(),
+    });
+    assert_eq!(app.tab().live_turn_activity, Some(activity.clone()));
+
+    app.handle_agent_event(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from_raw("turn-1"),
+        reason: TurnEndReason::Completed,
+    });
+    assert_eq!(app.tab().live_turn_activity, Some(activity));
+
+    app.handle_agent_event(AgentEvent::TurnStarted {
+        turn_id: TurnId::from_raw("turn-2"),
+        model: "openai::gpt-5".to_string(),
+    });
+    assert_eq!(app.tab().live_turn_activity, None);
+}

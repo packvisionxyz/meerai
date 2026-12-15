@@ -137,4 +137,92 @@ describe("WorkspaceBrainSection", () => {
     })
     expect(onError).not.toHaveBeenCalled()
   })
+
+  it("confirms and compacts workspace Brain memories", async () => {
+    const compacted: HubMemoryDto[] = [
+      {
+        id: "mem-1",
+        project_root: "/repo/demo",
+        kind: "decision",
+        title: "Merged DB & port rules",
+        body: "Use WAL mode and reserve port 8080",
+        source_session_id: null,
+        pinned: false,
+        created_at_ms: 1000,
+        updated_at_ms: 3000,
+      },
+    ]
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith("/api/hub/workspaces/memories/compact")) {
+        expect(init?.method).toBe("POST")
+        expect(JSON.parse(String(init?.body ?? "{}"))).toEqual({
+          workspace: "/repo/demo",
+          include_pinned: false,
+          focus: "Keep DB notes",
+        })
+        return new Response(
+          JSON.stringify({
+            before_count: 2,
+            after_count: 1,
+            removed_count: 2,
+            merged_count: 1,
+            used_model: true,
+            memories: compacted,
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.includes("/api/hub/workspaces/memories")) {
+        return new Response(
+          JSON.stringify({
+            memories: [
+              {
+                id: "mem-a",
+                project_root: "/repo/demo",
+                kind: "notice",
+                title: "Port 8080 reserved",
+                body: "Reserve port 8080",
+                source_session_id: null,
+                pinned: false,
+                created_at_ms: 1000,
+                updated_at_ms: 1000,
+              },
+              {
+                id: "mem-b",
+                project_root: "/repo/demo",
+                kind: "decision",
+                title: "Use WAL mode",
+                body: "Enable SQLite WAL",
+                source_session_id: null,
+                pinned: false,
+                created_at_ms: 2000,
+                updated_at_ms: 2000,
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const onError = vi.fn()
+
+    render(<WorkspaceBrainSection workspace="/repo/demo" onError={onError} />)
+    expect(await screen.findByText("Port 8080 reserved")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "Compact Brain" }))
+    expect(await screen.findByText("Compact Brain memories?")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Focus (optional)"), {
+      target: { value: "Keep DB notes" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }))
+
+    expect(await screen.findByText("Merged DB & port rules")).toBeTruthy()
+    expect(
+      screen.getByText(/Compacted Brain \(model\): 2 → 1 memories/),
+    ).toBeTruthy()
+    expect(onError).not.toHaveBeenCalled()
+  })
 })

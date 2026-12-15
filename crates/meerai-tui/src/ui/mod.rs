@@ -21,7 +21,7 @@ use crate::app::{
     TranscriptEntry, TranscriptWrappedLine, UserAction, is_delegation_tool, mention_is_known,
     normalize_selection_in_bounds, parse_mention_token,
 };
-use crate::completion::{CompletionItemKind, CompletionKind};
+use crate::completion::{CommandGroup, CompletionItem, CompletionItemKind, CompletionKind};
 use crate::diff::{DiffCell, DiffRowKind};
 use crate::search::SearchMode;
 use crate::theme;
@@ -77,7 +77,12 @@ pub fn render(frame: &mut Frame<'_>, app: &mut AppState) {
         let sidebar = cols[3];
         let gap = 1u16.min(sidebar.height);
         let diagnose_height = if app.sidebar_diagnose_open {
-            sidebar::DIAGNOSE_ROWS.saturating_add(3)
+            let desired = sidebar::diagnose_rows(app).saturating_add(3);
+            let max_for_short = sidebar
+                .height
+                .saturating_sub(11 + 3 + gap.saturating_mul(2))
+                .max(11);
+            desired.min(max_for_short)
         } else {
             3
         };

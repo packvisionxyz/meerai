@@ -802,6 +802,29 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 });
                 changed = true;
             }
+            PendingSessionAction::CompactMemories { include_pinned } => {
+                let Some(opener) = opener.clone() else {
+                    let _ = loop_tx.send(LoopMsg::ModalError(
+                        "Host actions need a session host.".to_string(),
+                    ));
+                    changed = true;
+                    continue;
+                };
+                let workspace = app.workspace_root.clone();
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let project = find_project_root(&workspace).display().to_string();
+                    match opener.compact_memories(&project, include_pinned).await {
+                        Ok(outcome) => {
+                            let _ = tx.send(LoopMsg::MemoriesLoaded(Ok(outcome.memories)));
+                        }
+                        Err(error) => {
+                            let _ = tx.send(LoopMsg::ModalError(format!("{error:#}")));
+                        }
+                    }
+                });
+                changed = true;
+            }
             PendingSessionAction::RouteAction { task_type } => {
                 let Some(opener) = opener.clone() else {
                     let _ = loop_tx.send(LoopMsg::ModalError(
@@ -1258,6 +1281,7 @@ fn handle_loop_msg(
                             selected,
                             loading: false,
                             error: None,
+                            mode: crate::app::MemoryModalMode::Browse,
                         });
                     }
                     Err(error) => {
@@ -1267,6 +1291,7 @@ fn handle_loop_msg(
                             selected: 0,
                             loading: false,
                             error: Some(format!("{error:#}")),
+                            mode: crate::app::MemoryModalMode::Browse,
                         });
                     }
                 }
@@ -1367,9 +1392,15 @@ fn handle_loop_msg(
         LoopMsg::ModalError(message) => {
             if let Some(modal) = app.modal.as_mut() {
                 match modal {
-                    ActiveModal::Memory { error, loading, .. } => {
+                    ActiveModal::Memory {
+                        error,
+                        loading,
+                        mode,
+                        ..
+                    } => {
                         *error = Some(message);
                         *loading = false;
+                        *mode = crate::app::MemoryModalMode::Browse;
                     }
                     ActiveModal::Routing { error, loading, .. } => {
                         *error = Some(message);

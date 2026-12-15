@@ -1,6 +1,6 @@
 use super::statusline::key_status_style;
 use super::*;
-use crate::app::{ApprovalClickAction, DiffListState, PackTab, ProviderConnectionAction};
+use crate::app::{ApprovalClickAction, DiffListState, PackTab};
 use meerai_common::providers::LocalServerKind;
 
 use crate::diff::DiffRow;
@@ -39,6 +39,8 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::ChatGptLogin { .. }
         | ActiveModal::McpOAuth { .. }
         | ActiveModal::ApiKeyInput { .. }
+        | ActiveModal::CustomProvider(_)
+        | ActiveModal::CustomProviderDeleteConfirm { .. }
         | ActiveModal::ModelInput { .. } => render_provider_modal(app, frame, area, modal),
         ActiveModal::UserMessageActions { .. }
         | ActiveModal::CommandPalette { .. }

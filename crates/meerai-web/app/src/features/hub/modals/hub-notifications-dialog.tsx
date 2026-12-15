@@ -126,7 +126,7 @@ export function HubNotificationsDialog({
             title="No notifications for this workspace."
           />
         ) : (
-          <div className="divide-border/60 border-border/60 max-h-[55svh] min-w-0 divide-y overflow-x-hidden overflow-y-auto border-y">
+          <div className="divide-border/60 border-hairline max-h-[55svh] min-w-0 divide-y overflow-x-hidden overflow-y-auto border-y">
             {wsNotifs.map((n) => {
               const ackKey = `ack:${workspace}:${n.id}`
               const dismissKey = `dismiss:${workspace}:${n.id}`

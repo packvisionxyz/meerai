@@ -52,11 +52,19 @@ export function launchCommand(
   kind: LocalServerKind,
   model: string,
   baseUrl: string | null | undefined,
+  contextWindow: number | null | undefined = null,
 ): string | null {
   const trimmed = model.trim()
   if (!trimmed) return null
   if (kind === "llamaCpp") {
-    return `llama-server -hf ${trimmed} --port ${llamaCppPort(baseUrl)}`
+    const ctx =
+      contextWindow != null && contextWindow > 0
+        ? ` --ctx-size ${contextWindow}`
+        : ""
+    return `llama-server -hf ${trimmed} --port ${llamaCppPort(baseUrl)}${ctx}`
+  }
+  if (contextWindow != null && contextWindow > 0) {
+    return `OLLAMA_CONTEXT_LENGTH=${contextWindow} ollama serve\nollama run ${trimmed}`
   }
   return `ollama run ${trimmed}`
 }
@@ -64,6 +72,7 @@ export function launchCommand(
 export function localServerHint(
   provider: ProviderItemDto | null | undefined,
   model: string,
+  contextWindow: number | null | undefined = null,
 ): LocalServerHint | null {
   const kind = localServerKind(provider)
   if (!kind) return null
@@ -71,6 +80,6 @@ export function localServerHint(
     kind,
     label: LAUNCH_LABEL[kind],
     placeholder: MODEL_PLACEHOLDER[kind],
-    command: launchCommand(kind, model, provider?.baseUrl),
+    command: launchCommand(kind, model, provider?.baseUrl, contextWindow),
   }
 }

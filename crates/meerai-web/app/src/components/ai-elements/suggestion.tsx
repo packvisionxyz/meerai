@@ -40,14 +40,14 @@ export function Suggestion({
       type="button"
       variant="outline"
       onClick={() => onSelect(prompt)}
-      className="group/suggestion border-border bg-card hover:bg-surface-hover hover:border-ring/60 h-auto flex-col items-start gap-1.5 rounded-2xl p-3.5 text-left whitespace-normal shadow-2xs transition-all"
+      className="group/suggestion border-hairline bg-panel hover:border-accent-line hover:bg-panel-raised h-auto flex-col items-start gap-2 rounded-2xl p-3.5 text-left whitespace-normal shadow-2xs transition-all"
     >
       <span className="flex w-full items-center justify-between gap-2">
         <span className="text-foreground text-xs font-medium">{title}</span>
         <HugeiconsIcon
           icon={ArrowRight01Icon}
           strokeWidth={2}
-          className="text-faint group-hover/suggestion:text-foreground size-3.5 shrink-0 transition-transform group-hover/suggestion:translate-x-0.5"
+          className="text-faint group-hover/suggestion:text-primary size-3.5 shrink-0 transition-transform group-hover/suggestion:translate-x-0.5"
           aria-hidden="true"
         />
       </span>

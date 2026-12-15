@@ -57,7 +57,7 @@ export function McpOAuthPrompt({
   return (
     <div
       className={cn(
-        "border-border bg-surface-subtle space-y-2 rounded-xl border text-xs",
+        "border-hairline bg-surface-subtle space-y-2 rounded-xl border text-xs",
         compact ? "p-2" : "p-2.5",
         className,
       )}

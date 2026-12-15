@@ -24,6 +24,10 @@ pub enum ViewEvent {
         session_id: String,
         state: LoopDto,
     },
+    TurnActivityUpdated {
+        session_id: String,
+        activity: TurnActivityDto,
+    },
     SessionActivated {
         session_id: String,
     },

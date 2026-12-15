@@ -1,13 +1,11 @@
 import {
   Alert02Icon,
-  CpuIcon,
-  DollarSignIcon,
+  ArrowDown01Icon,
   FileCodeIcon,
-  Key01Icon,
   LayoutListIcon,
-  Maximize02Icon,
   RefreshIcon,
-  SparklesIcon,
+  SlidersHorizontalIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -47,12 +45,22 @@ import type {
   WorkspaceCatalogDto,
   WorkspaceOverviewDto,
 } from "@/protocol/generated"
+import type { AttentionActionsController } from "@/features/hub/use-attention-actions.ts"
+import type { AttentionItem } from "@/state/hub-attention.ts"
 import type { HubSessionViewState } from "@/state/hub-reducer.ts"
 
 import { Pending } from "@/components/pending.tsx"
 import { StatStrip } from "@/components/stat-strip.tsx"
+import { ToolbarBar } from "@/components/toolbar-bar.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx"
 import { cn } from "@/lib/utils.ts"
 import * as hubApi from "@/transport/hub-api.ts"
 
@@ -63,7 +71,7 @@ import {
   FlowAnnotatedEdge,
 } from "./flow-annotated-edge.tsx"
 import { type EnvNoteFlowNode, FlowEnvNote } from "./flow-env-note.tsx"
-import { FlowInspector } from "./flow-inspector.tsx"
+import { FlowInspector, type InspectorTab } from "./flow-inspector.tsx"
 import { type FlowCardNode, FlowNodeCard } from "./flow-node-card.tsx"
 import { FlowNodePalette } from "./flow-node-palette.tsx"
 import { FlowOutlineView } from "./flow-outline-view.tsx"
@@ -146,6 +154,9 @@ export interface HubFlowBoardProps {
   activitiesByAgent: Record<string, HubAgentActivityDto>
   sessionViews: Record<string, HubSessionViewState>
   threadsByAgent: Record<string, HubThreadSummaryDto[]>
+  attention?: AttentionActionsController
+  onInspectApproval?: (item: AttentionItem) => void
+  onAnswerQuestion?: (item: AttentionItem) => void
   onOpenChat: (agentId: string) => void
   onOpenSession: (sessionId: string) => void
   onOpenAgentForm: (agent?: HubAgentDto, template?: WorkerTemplateDto) => void
@@ -173,6 +184,9 @@ function HubFlowBoardInner({
   activitiesByAgent,
   sessionViews,
   threadsByAgent,
+  attention,
+  onInspectApproval,
+  onAnswerQuestion,
   onOpenChat,
   onOpenSession,
   onOpenAgentForm,
@@ -211,9 +225,9 @@ function HubFlowBoardInner({
     Set<string>
   >(() => new Set())
   const [inspectorTabRequest, setInspectorTabRequest] = useState<{
-    tab: "ongoing" | "plan" | "done" | "setup"
+    tab: InspectorTab
     seq: number
-  }>({ tab: "ongoing", seq: 0 })
+  }>({ tab: "live", seq: 0 })
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
@@ -1104,249 +1118,242 @@ function HubFlowBoardInner({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="border-border bg-background/95 flex flex-wrap items-center gap-1.5 border-b px-3 py-2 backdrop-blur-sm">
-        <FlowNodePalette
-          templates={templates}
-          onAddWorker={(tpl) => onOpenAgentForm(undefined, tpl)}
-          onAddNote={handleAddNote}
-          onAddGroup={handleAddGroup}
-          onOpenWorkspaceSettings={onOpenWorkspaceSettings}
-        />
-
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={handleTidyLayout}
-        >
-          <HugeiconsIcon
-            icon={SparklesIcon}
-            strokeWidth={2}
-            className="size-3"
-            aria-hidden="true"
-          />
-          <span>Tidy</span>
-        </Button>
-
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={() => void reactFlow.fitView({ padding: 0.16 })}
-        >
-          <HugeiconsIcon
-            icon={Maximize02Icon}
-            strokeWidth={2}
-            className="size-3"
-            aria-hidden="true"
-          />
-          <span>Fit</span>
-        </Button>
-
-        <div className="border-border flex items-center gap-1 border-l pl-2">
-          <Button
-            type="button"
-            size="xs"
-            variant={showAllSubagents ? "secondary" : "outline"}
-            aria-pressed={showAllSubagents}
-            onClick={() => {
-              const next = !showAllSubagents
-              setShowAllSubagents(next)
-              if (next && board.collapsed_lanes.includes("subagents")) {
-                scheduleBoardSave((prev) => ({
-                  ...prev,
-                  collapsed_lanes: prev.collapsed_lanes.filter(
-                    (id) => id !== "subagents",
-                  ),
-                }))
-              } else if (!next) {
-                setExpandedSubagentOwners(new Set())
-              }
-            }}
-          >
-            <HugeiconsIcon
-              icon={CpuIcon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
+      <ToolbarBar
+        ariaLabel="Board toolbar"
+        left={
+          <>
+            <FlowNodePalette
+              templates={templates}
+              onAddWorker={(tpl) => onOpenAgentForm(undefined, tpl)}
+              onAddNote={handleAddNote}
+              onAddGroup={handleAddGroup}
+              onOpenWorkspaceSettings={onOpenWorkspaceSettings}
             />
-            <span>Subagents</span>
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant={showEnvNote ? "secondary" : "outline"}
-            aria-pressed={showEnvNote}
-            onClick={() => setShowEnvNote((v) => !v)}
-          >
-            <HugeiconsIcon
-              icon={Key01Icon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
+            <StatStrip
+              ariaLabel="Board status"
+              items={[
+                {
+                  id: "running",
+                  label: "running",
+                  value: boardStats.running.length,
+                  tone: boardStats.running.length > 0 ? "info" : "neutral",
+                },
+                {
+                  id: "blocked",
+                  label: "blocked",
+                  value: boardStats.blocked.length,
+                  tone: boardStats.blocked.length > 0 ? "warning" : "neutral",
+                },
+                {
+                  id: "open",
+                  label: "open tasks",
+                  value: boardStats.openTasks,
+                },
+                {
+                  id: "done",
+                  label: "done tasks",
+                  value: boardStats.doneTasks,
+                  tone: boardStats.doneTasks > 0 ? "success" : "neutral",
+                },
+                {
+                  id: "spend",
+                  label: "spend",
+                  value: `$${boardStats.spend.toFixed(2)}`,
+                  tone: boardStats.spend >= 1 ? "warning" : "neutral",
+                },
+              ]}
             />
-            <span>Env note</span>
-          </Button>
-        </div>
+            {saveState !== "idle" && (
+              <Pending
+                status={
+                  saveState === "pending"
+                    ? "pending"
+                    : saveState === "saved"
+                      ? "ok"
+                      : "error"
+                }
+                label={
+                  saveState === "pending"
+                    ? "Saving…"
+                    : saveState === "saved"
+                      ? "Saved"
+                      : (saveError ?? "Save failed")
+                }
+              />
+            )}
+          </>
+        }
+        right={
+          <>
+            <div
+              role="group"
+              aria-label="Board lanes"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {laneStats.map((lane) => {
+                const collapsed = board.collapsed_lanes.includes(lane.lane)
+                return (
+                  <Button
+                    key={lane.lane}
+                    type="button"
+                    size="xs"
+                    variant={collapsed ? "outline" : "secondary"}
+                    aria-pressed={!collapsed}
+                    aria-label={`${lane.lane} lane: ${lane.count} nodes. ${collapsed ? "Show" : "Hide"} lane`}
+                    disabled={lane.count === 0}
+                    onClick={() => toggleLane(lane.lane)}
+                  >
+                    <span className="capitalize">{lane.lane}</span>
+                    <span className="font-mono tabular-nums">{lane.count}</span>
+                    {lane.running > 0 && (
+                      <span className="text-info font-mono tabular-nums">
+                        {lane.running}▶
+                      </span>
+                    )}
+                  </Button>
+                )
+              })}
+            </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="xs"
-            variant={diagnoseOpen ? "default" : "outline"}
-            aria-expanded={diagnoseOpen}
-            onClick={() => {
-              setDiagnoseNow(Date.now())
-              setDiagnoseOpen((v) => !v)
-            }}
-          >
-            <span>Diagnose</span>
-          </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={diagnoseOpen ? "default" : "outline"}
+              aria-expanded={diagnoseOpen}
+              onClick={() => {
+                setDiagnoseNow(Date.now())
+                setDiagnoseOpen((v) => !v)
+              }}
+            >
+              <span>Diagnose</span>
+            </Button>
 
-          <Button
-            type="button"
-            size="xs"
-            variant={costTint ? "default" : "outline"}
-            aria-pressed={costTint}
-            onClick={() => setCostTint((v) => !v)}
-          >
-            <HugeiconsIcon
-              icon={DollarSignIcon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
-            />
-            <span>Cost</span>
-          </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={outlineOpen ? "default" : "outline"}
+              aria-pressed={outlineOpen}
+              onClick={() => setOutlineOpen((v) => !v)}
+            >
+              <HugeiconsIcon
+                icon={LayoutListIcon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+              <span>Outline</span>
+              <Badge variant="secondary" className="text-3xs ml-0.5">
+                O
+              </Badge>
+            </Button>
 
-          <Button
-            type="button"
-            size="xs"
-            variant={outlineOpen ? "default" : "outline"}
-            aria-pressed={outlineOpen}
-            onClick={() => setOutlineOpen((v) => !v)}
-          >
-            <HugeiconsIcon
-              icon={LayoutListIcon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
-            />
-            <span>Outline</span>
-            <Badge variant="secondary" className="text-3xs ml-0.5">
-              O
-            </Badge>
-          </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="gap-1"
+                  >
+                    <HugeiconsIcon
+                      icon={SlidersHorizontalIcon}
+                      strokeWidth={2}
+                      className="size-3"
+                      aria-hidden="true"
+                    />
+                    <span>View</span>
+                    <HugeiconsIcon
+                      icon={ArrowDown01Icon}
+                      strokeWidth={2}
+                      className="size-3"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem onClick={() => void reactFlow.fitView({ padding: 0.16 })}>
+                  Fit canvas
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={handleTidyLayout}>
+                  Tidy layout
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => {
+                    const next = !showAllSubagents
+                    setShowAllSubagents(next)
+                    if (next && board.collapsed_lanes.includes("subagents")) {
+                      scheduleBoardSave((prev) => ({
+                        ...prev,
+                        collapsed_lanes: prev.collapsed_lanes.filter(
+                          (id) => id !== "subagents",
+                        ),
+                      }))
+                    } else if (!next) {
+                      setExpandedSubagentOwners(new Set())
+                    }
+                  }}
+                >
+                  <span>Show subagents</span>
+                  {showAllSubagents && (
+                    <HugeiconsIcon
+                      icon={Tick02Icon}
+                      strokeWidth={2}
+                      className="text-primary ml-auto size-3.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setShowEnvNote((v) => !v)}>
+                  <span>Env note</span>
+                  {showEnvNote && (
+                    <HugeiconsIcon
+                      icon={Tick02Icon}
+                      strokeWidth={2}
+                      className="text-primary ml-auto size-3.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setCostTint((v) => !v)}>
+                  <span>Cost badges</span>
+                  {costTint && (
+                    <HugeiconsIcon
+                      icon={Tick02Icon}
+                      strokeWidth={2}
+                      className="text-primary ml-auto size-3.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => setExportOpen(true)}
-          >
-            <HugeiconsIcon
-              icon={FileCodeIcon}
-              strokeWidth={2}
-              className="size-3"
-              aria-hidden="true"
-            />
-            <span>Export blueprint</span>
-          </Button>
-        </div>
-      </div>
-
-      {saveState !== "idle" && (
-        <div className="border-border/60 flex items-center gap-2 border-b px-3 py-1 text-xs">
-          <Pending
-            status={
-              saveState === "pending"
-                ? "pending"
-                : saveState === "saved"
-                  ? "ok"
-                  : "error"
-            }
-            label={
-              saveState === "pending"
-                ? "Saving board…"
-                : saveState === "saved"
-                  ? "Board saved"
-                  : (saveError ?? "Save failed")
-            }
-          />
-        </div>
-      )}
-
-      <div className="border-border/60 flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
-        <StatStrip
-          ariaLabel="Board status"
-          items={[
-            {
-              id: "running",
-              label: "running",
-              value: boardStats.running.length,
-              tone: boardStats.running.length > 0 ? "info" : "neutral",
-            },
-            {
-              id: "blocked",
-              label: "blocked",
-              value: boardStats.blocked.length,
-              tone: boardStats.blocked.length > 0 ? "warning" : "neutral",
-            },
-            {
-              id: "open",
-              label: "open tasks",
-              value: boardStats.openTasks,
-            },
-            {
-              id: "done",
-              label: "done tasks",
-              value: boardStats.doneTasks,
-              tone: boardStats.doneTasks > 0 ? "success" : "neutral",
-            },
-            {
-              id: "spend",
-              label: "spend",
-              value: `$${boardStats.spend.toFixed(2)}`,
-              tone: boardStats.spend >= 1 ? "warning" : "neutral",
-            },
-          ]}
-        />
-        <div
-          role="group"
-          aria-label="Board lanes"
-          className="ml-auto flex flex-wrap items-center gap-1"
-        >
-          {laneStats.map((lane) => {
-            const collapsed = board.collapsed_lanes.includes(lane.lane)
-            return (
-              <Button
-                key={lane.lane}
-                type="button"
-                size="xs"
-                variant={collapsed ? "outline" : "secondary"}
-                aria-pressed={!collapsed}
-                aria-label={`${lane.lane} lane: ${lane.count} nodes. ${collapsed ? "Show" : "Hide"} lane`}
-                disabled={lane.count === 0}
-                onClick={() => toggleLane(lane.lane)}
-              >
-                <span className="capitalize">{lane.lane}</span>
-                <span className="font-mono tabular-nums">{lane.count}</span>
-                {lane.running > 0 && (
-                  <span className="text-info font-mono tabular-nums">
-                    {lane.running}▶
-                  </span>
-                )}
-              </Button>
-            )
-          })}
-        </div>
-      </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => setExportOpen(true)}
+            >
+              <HugeiconsIcon
+                icon={FileCodeIcon}
+                strokeWidth={2}
+                className="size-3"
+                aria-hidden="true"
+              />
+              <span>Export blueprint</span>
+            </Button>
+          </>
+        }
+      />
 
       {diagnoseOpen && (
         <div
           role="region"
           aria-label="Workspace diagnose"
-          className="border-border/60 grid grid-cols-2 gap-x-6 gap-y-1 border-b px-3 py-2 text-xs md:grid-cols-3"
+          className="border-hairline grid grid-cols-2 gap-x-6 gap-y-1 border-b px-3 py-2 text-xs md:grid-cols-3"
         >
           {workspaceDiagnose.totalRuns === 0 ? (
             <p className="text-muted-foreground text-2xs col-span-full">
@@ -1487,7 +1494,7 @@ function HubFlowBoardInner({
               setSelectedNodeId(id)
               setSelectedEdgeId(null)
               setInspectorTabRequest((prev) => ({
-                tab: "ongoing",
+                tab: "live",
                 seq: prev.seq + 1,
               }))
             }}
@@ -1515,7 +1522,7 @@ function HubFlowBoardInner({
                 setSelectedNodeId(node.id)
                 setSelectedEdgeId(null)
                 setInspectorTabRequest((prev) => ({
-                  tab: "ongoing",
+                  tab: "live",
                   seq: prev.seq + 1,
                 }))
               }}
@@ -1529,7 +1536,7 @@ function HubFlowBoardInner({
                 onInspectSession(null)
               }}
             >
-              <Background />
+              <Background gap={22} size={1} />
               <Controls />
               <MiniMap pannable zoomable />
             </ReactFlow>
@@ -1555,6 +1562,9 @@ function HubFlowBoardInner({
           sessionViews={sessionViews}
           threadsByAgent={threadsByAgent}
           busy={busy}
+          attention={attention}
+          onInspectApproval={onInspectApproval}
+          onAnswerQuestion={onAnswerQuestion}
           onClose={() => {
             setSelectedNodeId(null)
             setSelectedEdgeId(null)
@@ -1580,10 +1590,10 @@ function HubFlowBoardInner({
               )
               .finally(() => setBusy(false))
           }}
-          onRunPrompt={async (agentId, prompt) => {
+          onRunPrompt={async (agentId, prompt, newThread = false) => {
             setBusy(true)
             try {
-              await hubApi.runHubAgent(agentId, { prompt, new_thread: false })
+              await hubApi.runHubAgent(agentId, { prompt, new_thread: newThread })
               onRefresh()
             } catch (e) {
               onError(
@@ -1593,15 +1603,39 @@ function HubFlowBoardInner({
               setBusy(false)
             }
           }}
+          onSendSessionPrompt={async (sessionId, prompt) => {
+            setBusy(true)
+            try {
+              await hubApi.submitHubSessionPrompt(sessionId, prompt)
+              const ev = await hubApi.fetchHubSessionEvents(sessionId, null, 80)
+              onSessionEventsLoaded(ev)
+              onRefresh()
+            } catch (e) {
+              onError(
+                e instanceof Error ? e.message : "Failed to send prompt",
+              )
+            } finally {
+              setBusy(false)
+            }
+          }}
           onSteerRun={async (runId, steer) => {
             setBusy(true)
             try {
-              await hubApi.amendHubRun(runId, {
+              const updated = await hubApi.amendHubRun(runId, {
                 steer,
                 approval_mode: null,
                 max_session_tokens: null,
                 max_cost_usd: null,
               })
+              const sid =
+                updated?.session_id ??
+                runs.find((r) => r.id === runId)?.session_id
+              if (sid) {
+                const resp = await hubApi.fetchHubSessionEvents(sid, null, 100)
+                if (resp && Array.isArray(resp.entries)) {
+                  onSessionEventsLoaded(resp)
+                }
+              }
             } catch (e) {
               onError(
                 e instanceof Error ? e.message : "Failed to steer active run",
@@ -1625,7 +1659,7 @@ function HubFlowBoardInner({
             setBusy(true)
             try {
               await hubApi.continueHubRun(runId, {
-                prompt: "",
+                prompt: "Continue from where you left off.",
                 inspected: false,
                 inspection_note: null,
               })

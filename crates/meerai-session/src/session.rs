@@ -1424,6 +1424,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_uses_session_cwd_for_git_and_project_root_instead_of_config_workspace() {
+        let root = temp_root("cwd-git-root");
+        let launch_dir = temp_root("cwd-launch-dir");
+        let target_ws = temp_root("cwd-target-ws");
+
+        let launch_git = launch_dir.join(".git");
+        fs::create_dir_all(launch_git.join("refs").join("heads"))
+            .await
+            .unwrap();
+        fs::write(launch_git.join("HEAD"), b"ref: refs/heads/launch-branch\n")
+            .await
+            .unwrap();
+        fs::write(
+            launch_git.join("refs").join("heads").join("launch-branch"),
+            GIT_SHA,
+        )
+        .await
+        .unwrap();
+        fs::create_dir_all(&target_ws).await.unwrap();
+
+        let config = SessionConfig {
+            root: root.clone(),
+            workspace: launch_dir.clone(),
+        };
+        let session = Session::open_or_create(&config, SessionId::new(), target_ws.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(session.meta().cwd, target_ws);
+        assert!(session.meta().git_branch.is_none());
+        assert!(session.meta().git_sha.is_none());
+
+        let store = storage::open(&root).unwrap();
+        let stored_project_root: String = store
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT project_root FROM sessions WHERE id = ?1",
+                    [session.id().as_str()],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored_project_root, target_ws.to_str().unwrap());
+
+        let sid = session.id().clone();
+        drop(session);
+
+        let reopened = Session::open(&config, sid, launch_dir.clone())
+            .await
+            .unwrap();
+        assert_eq!(reopened.meta().cwd, target_ws);
+        assert!(reopened.meta().git_branch.is_none());
+        assert!(reopened.meta().git_sha.is_none());
+
+        drop(reopened);
+        fs::remove_dir_all(&root).await.unwrap();
+        fs::remove_dir_all(&launch_dir).await.unwrap();
+        fs::remove_dir_all(&target_ws).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn set_title_and_set_model_persist_and_bump_updated_at() {
         let root = temp_root("meta-fields");
         let config = config(&root);

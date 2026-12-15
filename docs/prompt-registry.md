@@ -27,8 +27,7 @@ The registry holds:
 - the runtime notices (step limit, no progress, repeated read, drift,
   repeated batch, recovery),
 - the loop phase prompts,
-- the workspace scaffold text,
-- the autonomy wake prompt.
+- the workspace scaffold text.
 
 Tool *parameter* descriptions stay beside their `schemars` schema because they
 are part of the schema contract. The lint caps their size instead.

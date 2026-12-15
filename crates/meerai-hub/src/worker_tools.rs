@@ -46,16 +46,16 @@ impl Toolset for HubWorkerToolset {
                     "properties": {
                         "kind": {
                             "type": "string",
-                            "enum": ["mcp", "working_dir", "subagent", "tool"],
+                            "enum": ["mcp", "working_dir", "subagent", "tool", "network"],
                             "description": "Capability category"
                         },
                         "target": {
                             "type": "string",
-                            "description": "Server name, directory path, subagent type, or tool name"
+                            "description": "Server name, directory path, subagent type, tool name, or egress hostname/domain (e.g. graph.facebook.com or *.facebook.com)"
                         },
                         "level": {
                             "type": "string",
-                            "description": "read or read_write for working_dir; ask or allow otherwise"
+                            "description": "read or read_write for working_dir; allow for network; ask or allow otherwise"
                         },
                         "reason": {
                             "type": "string",
@@ -141,7 +141,7 @@ impl Toolset for HubWorkerToolset {
                 let parsed: Args = serde_json::from_str(args).map_err(ToolError::WrongArguments)?;
                 let req = self
                     .runner
-                    .request_worker_permission(
+                    .request_worker_permission_and_wait(
                         &self.worker_id,
                         self.session_id.as_deref(),
                         parsed.kind,
@@ -149,6 +149,7 @@ impl Toolset for HubWorkerToolset {
                         parsed.level,
                         parsed.reason,
                     )
+                    .await
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 let text = serde_json::to_string_pretty(&req)
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;

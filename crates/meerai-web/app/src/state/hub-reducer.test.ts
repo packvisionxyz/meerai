@@ -33,8 +33,8 @@ const WORKSPACE: WorkspaceOverviewDto = {
     mcp_trust: "absent",
     hooks_trust: "absent",
     tools_trust: "absent",
-    telegram_trust: "absent",
     crons_trust: "absent",
+    connectors_trust: "absent",
     hub_yml_trust: "absent",
     warnings: [],
   },
@@ -632,5 +632,99 @@ describe("hubReducer", () => {
     expect(countPendingRequests(state, "/b")).toBe(2)
     expect(countPendingRequests(state, "/missing")).toBe(0)
     expect(countPendingRequests(state, null)).toBe(0)
+  })
+
+  it("keeps explicit new thread blank across thread list refreshes until a session is opened", () => {
+    let state = createInitialHubState()
+    state = reduceHubState(state, {
+      type: "openChatSession",
+      sessionId: "hs-1",
+      agentId: "orch-1",
+    })
+    expect(state.chatThreadSelection).toBe("auto")
+
+    state = reduceHubState(state, {
+      type: "startNewChatThread",
+      agentId: "orch-1",
+    })
+    expect(state.activeChatAgentId).toBe("orch-1")
+    expect(state.activeChatSessionId).toBeNull()
+    expect(state.chatThreadSelection).toBe("new")
+
+    state = reduceHubState(state, {
+      type: "setAgentThreads",
+      agentId: "orch-1",
+      threads: [
+        {
+          session_id: "hs-1",
+          agent_id: "orch-1",
+          title: "Main Hub Thread",
+          created_at_ms: 1,
+          updated_at_ms: 2,
+        },
+      ],
+    })
+    expect(state.activeChatSessionId).toBeNull()
+    expect(state.chatThreadSelection).toBe("new")
+
+    state = reduceHubState(state, {
+      type: "closeChatSession",
+      sessionId: "hs-other",
+    })
+    expect(state.activeChatSessionId).toBeNull()
+    expect(state.chatThreadSelection).toBe("new")
+
+    state = reduceHubState(state, {
+      type: "openChatSession",
+      sessionId: "hs-2",
+      agentId: "orch-1",
+    })
+    expect(state.activeChatSessionId).toBe("hs-2")
+    expect(state.chatThreadSelection).toBe("auto")
+
+    state = reduceHubState(state, {
+      type: "startNewChatThread",
+      agentId: "orch-1",
+    })
+    expect(state.chatThreadSelection).toBe("new")
+
+    state = reduceHubState(state, {
+      type: "selectChatAgent",
+      agentId: "orch-1",
+    })
+    expect(state.activeChatSessionId).toBe("hs-1")
+    expect(state.chatThreadSelection).toBe("auto")
+  })
+
+  it("upserts an updated or new workspace without dropping others", () => {
+    const first: WorkspaceOverviewDto = {
+      ...WORKSPACE,
+      workspace: "/repo/one",
+      worker_count: 1,
+    }
+    const second: WorkspaceOverviewDto = {
+      ...WORKSPACE,
+      workspace: "/repo/two",
+      worker_count: 2,
+    }
+    let state = reduceHubState(createInitialHubState(), {
+      type: "setWorkspaces",
+      workspaces: [first],
+    })
+    state = reduceHubState(state, {
+      type: "upsertWorkspace",
+      workspace: second,
+    })
+    expect(state.workspaces.map((w) => w.workspace)).toEqual([
+      "/repo/one",
+      "/repo/two",
+    ])
+
+    const firstUpdated: WorkspaceOverviewDto = { ...first, worker_count: 5 }
+    state = reduceHubState(state, {
+      type: "upsertWorkspace",
+      workspace: firstUpdated,
+    })
+    expect(state.workspaces).toEqual([firstUpdated, second])
   })
 })

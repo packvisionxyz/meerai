@@ -271,6 +271,7 @@ impl SessionTab {
                 }
                 self.is_running = true;
                 self.turn_id = Some(turn_id);
+                self.live_turn_activity = None;
                 self.usage = UsageStats::default();
                 self.metrics.turn_started_at = Some(Instant::now());
                 self.metrics.first_token_at = None;
@@ -645,6 +646,9 @@ impl SessionTab {
             }
             AgentEvent::LoopUpdated { state } => {
                 self.loop_state = Some(state);
+            }
+            AgentEvent::TurnActivityUpdated { activity } => {
+                self.live_turn_activity = Some(activity);
             }
             AgentEvent::LoopContinued { turn, max_turns } => {
                 self.transcript.push(TranscriptEntry::System {

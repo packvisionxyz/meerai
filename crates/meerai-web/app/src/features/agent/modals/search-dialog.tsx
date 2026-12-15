@@ -124,7 +124,7 @@ export function SearchDialog({
           </div>
           {error && <p className="text-destructive">{error}</p>}
 
-          <div className="border-border bg-surface-subtle/50 divide-border/60 grid min-h-75 grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-[280px_1fr] md:divide-x md:divide-y-0">
+          <div className="border-hairline bg-surface-subtle/50 divide-border/60 grid min-h-75 grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-[280px_1fr] md:divide-x md:divide-y-0">
             <div className="max-h-[52svh] space-y-1 overflow-y-auto p-2">
               {matches.map((m, i) => (
                 <button
@@ -157,7 +157,7 @@ export function SearchDialog({
             <div className="bg-surface text-2xs max-h-[52svh] overflow-auto p-3 font-mono">
               {preview ? (
                 <div>
-                  <div className="border-border text-faint mb-2 border-b pb-1.5">
+                  <div className="border-hairline text-faint mb-2 border-b pb-1.5">
                     {preview.title}
                   </div>
                   {preview.lines.map((line) => (

@@ -392,6 +392,7 @@ impl MultiTurnAgent {
             turn_id: turn_id.clone(),
             model: self.model.clone(),
         });
+        self.turn_activity = Some(activity::TurnActivityTracker::new(turn_id.clone()));
         self.log_event(
             event_tx,
             SessionEvent::TurnStarted {
@@ -439,6 +440,7 @@ impl MultiTurnAgent {
                 },
             )
             .await;
+            self.finish_turn_activity(event_tx);
             return (turn_id, Err(TurnError::config(anyhow!(reason))));
         }
         self.sync_system_message(event_tx).await;
@@ -459,6 +461,7 @@ impl MultiTurnAgent {
         let outcome = self
             .stream_turn(prompt, images, &turn_id, event_tx, cancel, inbox)
             .await;
+        self.finish_turn_activity(event_tx);
         self.emit_loop_updated(event_tx).await;
         let outcome = match outcome {
             Ok((text, reason)) => {
@@ -603,11 +606,11 @@ impl MultiTurnAgent {
             .with_capture_reasoning_content(true)
             .with_stream_header_timeout(STREAM_HEADER_TIMEOUT)
             .with_stream_read_timeout(STREAM_READ_TIMEOUT)
-            .with_extra_headers(Headers::from([
-                ("x-opencode-session", self.session_id.as_str()),
-                ("x-session-id", self.session_id.as_str()),
-                ("user-agent", MEERAI_USER_AGENT),
-            ]));
+            .with_extra_headers(session_headers(
+                self.provider.as_deref(),
+                Some(&self.model),
+                &self.session_id,
+            ));
         if !plan_usage
             && self
                 .harness
@@ -702,7 +705,9 @@ impl MultiTurnAgent {
         let mut repeated_tool_batches = 0usize;
 
         for step_index in 0..total_steps {
+            self.set_activity_step(step_index + 1);
             if cancel.is_cancelled() {
+                self.finish_turn_activity(event_tx);
                 return Ok(aborted(event_tx, turn_id));
             }
             if let Some(ended) = self.enforce_turn_deadline(&clock, turn_id, event_tx).await {
@@ -710,6 +715,7 @@ impl MultiTurnAgent {
             }
             if self.drain_inbox(event_tx, inbox.as_deref_mut()).await {
                 cancel.cancel();
+                self.finish_turn_activity(event_tx);
                 return Ok(aborted(event_tx, turn_id));
             }
             if let Some(pending) = self.pending_compact.take() {
@@ -736,6 +742,7 @@ impl MultiTurnAgent {
                 tool_count: self.tools.len(),
             };
             if let StepAction::Stop { reason } = self.run_before_step(&mut plan) {
+                self.finish_turn_activity(event_tx);
                 return Ok(completed(event_tx, turn_id, reason.unwrap_or_default()));
             }
 
@@ -751,7 +758,10 @@ impl MultiTurnAgent {
                     .await
                 {
                     BudgetOutcome::Continue => {}
-                    BudgetOutcome::Cancelled => return Ok(aborted(event_tx, turn_id)),
+                    BudgetOutcome::Cancelled => {
+                        self.finish_turn_activity(event_tx);
+                        return Ok(aborted(event_tx, turn_id));
+                    }
                     BudgetOutcome::Declined { detail } => {
                         let _ = event_tx.send(AgentEvent::Error {
                             code: ErrorCode::Budget,
@@ -766,6 +776,7 @@ impl MultiTurnAgent {
                             },
                         )
                         .await;
+                        self.finish_turn_activity(event_tx);
                         return Ok(failed(event_tx, turn_id, TOKEN_BUDGET_DECLINED.to_string()));
                     }
                 }
@@ -788,12 +799,16 @@ impl MultiTurnAgent {
                         .await
                     {
                         BudgetOutcome::Continue => {}
-                        BudgetOutcome::Cancelled => return Ok(aborted(event_tx, turn_id)),
+                        BudgetOutcome::Cancelled => {
+                            self.finish_turn_activity(event_tx);
+                            return Ok(aborted(event_tx, turn_id));
+                        }
                         BudgetOutcome::Declined { detail } => {
                             let _ = event_tx.send(AgentEvent::Error {
                                 code: ErrorCode::Budget,
                                 message: detail.clone(),
                             });
+                            self.finish_turn_activity(event_tx);
                             return Ok(failed(event_tx, turn_id, detail));
                         }
                     }
@@ -913,7 +928,7 @@ impl MultiTurnAgent {
                     final_step,
                     event_tx,
                     &cancel,
-                    clock,
+                    &mut clock,
                 )
                 .await
             {
@@ -927,6 +942,7 @@ impl MultiTurnAgent {
                         },
                     )
                     .await;
+                    self.finish_turn_activity(event_tx);
                     return Ok(aborted(event_tx, turn_id));
                 }
                 Err(StepFailure::Error(error)) => {
@@ -1185,14 +1201,11 @@ impl MultiTurnAgent {
                             cancel: &cancel,
                             inbox: inbox.as_deref_mut(),
                         },
-                        clock,
+                        &mut clock,
                     )
                     .await
                 {
-                    Ok((summary, paused)) => {
-                        clock.pause(paused);
-                        summary
-                    }
+                    Ok(summary) => summary,
                     Err(error) => {
                         self.log_step_ended(
                             event_tx,
@@ -1229,14 +1242,17 @@ impl MultiTurnAgent {
             self.emit_loop_updated(event_tx).await;
 
             if cancel.is_cancelled() {
+                self.finish_turn_activity(event_tx);
                 return Ok(aborted(event_tx, turn_id));
             }
 
             if let Some(ended) = self.enforce_turn_deadline(&clock, turn_id, event_tx).await {
                 return Ok(ended);
             }
+            clock.restart();
 
             if let Some(reason) = stop_reason {
+                self.finish_turn_activity(event_tx);
                 return Ok(completed(event_tx, turn_id, reason));
             }
 
@@ -1341,6 +1357,7 @@ impl MultiTurnAgent {
 
             if tool_calls.is_empty() {
                 if self.drain_inbox(event_tx, inbox.as_deref_mut()).await {
+                    self.finish_turn_activity(event_tx);
                     return Ok(aborted(event_tx, turn_id));
                 }
                 if self.apply_pending_steers(event_tx).await {
@@ -1391,6 +1408,7 @@ impl MultiTurnAgent {
                     .await;
                     continue;
                 }
+                self.finish_turn_activity(event_tx);
                 return Ok(completed(event_tx, turn_id, final_text));
             }
         }
@@ -1409,11 +1427,12 @@ impl MultiTurnAgent {
     }
 
     async fn collect_stream(
-        &self,
+        &mut self,
         request: ChatRequest,
         options: &ChatOptions,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
+        clock: &mut TurnClock,
     ) -> Result<CollectedStream, StreamFailure> {
         let _routing_permit = match self
             .harness
@@ -1422,6 +1441,7 @@ impl MultiTurnAgent {
         {
             Some(coordinator) => {
                 let provider = crate::routing::provider_of(&self.model);
+                self.enter_activity_phase(TurnPhase::RoutingWait, Some(provider.clone()), event_tx);
                 let permit = tokio::select! {
                     _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
                     permit = coordinator.acquire(&provider) => permit,
@@ -1438,12 +1458,33 @@ impl MultiTurnAgent {
             }
             None => None,
         };
+        let provider_label = self
+            .provider
+            .clone()
+            .unwrap_or_else(|| provider_of(&self.model));
+        if let Some(tracker) = &mut self.turn_activity {
+            tracker.start_llm_request(provider_label, event_tx);
+        }
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel();
+        let wire_sink = Arc::new(activity::WireFrameSink::new(frame_tx));
+        let stream_options = options.clone().with_raw_frame_sink_arc(wire_sink.clone());
+        let started = Instant::now();
         let streamer = self.streamer.clone();
-        let mut stream = tokio::select! {
-            _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
-            result = streamer.stream_chat(self.provider.as_deref(), &self.model, request, options) => {
-                result.map_err(|error| StreamFailure::Provider { error, items: Vec::new() })?
-            }
+        let mut stream = match clock.remaining() {
+            Some(remaining) => tokio::select! {
+                _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
+                _ = tokio::time::sleep(remaining) => return Err(StreamFailure::WallClock),
+                result = streamer.stream_chat(self.provider.as_deref(), &self.model, request, &stream_options) => {
+                    result.map_err(|error| StreamFailure::Provider { error, items: Vec::new() })?
+                }
+            },
+            None if clock.max_secs != 0 => return Err(StreamFailure::WallClock),
+            None => tokio::select! {
+                _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
+                result = streamer.stream_chat(self.provider.as_deref(), &self.model, request, &stream_options) => {
+                    result.map_err(|error| StreamFailure::Provider { error, items: Vec::new() })?
+                }
+            },
         };
 
         let mut text = String::new();
@@ -1452,64 +1493,145 @@ impl MultiTurnAgent {
         let mut text_item_id: Option<ItemId> = None;
         let mut reasoning_item_id: Option<ItemId> = None;
         let mut end: Option<StreamEnd> = None;
-        let started = Instant::now();
         let mut events = 0usize;
+        let mut frame_rx_closed = false;
+
+        enum LoopPick {
+            Stream(Option<Result<ChatStreamEvent>>),
+            Frame(Option<activity::WireFrameSample>),
+        }
 
         loop {
-            tokio::select! {
-                _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
-                next_item = stream.next() => {
-                    match next_item {
-                        Some(Ok(event)) => {
-                            events += 1;
-                            match event {
-                                ChatStreamEvent::Chunk(chunk) => {
-                                    if !chunk.content.is_empty() {
-                                        text.push_str(&chunk.content);
-                                        let item_id = text_item_id
-                                            .get_or_insert_with(|| start_text_item(event_tx));
-                                        let _ = event_tx.send(AgentEvent::ItemDelta {
-                                            item_id: item_id.clone(),
-                                            delta: ItemDelta::AgentText(chunk.content),
-                                        });
-                                    }
+            let pick = match clock.remaining() {
+                Some(remaining) => tokio::select! {
+                    _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
+                    _ = tokio::time::sleep(remaining) => return Err(StreamFailure::WallClock),
+                    sample = frame_rx.recv(), if !frame_rx_closed => LoopPick::Frame(sample),
+                    next_item = stream.next() => LoopPick::Stream(next_item),
+                },
+                None if clock.max_secs != 0 => return Err(StreamFailure::WallClock),
+                None => tokio::select! {
+                    _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
+                    sample = frame_rx.recv(), if !frame_rx_closed => LoopPick::Frame(sample),
+                    next_item = stream.next() => LoopPick::Stream(next_item),
+                },
+            };
+            let next_item = match pick {
+                LoopPick::Frame(Some(sample)) => {
+                    if let Some(tracker) = &mut self.turn_activity {
+                        tracker.note_raw_frame(sample, event_tx);
+                    }
+                    continue;
+                }
+                LoopPick::Frame(None) => {
+                    frame_rx_closed = true;
+                    continue;
+                }
+                LoopPick::Stream(item) => item,
+            };
+            match next_item {
+                Some(Ok(event)) => {
+                    clock.restart();
+                    events += 1;
+                    match event {
+                        ChatStreamEvent::Chunk(chunk) => {
+                            if !chunk.content.is_empty() {
+                                if let Some(tracker) = &mut self.turn_activity {
+                                    tracker.sync_stream_probe(wire_sink.snapshot(None));
+                                    tracker.note_first_token(started.elapsed().as_millis() as u64);
+                                    tracker.note_provider_event(
+                                        TurnPhase::LlmStreaming,
+                                        Some("text".to_string()),
+                                        event_tx,
+                                    );
                                 }
-                                ChatStreamEvent::ReasoningChunk(chunk) => {
-                                    if !chunk.content.is_empty() {
-                                        reasoning.push_str(&chunk.content);
-                                        let item_id = reasoning_item_id
-                                            .get_or_insert_with(|| start_reasoning_item(event_tx));
-                                        let _ = event_tx.send(AgentEvent::ItemDelta {
-                                            item_id: item_id.clone(),
-                                            delta: ItemDelta::ReasoningSummary(chunk.content),
-                                        });
-                                    }
-                                }
-                                ChatStreamEvent::End(stream_end) => end = Some(stream_end),
-                                ChatStreamEvent::ToolCallChunk(chunk) => {
-                                    if let Some(existing) = tool_calls
-                                        .iter_mut()
-                                        .find(|call| call.call_id == chunk.tool_call.call_id)
-                                    {
-                                        *existing = chunk.tool_call;
-                                    } else {
-                                        tool_calls.push(chunk.tool_call);
-                                    }
-                                }
-                                ChatStreamEvent::Start
-                                | ChatStreamEvent::ThoughtSignatureChunk(_)
-                                | ChatStreamEvent::Heartbeat => {}
+                                text.push_str(&chunk.content);
+                                let item_id =
+                                    text_item_id.get_or_insert_with(|| start_text_item(event_tx));
+                                let _ = event_tx.send(AgentEvent::ItemDelta {
+                                    item_id: item_id.clone(),
+                                    delta: ItemDelta::AgentText(chunk.content),
+                                });
                             }
                         }
-                        Some(Err(error)) => {
-                            let items = [reasoning_item_id.clone(), text_item_id.clone()]
-                                .into_iter()
-                                .flatten()
-                                .collect();
-                            return Err(StreamFailure::Provider { error, items });
+                        ChatStreamEvent::ReasoningChunk(chunk) => {
+                            if !chunk.content.is_empty() {
+                                if let Some(tracker) = &mut self.turn_activity {
+                                    tracker.sync_stream_probe(wire_sink.snapshot(None));
+                                    tracker.note_first_token(started.elapsed().as_millis() as u64);
+                                    tracker.note_provider_event(
+                                        TurnPhase::LlmStreaming,
+                                        Some("reasoning".to_string()),
+                                        event_tx,
+                                    );
+                                }
+                                reasoning.push_str(&chunk.content);
+                                let item_id = reasoning_item_id
+                                    .get_or_insert_with(|| start_reasoning_item(event_tx));
+                                let _ = event_tx.send(AgentEvent::ItemDelta {
+                                    item_id: item_id.clone(),
+                                    delta: ItemDelta::ReasoningSummary(chunk.content),
+                                });
+                            }
                         }
-                        None => break,
+                        ChatStreamEvent::End(stream_end) => {
+                            if let Some(tracker) = &mut self.turn_activity {
+                                tracker.sync_stream_probe(wire_sink.snapshot(None));
+                                if let Some(phase) = tracker.current_phase() {
+                                    let detail = tracker.current_detail();
+                                    tracker.note_provider_event(phase, detail, event_tx);
+                                }
+                            }
+                            end = Some(stream_end);
+                        }
+                        ChatStreamEvent::ToolCallChunk(chunk) => {
+                            if let Some(tracker) = &mut self.turn_activity {
+                                tracker.sync_stream_probe(wire_sink.snapshot(None));
+                                tracker.note_first_token(started.elapsed().as_millis() as u64);
+                                let detail = (!chunk.tool_call.fn_name.is_empty())
+                                    .then(|| chunk.tool_call.fn_name.clone());
+                                tracker.note_provider_event(
+                                    TurnPhase::LlmToolArgs,
+                                    detail,
+                                    event_tx,
+                                );
+                            }
+                            if let Some(existing) = tool_calls
+                                .iter_mut()
+                                .find(|call| call.call_id == chunk.tool_call.call_id)
+                            {
+                                *existing = chunk.tool_call;
+                            } else {
+                                tool_calls.push(chunk.tool_call);
+                            }
+                        }
+                        ChatStreamEvent::Start => {}
+                        ChatStreamEvent::ThoughtSignatureChunk(_) | ChatStreamEvent::Heartbeat => {
+                            if let Some(tracker) = &mut self.turn_activity {
+                                let (phase, detail) = match tracker.current_phase() {
+                                    None
+                                    | Some(TurnPhase::LlmConnecting | TurnPhase::LlmWaiting) => {
+                                        (TurnPhase::LlmWaiting, tracker.current_detail())
+                                    }
+                                    Some(active) => (active, tracker.current_detail()),
+                                };
+                                tracker.note_provider_event(phase, detail, event_tx);
+                            }
+                        }
                     }
+                }
+                Some(Err(error)) => {
+                    let items = [reasoning_item_id.clone(), text_item_id.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    return Err(StreamFailure::Provider { error, items });
+                }
+                None => {
+                    if let Some(tracker) = &mut self.turn_activity {
+                        tracker.sync_stream_probe(wire_sink.snapshot(None));
+                    }
+                    break;
                 }
             }
         }
@@ -1565,7 +1687,7 @@ impl MultiTurnAgent {
         final_step: bool,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
-        clock: TurnClock,
+        clock: &mut TurnClock,
     ) -> Result<CollectedStream, StepFailure> {
         let mut overflow_retried = false;
         let mut transient_failures = 0usize;
@@ -1591,28 +1713,16 @@ impl MultiTurnAgent {
                 options.clone()
             };
 
-            let collected = match clock.remaining() {
-                Some(remaining) => match tokio::time::timeout(
-                    remaining,
-                    self.collect_stream(request, &attempt_options, event_tx, cancel),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => return Err(StepFailure::Error(clock.wall_clock_error())),
-                },
-                None if clock.max_secs != 0 => {
-                    return Err(StepFailure::Error(clock.wall_clock_error()));
-                }
-                None => {
-                    self.collect_stream(request, &attempt_options, event_tx, cancel)
-                        .await
-                }
-            };
+            let collected = self
+                .collect_stream(request, &attempt_options, event_tx, cancel, clock)
+                .await;
 
             match collected {
                 Ok(collected) => return Ok(collected),
                 Err(StreamFailure::Cancelled) => return Err(StepFailure::Cancelled),
+                Err(StreamFailure::WallClock) => {
+                    return Err(StepFailure::Error(clock.wall_clock_error()));
+                }
                 Err(StreamFailure::EmptyStream { detail, retryable }) => {
                     self.log_event(
                         event_tx,
@@ -1634,7 +1744,19 @@ impl MultiTurnAgent {
                             }
                         }
                         let delay = provider_backoff_with_jitter(transient_failures);
-                        sleep_for_retry(delay, cancel, clock).await?;
+                        if let Some(tracker) = &mut self.turn_activity {
+                            tracker.record_llm_retry(&detail);
+                        }
+                        self.enter_activity_phase(
+                            TurnPhase::LlmRetrying,
+                            Some(format!(
+                                "{}/{MAX_PROVIDER_ATTEMPTS} ({:.1}s)",
+                                transient_failures + 1,
+                                delay.as_secs_f64()
+                            )),
+                            event_tx,
+                        );
+                        sleep_for_retry(delay, cancel, *clock).await?;
                         continue;
                     }
 
@@ -1673,7 +1795,7 @@ impl MultiTurnAgent {
                                 CompactionTrigger::ContextOverflow,
                                 event_tx,
                                 cancel,
-                                Some(clock),
+                                Some(*clock),
                                 None,
                                 None,
                             )
@@ -1697,7 +1819,19 @@ impl MultiTurnAgent {
                             }
                         }
                         let delay = provider_retry_delay(status, &message, transient_failures);
-                        sleep_for_retry(delay, cancel, clock).await?;
+                        if let Some(tracker) = &mut self.turn_activity {
+                            tracker.record_llm_retry(&message);
+                        }
+                        self.enter_activity_phase(
+                            TurnPhase::LlmRetrying,
+                            Some(format!(
+                                "{}/{MAX_PROVIDER_ATTEMPTS} ({:.1}s)",
+                                transient_failures + 1,
+                                delay.as_secs_f64()
+                            )),
+                            event_tx,
+                        );
+                        sleep_for_retry(delay, cancel, *clock).await?;
                         continue;
                     }
 
@@ -1736,7 +1870,19 @@ impl MultiTurnAgent {
                                 }
                             }
                             let delay = provider_retry_delay(status, &message, transient_failures);
-                            sleep_for_retry(delay, cancel, clock).await?;
+                            if let Some(tracker) = &mut self.turn_activity {
+                                tracker.record_llm_retry(&message);
+                            }
+                            self.enter_activity_phase(
+                                TurnPhase::LlmRetrying,
+                                Some(format!(
+                                    "{}/{MAX_PROVIDER_ATTEMPTS} ({:.1}s)",
+                                    transient_failures + 1,
+                                    delay.as_secs_f64()
+                                )),
+                                event_tx,
+                            );
+                            sleep_for_retry(delay, cancel, *clock).await?;
                             continue;
                         }
                     }

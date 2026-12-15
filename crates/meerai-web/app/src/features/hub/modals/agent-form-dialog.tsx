@@ -1,4 +1,4 @@
-import { Search01Icon } from "@hugeicons/core-free-icons"
+import { Delete02Icon, Search01Icon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { type ReactNode, useEffect, useMemo, useState } from "react"
 
@@ -12,6 +12,7 @@ import type {
   HubPermissionLevel,
   HubToolProfile,
   HubWorkspaceIsolation,
+  NetworkAccessMode,
   ProvidersResponse,
   WorkerTemplateDto,
   WorkspaceCatalogDto,
@@ -42,6 +43,10 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs.tsx"
 import { Textarea } from "@/components/ui/textarea.tsx"
+import {
+  formatAllowlistEntry,
+  normalizeHostAllowlistEntry,
+} from "@/lib/network-allowlist.ts"
 import { cn } from "@/lib/utils.ts"
 import { createHubAgent, updateHubAgent } from "@/transport/hub-api.ts"
 
@@ -117,7 +122,7 @@ function ConfigSection({
   children: ReactNode
 }) {
   return (
-    <section className="border-border bg-surface-subtle/60 space-y-3 rounded-2xl border p-3.5">
+    <section className="border-hairline bg-surface-subtle/60 space-y-3 rounded-2xl border p-3.5">
       <div>
         <h3 className="text-foreground text-xs font-semibold">{title}</h3>
         {description && (
@@ -148,7 +153,7 @@ function GrantRow({
         "flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 transition-colors",
         active
           ? "border-primary/40 bg-surface-active/40"
-          : "border-border/60 bg-card/60",
+          : "border-hairline bg-panel/60",
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5">
@@ -226,6 +231,8 @@ export function AgentFormDialog({
   const [costWindow, setCostWindow] = useState<HubCostWindow>("daily")
   const [instructions, setInstructions] = useState("")
   const [caps, setCaps] = useState<HubAgentCapabilities>(defaultCaps())
+  const [netHostInput, setNetHostInput] = useState("")
+  const [netHostError, setNetHostError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -233,6 +240,8 @@ export function AgentFormDialog({
     if (!open) return
     setTab("general")
     setCapQuery("")
+    setNetHostInput("")
+    setNetHostError(null)
     setError(null)
     if (editingAgent) {
       setName(editingAgent.name)
@@ -295,7 +304,8 @@ export function AgentFormDialog({
     (caps.mcp_servers?.length ?? 0) +
     (caps.tools?.length ?? 0) +
     (caps.working_dirs?.length ?? 0) +
-    (caps.env_vars?.length ?? 0)
+    (caps.env_vars?.length ?? 0) +
+    (caps.network != null ? 1 : 0)
 
   const query = capQuery.trim().toLowerCase()
   const filteredSubagents = useMemo(
@@ -405,14 +415,36 @@ export function AgentFormDialog({
   }
 
   const resetGrants = () => {
-    setCaps((prev) => ({
+    setNetHostError(null)
+    setCaps({
       mcp_servers: [],
       working_dirs: [],
       subagents: [],
       tools: [],
       env_vars: [],
-      network: prev.network ?? null,
-    }))
+      network: null,
+    })
+  }
+
+  const handleAddNetworkHost = () => {
+    const res = normalizeHostAllowlistEntry(netHostInput)
+    if ("error" in res) {
+      setNetHostError(res.error)
+      return
+    }
+    setNetHostError(null)
+    setCaps((prev) => {
+      const existing = prev.network?.allowlist ?? []
+      if (existing.includes(res.pattern)) return prev
+      return {
+        ...prev,
+        network: {
+          mode: "allowlist",
+          allowlist: [...existing, res.pattern],
+        },
+      }
+    })
+    setNetHostInput("")
   }
 
   const handleSubmit = async () => {
@@ -493,7 +525,17 @@ export function AgentFormDialog({
     }
   }
 
+  const matchesNetworkSection =
+    !query ||
+    ["network", "egress", "outbound", "allowlist", "host", "domain"].some(
+      (kw) => kw.includes(query) || query.includes(kw),
+    ) ||
+    (caps.network?.allowlist ?? []).some((pattern) =>
+      formatAllowlistEntry(pattern).toLowerCase().includes(query),
+    )
+
   const hasVisibleCapabilities =
+    matchesNetworkSection ||
     filteredSubagents.length > 0 ||
     filteredMcpServers.length > 0 ||
     filteredEnvVars.length > 0 ||
@@ -851,7 +893,7 @@ export function AgentFormDialog({
 
             <TabsContent value="capabilities" className="space-y-3.5 pb-1">
               {!catalog ? (
-                <div className="border-border bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
+                <div className="border-hairline bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
                   Workspace capability catalog is not loaded yet.
                 </div>
               ) : (
@@ -886,9 +928,136 @@ export function AgentFormDialog({
                   </div>
 
                   {!hasVisibleCapabilities && (
-                    <div className="border-border bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
+                    <div className="border-hairline bg-surface-subtle/60 text-muted-foreground rounded-2xl border p-4 text-center">
                       No capabilities match "{capQuery.trim()}".
                     </div>
+                  )}
+
+                  {matchesNetworkSection && (
+                    <ConfigSection
+                      title="Network Egress"
+                      description="Optional override clamped by the workspace network policy ceiling."
+                    >
+                      <GrantRow
+                        label="Outbound network access"
+                        active={caps.network != null}
+                      >
+                        <Select
+                          value={caps.network?.mode ?? EMPTY_VALUE}
+                          onValueChange={(v) => {
+                            setNetHostError(null)
+                            if (!v || v === EMPTY_VALUE) {
+                              setCaps((prev) => ({ ...prev, network: null }))
+                              return
+                            }
+                            const mode = v as NetworkAccessMode
+                            setCaps((prev) => ({
+                              ...prev,
+                              network: {
+                                mode,
+                                allowlist: prev.network?.allowlist ?? [],
+                              },
+                            }))
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            aria-label="Agent network policy"
+                            className="w-40 shrink-0"
+                          >
+                            <SelectValue>
+                              {caps.network?.mode ?? "inherit workspace"}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent alignItemWithTrigger={false}>
+                            <SelectItem value={EMPTY_VALUE}>
+                              inherit workspace
+                            </SelectItem>
+                            <SelectItem value="deny">deny</SelectItem>
+                            <SelectItem value="allowlist">allowlist</SelectItem>
+                            <SelectItem value="allow_all">allow_all</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </GrantRow>
+
+                      {caps.network?.mode === "allowlist" && (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              value={netHostInput}
+                              onChange={(e) => {
+                                setNetHostInput(e.target.value)
+                                if (netHostError) setNetHostError(null)
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault()
+                                  handleAddNetworkHost()
+                                }
+                              }}
+                              placeholder="graph.facebook.com or *.facebook.com"
+                              aria-label="Agent allowlist host"
+                              className="h-7 min-w-44 flex-1 font-mono text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={!netHostInput.trim()}
+                              onClick={handleAddNetworkHost}
+                            >
+                              Add host
+                            </Button>
+                          </div>
+                          {netHostError && (
+                            <p className="text-destructive text-2xs">
+                              {netHostError}
+                            </p>
+                          )}
+                          {(caps.network.allowlist?.length ?? 0) > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {(caps.network.allowlist ?? []).map((pattern) => {
+                                const display = formatAllowlistEntry(pattern)
+                                return (
+                                  <div
+                                    key={pattern}
+                                    className="bg-background inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs"
+                                    title={
+                                      display === pattern ? undefined : pattern
+                                    }
+                                  >
+                                    <span>{display}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${display}`}
+                                      className="text-muted-foreground hover:text-destructive inline-flex items-center p-0.5"
+                                      onClick={() =>
+                                        setCaps((prev) => ({
+                                          ...prev,
+                                          network: prev.network
+                                            ? {
+                                                ...prev.network,
+                                                allowlist: (
+                                                  prev.network.allowlist ?? []
+                                                ).filter((e) => e !== pattern),
+                                              }
+                                            : null,
+                                        }))
+                                      }
+                                    >
+                                      <HugeiconsIcon
+                                        icon={Delete02Icon}
+                                        className="size-3"
+                                      />
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </ConfigSection>
                   )}
 
                   {filteredSubagents.length > 0 && (
@@ -1052,7 +1221,7 @@ export function AgentFormDialog({
 
         {error && <p className="text-destructive shrink-0 text-xs">{error}</p>}
 
-        <DialogFooter className="border-border/60 shrink-0 border-t pt-3">
+        <DialogFooter className="border-hairline shrink-0 border-t pt-3">
           <Button type="button" size="sm" variant="outline" onClick={onClose}>
             Cancel
           </Button>

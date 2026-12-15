@@ -810,4 +810,83 @@ describe("TranscriptScroll session scroll retention", () => {
     flushRaf()
     expect(viewport.scrollTop).toBe(1000)
   })
+
+  it("renders borderless activity trace lines with subtle outer chevron and hover-revealed child chevrons", () => {
+    const onToggleExpand = vi.fn()
+    const tab = {
+      ...makeTab("sess-trace", false),
+      entries: [
+        {
+          type: "user" as const,
+          data: { id: "u-1", turnId: "t-1", text: "Check files", atMs: 1 },
+        },
+        {
+          type: "assistant" as const,
+          data: {
+            id: "a-1",
+            text: "",
+            reasoning: "Inspecting workspace",
+            atMs: 2,
+          },
+        },
+        {
+          type: "toolCall" as const,
+          data: {
+            id: "tool-1",
+            name: "hub-follow",
+            args: "{}",
+            output: "ok",
+            status: "completed",
+            atMs: 3,
+          },
+        },
+      ],
+      expandedDigests: { "digest-a-1": true as const },
+    }
+
+    const { container } = render(
+      <TranscriptScroll
+        sessionId="sess-trace"
+        tab={tab}
+        connection="connected"
+        onToggleExpand={onToggleExpand}
+      />,
+    )
+
+    const traceLines = container.querySelectorAll('[data-slot="trace-line"]')
+    expect(traceLines.length).toBeGreaterThanOrEqual(3)
+    for (const line of traceLines) {
+      expect(line.className).not.toContain("bg-card")
+      expect(line.className).not.toContain("border-border")
+    }
+
+    const triggers = Array.from(
+      container.querySelectorAll('[data-slot="trace-collapsible-trigger"]'),
+    )
+    expect(triggers.length).toBeGreaterThanOrEqual(3)
+
+    const outerTrigger = triggers[0]!
+    const outerChevron = outerTrigger.querySelector('[data-slot="trace-icon"]:last-child')
+    expect(outerChevron?.className).toContain("opacity-45")
+
+    const toolTrigger = triggers.find((t) =>
+      t.textContent?.includes("hub-follow"),
+    )
+    expect(toolTrigger).toBeTruthy()
+    const toolChevron = toolTrigger?.querySelector('[data-slot="trace-icon"]:last-child')
+    expect(toolChevron?.className).toContain("opacity-0")
+
+    const thoughtTrigger = triggers.find((t) =>
+      t.textContent?.includes("Thought"),
+    )
+    expect(thoughtTrigger).toBeTruthy()
+    const thoughtChevron = thoughtTrigger?.querySelector('[data-slot="trace-icon"]:last-child')
+    expect(thoughtChevron?.className).toContain("opacity-0")
+
+    fireEvent.click(toolTrigger!)
+    expect(onToggleExpand).toHaveBeenCalledWith("sess-trace", "tool", "tool-1")
+
+    fireEvent.click(thoughtTrigger!)
+    expect(onToggleExpand).toHaveBeenCalledWith("sess-trace", "reasoning", "a-1")
+  })
 })

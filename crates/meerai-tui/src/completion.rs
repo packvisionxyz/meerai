@@ -8,7 +8,7 @@ use crate::workspace::{WorkspaceQuery, local_workspace};
 
 const MAX_VISIBLE_ITEMS: usize = 50;
 
-pub use meerai_commands::CommandSpec as SlashCommand;
+pub use meerai_commands::{CommandGroup, CommandSpec as SlashCommand};
 
 pub fn slash_commands_for_tui() -> Vec<&'static SlashCommand> {
     meerai_commands::COMMANDS
@@ -58,6 +58,7 @@ pub struct CompletionItem {
     pub insert_text: String,
     pub item_kind: CompletionItemKind,
     pub search: String,
+    pub group: Option<CommandGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +168,16 @@ impl CompletionEngine {
         let start = floor_char_boundary(input, start);
         let end = floor_char_boundary(input, end.max(start));
         input[start..end] == item.insert_text
+    }
+
+    pub fn selected_requires_arg(&self) -> bool {
+        let Some(item) = self.items.get(self.selected) else {
+            return false;
+        };
+        slash_commands_for_tui()
+            .into_iter()
+            .find(|spec| spec.name == item.label)
+            .is_some_and(|spec| spec.requires_arg())
     }
 
     pub fn refresh_files(&mut self) {
@@ -392,12 +403,18 @@ fn build_slash_candidates(query: &str) -> Vec<CompletionItem> {
                     insert_text: spec.insert(),
                     item_kind: CompletionItemKind::Plain,
                     search: target.to_string(),
+                    group: Some(spec.group),
                 },
             ))
         })
         .collect();
 
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.label.cmp(&b.1.label)));
+    scored.sort_by(|a, b| {
+        a.0.tier
+            .cmp(&b.0.tier)
+            .then_with(|| a.1.group.cmp(&b.1.group))
+            .then_with(|| a.1.label.cmp(&b.1.label))
+    });
     scored
         .into_iter()
         .take(MAX_VISIBLE_ITEMS)
@@ -421,6 +438,7 @@ fn build_model_candidates(models: &[(String, String)], query: &str) -> Vec<Compl
                     insert_text: name.clone(),
                     item_kind: CompletionItemKind::Plain,
                     search: name.clone(),
+                    group: None,
                 },
             ))
         })
@@ -522,6 +540,7 @@ fn build_definition_candidates(
                     },
                     item_kind: kind,
                     search,
+                    group: None,
                 },
             ))
         })
@@ -544,6 +563,7 @@ fn build_file_candidates(files: &[String], query: &str) -> Vec<CompletionItem> {
                     insert_text: format!("@{path} "),
                     item_kind: CompletionItemKind::File,
                     search: path.clone(),
+                    group: None,
                 },
             ))
         })
@@ -725,7 +745,10 @@ mod tests {
     #[test]
     fn acp_command_is_listed_and_completes() {
         assert!(slash_commands_for_tui().into_iter().any(|spec| {
-            spec.name == "/acp" && spec.desc == "Start an ACP session (agy)" && !spec.takes_arg
+            spec.name == "/acp"
+                && spec.desc == "Start an ACP session (agy, claude, codex)"
+                && spec.takes_arg
+                && !spec.requires_arg()
         }));
 
         let mut engine = CompletionEngine::new(PathBuf::from("."));
@@ -733,8 +756,29 @@ mod tests {
         assert!(engine.is_active());
         assert_eq!(engine.items()[0].label, "/acp");
         let (accepted, cursor) = engine.accept("/ac", 3).unwrap();
-        assert_eq!(accepted, "/acp");
-        assert_eq!(cursor, 4);
+        assert_eq!(accepted, "/acp ");
+        assert_eq!(cursor, 5);
+    }
+
+    #[test]
+    fn slash_completion_is_grouped_in_command_group_order() {
+        let mut engine = CompletionEngine::new(PathBuf::from("."));
+        engine.update("/", 1);
+        let items = engine.items();
+        let mut previous: Option<(u8, CommandGroup)> = None;
+        for item in items {
+            let group = item.group.expect("slash items carry a group");
+            let tier = score_candidate(item.label.trim_start_matches('/'), "")
+                .expect("empty query matches")
+                .tier;
+            if let Some((last_tier, last_group)) = previous {
+                assert!(last_tier <= tier, "{} is out of rank order", item.label);
+                if last_tier == tier {
+                    assert!(last_group <= group, "{} is out of group order", item.label);
+                }
+            }
+            previous = Some((tier, group));
+        }
     }
 
     #[test]

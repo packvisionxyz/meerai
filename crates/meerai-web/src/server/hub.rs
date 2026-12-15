@@ -1,19 +1,21 @@
 use meerai_agents::RewindScope;
 use meerai_hub::{
     AmendRunRequest, AnswerQuestionRequest, BoardSaveOutcome, CleanupWorkspaceRequest,
-    ClearWorkspaceMcpAuthRequest, ClearWorkspaceTelegramTokenRequest,
-    CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
-    DecideApprovalRequest, DecideHubEnvRequest, DecidePermissionRequest, DeleteWorkspaceEnvRequest,
-    DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest, DeleteWorkspaceSubagentRequest,
-    DeleteWorkspaceToolRequest, EditQueuedRunRequest, ExportBlueprintOutcome, HubError, HubRunner,
-    HubSseEvent, ImportBlueprintRequest, PinHubMemoryRequest, ProvideHubEnvRequest,
+    ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, ConnectorActionRequest,
+    ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest, DecideApprovalRequest,
+    DecideHubEnvRequest, DecidePermissionRequest, DeleteWorkspaceConnectorRequest,
+    DeleteWorkspaceEnvRequest, DeleteWorkspaceLinkRequest, DeleteWorkspaceMcpRequest,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, EditQueuedRunRequest,
+    ExportBlueprintOutcome, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
+    InstallWorkspaceConnectorPackRequest, PinHubMemoryRequest, ProvideHubEnvRequest,
     RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse, SaveHubMemoryRequest,
-    SaveWorkspaceBoardRequest, SaveWorkspaceMcpCredentialsRequest, SaveWorkspaceTelegramRequest,
+    SaveWorkspaceBoardRequest, SaveWorkspaceConnectorRequest, SaveWorkspaceMcpCredentialsRequest,
     SeedStarterWorkersRequest, SeedStarterWorkersResponse, SetWorkspaceEnvRequest,
-    StartWorkspaceMcpAuthRequest, SubmitPromptRequest, TestWorkspaceTelegramRequest,
+    StartWorkspaceMcpAuthRequest, SubmitPromptRequest, TestWorkspaceConnectorRequest,
     ToggleTriggerRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
-    ToggleWorkspaceToolRequest, TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest,
-    UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    ToggleWorkspaceToolRequest, TrustWorkspaceConnectorRequest, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceDirsRequest, UpdateWorkspaceHoldRequest, UpdateWorkspaceModelsRequest,
     UpdateWorkspaceNetworkRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
     UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
     WorkspaceLinkRequest,
@@ -533,6 +535,13 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/memories/compact" => {
+            let body: proto::CompactHubMemoriesRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return compact_hub_workspace_memories(mount, runner, body).await;
+        }
         "/api/hub/workspaces/delete" => {
             let body: proto::WorkspaceLifecycleRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -843,32 +852,72 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
-        "/api/hub/workspaces/telegram/save" => {
-            let body: SaveWorkspaceTelegramRequest = match parse_json(req).await {
+        "/api/hub/workspaces/hold" => {
+            let body: UpdateWorkspaceHoldRequest = match parse_json(req).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            return match runner.save_workspace_telegram(body).await {
+            return match runner.update_workspace_hold(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };
         }
-        "/api/hub/workspaces/telegram/test" => {
-            let body: TestWorkspaceTelegramRequest = match parse_json(req).await {
+        "/api/hub/workspaces/connectors/save" => {
+            let body: SaveWorkspaceConnectorRequest = match parse_json(req).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            return match runner.test_workspace_telegram(body).await {
+            return match runner.save_workspace_connector(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/connectors/test" => {
+            let body: TestWorkspaceConnectorRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.test_workspace_connector(body).await {
                 Ok(res) => json_response(StatusCode::OK, &res),
                 Err(err) => hub_err_response(err),
             };
         }
-        "/api/hub/workspaces/telegram/clear-token" => {
-            let body: ClearWorkspaceTelegramTokenRequest = match parse_json(req).await {
+        "/api/hub/workspaces/connectors/delete" => {
+            let body: DeleteWorkspaceConnectorRequest = match parse_json(req).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
             };
-            return match runner.clear_workspace_telegram_token(body).await {
+            return match runner.delete_workspace_connector(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/connectors/trust" => {
+            let body: TrustWorkspaceConnectorRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.trust_workspace_connector(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/connectors/action" => {
+            let body: ConnectorActionRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.run_workspace_connector_action(body).await {
+                Ok(res) => json_response(StatusCode::OK, &res),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/connectors/install-pack" => {
+            let body: InstallWorkspaceConnectorPackRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.install_workspace_connector_pack(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };
@@ -930,6 +979,14 @@ async fn dispatch_hub_post(
                 }
                 Err(err) => hub_err_response(err),
             };
+        }
+        "/api/hub/providers/custom" => {
+            return providers::handle_save_custom_provider_with(
+                &mount.opener,
+                &mount.registry,
+                req,
+            )
+            .await;
         }
         "/api/hub/providers/copy-from-agent" => {
             let entries = match state.opener.list_vault_provider_credentials().await {
@@ -1377,6 +1434,15 @@ async fn dispatch_hub_post(
     if let Some(pid) = extract_hub_provider_action(path, "base-url") {
         return providers::handle_set_base_url_with(&mount.opener, &mount.registry, pid, req).await;
     }
+    if let Some(pid) = extract_hub_provider_action(path, "context-window") {
+        return providers::handle_set_model_context_window_with(
+            &mount.opener,
+            &mount.registry,
+            pid,
+            req,
+        )
+        .await;
+    }
     if let Some(pid) = extract_hub_provider_action(path, "chatgpt/start") {
         return providers::handle_chatgpt_start_with(state, &mount.opener, &mount.registry, pid)
             .await;
@@ -1459,6 +1525,10 @@ async fn dispatch_hub_delete(
     }
     if let Some(pid) = extract_hub_provider_action(path, "credential") {
         return providers::handle_remove_credential_with(&mount.opener, &mount.registry, pid).await;
+    }
+    if let Some(pid) = extract_hub_single_provider_id(path) {
+        return providers::handle_delete_custom_provider_with(&mount.opener, &mount.registry, pid)
+            .await;
     }
     not_found()
 }
@@ -1797,6 +1867,15 @@ fn extract_hub_provider_action<'a>(path: &'a str, suffix: &str) -> Option<&'a st
     }
 }
 
+fn extract_hub_single_provider_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/hub/providers/")?;
+    if rest.is_empty() || rest == "custom" || rest == "copy-from-agent" || rest.contains('/') {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
 fn extract_hub_chatgpt_action<'a>(path: &'a str, action: &str) -> Option<(&'a str, &'a str)> {
     let rest = path.strip_prefix("/api/hub/providers/")?;
     let (id, tail) = rest.split_once("/chatgpt/")?;
@@ -2016,6 +2095,54 @@ async fn summarize_and_delete_hub_session(
                 memory: outcome.memory.map(map_hub_memory),
                 summary: outcome.summary,
                 used_model: outcome.used_model,
+            },
+        ),
+        Err(err) => hub_err_response(err),
+    }
+}
+
+async fn compact_hub_workspace_memories(
+    mount: &Arc<HubMount>,
+    runner: &HubRunner,
+    body: proto::CompactHubMemoriesRequest,
+) -> Response<RespBody> {
+    let input = match runner.prepare_brain_compaction(
+        &body.workspace,
+        body.include_pinned,
+        body.focus.as_deref(),
+    ) {
+        Ok(input) => input,
+        Err(err) => return hub_err_response(err),
+    };
+    let llm_output = if input.candidate_ids.len() > 1 && !input.rendered_memories.trim().is_empty()
+    {
+        let prompt = crate::server::hub_instructions::BrainCompactPrompt {
+            memories: &input.rendered_memories,
+            focus: input.focus.as_deref(),
+            workspace: &input.workspace,
+            provider: input.provider.as_deref(),
+            model: input.model.as_deref(),
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            mount.instructions.compact_brain(prompt),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+    } else {
+        None
+    };
+    match runner.commit_brain_compaction(&input, llm_output.as_deref()) {
+        Ok(outcome) => json_response(
+            StatusCode::OK,
+            &proto::CompactHubMemoriesResponse {
+                before_count: outcome.before_count,
+                after_count: outcome.after_count,
+                removed_count: outcome.removed_count,
+                merged_count: outcome.merged_count,
+                used_model: outcome.used_model,
+                memories: outcome.memories.into_iter().map(map_hub_memory).collect(),
             },
         ),
         Err(err) => hub_err_response(err),

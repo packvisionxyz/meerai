@@ -764,58 +764,72 @@ async fn sandbox_escape_session_grant_skips_later_prompts() {
     cmd_tx
         .send(AgentCommand::SubmitPrompt("first".to_string()))
         .unwrap();
-    loop {
-        match rx.recv().await {
-            Some(AgentEvent::ApprovalRequested { request }) => {
-                assert_eq!(request.kind, ApprovalKind::SandboxEscape);
-                approvals += 1;
-                cmd_tx
-                    .send(AgentCommand::Approve {
-                        request_id: request.request_id,
-                        decision: ApprovalDecision::AcceptForSession,
-                        scope: None,
-                    })
-                    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await {
+                Some(AgentEvent::ApprovalRequested { request }) => {
+                    assert_eq!(request.kind, ApprovalKind::SandboxEscape);
+                    approvals += 1;
+                    cmd_tx
+                        .send(AgentCommand::Approve {
+                            request_id: request.request_id,
+                            decision: ApprovalDecision::AcceptForSession,
+                            scope: None,
+                        })
+                        .unwrap();
+                }
+                Some(AgentEvent::TurnCompleted { .. }) => break,
+                Some(_) => {}
+                None => panic!("worker stopped mid-turn"),
             }
-            Some(AgentEvent::TurnCompleted { .. }) => break,
-            Some(_) => {}
-            None => panic!("worker stopped mid-turn"),
         }
-    }
+    })
+    .await
+    .expect("first turn timed out");
 
     cmd_tx
         .send(AgentCommand::SubmitPrompt("second".to_string()))
         .unwrap();
-    loop {
-        match rx.recv().await {
-            Some(AgentEvent::ApprovalRequested { .. }) => approvals += 1,
-            Some(AgentEvent::TurnCompleted { .. }) => break,
-            Some(_) => {}
-            None => panic!("worker stopped mid-turn"),
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await {
+                Some(AgentEvent::ApprovalRequested { request }) => {
+                    panic!("unexpected approval request in second turn: {request:?}");
+                }
+                Some(AgentEvent::TurnCompleted { .. }) => break,
+                Some(_) => {}
+                None => panic!("worker stopped mid-turn"),
+            }
         }
-    }
+    })
+    .await
+    .expect("second turn timed out");
 
     cmd_tx
         .send(AgentCommand::SubmitPrompt("third".to_string()))
         .unwrap();
-    loop {
-        match rx.recv().await {
-            Some(AgentEvent::ApprovalRequested { request }) => {
-                assert_eq!(request.kind, ApprovalKind::SandboxEscape);
-                approvals += 1;
-                cmd_tx
-                    .send(AgentCommand::Approve {
-                        request_id: request.request_id,
-                        decision: ApprovalDecision::Decline,
-                        scope: None,
-                    })
-                    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await {
+                Some(AgentEvent::ApprovalRequested { request }) => {
+                    assert_eq!(request.kind, ApprovalKind::SandboxEscape);
+                    approvals += 1;
+                    cmd_tx
+                        .send(AgentCommand::Approve {
+                            request_id: request.request_id,
+                            decision: ApprovalDecision::Decline,
+                            scope: None,
+                        })
+                        .unwrap();
+                }
+                Some(AgentEvent::TurnCompleted { .. }) => break,
+                Some(_) => {}
+                None => panic!("worker stopped mid-turn"),
             }
-            Some(AgentEvent::TurnCompleted { .. }) => break,
-            Some(_) => {}
-            None => panic!("worker stopped mid-turn"),
         }
-    }
+    })
+    .await
+    .expect("third turn timed out");
 
     assert_eq!(approvals, 2);
     let calls = tool.calls.lock().unwrap();

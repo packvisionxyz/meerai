@@ -17,9 +17,10 @@ pub use diff::{
     build_edit_diff, build_file_diff, current_branch, diff_counts, diff_texts, list_git_changes,
     parse_unified_diff, stage_file, tool_edit_diff, unstage_file,
 };
+pub use meerai_agents::{StreamProbe, TurnActivity, TurnPhase};
 pub use meerai_store::{
-    InstalledPack, ModelRoute, NewProjectMemory, PackSourceKind, ProjectMemory, ProjectMemoryKind,
-    RoutingSettings, TaskType,
+    InstalledPack, MemoryCompactionOutcome, ModelRoute, NewProjectMemory, PackSourceKind,
+    ProjectMemory, ProjectMemoryKind, RoutingSettings, TaskType,
 };
 pub use registry::{
     ChatGptLoginStatus, HostError, LiveEntry, LiveSessionDetail, LiveSessionSummary, LiveShellRun,
@@ -37,12 +38,13 @@ pub use search::{
 };
 pub use session::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel, HostAgentInfo,
-    HostAuthKind, HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot,
-    HostMcpAuthEvent, HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo,
-    HostMcpStatus, HostModelItem, HostProviderItem, HostProvidersSnapshot, HostReloadOutcome,
-    HostReloadPayload, HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo,
-    OpenedSession, ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication,
-    SessionOpener, definition_token_estimate,
+    HostAuthKind, HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
+    HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent, HostMcpAuthKind,
+    HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus, HostModelItem,
+    HostProviderItem, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
+    HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
+    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
+    definition_token_estimate,
 };
 pub use theme::{HostColor, HostPalette, NamedColor, ResolvedThemeHex};
 pub use workspace::{

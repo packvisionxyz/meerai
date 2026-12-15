@@ -647,7 +647,8 @@ pub(super) fn render_completion_popup(
     }
 
     let max_visible = (transcript_area.height.saturating_sub(2) as usize).clamp(1, 12);
-    let height = items.len().min(max_visible) as u16 + 2;
+    let rows = completion_rows(items);
+    let height = rows.len().min(max_visible) as u16 + 2;
     let (width, x) = if app.completion.kind() == Some(CompletionKind::File) {
         (transcript_area.width, transcript_area.x)
     } else {
@@ -691,83 +692,114 @@ pub(super) fn render_completion_popup(
     let selected_idx = app.completion.selected();
     let hovered_idx = app.hovered_completion;
 
-    let list_items: Vec<ListItem<'_>> = items
+    let list_items: Vec<ListItem<'_>> = rows
         .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let is_selected = idx == selected_idx;
-            let is_hovered = hovered_idx == Some(idx);
-            let label = truncate_single_line(&item.label, label_width);
-            let label_len = label.chars().count();
-            let pad = label_width.saturating_sub(label_len) + 2;
-            let badge = item.item_kind.badge();
-            let badge_width = badge.map_or(0, |_| 6);
-            let max_desc =
-                (inner.width as usize).saturating_sub(2 + badge_width + label_len + pad + 2);
-
-            let lead = if is_selected { "▸ " } else { "  " };
-            let mut spans = vec![Span::styled(
-                lead,
-                Style::default().fg(if is_selected {
-                    theme::p().interactive
-                } else {
-                    theme::p().faint
-                }),
-            )];
-            if let Some(badge) = badge {
-                spans.push(Span::styled(
-                    format!("{badge:<5} "),
-                    Style::default().fg(theme::p().faint),
-                ));
-            }
-            let label_color = match item.item_kind {
-                CompletionItemKind::Agent => theme::p().accent,
-                CompletionItemKind::Skill => theme::p().warning,
-                CompletionItemKind::Plain | CompletionItemKind::File => theme::p().text,
-            };
-            spans.push(Span::styled(
-                label,
+        .map(|row| match row {
+            CompletionRow::Header(label) => ListItem::new(Line::from(Span::styled(
+                format!(" {label}"),
                 Style::default()
-                    .fg(label_color)
+                    .fg(theme::p().faint)
                     .add_modifier(Modifier::BOLD),
-            ));
-            if !item.description.is_empty() && max_desc > 0 {
-                spans.push(Span::raw(" ".repeat(pad)));
-                spans.push(Span::styled(
-                    truncate_single_line(&item.description, max_desc),
-                    Style::default().fg(if is_selected || is_hovered {
-                        theme::p().muted
+            ))),
+            CompletionRow::Item(idx) => {
+                let item = &items[*idx];
+                let is_selected = *idx == selected_idx;
+                let is_hovered = hovered_idx == Some(*idx);
+                let label = truncate_single_line(&item.label, label_width);
+                let label_len = label.chars().count();
+                let pad = label_width.saturating_sub(label_len) + 2;
+                let badge = item.item_kind.badge();
+                let badge_width = badge.map_or(0, |_| 6);
+                let max_desc =
+                    (inner.width as usize).saturating_sub(2 + badge_width + label_len + pad + 2);
+
+                let lead = if is_selected { "▸ " } else { "  " };
+                let mut spans = vec![Span::styled(
+                    lead,
+                    Style::default().fg(if is_selected {
+                        theme::p().interactive
                     } else {
                         theme::p().faint
                     }),
+                )];
+                if let Some(badge) = badge {
+                    spans.push(Span::styled(
+                        format!("{badge:<5} "),
+                        Style::default().fg(theme::p().faint),
+                    ));
+                }
+                let label_color = match item.item_kind {
+                    CompletionItemKind::Agent => theme::p().accent,
+                    CompletionItemKind::Skill => theme::p().warning,
+                    CompletionItemKind::Plain | CompletionItemKind::File => theme::p().text,
+                };
+                spans.push(Span::styled(
+                    label,
+                    Style::default()
+                        .fg(label_color)
+                        .add_modifier(Modifier::BOLD),
                 ));
-            }
-            let row = ListItem::new(Line::from(spans));
-            if is_hovered && !is_selected {
-                row.style(hover_row_style())
-            } else {
-                row
+                if !item.description.is_empty() && max_desc > 0 {
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    spans.push(Span::styled(
+                        truncate_single_line(&item.description, max_desc),
+                        Style::default().fg(if is_selected || is_hovered {
+                            theme::p().muted
+                        } else {
+                            theme::p().faint
+                        }),
+                    ));
+                }
+                let row = ListItem::new(Line::from(spans));
+                if is_hovered && !is_selected {
+                    row.style(hover_row_style())
+                } else {
+                    row
+                }
             }
         })
         .collect();
 
+    let selected_row = rows
+        .iter()
+        .position(|row| matches!(row, CompletionRow::Item(idx) if *idx == selected_idx))
+        .unwrap_or(0);
     let mut list_state = ListState::default();
-    list_state.select(Some(selected_idx));
+    list_state.select(Some(selected_row));
 
     let list = List::new(list_items).highlight_style(selection_style());
     frame.render_stateful_widget(list, inner, &mut list_state);
 
     let offset = list_state.offset();
     for row in 0..inner.height as usize {
-        let idx = offset + row;
-        if idx >= items.len() {
-            break;
-        }
+        let Some(CompletionRow::Item(idx)) = rows.get(offset + row) else {
+            continue;
+        };
         app.completion_hit_zones.push(CompletionHitZone {
             rect: Rect::new(inner.x, inner.y + row as u16, inner.width, 1),
-            index: idx,
+            index: *idx,
         });
     }
+}
+
+enum CompletionRow {
+    Header(&'static str),
+    Item(usize),
+}
+
+fn completion_rows(items: &[CompletionItem]) -> Vec<CompletionRow> {
+    let mut rows = Vec::with_capacity(items.len());
+    let mut current: Option<CommandGroup> = None;
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(group) = item.group
+            && current != Some(group)
+        {
+            current = Some(group);
+            rows.push(CompletionRow::Header(group.label()));
+        }
+        rows.push(CompletionRow::Item(idx));
+    }
+    rows
 }
 
 const QUEUED_BAND_MAX_ROWS: u16 = 6;

@@ -21,7 +21,9 @@ import type { HubWorkTab } from "@/state/hub-reducer.ts"
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
 import { EmptyState } from "@/components/empty-state.tsx"
 import { Pending } from "@/components/pending.tsx"
+import { SectionCard } from "@/components/section-card.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
+import { StatStrip } from "@/components/stat-strip.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -264,19 +266,19 @@ export function HubWorkView({
             >
               Chat
             </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!canAmend}
-              title={canAmend ? undefined : "Only a running or parked run can be amended"}
-              onClick={() => {
-                setAmendId(amendId === run.id ? null : run.id)
-                setAmendPrompt("")
-              }}
-            >
-              Amend
-            </Button>
+            {canAmend && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  setAmendId(amendId === run.id ? null : run.id)
+                  setAmendPrompt("")
+                }}
+              >
+                Amend
+              </Button>
+            )}
             {!isActive && (
               <>
                 <Button
@@ -289,7 +291,7 @@ export function HubWorkView({
                       continueKey,
                       () =>
                         hubApi.continueHubRun(run.id, {
-                          prompt: "",
+                          prompt: "Continue from where you left off.",
                           inspected: false,
                           inspection_note: null,
                         }),
@@ -402,6 +404,14 @@ export function HubWorkView({
   return (
     <>
       <HubPage
+        icon={
+          <HugeiconsIcon
+            icon={Wrench01Icon}
+            strokeWidth={2}
+            className="size-4"
+            aria-hidden="true"
+          />
+        }
         title="Work"
         description="Queue workspace goals and track active or completed agent runs."
         actions={
@@ -441,8 +451,38 @@ export function HubWorkView({
           />
         }
       >
+        <StatStrip
+          variant="strip"
+          ariaLabel="Work summary"
+          items={[
+            {
+              id: "active-tasks",
+              label: "Active tasks",
+              value: activeTasks.length,
+              tone: activeTasks.length > 0 ? "primary" as never : "neutral",
+            },
+            {
+              id: "active-runs",
+              label: "Active runs",
+              value: activeRuns.length,
+              tone: activeRuns.length > 0 ? "info" : "neutral",
+            },
+            {
+              id: "done-tasks",
+              label: "Completed",
+              value: historyTasks.length,
+              tone: historyTasks.length > 0 ? "success" : "neutral",
+            },
+            {
+              id: "past-runs",
+              label: "Past runs",
+              value: historyRuns.length,
+            },
+          ]}
+        />
+
         {savedSummaryBanner && (
-          <div className="border-border bg-card flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+          <div className="border-hairline bg-panel flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs">
             <div className="min-w-0 space-y-0.5">
               <p className="text-foreground font-medium">
                 {savedSummaryBanner.usedFallback
@@ -467,67 +507,69 @@ export function HubWorkView({
 
         {viewTab === "active" ? (
           <>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                void handleAddTask()
-              }}
-              className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.5fr_auto]"
-            >
-              <Input
-                aria-label="Task title"
-                value={taskTitle}
-                onChange={(e) => setTaskTitle(e.target.value)}
-                placeholder="Task title…"
-              />
-              <Input
-                aria-label="Task goal or acceptance note"
-                value={taskGoal}
-                onChange={(e) => setTaskGoal(e.target.value)}
-                placeholder="Goal or acceptance note…"
-              />
-              <Button type="submit" size="sm" disabled={!taskTitle.trim()}>
-                <HugeiconsIcon
-                  icon={Add01Icon}
-                  strokeWidth={2}
-                  className="size-3.5"
-                  aria-hidden="true"
+            <SectionCard title="New task" contentClassName="p-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void handleAddTask()
+                }}
+                className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.5fr_auto]"
+              >
+                <Input
+                  aria-label="Task title"
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  placeholder="Task title…"
                 />
-                <span>Add task</span>
-              </Button>
-            </form>
+                <Input
+                  aria-label="Task goal or acceptance note"
+                  value={taskGoal}
+                  onChange={(e) => setTaskGoal(e.target.value)}
+                  placeholder="Goal or acceptance note…"
+                />
+                <Button type="submit" size="sm" disabled={!taskTitle.trim()}>
+                  <HugeiconsIcon
+                    icon={Add01Icon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                  <span>Add task</span>
+                </Button>
+              </form>
+            </SectionCard>
 
-            <section className="space-y-2">
-              <h3 className="text-foreground text-xs font-semibold">
-                Tasks ({activeTasks.length})
-              </h3>
+            <SectionCard
+              title={`Tasks (${activeTasks.length})`}
+              contentClassName={activeTasks.length === 0 ? "p-4" : "p-0"}
+            >
               {activeTasks.length === 0 ? (
                 <EmptyState variant="inline" title="No active tasks." />
               ) : (
                 <ul
                   aria-label="Active tasks"
-                  className="divide-border/60 border-border/60 divide-y border-y"
+                  className="divide-border divide-y px-4"
                 >
                   {activeTasks.map(renderTaskRow)}
                 </ul>
               )}
-            </section>
+            </SectionCard>
 
-            <section className="space-y-2">
-              <h3 className="text-foreground text-xs font-semibold">
-                Active Runs ({activeRuns.length})
-              </h3>
+            <SectionCard
+              title={`Active Runs (${activeRuns.length})`}
+              contentClassName={activeRuns.length === 0 ? "p-4" : "p-0"}
+            >
               {activeRuns.length === 0 ? (
                 <EmptyState variant="inline" title="No active runs." />
               ) : (
                 <ul
                   aria-label="Active runs"
-                  className="divide-border/60 border-border/60 divide-y border-y"
+                  className="divide-border divide-y px-4"
                 >
                   {activeRuns.map(renderRunRow)}
                 </ul>
               )}
-            </section>
+            </SectionCard>
           </>
         ) : (
           <>
@@ -594,7 +636,7 @@ export function HubWorkView({
                     </h3>
                     <ul
                       aria-label="Completed tasks"
-                      className="divide-border/60 border-border/60 divide-y border-y"
+                      className="divide-hairline border-hairline divide-y border-y"
                     >
                       {historyTasks.map(renderTaskRow)}
                     </ul>
@@ -608,7 +650,7 @@ export function HubWorkView({
                     </h3>
                     <ul
                       aria-label="Past runs"
-                      className="divide-border/60 border-border/60 divide-y border-y"
+                      className="divide-hairline border-hairline divide-y border-y"
                     >
                       {historyRuns.map(renderRunRow)}
                     </ul>

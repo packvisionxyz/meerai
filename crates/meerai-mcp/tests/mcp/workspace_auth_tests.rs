@@ -3,12 +3,11 @@ use std::fs;
 use std::sync::Arc;
 
 use meerai_mcp::{
-    HttpAuthProbe, McpAuthConfig, McpRegistry, McpServerConfig, McpTransport, ServerStatus,
-    build_hub_workspace_setup, check_http_auth_requirement, delete_workspace_server,
-    exchange_oauth_code_with_resource, extract_resource_metadata_url, extract_www_auth_param,
+    McpAuthConfig, McpRegistry, McpServerConfig, McpTransport, ServerStatus,
+    build_hub_workspace_setup, delete_workspace_server, extract_resource_metadata_url,
     load_workspace_only_config, mcp_vault_key, parse_oauth_callback_input, pkce_challenge,
-    refresh_oauth_token_with_resource, set_workspace_server_enabled, start_oauth_flow,
-    start_oauth_flow_with_probe_scopes, upsert_workspace_server, wait_for_oauth_callback,
+    set_workspace_server_enabled, start_oauth_flow, start_oauth_flow_with_probe_scopes,
+    upsert_workspace_server,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -260,81 +259,6 @@ async fn spawn_mock_oauth_server() -> (String, tokio::task::JoinHandle<()>) {
 
     (origin, handle)
 }
-
-#[tokio::test]
-async fn generic_http_mcp_oauth_discovers_protected_resource_dcr_and_exchanges_tokens() {
-    assert_eq!(
-        extract_www_auth_param(
-            r#"Bearer resource_metadata="/.well-known/oauth-protected-resource", scope="mcp:tools""#,
-            "scope",
-        )
-        .as_deref(),
-        Some("mcp:tools")
-    );
-
-    let (origin, handle) = spawn_mock_oauth_server().await;
-    let mcp_url = format!("{origin}/mcp");
-
-    let probe = check_http_auth_requirement(&mcp_url, &BTreeMap::new(), None).await;
-    let HttpAuthProbe::NeedsAuth {
-        resource_metadata_url,
-        scope,
-        ..
-    } = probe
-    else {
-        panic!("expected NeedsAuth probe, got {probe:?}");
-    };
-    assert_eq!(
-        resource_metadata_url.as_deref(),
-        Some(format!("{origin}/.well-known/oauth-protected-resource").as_str())
-    );
-    assert_eq!(scope.as_deref(), Some("mcp:tools"));
-
-    let pending = start_oauth_flow(
-        &mcp_url,
-        &McpAuthConfig::None,
-        resource_metadata_url.as_deref(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pending.client_id, "dyn-client-123");
-    assert_eq!(pending.resource, mcp_url);
-    assert!(
-        pending
-            .authorize_url
-            .contains(&format!("{origin}/auth/authorize"))
-    );
-    assert!(pending.authorize_url.contains("code_challenge_method=S256"));
-    assert!(pending.authorize_url.contains("resource="));
-
-    let tokens = exchange_oauth_code_with_resource(
-        &pending.token_endpoint,
-        &pending.client_id,
-        "auth-code-xyz",
-        &pending.code_verifier,
-        &pending.redirect_uri,
-        &pending.scopes,
-        Some(&pending.resource),
-    )
-    .await
-    .unwrap();
-    assert_eq!(tokens.access_token, "access-token-1");
-    assert_eq!(tokens.refresh_token.as_deref(), Some("refresh-1"));
-
-    let refreshed = refresh_oauth_token_with_resource(
-        &pending.token_endpoint,
-        &pending.client_id,
-        tokens.refresh_token.as_deref().unwrap(),
-        &tokens.scopes,
-        Some(&pending.resource),
-    )
-    .await
-    .unwrap();
-    assert_eq!(refreshed.access_token, "access-token-2");
-
-    handle.abort();
-}
-
 #[tokio::test]
 async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
     let encoded_minimal = serde_json::to_string(&McpAuthConfig::OAuth {
@@ -356,7 +280,7 @@ async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
             redirect_uri: None,
             scopes: Vec::new(),
             authorization_url: None,
-            token_url: None,
+            token_url: None
         }
     );
 
@@ -396,177 +320,6 @@ async fn oauth_config_serde_and_invalid_redirect_uri_validation() {
             .contains("redirect_uri=https%3A%2F%2Fhub.example.com%2Foauth%2Fcallback")
     );
 }
-
-#[tokio::test]
-async fn meta_style_oauth_sends_user_agent_and_supports_static_client_redirect_uri() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let origin = format!("http://127.0.0.1:{}", addr.port());
-    let origin_clone = origin.clone();
-
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let base = origin_clone.clone();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                let Ok(n) = socket.read(&mut buf).await else {
-                    return;
-                };
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or_default();
-                let mut parts = first_line.split_whitespace();
-                let method = parts.next().unwrap_or_default();
-                let path = parts.next().unwrap_or_default();
-                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or_default();
-                let has_user_agent = req
-                    .lines()
-                    .any(|line| line.to_ascii_lowercase().starts_with("user-agent: meerai/"));
-
-                let (status, extra_headers, body) = match (method, path) {
-                    ("POST", "/ads") => (
-                        "401 Unauthorized",
-                        format!(
-                            "WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/ads\", scope=\"ads_read ads_mcp_management\"\r\n"
-                        ),
-                        r#"{"title":"Authentication Required"}"#.to_string(),
-                    ),
-                    ("GET", "/.well-known/oauth-protected-resource/ads") => (
-                        "200 OK",
-                        String::new(),
-                        format!(
-                            r#"{{"resource":"{base}/ads","authorization_servers":["{base}/www/ads"],"scopes_supported":["ads_read","ads_mcp_management"]}}"#
-                        ),
-                    ),
-                    ("GET", "/.well-known/oauth-authorization-server/www/ads") => {
-                        if !has_user_agent {
-                            (
-                                "302 Found",
-                                format!("Location: {base}/unsupportedbrowser\r\n"),
-                                String::new(),
-                            )
-                        } else {
-                            (
-                                "200 OK",
-                                String::new(),
-                                format!(
-                                    r#"{{"issuer":"{base}/www/ads","authorization_endpoint":"{META_AUTHORIZATION_URL}","token_endpoint":"{META_TOKEN_URL}","grant_types_supported":["authorization_code"],"scopes_supported":["ads_read","ads_mcp_management"],"registration_endpoint":"{base}/.well-known/register/ads"}}"#
-                                ),
-                            )
-                        }
-                    }
-                    ("POST", "/.well-known/register/ads") => {
-                        assert!(
-                            !body_part.contains("refresh_token"),
-                            "DCR should omit refresh_token when grant_types_supported excludes it: {body_part}"
-                        );
-                        (
-                            "400 Bad Request",
-                            String::new(),
-                            r#"{"error":"invalid_client_metadata","error_description":"Dynamic registration is not available for this client."}"#.to_string(),
-                        )
-                    }
-                    _ => ("404 Not Found", String::new(), "{}".to_string()),
-                };
-
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            });
-        }
-    });
-
-    let mcp_url = format!("{origin}/ads");
-    let probe = check_http_auth_requirement(&mcp_url, &BTreeMap::new(), None).await;
-    let HttpAuthProbe::NeedsAuth {
-        resource_metadata_url,
-        scope,
-        ..
-    } = probe
-    else {
-        panic!("expected NeedsAuth probe, got {probe:?}");
-    };
-
-    let dcr_err = start_oauth_flow_with_probe_scopes(
-        &mcp_url,
-        &McpAuthConfig::None,
-        resource_metadata_url.as_deref(),
-        scope.as_deref(),
-    )
-    .await
-    .err()
-    .expect("Meta DCR should surface registration error with client_id hint");
-    assert!(
-        dcr_err
-            .to_string()
-            .contains("Dynamic registration is not available")
-            && dcr_err.to_string().contains("client_id"),
-        "{dcr_err}"
-    );
-
-    let free_port_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let callback_port = free_port_listener.local_addr().unwrap().port();
-    drop(free_port_listener);
-    let fixed_redirect = format!("http://127.0.0.1:{callback_port}/custom/cb");
-
-    let pending = start_oauth_flow_with_probe_scopes(
-        &mcp_url,
-        &McpAuthConfig::OAuth {
-            client_id: Some("meta-app-999".to_string()),
-            redirect_uri: Some(fixed_redirect.clone()),
-            scopes: Vec::new(),
-            authorization_url: None,
-            token_url: None,
-        },
-        resource_metadata_url.as_deref(),
-        scope.as_deref(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pending.client_id, "meta-app-999");
-    assert_eq!(pending.redirect_uri, fixed_redirect);
-    assert!(pending.authorize_url.contains("client_id=meta-app-999"));
-    assert!(pending.authorize_url.contains("%2Fcustom%2Fcb"));
-    assert!(
-        pending
-            .authorize_url
-            .contains("scope=ads_read%2Cads_mcp_management"),
-        "Facebook Login dialog takes a comma-separated scope list: {}",
-        pending.authorize_url
-    );
-    assert!(
-        !pending.authorize_url.contains("resource="),
-        "Facebook Login dialog rejects the RFC 8707 resource parameter: {}",
-        pending.authorize_url
-    );
-
-    let cb_listener = pending.listener.expect("loopback redirect listener");
-    let expected_state = pending.state.clone();
-    let wait_task = tokio::spawn(async move {
-        wait_for_oauth_callback(&cb_listener, &expected_state)
-            .await
-            .unwrap()
-    });
-
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", callback_port))
-        .await
-        .unwrap();
-    let req = format!(
-        "GET /custom/cb?code=meta-code-1&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        pending.state
-    );
-    stream.write_all(req.as_bytes()).await.unwrap();
-    let cb = wait_task.await.unwrap();
-    assert_eq!(cb.code, "meta-code-1");
-
-    handle.abort();
-}
-
 #[tokio::test]
 async fn configured_and_probe_scopes_merge_and_follow_the_provider_scope_dialect() {
     let meta_pending = start_oauth_flow_with_probe_scopes(

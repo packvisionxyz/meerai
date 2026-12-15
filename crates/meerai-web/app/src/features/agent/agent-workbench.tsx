@@ -1,12 +1,12 @@
-import { ActivityIcon, TerminalIcon } from "@hugeicons/core-free-icons"
+import { SparklesIcon, TerminalIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useMemo, useState } from "react"
 
 import { ErrorBanner } from "@/components/error-banner.tsx"
+import { WorkbenchHeader } from "@/components/shell/workbench-header.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { TranscriptScroll } from "@/components/transcript-scroll.tsx"
 import { Button } from "@/components/ui/button.tsx"
-import { basename } from "@/lib/path.ts"
 import { cn } from "@/lib/utils.ts"
 import { useAgentStore } from "@/state/agent-store.ts"
 import { activeSessionOf } from "@/state/transcript-reducer.ts"
@@ -50,7 +50,6 @@ import {
   steerQueuedOrDraft,
   submitComposerText,
   switchSessionWorkspace,
-  toggleSessionDiagnostics,
   updateSessionSampling,
 } from "./use-agent-actions.ts"
 import { WorkspaceInspector } from "./workspace-inspector.tsx"
@@ -132,35 +131,46 @@ export function AgentWorkbench() {
         tabIndex={-1}
         className="bg-background flex min-w-0 flex-1 flex-col outline-none"
       >
-        <header className="border-border bg-background/95 flex h-11 shrink-0 items-center border-b backdrop-blur-sm">
-          <div className="mx-auto flex w-full max-w-[var(--thread-max)] items-center justify-between gap-3 px-3 sm:px-5">
-            <div className="flex min-w-0 items-center gap-2">
-              <h1
-                className="text-foreground text-md truncate font-semibold tracking-tight"
-                title={activeSession?.title ?? undefined}
-              >
-                {activeSession?.title ||
-                  (activeSession ? "Untitled session" : "Agent workbench")}
-              </h1>
+        <WorkbenchHeader
+          icon={
+            <HugeiconsIcon
+              icon={SparklesIcon}
+              strokeWidth={2}
+              className="text-primary size-3.5"
+              aria-hidden="true"
+            />
+          }
+          title={
+            activeSession?.title ||
+            (activeSession ? "Untitled session" : "Agent workbench")
+          }
+          titleTitle={activeSession?.title ?? undefined}
+          badges={
+            <>
               {activeSession?.backend.type === "acp" && (
                 <StatusBadge tone="info" className="shrink-0">
                   ACP
                 </StatusBadge>
               )}
-            </div>
-            {agent.hostInfo?.workspaceRoot && (
-              <div className="text-muted-foreground text-2xs flex shrink-0 items-center gap-1.5">
-                <span
-                  className="bg-surface-subtle hidden max-w-40 truncate rounded-full px-2 py-0.5 font-mono sm:inline"
-                  title={agent.hostInfo.workspaceRoot}
-                >
-                  {basename(agent.hostInfo.workspaceRoot) ||
-                    agent.hostInfo.workspaceRoot}
-                </span>
-              </div>
-            )}
-          </div>
-        </header>
+              {activeSession?.status === "running" && (
+                <StatusBadge tone="info" pulse className="shrink-0">
+                  running
+                </StatusBadge>
+              )}
+              {activeSession?.status === "waitingApproval" && (
+                <StatusBadge tone="warning" dot className="shrink-0">
+                  needs approval
+                </StatusBadge>
+              )}
+              {activeSession?.status === "waitingQuestion" && (
+                <StatusBadge tone="warning" dot className="shrink-0">
+                  needs an answer
+                </StatusBadge>
+              )}
+            </>
+          }
+          busy={activeSession?.status === "running"}
+        />
         {agent.errorBanner && (
           <ErrorBanner
             message={agent.errorBanner}
@@ -168,7 +178,7 @@ export function AgentWorkbench() {
           />
         )}
 
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="bg-background relative flex min-h-0 flex-1 flex-col">
           <TranscriptScroll
             sessionId={activeSessionId}
             tab={activeTab}
@@ -230,32 +240,6 @@ export function AgentWorkbench() {
               document.getElementById("agent-composer-input")?.focus()
             }}
           />
-
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            className={cn(
-              "bg-card/90 hover:bg-surface-hover absolute right-4 bottom-4 z-10 rounded-full shadow-md backdrop-blur-sm",
-              wb.inspectorOpen &&
-                wb.inspectorDiagnoseOpen &&
-                "bg-surface-active text-foreground",
-            )}
-            aria-expanded={wb.inspectorOpen && wb.inspectorDiagnoseOpen}
-            aria-controls={
-              wb.inspectorOpen ? "workspace-diagnostics" : undefined
-            }
-            aria-label="Session diagnostics"
-            title="Session diagnostics (/diagnose)"
-            onClick={toggleSessionDiagnostics}
-          >
-            <HugeiconsIcon
-              icon={ActivityIcon}
-              strokeWidth={2}
-              className="size-4"
-              aria-hidden="true"
-            />
-          </Button>
         </div>
 
         {activeShellRuns.length > 0 && (
@@ -263,7 +247,7 @@ export function AgentWorkbench() {
             {activeShellRuns.slice(-2).map((run) => (
               <div
                 key={run.id}
-                className="border-border bg-surface-subtle/90 text-2xs rounded-xl border p-3 font-mono shadow-2xs"
+                className="border-hairline bg-surface-subtle/90 text-2xs rounded-xl border p-3 font-mono shadow-2xs"
               >
                 <div className="flex items-center gap-2">
                   <HugeiconsIcon
@@ -406,9 +390,7 @@ export function AgentWorkbench() {
       <WorkspaceInspector
         open={wb.inspectorOpen}
         changesOpen={wb.inspectorChangesOpen}
-        diagnoseOpen={wb.inspectorDiagnoseOpen}
         hostInfo={agent.hostInfo}
-        activeTab={activeTab}
         sessionId={activeSessionId}
         fileChanges={agent.fileChanges}
         onToggleSection={(section) =>
@@ -513,6 +495,7 @@ export function AgentWorkbench() {
           key={wb.activeModal.providerId}
           open
           initialProviderId={wb.activeModal.providerId}
+          session={activeSession}
           onClose={() => dispatchWb({ type: "closeModal" })}
         />
       )}

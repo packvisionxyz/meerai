@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use meerai_agents::{
     AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ItemDelta, ItemId,
-    RoutingCoordinator, SessionItem, TurnEndReason, TurnId,
+    QuestionRequest, RoutingCoordinator, SessionItem, TurnEndReason, TurnId,
 };
 use meerai_common::settings::{ModelRoute, RoutingSettings, TaskType};
 use meerai_core::{ApprovalPreview, EffectClass};
 use meerai_hub::{DecideApprovalRequest, HubEngine, HubError, HubRuntimeConfig, InboxItemKind};
 use meerai_session::{
-    ApprovalDecision, ApprovalKind, ContentBlock, GrantScope, InputSource, LoggedEvent, RequestId,
-    Seq, SessionEvent, StreamDigest, Usage,
+    ApprovalDecision, ApprovalKind, ContentBlock, GrantScope, InputSource, LoggedEvent,
+    QuestionPrompt, RequestId, Seq, SessionEvent, StreamDigest, Usage,
 };
 use meerai_store::{
     HubAgent, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRunOrigin,
@@ -1457,5 +1457,667 @@ async fn amend_run_rejects_invalid_budget_and_uses_windowed_orchestrator_spend()
         })
         .unwrap();
     wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn multiple_concurrent_approvals_do_not_deadlock_or_conflict() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-multi-approve");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("multi-approve.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store.clone(),
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+
+    register_ws(&engine, &ws, "orch-multi");
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "w-multi",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run = engine
+        .runner()
+        .run_manual(&worker.id, "run parallel tools".to_string())
+        .await
+        .unwrap();
+    let w = wait_for_worker(&opener, &run.session_id).await;
+    let _ = w.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    let turn_id = TurnId::from("t-multi");
+    let req1 = RequestId::from_raw("apr-multi-1");
+    let req2 = RequestId::from_raw("apr-multi-2");
+    let tx = w.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: turn_id.clone(),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    for (req_id, detail) in [(req1.clone(), "a.rs"), (req2.clone(), "b.rs")] {
+        tx.send(AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                request_id: req_id,
+                turn_id: turn_id.clone(),
+                kind: ApprovalKind::ToolCall,
+                preview: ApprovalPreview {
+                    title: "Read".into(),
+                    detail: detail.into(),
+                },
+                effect: Some(EffectClass::Read),
+            },
+        })
+        .unwrap();
+    }
+    wait_for_run_state(&engine, &run.id, HubRunState::Parked).await;
+
+    engine
+        .runner()
+        .decide_inbox_approval(
+            &run.session_id,
+            req1.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Accept,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let cmd1 = tokio::time::timeout(Duration::from_secs(2), w.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(cmd1, AgentCommand::Approve { request_id, .. } if request_id == req1));
+    tx.send(AgentEvent::ApprovalResolved { request_id: req1 })
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mid_run = store.hub().get_run(&run.id).unwrap().unwrap();
+    assert_eq!(mid_run.state, HubRunState::Parked);
+
+    engine
+        .runner()
+        .decide_inbox_approval(
+            &run.session_id,
+            req2.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Accept,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let cmd2 = tokio::time::timeout(Duration::from_secs(2), w.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(cmd2, AgentCommand::Approve { request_id, .. } if request_id == req2));
+    tx.send(AgentEvent::ApprovalResolved { request_id: req2 })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id,
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn repeated_approval_while_waiting_for_permit_is_idempotent() {
+    let dir = TempDir::new().unwrap();
+    let ws_a = dir.path().join("ws-dup-a");
+    let ws_b = dir.path().join("ws-dup-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+
+    let store = Store::open(dir.path().join("dup-approve.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store,
+        opener.clone(),
+        HubRuntimeConfig {
+            max_concurrent_runs: 1,
+            ..Default::default()
+        },
+    );
+
+    let a1 = create_worker(
+        &engine,
+        &ws_a,
+        "a1",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+    let a2 = create_worker(
+        &engine,
+        &ws_b,
+        "a2",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run1 = engine
+        .runner()
+        .run_manual(&a1.id, "first".to_string())
+        .await
+        .unwrap();
+    let w1 = wait_for_worker(&opener, &run1.session_id).await;
+    let _ = w1.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+
+    let run2 = engine
+        .runner()
+        .run_manual(&a2.id, "second".to_string())
+        .await
+        .unwrap();
+
+    let req_id = RequestId::from_raw("apr-dup");
+    let tx1 = w1.event_tx.as_ref().unwrap();
+    tx1.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t1"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx1.send(AgentEvent::ApprovalRequested {
+        request: ApprovalRequest {
+            request_id: req_id.clone(),
+            turn_id: TurnId::from("t1"),
+            kind: ApprovalKind::ToolCall,
+            preview: ApprovalPreview {
+                title: "Read".into(),
+                detail: "f".into(),
+            },
+            effect: Some(EffectClass::Read),
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Parked).await;
+    wait_for_run_state(&engine, &run2.id, HubRunState::Running).await;
+
+    let first = engine
+        .runner()
+        .decide_inbox_approval(
+            &run1.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Accept,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!first.resolved);
+
+    let second = engine
+        .runner()
+        .decide_inbox_approval(
+            &run1.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::AcceptForSession,
+                scope: Some(GrantScope::Session),
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!second.resolved);
+
+    let w2 = wait_for_worker(&opener, &run2.session_id).await;
+    w2.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t2"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run2.id, HubRunState::Done).await;
+
+    let approve_cmd = tokio::time::timeout(Duration::from_secs(2), w1.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        approve_cmd,
+        AgentCommand::Approve {
+            request_id,
+            decision: ApprovalDecision::AcceptForSession,
+            scope: Some(GrantScope::Session),
+        } if request_id == req_id
+    ));
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn approving_active_unparked_run_delivers_immediately_and_does_not_repark() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-unparked-approve");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("unparked-approve.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store,
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+
+    register_ws(&engine, &ws, "orch-unparked");
+    let worker = create_worker(
+        &engine,
+        &ws,
+        "w-unparked",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run = engine
+        .runner()
+        .run_manual(&worker.id, "quick approval".to_string())
+        .await
+        .unwrap();
+    let w = wait_for_worker(&opener, &run.session_id).await;
+    let _ = w.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    let turn_id = TurnId::from("t-unparked");
+    let req_id = RequestId::from_raw("apr-unparked-1");
+    let tx = w.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: turn_id.clone(),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::ApprovalRequested {
+        request: ApprovalRequest {
+            request_id: req_id.clone(),
+            turn_id: turn_id.clone(),
+            kind: ApprovalKind::ToolCall,
+            preview: ApprovalPreview {
+                title: "Read".into(),
+                detail: "lib.rs".into(),
+            },
+            effect: Some(EffectClass::Read),
+        },
+    })
+    .unwrap();
+
+    let sid = meerai_session::SessionId::from(run.session_id.as_str());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if engine
+            .registry()
+            .session_detail(&sid)
+            .is_some_and(|d| !d.pending_approvals.is_empty())
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "pending approval never reached registry"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    engine
+        .runner()
+        .decide_inbox_approval(
+            &run.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Accept,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let approve_cmd = tokio::time::timeout(Duration::from_secs(2), w.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(approve_cmd, AgentCommand::Approve { request_id, .. } if request_id == req_id)
+    );
+    tx.send(AgentEvent::ApprovalResolved { request_id: req_id })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tx.send(AgentEvent::TurnCompleted {
+        turn_id,
+        reason: TurnEndReason::Completed,
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Done).await;
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn queued_and_delivered_live_approvals_do_not_reappear_in_inbox() {
+    let dir = TempDir::new().unwrap();
+    let ws_a = dir.path().join("ws-inbox-a");
+    let ws_b = dir.path().join("ws-inbox-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let store = Store::open(dir.path().join("inbox-queued.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store,
+        opener.clone(),
+        HubRuntimeConfig {
+            max_concurrent_runs: 1,
+            ..HubRuntimeConfig::default()
+        },
+    );
+
+    let a1 = create_worker(
+        &engine,
+        &ws_a,
+        "a1",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+    let a2 = create_worker(
+        &engine,
+        &ws_b,
+        "a2",
+        HubToolProfile::Readonly,
+        HubWorkspaceIsolation::SharedLock,
+        60,
+        None,
+    );
+
+    let run1 = engine
+        .runner()
+        .run_manual(&a1.id, "first".to_string())
+        .await
+        .unwrap();
+    let w1 = wait_for_worker(&opener, &run1.session_id).await;
+    let _ = w1.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+
+    let run2 = engine
+        .runner()
+        .run_manual(&a2.id, "second".to_string())
+        .await
+        .unwrap();
+
+    let req_id = RequestId::from_raw("apr-inbox-hide");
+    let preview = ApprovalPreview {
+        title: "mcp: packvision/mcp-search".into(),
+        detail: "tool: mcp-search".into(),
+    };
+    opener.push_event(
+        &run1.session_id,
+        10,
+        SessionEvent::ApprovalRequested {
+            request_id: req_id.clone(),
+            kind: ApprovalKind::ToolCall,
+            preview: preview.clone(),
+        },
+    );
+    let tx1 = w1.event_tx.as_ref().unwrap();
+    tx1.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t1"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx1.send(AgentEvent::ApprovalRequested {
+        request: ApprovalRequest {
+            request_id: req_id.clone(),
+            turn_id: TurnId::from("t1"),
+            kind: ApprovalKind::ToolCall,
+            preview,
+            effect: Some(EffectClass::External),
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run1.id, HubRunState::Parked).await;
+    wait_for_run_state(&engine, &run2.id, HubRunState::Running).await;
+
+    let before = engine.runner().list_inbox(None).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].request_id, req_id.as_str());
+
+    let queued = engine
+        .runner()
+        .decide_inbox_approval(
+            &run1.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::AcceptForSession,
+                scope: Some(GrantScope::Session),
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!queued.resolved);
+
+    let while_queued = engine.runner().list_inbox(None).await.unwrap();
+    assert!(
+        while_queued.is_empty(),
+        "queued approval must immediately disappear from inbox: {while_queued:?}"
+    );
+
+    let w2 = wait_for_worker(&opener, &run2.session_id).await;
+    w2.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("t2"),
+            reason: TurnEndReason::Completed,
+        })
+        .unwrap();
+    wait_for_run_state(&engine, &run2.id, HubRunState::Done).await;
+
+    let approve_cmd = tokio::time::timeout(Duration::from_secs(2), w1.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        approve_cmd,
+        AgentCommand::Approve {
+            request_id,
+            decision: ApprovalDecision::AcceptForSession,
+            scope: Some(GrantScope::Session),
+        } if request_id == req_id
+    ));
+    wait_for_run_state(&engine, &run1.id, HubRunState::Running).await;
+
+    let after_delivery = engine.runner().list_inbox(None).await.unwrap();
+    assert!(
+        after_delivery.is_empty(),
+        "delivered live approval must not reappear before SessionEvent::ApprovalDecided flushes: {after_delivery:?}"
+    );
+
+    let second = engine
+        .runner()
+        .decide_inbox_approval(
+            &run1.session_id,
+            req_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::Accept,
+                scope: None,
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(second.resolved);
+    let decided_count = opener
+        .events_for(&run1.session_id)
+        .iter()
+        .filter(|ev| {
+            matches!(
+                &ev.event,
+                SessionEvent::ApprovalDecided { request_id, .. } if *request_id == req_id
+            )
+        })
+        .count();
+    assert_eq!(decided_count, 0);
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn parking_worker_for_approval_does_not_wake_orchestrator() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws-no-orch-wakeup");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = Store::open(dir.path().join("no-orch-wakeup.db")).unwrap();
+    let opener = Arc::new(FakeOpener::with_healing(store.clone()));
+    let engine = new_engine(
+        dir.path(),
+        store.clone(),
+        opener.clone(),
+        HubRuntimeConfig::default(),
+    );
+
+    let overview = register_ws(&engine, &ws, "orch-nowake");
+    let orch = overview.orchestrator.unwrap();
+    let mut req = worker_req(&ws, "w-nowake");
+    req.notify_manager = HubNotifyMode::Always;
+    req.tool_profile = HubToolProfile::Readonly;
+    let worker = create_worker_with(&engine, req);
+
+    let run = engine
+        .runner()
+        .run_manual(&worker.id, "check external tool".to_string())
+        .await
+        .unwrap();
+    let w = wait_for_worker(&opener, &run.session_id).await;
+    let _ = w.cmd_rx.lock().await.recv().await.unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    let apr_id = RequestId::from_raw("apr-no-orch-1");
+    let tx = w.event_tx.as_ref().unwrap();
+    tx.send(AgentEvent::TurnStarted {
+        turn_id: TurnId::from("t-nowake"),
+        model: "gpt-4o".into(),
+    })
+    .unwrap();
+    tx.send(AgentEvent::ApprovalRequested {
+        request: ApprovalRequest {
+            request_id: apr_id.clone(),
+            turn_id: TurnId::from("t-nowake"),
+            kind: ApprovalKind::ToolCall,
+            preview: ApprovalPreview {
+                title: "mcp: packvision/mcp-search".into(),
+                detail: "tool: mcp-search".into(),
+            },
+            effect: Some(EffectClass::External),
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Parked).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let orch_runs_after_apr = store
+        .hub()
+        .list_runs(Some(&overview.workspace), Some(&orch.id), 10)
+        .unwrap();
+    assert!(
+        orch_runs_after_apr.is_empty(),
+        "human-only approval park must not wake orchestrator: {orch_runs_after_apr:?}"
+    );
+    assert!(
+        store
+            .hub_signals()
+            .list_pending(&overview.workspace)
+            .unwrap()
+            .is_empty()
+    );
+
+    engine
+        .runner()
+        .decide_inbox_approval(
+            &run.session_id,
+            apr_id.as_str(),
+            DecideApprovalRequest {
+                decision: ApprovalDecision::AcceptForSession,
+                scope: Some(GrantScope::Session),
+                rerun: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), w.cmd_rx.lock().await.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tx.send(AgentEvent::ApprovalResolved { request_id: apr_id })
+        .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Running).await;
+
+    let q_id = RequestId::from_raw("q-wake-orch-1");
+    tx.send(AgentEvent::QuestionAsked {
+        request: QuestionRequest {
+            request_id: q_id,
+            turn_id: TurnId::from("t-nowake"),
+            questions: vec![QuestionPrompt {
+                header: "Scope".into(),
+                question: "Which account should I query?".into(),
+                options: Vec::new(),
+                multiple: false,
+            }],
+        },
+    })
+    .unwrap();
+    wait_for_run_state(&engine, &run.id, HubRunState::Parked).await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let orch_runs = store
+            .hub()
+            .list_runs(Some(&overview.workspace), Some(&orch.id), 10)
+            .unwrap();
+        if orch_runs.iter().any(|r| r.origin == HubRunOrigin::Chain) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker question park must wake orchestrator"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
     engine.shutdown();
 }

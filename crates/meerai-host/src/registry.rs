@@ -5,8 +5,8 @@ use crate::session::{
 };
 use meerai_agents::{
     AgentCommand, AgentEvent, ApprovalRequest, ErrorCode, ItemDelta, ItemId, ItemStatus,
-    QuestionAnswer, QuestionPrompt, QuestionRequest, RewindScope, SessionItem, TurnEndReason,
-    TurnId, Usage,
+    QuestionAnswer, QuestionPrompt, QuestionRequest, RewindScope, SessionItem, TurnActivity,
+    TurnEndReason, TurnId, Usage,
 };
 use meerai_core::EffectClass;
 use meerai_core::env::now_millis;
@@ -246,6 +246,8 @@ pub struct LiveSessionDetail {
     pub context: Option<meerai_session::ContextBreakdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_state: Option<meerai_session::LoopState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_activity: Option<TurnActivity>,
 }
 
 #[derive(Clone, Debug)]
@@ -355,6 +357,10 @@ pub enum RegistryEventKind {
     LoopUpdated {
         session_id: SessionId,
         state: meerai_session::LoopState,
+    },
+    TurnActivityUpdated {
+        session_id: SessionId,
+        activity: TurnActivity,
     },
     SessionActivated {
         session_id: SessionId,
@@ -490,6 +496,7 @@ struct SessionRecord {
     metrics: TurnMetricsSnapshot,
     context: Option<meerai_session::ContextBreakdown>,
     loop_state: Option<meerai_session::LoopState>,
+    turn_activity: Option<TurnActivity>,
     turn_started_instant: Option<Instant>,
     tool_items: HashMap<ItemId, String>,
     recovery_pending: bool,
@@ -510,6 +517,7 @@ impl SessionRecord {
             metrics: self.metrics.clone(),
             context: self.context.clone(),
             loop_state: self.loop_state.clone(),
+            turn_activity: self.turn_activity.clone(),
         }
     }
     fn trim_entries(&mut self, max_entries: Option<usize>) {
@@ -801,7 +809,7 @@ fn lifecycle_from_agent_event(
             session_id: session_id.clone(),
             message: message.clone(),
         }),
-        AgentEvent::ItemDelta { .. } => None,
+        AgentEvent::ItemDelta { .. } | AgentEvent::TurnActivityUpdated { .. } => None,
         AgentEvent::RecoveryStarted { .. }
         | AgentEvent::ItemStarted { .. }
         | AgentEvent::ItemCompleted { .. }
@@ -849,6 +857,7 @@ fn apply_agent_event(
         | AgentEvent::SamplingUpdated { .. }
         | AgentEvent::LoopUpdated { .. }
         | AgentEvent::LoopContinued { .. }
+        | AgentEvent::TurnActivityUpdated { .. }
         | AgentEvent::HookCompleted { .. }
         | AgentEvent::AutoApproved { .. }
         | AgentEvent::UsageUpdated { .. }
@@ -2512,5 +2521,79 @@ mod tests {
             worker.cmd_rx.try_recv().unwrap(),
             AgentCommand::SubmitPrompt("Inspect the attached context:\n- [dir] docs".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn turn_activity_updates_detail_survives_completion_and_clears_on_next_turn() {
+        let registry = SessionRegistry::new();
+        let worker = open_test_session(&registry, "ses-activity", None, Vec::new());
+        let mut sub = match registry.subscribe(None) {
+            SubscribeResult::Replay { rx, .. } => rx,
+            _ => panic!("expected replay"),
+        };
+
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("turn-1"),
+            model: "openai::gpt-5".to_string(),
+        });
+        let activity = TurnActivity {
+            turn_id: TurnId::from("turn-1"),
+            step: 1,
+            phase: meerai_agents::TurnPhase::LlmWaiting,
+            detail: Some("openai".to_string()),
+            phase_started_at_ms: 1_700_000_000_000,
+            llm_ms: 1_200,
+            tool_ms: 0,
+            llm_requests: 1,
+            llm_retries: 0,
+            tool_calls: 0,
+            last_provider_event_at_ms: None,
+            last_retry_error: None,
+            stream: None,
+        };
+        let _ = worker.event_tx.send(AgentEvent::TurnActivityUpdated {
+            activity: activity.clone(),
+        });
+        let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from("turn-1"),
+            reason: TurnEndReason::Completed,
+        });
+
+        let mut saw_activity_event = false;
+        for _ in 0..8 {
+            if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), sub.recv()).await {
+                if matches!(
+                    &ev.kind,
+                    RegistryEventKind::TurnActivityUpdated {
+                        activity: got, ..
+                    } if got == &activity
+                ) {
+                    saw_activity_event = true;
+                }
+                if matches!(ev.kind, RegistryEventKind::TurnCompleted { .. }) {
+                    break;
+                }
+            }
+        }
+        assert!(saw_activity_event);
+
+        let snap = registry.snapshot();
+        let detail = snap.active_session.unwrap();
+        assert_eq!(detail.turn_activity, Some(activity));
+
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: TurnId::from("turn-2"),
+            model: "openai::gpt-5".to_string(),
+        });
+        for _ in 0..8 {
+            if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), sub.recv()).await
+                && matches!(ev.kind, RegistryEventKind::TurnStarted { .. })
+            {
+                break;
+            }
+        }
+
+        let snap_after = registry.snapshot();
+        assert_eq!(snap_after.active_session.unwrap().turn_activity, None);
     }
 }

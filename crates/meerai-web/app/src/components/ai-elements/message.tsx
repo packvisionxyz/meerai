@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from "react"
 import {
   AlertCircleIcon,
   InformationCircleIcon,
+  SparklesIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 
@@ -38,6 +39,18 @@ export function Message({
       className={cn("transcript-block group/message", className)}
       {...props}
     >
+      {from === "assistant" && (
+        <span
+          aria-hidden="true"
+          className="border-primary/20 bg-primary/10 text-primary mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border"
+        >
+          <HugeiconsIcon
+            icon={SparklesIcon}
+            strokeWidth={2}
+            className="size-3"
+          />
+        </span>
+      )}
       <MessageBody
         className={cn("gap-1.5", isUser ? "items-end" : "items-start")}
       >
@@ -78,12 +91,12 @@ export function MessageContent({
       <Bubble
         variant="secondary"
         align="end"
-        className="max-w-[85%] sm:max-w-[78%]"
+        className="max-w-[88%] sm:max-w-[80%]"
       >
         <BubbleContent
           data-slot="message-content"
           className={cn(
-            "border-border bg-surface-subtle text-foreground text-md rounded-3xl border px-3.5 py-2 leading-relaxed whitespace-pre-wrap shadow-2xs",
+            "border-border bg-muted/50 text-foreground text-md rounded-xl border px-3.5 py-2 leading-relaxed whitespace-pre-wrap",
             className,
           )}
           {...props}

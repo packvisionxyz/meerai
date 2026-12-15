@@ -19,23 +19,33 @@ export function browserThemeFromKey(key: string): BrowserTheme {
 }
 
 export const DEFAULT_THEME_TOKENS: ThemeTokensDto = {
-  background: "#121212",
-  surface: "#171717",
-  surfaceHigh: "#212121",
-  text: "#e8e8e8",
-  muted: "#a0a0a0",
+  background: "#090909",
+  surface: "#111111",
+  surfaceHigh: "#1a1a1a",
+  text: "#f5f5f5",
+  muted: "#999999",
   faint: "#8c8c8c",
-  accent: "#d4d4d4",
-  interactive: "#c4c4c4",
-  border: "#656565",
-  error: "#c98a8a",
-  warning: "#c9ac7a",
-  success: "#93ad97",
-  info: "#8fa3ad",
-  diffAdded: "#93ad97",
-  diffRemoved: "#c98a8a",
-  diffContext: "#7e7e7e",
-  codeFunction: "#c0aec8",
+  accent: "#2dd4bf",
+  interactive: "#5eead4",
+  border: "#616161",
+  error: "#ff6467",
+  warning: "#fbbf24",
+  success: "#4ade80",
+  info: "#51a2ff",
+  diffAdded: "#4ade80",
+  diffRemoved: "#ff6467",
+  diffContext: "#8c8c8c",
+  codeFunction: "#a787f6",
+}
+
+export function isDefaultThemeTokens(tokens: ThemeTokensDto): boolean {
+  return (
+    Object.keys(DEFAULT_THEME_TOKENS) as Array<keyof ThemeTokensDto>
+  ).every(
+    (key) =>
+      tokens[key].trim().toLowerCase() ===
+      DEFAULT_THEME_TOKENS[key].toLowerCase(),
+  )
 }
 
 const LIGHT_COLOR_NAMES = new Set([
@@ -101,8 +111,8 @@ export function resolveTheme(tokens: ThemeTokensDto): ResolvedTheme {
   const warning = resolveColor(tokens.warning, DEFAULT_THEME_TOKENS.warning)
   const light = isLightColor(bg)
   const scheme = light ? "light" : "dark"
-  const onAccent = isLightColor(accent) ? "#04201d" : "#ffffff"
-  const onWarning = isLightColor(warning) ? "#1a1206" : "#ffffff"
+  const onAccent = isLightColor(accent) ? "#041A18" : "#FFFFFF"
+  const onWarning = isLightColor(warning) ? "#231200" : "#FFFFFF"
 
   const vars: Record<string, string> = {
     "color-scheme": scheme,

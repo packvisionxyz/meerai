@@ -420,8 +420,8 @@ until the run can reacquire its execution slot and any required workspace lock. 
 workspace also supports rolling `lifetime | daily | monthly` spend budgets (per-agent and
 workspace-wide), IANA timezone schedules, webhook `idempotency_key` deduplication, SHA-256 trusted
 `.meerai/tools/*.yml` custom tools for `support`/`content` workers, durable restart-safe
-notifications/escalations, and an optional outbound-only per-workspace Telegram bot bridge
-(`.meerai/telegram.yml`, bot token encrypted in SQLite) for remote approvals and Q&A.
+notifications/escalations, and generic per-workspace channel connectors
+(`.meerai/connectors/*.yml`, `hub_v1` bridge servers or `http` endpoints, secrets encrypted in SQLite) for remote approvals, Q&A, and two-way channel replies.
 
 Parity highlights:
 
@@ -561,10 +561,11 @@ Profile paths and behavior for both modes:
 - If set, `XDG_CONFIG_HOME` replaces `~/.config`. Project files have no effect.
 
 Restart the CLI, TUI or server after each change. A browser refresh or
-`/reload` will not change the policy. Both modes use HTTPS endpoints
-only, block redirects and local HTTP models, and override environment
-proxy settings including `NO_PROXY`. An unreadable or invalid file (or a
-missing/invalid WireGuard vault config) blocks inference in that profile. A
+`/reload` will not change the policy. Both modes apply to remote providers
+only: they use HTTPS endpoints only, block redirects, and override environment
+proxy settings including `NO_PROXY`. Local `ollama` and `llama-cpp` providers
+bypass `llm_network` and connect directly. An unreadable or invalid file (or a
+missing/invalid WireGuard vault config) blocks remote inference in that profile. A
 failed proxy or tunnel connection never triggers a direct retry. Removing
 the file restores normal routing on restart.
 
@@ -1287,6 +1288,14 @@ override to reach a different port or host; the command follows that port.
 `llama-server` serves one model at a time, so the model name must match the
 loaded model or its `--alias`. meerai does not start or stop the server.
 
+Set **Max context (tokens)** in the model picker to pin a context window for
+the selected model. The value is saved per provider and model, and it overrides
+the catalog default. The launch command follows it: `llama-server` gets
+`--ctx-size <tokens>`, and Ollama gets `OLLAMA_CONTEXT_LENGTH=<tokens> ollama
+serve`. Clear the field to return to the catalog default. Ollama also accepts
+`num_ctx` per request, but meerai does not send it; set the server context
+length instead.
+
 - `MEERAI_PROVIDER`, `MEERAI_MODEL` — default provider and model; CLI flags win.
 - `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` — standard proxy
   variables honored by the HTTP layer. Use them when the network blocks a
@@ -1390,7 +1399,7 @@ OS sandboxing on Windows hosts.
 - [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai web` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
 - [docs/hub-delegation-hardening-plan.md](docs/hub-delegation-hardening-plan.md) — delegation hardening plan: exact run control, manager supervision (`hub-ops`), child permissions and spend caps, durable ingress (`hub_ingress`), and pilot checks
 - [docs/hub-ui-revamp-plan.md](docs/hub-ui-revamp-plan.md) — Hub UI revamp record: unified attention model, shared mutation pending/error handling, accessible board lanes, and URL routes
-- [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and per-workspace Telegram Bot bridge
+- [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and generic channel connectors ([docs/hub-connectors.md](docs/hub-connectors.md))
 - [docs/agent-vs-hub.md](docs/agent-vs-hub.md) — comparison between Agent mode and Hub mode: shared built-ins vs. isolated `meerai/` and `meerai/hub/` profiles, `<workspace>/.meerai/` usage, external directories, and MCP/trust rules
 - [docs/token-efficiency.md](docs/token-efficiency.md) — initiative for prompt caching, tool-result pruning, live call repair, and verified recovery
 - [docs/prompt-registry.md](docs/prompt-registry.md) — one registry for every model-facing prompt, its byte budgets and lint, and workspace prompt overrides

@@ -448,7 +448,7 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
 | `no_progress_fail_steps` | 12 | fail the turn after this many counted steps without progress; successful external actions reset the counter, read-only steps do not count, and the diagnostic fires at two thirds |
 | `tool_timeout_ms` | 120 000 | per-tool wall clock |
-| `max_turn_secs` | 1800 | per-turn wall clock; `0` disables |
+| `max_turn_secs` | 1800 | per-turn idle deadline; `0` disables |
 | `max_session_tokens` | unset | session token cap with a Spend approval pause |
 | `summarizer_model` | session model | compaction summary model |
 | `recovery_model` | unset | model for the one recovery turn |
@@ -710,9 +710,10 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
   turn and its final step strips tools and asks for a text summary),
   `no_progress_fail_steps` (default 12; the turn fails
   after that many counted steps without progress, with a diagnostic at two
-  thirds; read-only steps do not count), per-tool timeouts, per-turn wall clock
-  (`max_turn_secs`, also bounding streams, summarization, and tool
-  batches), and a session token cap with a Spend approval pause
+  thirds; read-only steps do not count), per-tool timeouts, per-turn idle
+  deadline (`max_turn_secs`, reset by each stream event and each completed
+  step, also bounding summarization and tool batches), and a session token cap
+  with a Spend approval pause
   (`Accept` raises the cap by one context window; `AcceptForSession`
   removes it; `Decline` fails the turn). USD spend caps are planned.
 - Breakers: the 3rd identical failing call injects a diagnostic and the
@@ -891,7 +892,7 @@ permission set, and tool subset, exposed as one `subagent-run` tool.
   permanent); a message blocklist is the fallback. Tool retries use
   `max_retries` (default 3) with a fixed 250 ms sleep; `WrongArguments`
   and `InvalidFunctionName` are not retried.
-- Stream requests carry a 30 s header timeout and a 120 s per-chunk read
+- Stream requests carry a 120 s header timeout and a 120 s per-chunk read
   timeout (heartbeats reset the read timer). A silent stall or a fully
   empty stream is a transient failure and retries; a stream with usage
   but no content is a normal end. A stop reason of `content_filter`,

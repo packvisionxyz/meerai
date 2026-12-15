@@ -15,6 +15,8 @@ impl AppState {
             | ActiveModal::ChatGptLogin { .. }
             | ActiveModal::McpOAuth { .. }
             | ActiveModal::ApiKeyInput { .. }
+            | ActiveModal::CustomProvider(_)
+            | ActiveModal::CustomProviderDeleteConfirm { .. }
             | ActiveModal::ModelInput { .. } => self.keys_provider(modal, key, has_ctrl, has_alt),
             ActiveModal::Approval { .. }
             | ActiveModal::Question { .. }
@@ -78,6 +80,20 @@ impl AppState {
             (ActiveModal::ProviderSelect { filter, .. }, ModalHitKind::ListItem(idx)) => {
                 self.activate_provider_at(&filter, idx);
             }
+            (ActiveModal::ProviderSelect { .. }, ModalHitKind::OpenCustomProvider) => {
+                self.open_custom_provider(None);
+            }
+            (ActiveModal::CustomProvider(_), ModalHitKind::Close) => {
+                self.open_provider_select();
+            }
+            (ActiveModal::CustomProviderDeleteConfirm { provider_id, .. }, ModalHitKind::Close) => {
+                self.reopen_provider_select_for(&provider_id);
+            }
+            (ActiveModal::CustomProvider(mut panel), ModalHitKind::CustomProviderField(idx)) => {
+                panel.field = idx.min(7);
+                panel.error = None;
+                self.modal = Some(ActiveModal::CustomProvider(panel));
+            }
             (ActiveModal::AuthMethodSelect { provider_id, .. }, ModalHitKind::Close) => {
                 self.reopen_provider_select_for(&provider_id);
             }
@@ -134,7 +150,11 @@ impl AppState {
             }
             (
                 ActiveModal::ModelInput {
-                    input, selected, ..
+                    input,
+                    selected,
+                    context_window,
+                    editing_context,
+                    ..
                 },
                 ModalHitKind::ListItem(idx),
             ) => {
@@ -148,6 +168,8 @@ impl AppState {
                         input,
                         selected,
                         error: None,
+                        context_window,
+                        editing_context,
                     });
                 }
             }
@@ -541,10 +563,19 @@ impl AppState {
             .send(AgentCommand::SetPlanUsage { plan_usage });
     }
     pub(crate) fn open_model_input(&mut self) {
+        let provider = self.tab().active_provider.clone();
+        let model = self.current_or_default_model(&provider).unwrap_or_default();
+        let context_window = self
+            .settings
+            .model_context_window(&provider, &model)
+            .map(|tokens| tokens.to_string())
+            .unwrap_or_default();
         self.modal = Some(ActiveModal::ModelInput {
             input: TextInput::default(),
             selected: None,
             error: None,
+            context_window: TextInput::new(context_window),
+            editing_context: false,
         });
     }
 }

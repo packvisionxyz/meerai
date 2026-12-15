@@ -112,7 +112,7 @@ export interface WorkbenchState {
   activeModal: AgentModal | null
   sessionsRailOpen: boolean
   inspectorOpen: boolean
-  inspectorDiagnoseOpen: boolean
+  diagnoseOpen: boolean
   inspectorChangesOpen: boolean
   browserTheme: BrowserTheme
   sessionsHistory: StoredSessionDto[]
@@ -159,9 +159,10 @@ export type WorkbenchAction =
   | { type: "closeModal" }
   | { type: "toggleSessionsRail"; open?: boolean }
   | { type: "toggleInspector"; open?: boolean }
+  | { type: "toggleDiagnose"; open?: boolean }
   | {
       type: "toggleInspectorSection"
-      section: "diagnose" | "changes"
+      section: "changes"
       open?: boolean
     }
   | { type: "setBrowserTheme"; theme: BrowserTheme }
@@ -199,8 +200,8 @@ export function createInitialWorkbenchState(
     promptHistory: [],
     activeModal: null,
     sessionsRailOpen: true,
-    inspectorOpen: true,
-    inspectorDiagnoseOpen: true,
+    inspectorOpen: false,
+    diagnoseOpen: false,
     inspectorChangesOpen: false,
     browserTheme: initialTheme,
     sessionsHistory: [],
@@ -365,13 +366,12 @@ export function reduceWorkbenchState(
         ...state,
         inspectorOpen: action.open ?? !state.inspectorOpen,
       }
-    case "toggleInspectorSection":
-      if (action.section === "diagnose") {
-        return {
-          ...state,
-          inspectorDiagnoseOpen: action.open ?? !state.inspectorDiagnoseOpen,
-        }
+    case "toggleDiagnose":
+      return {
+        ...state,
+        diagnoseOpen: action.open ?? !state.diagnoseOpen,
       }
+    case "toggleInspectorSection":
       return {
         ...state,
         inspectorChangesOpen: action.open ?? !state.inspectorChangesOpen,

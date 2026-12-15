@@ -86,11 +86,28 @@ pub fn is_sensitive_path(path: &Path) -> bool {
         return true;
     }
 
-    if (name.contains("secret") || name.contains("credential")) && !is_source_or_doc_ext(ext) {
-        return true;
+    if name.contains("secret") || name.contains("credential") {
+        if matches!(ext, Some("md" | "txt")) {
+            if !is_documentation_path(&normalized, name) {
+                return true;
+            }
+        } else if !is_source_or_doc_ext(ext) {
+            return true;
+        }
     }
 
     false
+}
+
+fn is_documentation_path(normalized: &str, name: &str) -> bool {
+    ["docs/", "doc/", "documentation/", "notes/"]
+        .iter()
+        .any(|dir| normalized.contains(dir))
+        || [
+            "readme", "guide", "example", "template", "sample", "flow", "doc",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker))
 }
 
 fn is_source_or_doc_ext(ext: Option<&str>) -> bool {
@@ -407,6 +424,29 @@ mod tests {
             "not.kube/config",
             "not.ssh/authorized_keys",
         ] {
+            assert!(
+                !is_sensitive_path(Path::new(path)),
+                "expected allowed: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_sensitive_path_blocks_credential_documents_outside_docs() {
+        for path in [
+            "credentials.txt",
+            "credentials.md",
+            "secrets.txt",
+            "secrets.md",
+            "config/credentials.txt",
+            "config/secrets.md",
+        ] {
+            assert!(
+                is_sensitive_path(Path::new(path)),
+                "expected sensitive: {path}"
+            );
+        }
+        for path in ["docs/secrets.md", "notes/credential_flow.txt"] {
             assert!(
                 !is_sensitive_path(Path::new(path)),
                 "expected allowed: {path}"

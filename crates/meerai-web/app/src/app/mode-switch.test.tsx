@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useAgentStore } from "@/state/agent-store.ts"
 import { useHubStore } from "@/state/hub-store.ts"
+import { useWorkbenchStore } from "@/state/workbench-store.ts"
 
 import { router } from "./router.tsx"
 
@@ -71,6 +72,7 @@ function bodyFor(url: string): unknown {
 beforeEach(() => {
   useAgentStore.getState().reset()
   useHubStore.getState().reset()
+  useWorkbenchStore.getState().reset()
   window.location.hash = ""
   vi.stubGlobal(
     "fetch",
@@ -205,5 +207,38 @@ describe("Agent/Hub mode switch with hash history", () => {
     await waitFor(() => {
       expect(probe.state.location.pathname).toBe("/sessions/ses-active")
     })
+  })
+
+  it("toggles the Diagnose overlay from the bottom bar in Agent and Hub without opening the sidebar", async () => {
+    mountHash()
+
+    const agentButton = await screen.findByRole("button", {
+      name: "Session diagnostics",
+    })
+    expect(agentButton.getAttribute("aria-expanded")).toBe("false")
+    expect(useWorkbenchStore.getState().wb.inspectorOpen).toBe(false)
+
+    fireEvent.click(agentButton)
+    expect(useWorkbenchStore.getState().wb.diagnoseOpen).toBe(true)
+    expect(useWorkbenchStore.getState().wb.inspectorOpen).toBe(false)
+    expect(screen.getByRole("dialog", { name: "Session diagnostics" })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("radio", { name: "Hub" }))
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.diagnoseOpen).toBe(false)
+    })
+    useHubStore.getState().dispatch({ type: "toggleInspector", open: false })
+    expect(screen.queryByRole("dialog", { name: "Session diagnostics" })).toBeNull()
+
+    const hubButton = screen.getByRole("button", {
+      name: "Session diagnostics",
+    })
+    fireEvent.click(hubButton)
+    expect(useHubStore.getState().hub.diagnoseOpen).toBe(true)
+    expect(useHubStore.getState().hub.inspectorOpen).toBe(false)
+    expect(screen.getByRole("dialog", { name: "Session diagnostics" })).toBeTruthy()
+    expect(
+      screen.getByText("Select or start a thread to inspect diagnostics."),
+    ).toBeTruthy()
   })
 })

@@ -173,7 +173,6 @@ async fn log_out(provider_id: &str, secrets: &dyn SecretStore) -> Result<()> {
         Some(Credential::ApiKey(_)) => secrets.delete_key(provider_id),
         Some(Credential::Webhook(_))
         | Some(Credential::Mcp(_))
-        | Some(Credential::Telegram(_))
         | Some(Credential::Env(_))
         | None => secrets.delete_credential(provider_id),
     }

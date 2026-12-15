@@ -1,4 +1,5 @@
 import {
+  Add01Icon,
   Copy01Icon,
   Delete02Icon,
   ExternalLinkIcon,
@@ -8,9 +9,14 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useEffect, useState } from "react"
 
-import type { ChatGptLoginStartResponse } from "@/protocol/generated"
+import type {
+  ChatGptLoginStartResponse,
+  SaveCustomProviderRequest,
+} from "@/protocol/generated"
 
 import { ConfirmDialog } from "@/components/confirm-dialog.tsx"
+import { CustomProviderForm } from "@/components/custom-provider-form.tsx"
+import { ResizeHandle } from "@/components/resize-handle.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -22,15 +28,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog.tsx"
 import { Input } from "@/components/ui/input.tsx"
+import { useResizablePanel } from "@/lib/use-resizable-panel.ts"
 import { cn } from "@/lib/utils.ts"
 import { useHubStore } from "@/state/hub-store.ts"
 import {
   cancelHubChatGptLogin,
   copyProvidersFromAgent,
+  deleteHubCustomProvider,
   fetchHubProviders,
   pasteHubChatGptLogin,
   removeHubProviderCredential,
   resetHubVault,
+  saveHubCustomProvider,
   setHubProviderApiKey,
   setHubProviderBaseUrl,
   startHubChatGptLogin,
@@ -51,12 +60,22 @@ export function HubProvidersDialog({
   const dispatchHub = useHubStore((s) => s.dispatch)
 
   const [selectedId, setSelectedId] = useState(initialProviderId ?? "")
+  const { size: listWidth, handleProps: listHandleProps } = useResizablePanel({
+    storageKey: "providers-dialog-list",
+    defaultSize: 224,
+    minSize: 170,
+    maxSize: 340,
+    edge: "right",
+    label: "Resize providers list",
+  })
+  const [customMode, setCustomMode] = useState<"none" | "new" | "edit">("none")
   const [apiKeyDraft, setApiKeyDraft] = useState("")
   const [baseUrlDraft, setBaseUrlDraft] = useState("")
   const [oauthAttempt, setOauthAttempt] =
     useState<ChatGptLoginStartResponse | null>(null)
   const [oauthPaste, setOauthPaste] = useState("")
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [confirmDeleteProvider, setConfirmDeleteProvider] = useState(false)
   const [confirmResetVault, setConfirmResetVault] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -70,6 +89,8 @@ export function HubProvidersDialog({
 
   useEffect(() => {
     if (!open) return
+    setCustomMode("none")
+    setConfirmDeleteProvider(false)
     setError(null)
     setNotice(null)
     void refresh()
@@ -93,6 +114,14 @@ export function HubProvidersDialog({
     providersData?.providers[0] ??
     null
 
+  const editContextWindow =
+    customMode === "edit" && selected?.defaultModel
+      ? ((providersData?.models ?? []).find(
+          (m) =>
+            m.provider === selected.id && m.id === selected.defaultModel,
+        )?.contextWindowTokens ?? null)
+      : null
+
   useEffect(() => {
     if (selected) {
       setBaseUrlDraft(selected.baseUrl ?? "")
@@ -102,9 +131,54 @@ export function HubProvidersDialog({
 
   if (!open) return null
 
+  const handleSaveCustomProvider = async (req: SaveCustomProviderRequest) => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await saveHubCustomProvider(req)
+      dispatchHub({ type: "setHubProviders", providers: res.providers })
+      setSelectedId(res.providerId)
+      setCustomMode("none")
+      setNotice(`Saved custom Hub provider ${res.providerId}`)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to save custom provider",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doDeleteCustomProvider = async () => {
+    if (!selected || !selected.isCustom || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await deleteHubCustomProvider(selected.id)
+      dispatchHub({ type: "setHubProviders", providers: res.providers })
+      setConfirmDeleteProvider(false)
+      setCustomMode("none")
+      setSelectedId(
+        res.providers.defaultProvider || res.providers.providers[0]?.id || "",
+      )
+      setNotice(`Deleted custom Hub provider ${res.providerId}`)
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to delete custom provider",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-2xl!">
+      <DialogContent className="sm:max-w-3xl!">
         <DialogHeader>
           <div className="flex items-center gap-2">
             <HugeiconsIcon
@@ -121,16 +195,43 @@ export function HubProvidersDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="border-border bg-surface-subtle/50 divide-border/60 grid min-h-72 grid-cols-1 divide-y overflow-hidden rounded-2xl border text-xs md:grid-cols-[210px_1fr] md:divide-x md:divide-y-0">
-          <div className="max-h-80 space-y-1 overflow-y-auto p-2">
+        <div className="border-hairline bg-surface-subtle/50 divide-border/60 flex min-h-80 max-h-[70svh] flex-col divide-y overflow-hidden rounded-2xl border text-xs md:flex-row md:divide-y-0">
+          <div
+            style={{ ["--pane-w" as string]: `${listWidth}px` }}
+            className="md:border-hairline max-h-48 w-full space-y-1 overflow-y-auto p-2 md:max-h-none md:w-[var(--pane-w)] md:shrink-0 md:border-r"
+          >
+            <Button
+              type="button"
+              variant={customMode === "new" ? "default" : "outline"}
+              size="xs"
+              className="mb-1.5 w-full justify-start"
+              onClick={() => {
+                setError(null)
+                setNotice(null)
+                setCustomMode("new")
+              }}
+            >
+              <HugeiconsIcon
+                icon={Add01Icon}
+                strokeWidth={2}
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              <span>Add custom provider</span>
+            </Button>
             {(providersData?.providers ?? []).map((p) => (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setSelectedId(p.id)}
+                onClick={() => {
+                  setCustomMode("none")
+                  setError(null)
+                  setNotice(null)
+                  setSelectedId(p.id)
+                }}
                 className={cn(
                   "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors",
-                  selected?.id === p.id
+                  customMode === "none" && selected?.id === p.id
                     ? "bg-surface-active text-foreground shadow-2xs"
                     : "text-muted-foreground hover:bg-surface-hover",
                 )}
@@ -143,8 +244,32 @@ export function HubProvidersDialog({
             ))}
           </div>
 
-          <div className="bg-card space-y-4 overflow-y-auto p-4">
-            {selected ? (
+          <ResizeHandle
+            orientation="vertical"
+            handleProps={listHandleProps}
+            className="hidden md:flex"
+          />
+
+          <div className="bg-panel min-w-0 flex-1 space-y-4 overflow-y-auto p-4">
+            {customMode !== "none" ? (
+              <CustomProviderForm
+                initialProvider={customMode === "edit" ? selected : null}
+                initialContextWindow={editContextWindow}
+                showSampling={false}
+                busy={busy}
+                error={error}
+                onCancel={() => {
+                  setError(null)
+                  setCustomMode("none")
+                }}
+                onDelete={
+                  customMode === "edit" && selected?.isCustom
+                    ? () => setConfirmDeleteProvider(true)
+                    : undefined
+                }
+                onSubmit={handleSaveCustomProvider}
+              />
+            ) : selected ? (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -155,22 +280,55 @@ export function HubProvidersDialog({
                       {selected.id} · {selected.adapter}
                     </div>
                   </div>
-                  {selected.configured && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => setConfirmRemove(true)}
-                    >
-                      <HugeiconsIcon
-                        icon={Delete02Icon}
-                        strokeWidth={2}
-                        className="text-destructive size-3"
-                        aria-hidden="true"
-                      />
-                      <span>Remove key</span>
-                    </Button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {selected.isCustom && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => {
+                            setError(null)
+                            setNotice(null)
+                            setCustomMode("edit")
+                          }}
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="text-destructive"
+                          onClick={() => setConfirmDeleteProvider(true)}
+                        >
+                          <HugeiconsIcon
+                            icon={Delete02Icon}
+                            strokeWidth={2}
+                            className="size-3"
+                            aria-hidden="true"
+                          />
+                          <span>Delete</span>
+                        </Button>
+                      </>
+                    )}
+                    {selected.configured && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setConfirmRemove(true)}
+                      >
+                        <HugeiconsIcon
+                          icon={Delete02Icon}
+                          strokeWidth={2}
+                          className="text-destructive size-3"
+                          aria-hidden="true"
+                        />
+                        <span>Remove key</span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
@@ -270,7 +428,7 @@ export function HubProvidersDialog({
 
                 {(selected.authKind === "oAuth" ||
                   selected.authKind === "either") && (
-                  <div className="border-border bg-surface-subtle space-y-2.5 rounded-2xl border p-3.5">
+                  <div className="border-hairline bg-surface-subtle space-y-2.5 rounded-2xl border p-3.5">
                     <div className="flex items-center justify-between">
                       <span className="font-medium">ChatGPT OAuth</span>
                       <Button
@@ -454,6 +612,16 @@ export function HubProvidersDialog({
                 setError(err instanceof Error ? err.message : "Remove failed"),
               )
           }}
+        />
+
+        <ConfirmDialog
+          open={confirmDeleteProvider}
+          title="Delete Hub custom provider?"
+          description={`Delete ${selected?.displayName ?? "this provider"} (${selected?.id ?? ""}), its Hub key, and its model history?`}
+          confirmLabel="Delete provider"
+          destructive
+          onCancel={() => setConfirmDeleteProvider(false)}
+          onConfirm={() => void doDeleteCustomProvider()}
         />
 
         <ConfirmDialog

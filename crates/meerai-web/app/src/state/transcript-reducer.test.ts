@@ -188,5 +188,143 @@ describe("transcriptReducer golden parity", () => {
         2,
       ),
     ).toBe("Running 1 · 1 read · 2 thoughts")
+    expect(
+      activitySummary(
+        [
+          ["code-shell", true],
+          ["code-shell", false],
+          ["code-shell", false],
+          ["code-shell", false],
+        ],
+        0,
+      ),
+    ).toBe("Running 1 · 3 commands")
+
+    const foldedAutoBlocks = groupTranscriptBlocks([
+      {
+        type: "toolCall",
+        data: {
+          id: "t-1",
+          name: "code-list_dir",
+          args: '{"path":"."}',
+          status: "completed",
+          output: "",
+          editDiff: null,
+        },
+      },
+      {
+        type: "system",
+        data: {
+          id: "sys-auto",
+          text: "auto mode allowed a shell effect without asking: code-shell",
+        },
+      },
+      {
+        type: "toolCall",
+        data: {
+          id: "t-2",
+          name: "code-shell",
+          args: '{"command":"git status"}',
+          status: "completed",
+          output: "",
+          editDiff: null,
+        },
+      },
+      {
+        type: "system",
+        data: {
+          id: "sys-other",
+          text: "Session compacted",
+        },
+      },
+    ])
+    expect(foldedAutoBlocks.map((b) => b.type)).toEqual([
+      "activityDigest",
+      "system",
+    ])
+    expect(
+      foldedAutoBlocks[0].type === "activityDigest"
+        ? foldedAutoBlocks[0].items.map((i) => i.kind)
+        : [],
+    ).toEqual(["toolCall", "notice", "toolCall"])
+  })
+
+  it("tracks turnActivityUpdated, preserves on turnCompleted, and clears on turnStarted/sessionReset", () => {
+    let state = createInitialAgentState()
+    state = reduceAgentState(state, {
+      type: "applySnapshot",
+      snapshot: fixture.initialSnapshot,
+    }).state
+
+    const activity = {
+      turnId: "pilot-turn",
+      step: 2,
+      phase: "llmWaiting" as const,
+      detail: "openai",
+      phaseStartedAtMs: 1_700_000_000_000,
+      llmMs: 12_000,
+      toolMs: 350,
+      llmRequests: 2,
+      llmRetries: 1,
+      toolCalls: 1,
+      lastProviderEventAtMs: 1_700_000_002_000,
+      lastRetryError: "503 Service Unavailable",
+      stream: {
+        rawFrames: 1,
+        firstFrameMs: 1_200,
+        firstFrameEvent: "message_start",
+        lastFrameEvent: "message_start",
+      },
+    }
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: {
+        type: "turnActivityUpdated",
+        data: { sessionId: "pilot-session", activity },
+      },
+      eventId: 41,
+    }).state
+    expect(activeTabOf(state)?.turnActivity).toEqual(activity)
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: {
+        type: "turnCompleted",
+        data: { sessionId: "pilot-session", turnId: "pilot-turn", reason: "completed" },
+      },
+      eventId: 42,
+    }).state
+    expect(activeTabOf(state)?.turnActivity).toEqual(activity)
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: {
+        type: "turnStarted",
+        data: { sessionId: "pilot-session", turnId: "turn-2", model: "gpt-5" },
+      },
+      eventId: 43,
+    }).state
+    expect(activeTabOf(state)?.turnActivity).toBeNull()
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: {
+        type: "turnActivityUpdated",
+        data: { sessionId: "pilot-session", activity },
+      },
+      eventId: 44,
+    }).state
+    expect(activeTabOf(state)?.turnActivity).toEqual(activity)
+
+    state = reduceAgentState(state, {
+      type: "applyViewEvent",
+      event: {
+        type: "sessionReset",
+        data: { sessionId: "pilot-session" },
+      },
+      eventId: 45,
+    }).state
+    expect(activeTabOf(state)?.turnActivity).toBeNull()
   })
 })

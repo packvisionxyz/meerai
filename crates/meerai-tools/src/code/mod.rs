@@ -54,6 +54,7 @@ pub struct CodeTools {
     require_sandbox: bool,
     strict_env: bool,
     network_policy: meerai_core::network::NetworkPolicy,
+    network_policy_resolver: Option<crate::world::SharedNetworkPolicyResolver>,
     env_resolver: Option<crate::world::SharedEnvResolver>,
 }
 
@@ -68,10 +69,13 @@ impl CodeTools {
             allow_sensitive_files: false,
             extra_read_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
             extra_write_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
-            execution_world: Arc::new(HostWorld::new()),
+            execution_world: Arc::new(HostWorld::with_warning(
+                "no ExecutionWorld injected; using host execution with path guards only",
+            )),
             require_sandbox: false,
             strict_env: false,
             network_policy: meerai_core::network::NetworkPolicy::Deny,
+            network_policy_resolver: None,
             env_resolver: None,
         }
     }
@@ -135,6 +139,21 @@ impl CodeTools {
 
     pub fn network_policy(&self) -> &meerai_core::network::NetworkPolicy {
         &self.network_policy
+    }
+
+    pub fn with_network_policy_resolver(
+        mut self,
+        resolver: crate::world::SharedNetworkPolicyResolver,
+    ) -> Self {
+        self.network_policy_resolver = Some(resolver);
+        self
+    }
+
+    pub(crate) fn resolve_network_policy(&self) -> meerai_core::network::NetworkPolicy {
+        self.network_policy_resolver
+            .as_ref()
+            .map(crate::world::SharedNetworkPolicyResolver::resolve)
+            .unwrap_or_else(|| self.network_policy.clone())
     }
 
     pub fn with_env_resolver(mut self, resolver: crate::world::SharedEnvResolver) -> Self {

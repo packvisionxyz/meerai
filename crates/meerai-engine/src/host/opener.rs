@@ -8,22 +8,25 @@ use meerai_acp::{
     AGY, AcpPreset, AcpStart, AcpWorkerConfig, find_preset, preset_for_harness, spawn_acp_worker,
 };
 use meerai_agents::spawn_worker;
-use meerai_common::definitions::validate_agent_model;
+use meerai_common::definitions::{DefinitionCatalog, validate_agent_model};
 use meerai_common::hooks::load_hooks_for_run;
+use meerai_common::profile::RuntimeProfile;
 use meerai_common::providers::{
-    ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
+    CustomProviderSpec, ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
+    is_bundled_provider, normalize_custom_provider_id, validate_custom_provider_spec,
 };
 use meerai_common::secrets::Credential;
 use meerai_common::settings::{EffortLevel, find_project_root};
 use meerai_core::Toolset;
 use meerai_host::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, HostAgentInfo, HostAuthKind,
-    HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent,
-    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
-    HostModelItem, HostPalette, HostProviderItem, HostProvidersSnapshot, HostReloadOutcome,
-    HostReloadPayload, HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo,
-    OpenedSession, ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication,
-    SessionOpener, current_branch,
+    HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
+    HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent, HostMcpAuthKind,
+    HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus, HostModelItem,
+    HostPalette, HostProviderItem, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
+    HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
+    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
+    current_branch,
 };
 use meerai_policy::{ApprovalMode, parse_approval_mode, rules_from_yaml};
 use meerai_providers::secrets::open_vault_for_store_with_env;
@@ -369,9 +372,17 @@ impl SessionHost {
         merged: &meerai_common::settings::AppSettings,
         hooks_count: usize,
     ) -> HostInfoSnapshot {
-        let project_root = find_project_root(&self.workspace_root);
-        let definitions = load_definitions_for_paths(&self.paths, &project_root);
-        let git_branch = current_branch(&self.workspace_root);
+        let has_workspace = self.paths.profile != RuntimeProfile::Hub
+            && !self.workspace_root.as_os_str().is_empty();
+        let (definitions, git_branch, mcp_servers) = if has_workspace {
+            let project_root = find_project_root(&self.workspace_root);
+            let definitions = load_definitions_for_paths(&self.paths, &project_root);
+            let git_branch = current_branch(&self.workspace_root);
+            let mcp_servers = self.mcp_snapshot(&project_root).await;
+            (definitions, git_branch, mcp_servers)
+        } else {
+            (DefinitionCatalog::default(), None, Vec::new())
+        };
         let acp_presets = meerai_acp::presets()
             .iter()
             .map(|preset| AcpPresetInfo {
@@ -404,7 +415,6 @@ impl SessionHost {
             .collect();
         let raw_theme = merged.theme.clone().unwrap_or_default();
         let (palette, _) = HostPalette::from_settings(&raw_theme);
-        let mcp_servers = self.mcp_snapshot(&project_root).await;
         let permissions_summary = merged
             .permissions
             .as_ref()
@@ -831,7 +841,8 @@ impl SessionOpener for SessionHost {
     }
 
     fn workspace_root(&self) -> Option<PathBuf> {
-        Some(self.workspace_root.clone())
+        (self.paths.profile != RuntimeProfile::Hub && !self.workspace_root.as_os_str().is_empty())
+            .then(|| self.workspace_root.clone())
     }
 
     async fn host_info(&self) -> HostInfoSnapshot {
@@ -873,7 +884,7 @@ impl SessionOpener for SessionHost {
                 }
             })
             .collect();
-        let models = rt
+        let mut models: Vec<HostModelItem> = rt
             .catalog
             .models()
             .iter()
@@ -889,6 +900,41 @@ impl SessionOpener for SessionHost {
                 is_custom: bundled.model_info(&model.provider, &model.id).is_none(),
             })
             .collect();
+        let mut seen_models: std::collections::HashSet<(String, String)> = models
+            .iter()
+            .map(|model| (model.provider.clone(), model.id.clone()))
+            .collect();
+        for provider in rt.catalog.providers() {
+            let saved = user_settings.providers.get(&provider.id);
+            let candidates = saved
+                .into_iter()
+                .flat_map(|entry| {
+                    entry
+                        .model
+                        .iter()
+                        .chain(entry.recent_models.iter())
+                        .cloned()
+                })
+                .chain(provider.default_model.iter().cloned());
+            for model_id in candidates {
+                let clean = model_id.trim().to_string();
+                if clean.is_empty() || !seen_models.insert((provider.id.clone(), clean.clone())) {
+                    continue;
+                }
+                let info = rt.catalog.model_info(&provider.id, &clean);
+                models.push(HostModelItem {
+                    id: clean.clone(),
+                    provider: provider.id.clone(),
+                    display_name: clean,
+                    context_window_tokens: info.and_then(|info| info.context_window),
+                    max_output_tokens: info.and_then(|info| info.max_output_tokens),
+                    supports_reasoning: info.is_none_or(|info| info.supports_reasoning()),
+                    supports_vision: false,
+                    supports_tools: true,
+                    is_custom: true,
+                });
+            }
+        }
         let recent_models = rt
             .catalog
             .providers()
@@ -958,6 +1004,168 @@ impl SessionOpener for SessionHost {
             self.persist_user_settings(&updated)?;
         }
         Ok(())
+    }
+
+    async fn set_model_context_window(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        context_window_tokens: Option<u64>,
+    ) -> Result<()> {
+        let canonical = canonical_provider_id(provider_id);
+        let clean_model = model_id.trim().to_string();
+        if clean_model.is_empty() {
+            bail!("model id cannot be empty");
+        }
+        if context_window_tokens == Some(0) {
+            bail!("Max context must be greater than 0");
+        }
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.set_model_context_window(&canonical, &clean_model, context_window_tokens);
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        {
+            let mut rt = self
+                .runtime
+                .write()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            rt.set_model_context_window(&canonical, &clean_model, context_window_tokens);
+        }
+        Ok(())
+    }
+
+    async fn save_custom_provider(
+        &self,
+        req: HostCustomProviderRequest,
+    ) -> Result<HostCustomProviderOutcome> {
+        let candidate_id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => normalize_custom_provider_id(raw)?,
+            None => normalize_custom_provider_id(&req.display_name)?,
+        };
+        let has_existing_credential = {
+            let existing_stored = self
+                .secrets
+                .read_credential(&candidate_id)
+                .ok()
+                .flatten()
+                .is_some();
+            let existing_config = self
+                .lock_user_settings()
+                .provider_api_key(&candidate_id)
+                .is_some();
+            existing_stored || existing_config
+        };
+        let validated = validate_custom_provider_spec(
+            CustomProviderSpec {
+                id: req.id,
+                display_name: req.display_name,
+                adapter: req.adapter,
+                base_url: req.base_url,
+                api_key: req.api_key,
+                requires_api_key: req.requires_api_key,
+                model: req.model,
+                context_window_tokens: req.context_window_tokens,
+                effort: req.effort,
+                temperature: req.temperature,
+            },
+            has_existing_credential,
+        )?;
+        let provider_id = validated.info.id.clone();
+        if let Some(ref api_key) = validated.api_key {
+            self.secrets.set_key(&provider_id, api_key)?;
+        }
+        let context_changed = validated.effort.is_some() || validated.temperature.is_some();
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.upsert_custom_provider(
+                &provider_id,
+                Some(validated.info.display_name.clone()),
+                Some(validated.info.adapter.clone()),
+                Some(validated.base_url.clone()),
+                Some(validated.requires_api_key),
+                validated.model.as_deref(),
+            );
+            if let Some(model) = validated.model.as_deref() {
+                user.set_model_context_window(&provider_id, model, validated.context_window_tokens);
+            }
+            if context_changed {
+                let ctx = user.context.get_or_insert_with(Default::default);
+                if let Some(effort) = validated.effort {
+                    ctx.effort = Some(effort);
+                }
+                if let Some(temperature) = validated.temperature {
+                    ctx.temperature = Some(temperature);
+                }
+            }
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        {
+            let mut rt = self
+                .runtime
+                .write()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            rt.apply_custom_provider(validated.info.clone(), validated.base_url.clone());
+            if let Some(model) = validated.model.as_deref() {
+                rt.set_model_context_window(&provider_id, model, validated.context_window_tokens);
+            }
+            if validated.model.is_some() {
+                rt.active_provider = provider_id.clone();
+            }
+        }
+        let reload = if context_changed && self.paths.profile != RuntimeProfile::Hub {
+            Some(self.reload_config().await?)
+        } else {
+            None
+        };
+        Ok(HostCustomProviderOutcome {
+            provider_id,
+            display_model: validated.model,
+            context_window_tokens: validated.context_window_tokens,
+            effort: validated.effort,
+            temperature: validated.temperature.and_then(|t| t.effective()),
+            reload,
+        })
+    }
+
+    async fn delete_custom_provider(&self, provider_id: &str) -> Result<String> {
+        let canonical = canonical_provider_id(provider_id);
+        if is_bundled_provider(&canonical) {
+            bail!("cannot delete built-in provider '{canonical}'");
+        }
+        let exists = {
+            let rt = self
+                .runtime
+                .read()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            rt.catalog.provider(&canonical).is_some()
+        } || self.lock_user_settings().providers.contains_key(&canonical);
+        if !exists {
+            bail!("unknown provider '{canonical}'");
+        }
+        let _ = self.secrets.delete_credential(&canonical);
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.remove_custom_provider(&canonical);
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        {
+            let mut rt = self
+                .runtime
+                .write()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            rt.remove_custom_provider(&canonical);
+        }
+        Ok(canonical)
     }
 
     async fn select_model(
@@ -1137,43 +1345,50 @@ impl SessionOpener for SessionHost {
     }
 
     async fn reload_config(&self) -> Result<HostReloadOutcome> {
-        let project_root = find_project_root(&self.workspace_root);
         let (user, merged, mut warnings) = self.load_merged_settings();
         *self.lock_user_settings() = user.clone();
-        let definitions = load_definitions_for_paths(&self.paths, &project_root);
-        warnings.extend(definitions.warnings);
+        let has_workspace = self.paths.profile != RuntimeProfile::Hub
+            && !self.workspace_root.as_os_str().is_empty();
+        let (system_prompt, hook_entries) = if has_workspace {
+            let project_root = find_project_root(&self.workspace_root);
+            let definitions = load_definitions_for_paths(&self.paths, &project_root);
+            warnings.extend(definitions.warnings);
+            let system_prompt = self
+                .compose_session_system(
+                    &self.workspace_root,
+                    Some(&project_root),
+                    merged.context.as_ref(),
+                    true,
+                )
+                .await;
+            let hooks_enabled = merged
+                .hooks
+                .as_ref()
+                .and_then(|hooks| hooks.enabled)
+                .unwrap_or(true);
+            let hook_entries = if hooks_enabled {
+                let (entries, hook_warnings) = load_hooks_for_run(
+                    self.paths.config_dir.as_deref(),
+                    &project_root,
+                    merged.hooks.as_ref(),
+                );
+                warnings.extend(
+                    hook_warnings
+                        .into_iter()
+                        .map(|warning| format!("hook config: {warning}")),
+                );
+                entries
+            } else {
+                Vec::new()
+            };
+            (system_prompt, hook_entries)
+        } else {
+            (self.base_system.clone(), Vec::new())
+        };
         let rules = merged
             .permissions
             .as_ref()
             .and_then(|value| rules_from_yaml(value).ok());
-        let system_prompt = self
-            .compose_session_system(
-                &self.workspace_root,
-                Some(&project_root),
-                merged.context.as_ref(),
-                true,
-            )
-            .await;
-        let hooks_enabled = merged
-            .hooks
-            .as_ref()
-            .and_then(|hooks| hooks.enabled)
-            .unwrap_or(true);
-        let hook_entries = if hooks_enabled {
-            let (entries, hook_warnings) = load_hooks_for_run(
-                self.paths.config_dir.as_deref(),
-                &project_root,
-                merged.hooks.as_ref(),
-            );
-            warnings.extend(
-                hook_warnings
-                    .into_iter()
-                    .map(|warning| format!("hook config: {warning}")),
-            );
-            entries
-        } else {
-            Vec::new()
-        };
         let host_info = self
             .compute_host_info_from(&merged, hook_entries.len())
             .await;
@@ -1239,6 +1454,57 @@ impl SessionOpener for SessionHost {
 
     async fn delete_memory(&self, project_root: &str, id: &str) -> Result<bool> {
         self.store()?.memories().delete(project_root, id)
+    }
+
+    async fn compact_memories(
+        &self,
+        project_root: &str,
+        include_pinned: bool,
+    ) -> Result<meerai_store::MemoryCompactionOutcome> {
+        let store = self.store()?;
+        let repo = store.memories();
+        let all = repo.list(project_root)?;
+        let candidates: Vec<meerai_store::ProjectMemory> = all
+            .into_iter()
+            .filter(|memory| include_pinned || !memory.pinned)
+            .collect();
+        if candidates.len() > 1
+            && !self.default_model.trim().is_empty()
+            && let Ok(client) = meerai_providers::providers::build_genai_client_for(
+                std::sync::Arc::clone(&self.runtime),
+                std::sync::Arc::clone(&self.secrets),
+                self.default_provider.clone(),
+            )
+        {
+            let rendered = meerai_store::render_memories_for_compaction(&candidates, 24 * 1024);
+            let request = meerai_core::genai::chat::ChatRequest::new(vec![
+                meerai_core::genai::chat::ChatMessage::system(
+                    meerai_core::prompt::MEMORY_COMPACT_PROMPT,
+                ),
+                meerai_core::genai::chat::ChatMessage::user(format!(
+                    "Include pinned: {include_pinned}\n\n{rendered}"
+                )),
+            ]);
+            if let Ok(Ok(response)) = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                client.exec_chat(&self.default_model, request, None),
+            )
+            .await
+                && let Some(raw) = response.first_text()
+                && let Some(drafts) = meerai_store::parse_compacted_memories_json(
+                    raw,
+                    include_pinned,
+                    candidates.len(),
+                )
+                && !drafts.is_empty()
+                && drafts.len() < candidates.len()
+            {
+                let remove_ids: Vec<String> =
+                    candidates.iter().map(|memory| memory.id.clone()).collect();
+                return repo.replace_compacted(project_root, &remove_ids, &drafts, true);
+            }
+        }
+        repo.compact_deterministic(project_root, include_pinned)
     }
 
     async fn routes(&self) -> Result<meerai_store::RoutingSettings> {
@@ -1386,8 +1652,11 @@ impl SessionOpener for SessionHost {
     }
 
     async fn mcp_trust_project(&self, project_root: &Path) -> Result<String> {
-        let (has_project, hash, _) = meerai_mcp::load_project_config(project_root);
+        let (has_project, hash, warnings) = meerai_mcp::load_project_config(project_root);
         if has_project.is_none() {
+            if !warnings.is_empty() {
+                bail!("{}", warnings.join("; "));
+            }
             bail!(
                 "no {} in {}",
                 meerai_mcp::MCP_CONFIG_FILE,

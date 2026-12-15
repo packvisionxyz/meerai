@@ -55,6 +55,24 @@ describe("launchCommand", () => {
   it("uses ollama run for ollama", () => {
     expect(launchCommand("ollama", "qwen3:8b", null)).toBe("ollama run qwen3:8b")
   })
+
+  it("adds the configured context window to the llama-server command", () => {
+    expect(
+      launchCommand("llamaCpp", "org/model:Q4_K_M", null, 32768),
+    ).toBe("llama-server -hf org/model:Q4_K_M --port 9931 --ctx-size 32768")
+  })
+
+  it("adds the configured context window to the ollama command", () => {
+    expect(launchCommand("ollama", "qwen3:8b", null, 16384)).toBe(
+      "OLLAMA_CONTEXT_LENGTH=16384 ollama serve\nollama run qwen3:8b",
+    )
+  })
+
+  it("ignores a non-positive context window", () => {
+    expect(launchCommand("llamaCpp", "org/model:Q4_K_M", null, 0)).toBe(
+      "llama-server -hf org/model:Q4_K_M --port 9931",
+    )
+  })
 })
 
 describe("localServerHint", () => {

@@ -27,7 +27,10 @@ export function Conversation({
   return (
     <div
       data-slot="conversation"
-      className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden", className)}
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col overflow-hidden",
+        className,
+      )}
       {...props}
     >
       {children}
@@ -74,7 +77,7 @@ export function ConversationContent({
       onPointerDown={onViewportPointerDown}
       onKeyDown={onViewportKeyDown}
       className={cn(
-        "size-full min-h-0 min-w-0 scroll-fade-b scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain",
+        "scroll-fade-b size-full min-h-0 min-w-0 scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain",
         className,
       )}
     >
@@ -82,7 +85,7 @@ export function ConversationContent({
         ref={contentRef}
         data-slot="conversation-content"
         className={cn(
-          "mx-auto flex h-max min-h-full w-full max-w-[var(--thread-max)] flex-col gap-5 px-3 pt-5 pb-6 sm:px-5",
+          "mx-auto flex h-max min-h-full w-full max-w-[var(--thread-max)] flex-col gap-6 px-3 pt-6 pb-8 sm:px-5",
           innerClassName,
         )}
       >
@@ -127,20 +130,26 @@ export function ConversationEmptyState({
     <div
       data-slot="conversation-empty"
       className={cn(
-        "my-auto flex flex-col items-center justify-center gap-5 py-16 text-center",
+        "my-auto flex flex-col items-center justify-center gap-6 py-16 text-center",
         className,
       )}
     >
-      <div className="border-border bg-surface-subtle flex size-9 items-center justify-center rounded-xl border">
-        <HugeiconsIcon
-          icon={SparklesIcon}
-          strokeWidth={1.75}
-          className="text-primary size-4"
+      <div className="relative">
+        <span
           aria-hidden="true"
+          className="border-accent-line bg-accent-soft absolute inset-0 -z-10 scale-150 rounded-full blur-xl"
         />
+        <div className="border-hairline-strong bg-panel-raised flex size-12 items-center justify-center rounded-2xl border shadow-2xs">
+          <HugeiconsIcon
+            icon={SparklesIcon}
+            strokeWidth={1.75}
+            className="text-primary size-5"
+            aria-hidden="true"
+          />
+        </div>
       </div>
-      <div className="max-w-md space-y-1.5">
-        <p className="text-foreground text-sm font-semibold tracking-tight">
+      <div className="max-w-md space-y-2">
+        <p className="text-foreground text-base font-semibold tracking-tight">
           {title}
         </p>
         {description && (
@@ -173,14 +182,18 @@ export function ConversationScrollButton({
       tabIndex={visible ? 0 : -1}
       onClick={onClick}
       className={cn(
-        "border-border bg-background text-foreground hover:bg-muted absolute bottom-4 left-1/2 z-10 -translate-x-1/2 border shadow-md backdrop-blur-sm transition-[transform,opacity] duration-200",
+        "border-hairline bg-background text-foreground hover:bg-muted absolute bottom-4 left-1/2 z-10 -translate-x-1/2 border shadow-md backdrop-blur-sm transition-[transform,opacity] duration-200",
         visible
           ? "translate-y-0 scale-100 opacity-100"
           : "pointer-events-none translate-y-2 scale-95 opacity-0",
         className,
       )}
     >
-      <HugeiconsIcon icon={ArrowDown02Icon} strokeWidth={2} aria-hidden="true" />
+      <HugeiconsIcon
+        icon={ArrowDown02Icon}
+        strokeWidth={2}
+        aria-hidden="true"
+      />
       <span className="sr-only">Scroll to bottom</span>
     </Button>
   )

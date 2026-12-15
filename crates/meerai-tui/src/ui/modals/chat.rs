@@ -103,16 +103,16 @@ pub(super) fn render_chat_modal(
             let mut items: Vec<ListItem<'_>> = Vec::new();
             let mut command_rows: Vec<usize> = Vec::new();
             let mut visual_to_command: Vec<Option<usize>> = Vec::new();
-            let mut section = "";
+            let mut section: Option<CommandGroup> = None;
             for (cmd_idx, command) in commands.iter().enumerate() {
-                if command.section != section {
-                    if !section.is_empty() {
+                if section != Some(command.group) {
+                    if section.is_some() {
                         items.push(ListItem::new(Line::default()));
                         visual_to_command.push(None);
                     }
-                    section = command.section;
+                    section = Some(command.group);
                     items.push(ListItem::new(Line::from(Span::styled(
-                        format!(" {} ", section.to_uppercase()),
+                        format!(" {} ", command.group.label().to_uppercase()),
                         Style::default()
                             .fg(theme::p().faint)
                             .add_modifier(Modifier::BOLD),

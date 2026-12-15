@@ -5,6 +5,7 @@ import { useEffect, useId, useState } from "react"
 import type { AppMode } from "@/app/app-mode.ts"
 import type { HostInfoDto } from "@/protocol/generated"
 
+import { SectionCard } from "@/components/section-card.tsx"
 import { SegmentedControl } from "@/components/segmented-control.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -183,9 +184,9 @@ export function SettingsDialog({
         </DialogHeader>
 
         <div className="max-h-[65svh] space-y-4 overflow-y-auto pr-1 text-xs">
-          <div className="border-border bg-surface-subtle/60 space-y-2.5 rounded-2xl border p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-foreground font-medium">Browser Theme</span>
+          <SectionCard
+            title="Browser Theme"
+            actions={
               <Button
                 type="button"
                 variant="ghost"
@@ -195,22 +196,22 @@ export function SettingsDialog({
               >
                 Reset host theme
               </Button>
-            </div>
+            }
+          >
             <SegmentedControl
               ariaLabel="Browser theme"
               value={browserTheme}
               onChange={onSelectTheme}
               size="sm"
-              className="grid w-full grid-cols-2 rounded-2xl sm:grid-cols-4 sm:rounded-full"
+              className="grid w-full grid-cols-2 sm:grid-cols-4"
               options={BROWSER_THEME_OPTIONS.map(([key, label]) => ({
                 value: key,
                 label,
               }))}
             />
-          </div>
+          </SectionCard>
 
-          <div className="border-border bg-surface-subtle/60 space-y-3 rounded-2xl border p-3.5">
-            <div className="text-foreground font-medium">Context & Limits</div>
+          <SectionCard title="Context & Limits">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label
@@ -273,9 +274,9 @@ export function SettingsDialog({
                 />
               </div>
             </div>
-          </div>
+          </SectionCard>
 
-          <div className="border-border bg-surface-subtle/60 divide-border/60 divide-y rounded-2xl border px-3.5 py-1">
+          <SectionCard contentClassName="divide-border/60 divide-y px-4 py-1">
             <label
               htmlFor={`${baseId}-caching`}
               className="flex cursor-pointer items-center justify-between gap-3 py-2.5"
@@ -331,14 +332,14 @@ export function SettingsDialog({
                 onCheckedChange={setRequireScriptSandbox}
               />
             </label>
-          </div>
+          </SectionCard>
 
           {settings && settings.permissionsSummary.length > 0 && (
             <div className="space-y-1.5">
               <span className="text-muted-foreground text-2xs block font-medium">
                 Active Permission Rules
               </span>
-              <ul className="border-border bg-surface text-faint text-2xs max-h-24 space-y-0.5 overflow-y-auto rounded-2xl border p-3 font-mono">
+              <ul className="border-hairline bg-surface text-faint text-2xs max-h-24 space-y-0.5 overflow-y-auto rounded-2xl border p-3 font-mono">
                 {settings.permissionsSummary.map((rule, i) => (
                   <li key={i}>{rule}</li>
                 ))}

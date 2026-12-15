@@ -267,6 +267,96 @@ pub enum AgentEvent {
         turn: usize,
         max_turns: usize,
     },
+    TurnActivityUpdated {
+        activity: TurnActivity,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnPhase {
+    RoutingWait,
+    LlmConnecting,
+    LlmWaiting,
+    LlmStreaming,
+    LlmToolArgs,
+    LlmRetrying,
+    Compacting,
+    WaitingApproval,
+    WaitingQuestion,
+    RunningTools,
+    RunningHook,
+}
+
+impl TurnPhase {
+    pub fn is_llm(self) -> bool {
+        matches!(
+            self,
+            Self::RoutingWait
+                | Self::LlmConnecting
+                | Self::LlmWaiting
+                | Self::LlmStreaming
+                | Self::LlmToolArgs
+                | Self::LlmRetrying
+                | Self::Compacting
+        )
+    }
+
+    pub fn is_tool(self) -> bool {
+        matches!(self, Self::RunningTools)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RoutingWait => "llm: queue",
+            Self::LlmConnecting => "llm: request",
+            Self::LlmWaiting => "llm: waiting",
+            Self::LlmStreaming => "llm: streaming",
+            Self::LlmToolArgs => "llm: tool args",
+            Self::LlmRetrying => "llm: retry",
+            Self::Compacting => "llm: compact",
+            Self::WaitingApproval => "approval",
+            Self::WaitingQuestion => "question",
+            Self::RunningTools => "tool",
+            Self::RunningHook => "hook",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamProbe {
+    pub raw_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame_event: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnActivity {
+    pub turn_id: TurnId,
+    pub step: usize,
+    pub phase: TurnPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub phase_started_at_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    pub llm_requests: usize,
+    pub llm_retries: usize,
+    pub tool_calls: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_provider_event_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_retry_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamProbe>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +558,36 @@ mod tests {
                 estimated_total_tokens: 1_000,
                 pinned_turn_ids: vec![TurnId::from("turn-1")],
                 ..ContextBreakdown::default()
+            },
+        };
+        let encoded = serde_json::to_string(&event).unwrap();
+        let decoded: AgentEvent = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn turn_activity_updated_round_trips() {
+        let event = AgentEvent::TurnActivityUpdated {
+            activity: TurnActivity {
+                turn_id: TurnId::from("turn-1"),
+                step: 2,
+                phase: TurnPhase::LlmWaiting,
+                detail: Some("openai".to_string()),
+                phase_started_at_ms: 1_700_000_000_000,
+                llm_ms: 12_500,
+                tool_ms: 420,
+                llm_requests: 2,
+                llm_retries: 1,
+                tool_calls: 3,
+                last_provider_event_at_ms: Some(1_700_000_005_000),
+                last_retry_error: Some("429 Too Many Requests".to_string()),
+                stream: Some(StreamProbe {
+                    raw_frames: 4,
+                    first_frame_ms: Some(1_200),
+                    first_token_ms: Some(18_000),
+                    first_frame_event: Some("message_start".to_string()),
+                    last_frame_event: Some("content_block_delta".to_string()),
+                }),
             },
         };
         let encoded = serde_json::to_string(&event).unwrap();

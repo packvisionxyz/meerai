@@ -5,6 +5,7 @@ import {
   type BrowserTheme,
   browserThemeFromKey,
   DEFAULT_THEME_TOKENS,
+  isDefaultThemeTokens,
   resolveTheme,
 } from "@/lib/theme.ts"
 
@@ -42,10 +43,17 @@ export function applyBrowserTheme(
     root.style.removeProperty(name)
   }
   root.style.removeProperty("color-scheme")
+  delete root.dataset.themeSource
 
   if (theme === "host" && hostTokens) {
+    if (isDefaultThemeTokens(hostTokens)) {
+      root.dataset.theme = "dark"
+      root.style.colorScheme = "dark"
+      return
+    }
     const resolved = resolveTheme(hostTokens)
     root.dataset.theme = resolved.light ? "light" : "dark"
+    root.dataset.themeSource = "host"
     for (const [key, value] of Object.entries(resolved.vars)) {
       root.style.setProperty(key, value)
     }

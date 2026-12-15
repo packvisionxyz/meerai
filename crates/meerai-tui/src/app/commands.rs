@@ -179,6 +179,58 @@ impl AppState {
         });
     }
 
+    pub(super) fn set_temperature_from_arg(&mut self, arg: &str) {
+        let value = arg.trim();
+        let parsed = if value.eq_ignore_ascii_case("default") {
+            None
+        } else {
+            match value.parse::<f32>() {
+                Ok(number) => match Temperature::new(number).effective() {
+                    Some(effective) => Some(effective),
+                    None => {
+                        self.status_notice =
+                            Some("Temperature must be between 0.0 and 2.0.".to_string());
+                        return;
+                    }
+                },
+                Err(_) => {
+                    self.status_notice =
+                        Some("Temperature must be a number from 0.0 to 2.0.".to_string());
+                    return;
+                }
+            }
+        };
+        let allowed = self.active_model_effort_levels();
+        let effort = self
+            .tab()
+            .sampling_effort
+            .or(self.context_effort)
+            .unwrap_or_default()
+            .clamp_to(&allowed);
+        let effective = parsed.unwrap_or_else(|| effort.default_temperature());
+        self.tab_mut().sampling_temperature = Some(effective);
+        self.context_temperature = Some(effective);
+        let context = self.settings.context.get_or_insert_with(Default::default);
+        context.temperature = parsed.map(Temperature::new);
+        self.persist_settings();
+        let tab_id = self.tab().tab_id;
+        self.pending_session_actions
+            .push(PendingSessionAction::SetSampling {
+                tab_id,
+                effort: None,
+                temperature: Some(effective),
+            });
+        self.status_notice = Some(format!(
+            "Temperature {effective:.2} · effort {}{}",
+            effort.label(),
+            if parsed.is_some() {
+                " (override)"
+            } else {
+                " (tier default)"
+            }
+        ));
+    }
+
     pub(super) fn cycle_temperature(&mut self) {
         let allowed = self.active_model_effort_levels();
         let effort = self
@@ -269,11 +321,12 @@ impl AppState {
                 self.close_active_tab();
             }
             "/acp" => {
+                let preset = if arg.is_empty() { "agy" } else { arg };
                 if self.session_opener.is_some() {
-                    self.status_notice = Some("Opening ACP session (agy)...".to_string());
+                    self.status_notice = Some(format!("Opening ACP session ({preset})..."));
                     self.pending_session_actions
                         .push(PendingSessionAction::CreateAcpTab {
-                            preset: "agy".to_string(),
+                            preset: preset.to_string(),
                         });
                 } else {
                     self.tab_mut().transcript.push(TranscriptEntry::Error {
@@ -326,7 +379,16 @@ impl AppState {
                 }
             }
             "/connect" | "/provider" => {
-                self.open_provider_select();
+                if arg.is_empty() {
+                    self.open_provider_select();
+                } else if arg.eq_ignore_ascii_case("custom") {
+                    self.open_custom_provider(None);
+                } else {
+                    self.tab_mut().transcript.push(TranscriptEntry::Error {
+                        text: format!("Usage: {cmd} [custom]"),
+                        expanded: false,
+                    });
+                }
             }
             "/agent" => {
                 self.apply_agent(arg);
@@ -371,7 +433,7 @@ impl AppState {
                 if arg.is_empty() {
                     self.cycle_temperature();
                 } else {
-                    self.open_sampling(1);
+                    self.set_temperature_from_arg(arg);
                 }
             }
             "/sampling" => self.open_sampling(0),
@@ -398,6 +460,7 @@ impl AppState {
                     tab.tool_items.clear();
                     tab.subagent_items.clear();
                     tab.turn_activity.clear();
+                    tab.live_turn_activity = None;
                     tab.turn_id = None;
                     tab.usage = UsageStats::default();
                     tab.metrics = TurnMetrics::default();
@@ -571,21 +634,24 @@ impl AppState {
                     selected: 0,
                     loading: true,
                     error: None,
+                    mode: MemoryModalMode::Browse,
                 });
                 self.pending_session_actions
                     .push(PendingSessionAction::LoadMemories {
                         query: (!arg.is_empty()).then(|| arg.to_string()),
                     });
             }
-            "/remember" | "/forget" | "/pin" => match parse_host_action(command) {
-                Some(action) => self.queue_host_action(action),
-                None => {
-                    self.tab_mut().transcript.push(TranscriptEntry::Error {
-                        text: format!("Usage: {command} is incomplete."),
-                        expanded: false,
-                    });
+            "/remember" | "/forget" | "/pin" | "/compact-memory" => {
+                match parse_host_action(command) {
+                    Some(action) => self.queue_host_action(action),
+                    None => {
+                        self.tab_mut().transcript.push(TranscriptEntry::Error {
+                            text: format!("Usage: {command} is incomplete."),
+                            expanded: false,
+                        });
+                    }
                 }
-            },
+            }
             "/routing" | "/routes" => {
                 if arg.is_empty() || arg.starts_with("set") || arg.starts_with("clear") {
                     if arg.is_empty() {
@@ -893,30 +959,40 @@ impl AppState {
 }
 
 fn format_help_text() -> String {
-    let commands = crate::completion::slash_commands_for_tui()
-        .into_iter()
-        .map(|spec| match spec.name {
-            "/effort" => "/effort [low|medium|high|xhigh|max] (no arg opens sampling)".to_string(),
-            "/agent" => "/agent <id> (or @agent/<id>)".to_string(),
-            "/skill" => "/skill <id> (or @skill/<id>)".to_string(),
-            "/loop" => "/loop [resume] (or @goal / @orchestrate <instruction>)".to_string(),
-            "/btw" => "/btw [question] (read-only side session with this history)".to_string(),
-            "/routing" => {
-                "/routing [set <task> <provider::model> [max_cost] [max_tokens] [concurrency]]"
-                    .to_string()
-            }
-            "/subagent" => "/subagent <agent> <task> | /subagent cancel <item-id>".to_string(),
-            "/vault-reset" => "/vault-reset (type reset to confirm)".to_string(),
-            _ => spec.label(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut lines = vec!["Commands:".to_string()];
+    for group in crate::completion::CommandGroup::ALL {
+        let commands = crate::completion::slash_commands_for_tui()
+            .into_iter()
+            .filter(|spec| spec.group == group)
+            .map(|spec| match spec.name {
+                "/effort" => {
+                    "/effort [low|medium|high|xhigh|max] (no arg opens sampling)".to_string()
+                }
+                "/agent" => "/agent <id> (or @agent/<id>)".to_string(),
+                "/skill" => "/skill <id> (or @skill/<id>)".to_string(),
+                "/loop" => "/loop [resume] (or @goal / @orchestrate <instruction>)".to_string(),
+                "/btw" => "/btw [question] (read-only side session with this history)".to_string(),
+                "/routing" => {
+                    "/routing [set <task> <provider::model> [max_cost] [max_tokens] [concurrency]]"
+                        .to_string()
+                }
+                "/subagent" => "/subagent <agent> <task> | /subagent cancel <item-id>".to_string(),
+                "/vault-reset" => "/vault-reset (type reset to confirm)".to_string(),
+                _ => spec.label(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !commands.is_empty() {
+            lines.push(format!("  {}: {commands}", group.label()));
+        }
+    }
     format!(
-        "Commands: {commands}\n\
+        "{}\n\
          Tabs: alt+1..9 / alt+left/right / ctrl+pageup/down / click tab, alt+shift+left/right move tab, ctrl+w close tab, click [+] new tab\n\
          Shortcuts: ctrl+p command palette, shift+tab approval mode, ctrl+f search, ctrl+b toggle sidebar, drag+scroll or click then shift+click to copy, click a thought block to expand it\n\
          Insert: Enter send (queues while a turn runs), ctrl+g send queued now, shift/alt/ctrl+enter or ctrl+j or \\+Enter newline, @ file, / command, Esc Normal\n\
-         Normal: j/k/Up/Down scroll, gt/gT/[ / ] switch tab, / search, t toggle the visible thought block (or the latest reply), y copy reply, ctrl+d/ctrl+u half-page, gg/G top/bottom, i/a Insert, q quit"
+         Normal: j/k/Up/Down scroll, gt/gT/[ / ] switch tab, / search, t toggle the visible thought block (or the latest reply), y copy reply, ctrl+d/ctrl+u half-page, gg/G top/bottom, i/a Insert, q quit",
+        lines.join("\n")
     )
 }
 

@@ -16,7 +16,7 @@ export interface HubStreamHooks {
 
 const MIN_BACKOFF_MS = 100
 const MAX_BACKOFF_MS = 5000
-const SESSION_REFRESH_THROTTLE_MS = 200
+const SESSION_REFRESH_THROTTLE_MS = 150
 
 function isHubSseEvent(value: unknown): value is HubSseEvent {
   return (
@@ -240,7 +240,10 @@ export class HubStreamManager {
     if (event.type === "run_updated") {
       if (
         event.data.run.state === "parked" ||
-        event.data.run.state === "done"
+        event.data.run.state === "running" ||
+        event.data.run.state === "done" ||
+        event.data.run.state === "failed" ||
+        event.data.run.state === "cancelled"
       ) {
         await this.refreshInbox()
       }

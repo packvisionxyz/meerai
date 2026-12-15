@@ -25,6 +25,7 @@ export type SlashCommandIntent =
   | { kind: "openProviders" }
   | { kind: "setEffort"; effort: EffortDto }
   | { kind: "setTemperature"; temperature: number }
+  | { kind: "cycleTemperature" }
   | { kind: "showServiceTier" }
   | { kind: "setServiceTier"; tier: ServiceTierDto }
   | { kind: "applyAgent"; name: string }
@@ -184,8 +185,9 @@ export function resolveSlashCommand(
     }
     case "temp":
     case "temperature": {
+      if (!arg) return { kind: "cycleTemperature" }
       const value = Number(arg)
-      if (!arg || Number.isNaN(value) || value < 0 || value > 2) {
+      if (Number.isNaN(value) || value < 0 || value > 2) {
         return { kind: "showUsageError", message: "Usage: /temp <0.0..2.0>" }
       }
       return { kind: "setTemperature", temperature: value }
@@ -243,6 +245,7 @@ export function resolveSlashCommand(
     case "status":
       return { kind: "openRuns" }
     case "vault-reset":
+    case "vault":
       return { kind: "openVaultReset" }
     case "remember":
     case "forget":

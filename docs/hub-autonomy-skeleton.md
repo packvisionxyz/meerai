@@ -1,11 +1,11 @@
-# Hub Autonomous Skeleton & Per-Workspace Telegram Integration
+# Hub Autonomous Skeleton
 
 This document defines the target split between the **thin domain-agnostic Hub kernel** inside `meerai` and the **Integrator-built workspace layer** (local MCP servers, custom tools, webhook relays, skills, and role definitions), so a single operator can run an autonomous product company across workspaces without wiring business or SaaS logic into `meerai` itself.
 
 | | |
 | --- | --- |
-| **Status** | Phase A implemented (schema v8, durable ops state, rolling budgets, timezone crons, webhook idempotency, blueprint capabilities, trusted custom tools for `support`/`content`, per-workspace Telegram Bot API bridge). Phase B/C tracked as follow-up backlog. |
-| **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [threat-model.md](threat-model.md) · [autonomy.md](autonomy.md) · [../AGENTS.md](../AGENTS.md) |
+| **Status** | Phase A implemented (schema v8, durable ops state, rolling budgets, timezone crons, webhook idempotency, blueprint capabilities, trusted custom tools for `support`/`content`, generic channel connectors). Phase B/C tracked as follow-up backlog. |
+| **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [threat-model.md](threat-model.md) · [../AGENTS.md](../AGENTS.md) |
 
 ---
 
@@ -13,13 +13,13 @@ This document defines the target split between the **thin domain-agnostic Hub ke
 
 | Layer | Owns | Examples |
 | --- | --- | --- |
-| **`meerai` Core Kernel** (`meerai-hub`, `meerai-store`, `meerai-engine`) | Primitives a worker cannot safely enforce on itself: identity, workspace isolation, policy, rolling spend caps, encrypted secrets, scheduling, webhook ingress/dedup, durable ops state, and operator communication channels | `PolicyEngine`, OS sandbox, `vault_secrets`, `HubCostWindow`, `ScheduleSpec` timezones, `hub_notifications`, `hub_escalated_questions`, `hub_webhook_dedup`, `HubTelegramBridge` |
+| **`meerai` Core Kernel** (`meerai-hub`, `meerai-store`, `meerai-engine`) | Primitives a worker cannot safely enforce on itself: identity, workspace isolation, policy, rolling spend caps, encrypted secrets, scheduling, webhook ingress/dedup, durable ops state, and operator communication channels | `PolicyEngine`, OS sandbox, `vault_secrets`, `HubCostWindow`, `ScheduleSpec` timezones, `hub_notifications`, `hub_escalated_questions`, `hub_webhook_dedup`, `HubConnectorRuntime` |
 | **Integrator-Built Workspace Layer** (`<workspace>/.meerai/*`) | Every department, product, and external SaaS capability — built by `integrator` workers or the operator without editing `meerai` | Playwright/browser MCP, Stripe/Shopify/Meta/CRM/Linear/GitHub MCPs, image/video MCPs, `.meerai/tools/*.yml` scripts, external webhook payload relays, `.meerai/skills/*/SKILL.md`, `.meerai/agents/*.md`, `.meerai/hub.yml` |
 
 ### Core Design Rule
 
 1. **Never compile platform/SaaS SDKs into `meerai` for business workflows.** External tools connect through MCP (`.meerai/mcp.json`) or sandboxed workspace scripts (`.meerai/tools/*.yml`).
-2. **One exception for operator reachability:** Because `meerai web` is strictly loopback-only (`127.0.0.1`), an outbound-only per-workspace **Telegram Bot API bridge** (long-polling `getUpdates`) is part of the kernel so `meerai` can notify the operator and receive approval/question decisions without opening an inbound port or requiring a browser tab.
+2. **One exception for operator reachability:** Because `meerai web` is strictly loopback-only (`127.0.0.1`), outbound-only per-workspace **channel connectors** (long-polling) are part of the kernel so `meerai` can notify the operator and receive approval/question decisions without opening an inbound port or requiring a browser tab.
 
 ---
 
@@ -28,7 +28,7 @@ This document defines the target split between the **thin domain-agnostic Hub ke
 ### 2.1 Durable Ops State (SQLite Schema v8)
 
 - `hub_notifications`: Run completion and failure notifications persist in SQLite instead of an in-memory queue and survive restarts.
-- `hub_escalated_questions`: Worker `question-ask` items escalated by an orchestrator via `hub-escalate_question` persist in SQLite and remain visible in Ops and Telegram across restarts.
+- `hub_escalated_questions`: Worker `question-ask` items escalated by an orchestrator via `hub-escalate_question` persist in SQLite and remain visible in Ops and through connectors across restarts.
 - `hub_webhook_dedup`: Webhook requests carrying `idempotency_key` deduplicate retries per `(trigger_id, idempotency_key)` and return the original `(run_id, session_id)` instead of running duplicate turns.
 
 ### 2.2 Rolling Spend Budgets (`lifetime | daily | monthly`)
@@ -53,19 +53,18 @@ This document defines the target split between the **thin domain-agnostic Hub ke
 - `full` workers keep access to enabled custom tools as before.
 - `support` and `content` workers (when not in `plan` mode and when workspace tools are trusted) load only the enabled `.meerai/tools/*.yml` tools explicitly granted (`allow` or `ask`, never `deny`) in their `capabilities.tools`, without ever receiving raw `code-shell`.
 
-### 2.6 Per-Workspace Telegram Bot Integration
+### 2.6 Channel Connectors
 
-- **Local workspace config:** `<workspace>/.meerai/telegram.yml` stores `enabled`, `chat_id`, `allowed_user_ids`, optional `token_env`, optional `api_base_url`, notification flags (`notify_approvals`, `notify_permissions`, `notify_questions`, `notify_failures`, `notify_completions`), `allow_chat`, and `poll_timeout_secs`.
-- **Encrypted bot token:** Stored in the Hub SQLite vault under `kind = 'telegram'` (`provider_id = "hub:telegram:<sha256(workspace)>"`), or resolved at connect time from `token_env`. Bot tokens are never written to `telegram.yml`, DTOs, logs, or error strings (all `reqwest` errors sanitize URLs/tokens).
-- **Trust gate & Workspace API:** Pre-existing `<workspace>/.meerai/telegram.yml` files stay `NeedsTrust` (`hub_trusted_telegram` SHA-256) until explicitly trusted (`POST /api/hub/workspaces/trust` with `kind: "telegram"`); saving via `POST /api/hub/workspaces/telegram/save` writes `.meerai/telegram.yml` and auto-trusts it, `POST /api/hub/workspaces/telegram/test` requires `TrustState::Trusted` before calling `getMe`, and `POST /api/hub/workspaces/telegram/clear-token` clears the vault token without altering file trust.
-- **Outbound-only polling:** Uses HTTPS `getUpdates` long-polling (`HubTelegramBridge`); `meerai web` binds only `127.0.0.1` and opens zero inbound ports for Telegram. Duplicate bot tokens across workspaces are rejected from double-polling.
+- **Local workspace config:** `<workspace>/.meerai/connectors/*.yml` declares generic `push` or `poll` connectors (`hub_v1` bridge-server contract or generic `http` adapter) with optional Hub-managed local bridge servers under `.meerai/connectors/<id>/`, with zero hardcoded platform templates. See [hub-connectors.md](hub-connectors.md).
+- **Encrypted secrets:** Stored in the Hub SQLite vault under `kind = 'env'` (`provider_id = "env:<workspace>:<KEY>"`). Secrets are never written to the manifest, DTOs, logs, or error strings.
+- **Per-connector trust gate & Workspace API:** Manifests and `.meerai/connectors/<id>/` assets stay `NeedsTrust` (`hub_trusted_connectors_v2` per-connector SHA-256) until explicitly trusted (`POST /api/hub/workspaces/connectors/trust` or global `POST /api/hub/workspaces/trust`); `POST /api/hub/workspaces/connectors/save` merges config and validates secret keys without auto-trusting other connectors, `test`/`action` require `TrustState::Trusted`, and `delete` removes the manifest, clears state/trust, and stops any task or managed server.
+- **Loopback stays loopback:** Connectors use `push` and `poll` transports (`HubConnectorRuntime`) plus loopback-bound managed servers (`127.0.0.1`); `meerai web` opens zero non-loopback inbound ports.
 - **Single approval path:**
-  - `ApprovalRequested` → inline buttons (`Approve`, `Allow session`, `Decline`) → `HubRunner::decide_inbox_approval`.
-  - Escalated `PermissionRequest` → inline buttons (`Grant`, `Deny`) → `HubRunner::decide_permission_request_as_operator`.
-  - `QuestionAsked` (orchestrator or escalated worker question) → inline option buttons (for a single-question, single-select prompt with 1–6 options, paired with a numbered list in the message body) or text reply (`reply_to_message` / `/answer <id> <text>`) → `HubRunner::answer_inbox_question`.
-  - Failure alerts (`notify_failures`) and optional completion alerts (`notify_completions`).
-  - Operator commands (`/status`, `/inbox`, `/pause`, `/resume`, `/help` or `/start`) and direct orchestrator chat (`allow_chat`, sending final assistant reply back to Telegram when the run completes).
-- **Sender authorization:** Every incoming update must match `chat.id == cfg.chat_id` and have a sender `from.id`. Group chats (`chat_id < 0`) require non-empty `allowed_user_ids`. Private chats default to `user_id == chat_id` when `allowed_user_ids` is empty.
+  - `ApprovalRequested` → inline buttons → `HubRunner::decide_inbox_approval`.
+  - Escalated `PermissionRequest` → inline buttons → `HubRunner::decide_permission_request_as_operator`.
+  - `QuestionAsked` → inline buttons or text reply → `HubRunner::answer_inbox_question`.
+  - Failure alerts, completion alerts, and two-way channel replies (`OrchestratorRun`).
+- **Sender and chat authorization:** Inbound events enforce `sender_policy` (`allowlist` default), `screen_untrusted_text`, budgets, `connector:<id>:<thread_key>` thread isolation, and bound `external_chat` verification before invoking any decision method or dispatching a run.
 
 ---
 
@@ -89,7 +88,7 @@ The items below are intentionally deferred so Phase A stays small, safe, and shi
 
 ## 4. Security Invariants for Extensions
 
-1. **No second approval path:** Remote bridges (Telegram or future webhook bridges) only invoke `HubRunner`'s existing operator decision methods after strict identity verification.
+1. **No second approval path:** Connectors only invoke `HubRunner`'s existing operator decision methods after strict identity verification.
 2. **Loopback stays loopback:** Outbound long-polling never exposes `meerai web` to non-loopback network interfaces.
 3. **Secrets stay out of workspace files:** Tokens and keys live in `vault_secrets` (AEAD encrypted) or connect-time env vars; workspace configs hold only non-secret identifiers and trust hashes.
 4. **Least privilege by default:** `support` and `content` workers only receive custom tools that are SHA-256 trusted AND explicitly listed in `capabilities.tools`; `code-shell` remains excluded from non-`full` profiles.

@@ -21,6 +21,7 @@ impl RegistryState {
                     record.summary.active_tool = None;
                     record.summary.turn_started_at_ms = Some(now_millis());
                     record.turn_started_instant = Some(Instant::now());
+                    record.turn_activity = None;
                     record.summary.model = display_model(&model);
                     record.streaming_item_id = None;
                     record.streaming_text.clear();

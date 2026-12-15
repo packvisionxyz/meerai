@@ -1940,9 +1940,9 @@ models:
     id: 'deepseek/deepseek-v4-pro'
     context_window: 1048576
     max_output_tokens: 393216
-    input_cost_per_mtok: 0.728456
-    output_cost_per_mtok: 1.5777
-    cache_read_cost_per_mtok: 0.29
+    input_cost_per_mtok: 0.613616
+    output_cost_per_mtok: 1.5075
+    cache_read_cost_per_mtok: 0.22
     effort_levels: [high, extrahigh]
   - provider: openrouter
     id: 'deepseek/deepseek-v4-pro-0813'
@@ -1980,9 +1980,9 @@ models:
     id: 'deepseek/deepseek-v4.1-flash-1214'
     context_window: 1048576
     max_output_tokens: 384000
-    input_cost_per_mtok: 0.1
-    output_cost_per_mtok: 0.4
-    cache_read_cost_per_mtok: 0.002
+    input_cost_per_mtok: 0.08
+    output_cost_per_mtok: 0.1
+    cache_read_cost_per_mtok: 0.006
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'elorian/glimpse'
@@ -2185,9 +2185,9 @@ models:
     id: 'google/gemma-4-26b-a4b-it'
     context_window: 262144
     max_output_tokens: 32768
-    input_cost_per_mtok: 0.0765
-    output_cost_per_mtok: 0.2295
-    cache_read_cost_per_mtok: 0.03825
+    input_cost_per_mtok: 0.09
+    output_cost_per_mtok: 0.27
+    cache_read_cost_per_mtok: 0.045
   - provider: openrouter
     id: 'google/gemma-4-26b-a4b-it:free'
     context_window: 262144
@@ -2624,9 +2624,9 @@ models:
     id: 'moonshotai/kimi-k3'
     context_window: 1048576
     max_output_tokens: 1048576
-    input_cost_per_mtok: 1.5
-    output_cost_per_mtok: 7.5
-    cache_read_cost_per_mtok: 0.15
+    input_cost_per_mtok: 0.192
+    output_cost_per_mtok: 15.9
+    cache_read_cost_per_mtok: 0.182
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'moonshotai/kimi-k3.1-pro'
@@ -3369,9 +3369,9 @@ models:
     id: 'qwen/qwen3.5-9b'
     context_window: 262144
     max_output_tokens: 40960
-    input_cost_per_mtok: 0.085
-    output_cost_per_mtok: 0.125
-    cache_read_cost_per_mtok: 0.0765
+    input_cost_per_mtok: 0.08
+    output_cost_per_mtok: 0.117
+    cache_read_cost_per_mtok: 0.072
   - provider: openrouter
     id: 'qwen/qwen3.5-flash-02-23'
     context_window: 1000000
@@ -3407,9 +3407,9 @@ models:
     id: 'qwen/qwen3.6-35b-a3b'
     context_window: 262144
     max_output_tokens: 65536
-    input_cost_per_mtok: 0.12
-    output_cost_per_mtok: 0.9
-    cache_read_cost_per_mtok: 0.108
+    input_cost_per_mtok: 0.117
+    output_cost_per_mtok: 0.878
+    cache_read_cost_per_mtok: 0.105
   - provider: openrouter
     id: 'qwen/qwen3.6-flash'
     context_window: 1000000
@@ -4055,9 +4055,9 @@ models:
     id: '~deepseek/deepseek-flash-latest'
     context_window: 1048576
     max_output_tokens: 943718
-    input_cost_per_mtok: 0.1
-    output_cost_per_mtok: 0.4
-    cache_read_cost_per_mtok: 0.002
+    input_cost_per_mtok: 0.08
+    output_cost_per_mtok: 0.1
+    cache_read_cost_per_mtok: 0.006
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~deepseek/deepseek-flash-latest:tee'
@@ -4127,9 +4127,9 @@ models:
     id: '~moonshotai/kimi-latest'
     context_window: 1048576
     max_output_tokens: 943718
-    input_cost_per_mtok: 1.5
-    output_cost_per_mtok: 7.5
-    cache_read_cost_per_mtok: 0.15
+    input_cost_per_mtok: 0.192
+    output_cost_per_mtok: 15.9
+    cache_read_cost_per_mtok: 0.182
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~moonshotai/kimi-pro-latest'

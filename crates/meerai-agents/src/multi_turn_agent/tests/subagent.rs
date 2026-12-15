@@ -85,7 +85,9 @@ impl ChatStreamer for BarrierStreamer {
     ) -> Result<BoxedChatStream> {
         let active = self.concurrent_calls.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_concurrent.fetch_max(active, Ordering::SeqCst);
-        self.barrier.wait().await;
+        tokio::time::timeout(Duration::from_secs(10), self.barrier.wait())
+            .await
+            .expect("barrier timed out");
         self.concurrent_calls.fetch_sub(1, Ordering::SeqCst);
         let events = self
             .turns

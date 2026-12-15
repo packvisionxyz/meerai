@@ -15,16 +15,16 @@ describe("theme", () => {
     const dark = resolveTheme(DEFAULT_THEME_TOKENS)
     expect(dark.light).toBe(false)
     expect(dark.vars["color-scheme"]).toBe("dark")
-    expect(dark.vars["--m-on-accent"]).toBe("#04201d")
+    expect(dark.vars["--m-on-accent"]).toBe("#041A18")
 
     const light = resolveTheme({
       ...DEFAULT_THEME_TOKENS,
-      background: "#fafbfc",
-      accent: "#0f766e",
+      background: "#ffffff",
+      accent: "#0d9488",
     })
     expect(light.light).toBe(true)
     expect(light.vars["color-scheme"]).toBe("light")
-    expect(light.vars["--m-on-accent"]).toBe("#ffffff")
+    expect(light.vars["--m-on-accent"]).toBe("#FFFFFF")
   })
 
   it("round-trips known browser theme keys and defaults unknown to host", () => {
@@ -77,15 +77,15 @@ describe("theme", () => {
         "light",
         {
           ...DEFAULT_THEME_TOKENS,
-          background: "#f5f5f5",
-          surface: "#fbfbfb",
-          surfaceHigh: "#e9e9e9",
-          text: "#1a1a1a",
-          muted: "#5a5a5a",
-          faint: "#636363",
-          accent: "#2e2e2e",
-          interactive: "#4a4a4a",
-          border: "#8a8a8a",
+          background: "#ffffff",
+          surface: "#fafafa",
+          surfaceHigh: "#f4f4f4",
+          text: "#0a0a0a",
+          muted: "#575757",
+          faint: "#5e5e5e",
+          accent: "#0d9488",
+          interactive: "#0f766e",
+          border: "#8c8c8c",
         },
       ],
     ]

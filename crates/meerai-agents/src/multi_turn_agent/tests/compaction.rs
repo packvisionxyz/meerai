@@ -1404,6 +1404,62 @@ async fn compaction_sends_session_headers() {
         .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
         .map(|(_, v)| v.as_str());
     assert_eq!(x_session, Some(agent.session_id()));
+    assert_eq!(x_opencode, None);
+}
+
+#[tokio::test]
+async fn compaction_sends_opencode_session_header_for_opencode_provider() {
+    let mut first_end = text_end("short reply");
+    first_end.captured_usage = Some(genai::chat::Usage {
+        prompt_tokens: Some(9_000),
+        completion_tokens: Some(50),
+        total_tokens: Some(9_050),
+        ..Default::default()
+    });
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(first_end)],
+        vec![ChatStreamEvent::End(text_end("Goal: summary"))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+    let session = memory_session();
+    let config = HarnessConfig {
+        context_window_tokens: 10_000,
+        high_watermark_pct: 80,
+        verbatim_window_turns: 1,
+        ..HarnessConfig::default()
+    };
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![],
+        "system",
+        &session,
+        auto_mode(),
+        config,
+    );
+    agent.set_provider("opencode");
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    agent
+        .prompt_streaming("next", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let opts = streamer.options.lock().unwrap();
+    assert_eq!(opts.len(), 3);
+    let summary_headers = opts[1].extra_headers.as_ref().expect("summary headers");
+    let x_session = summary_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+        .map(|(_, v)| v.as_str());
+    let x_opencode = summary_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+        .map(|(_, v)| v.as_str());
+    assert_eq!(x_session, Some(agent.session_id()));
     assert_eq!(x_opencode, Some(agent.session_id()));
 }
 

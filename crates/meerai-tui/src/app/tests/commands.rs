@@ -375,6 +375,67 @@ fn acp_command_requests_an_acp_tab() {
 }
 
 #[test]
+fn acp_command_accepts_a_preset_argument() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.session_opener = Some(Arc::new(DummySessionOpener));
+
+    submit(&mut app, "/acp claude");
+
+    assert_eq!(
+        app.take_pending_session_actions(),
+        vec![PendingSessionAction::CreateAcpTab {
+            preset: "claude".to_string()
+        }]
+    );
+    assert_eq!(
+        app.status_notice.as_deref(),
+        Some("Opening ACP session (claude)...")
+    );
+}
+
+#[test]
+fn connect_and_provider_reject_unknown_arguments() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    submit(&mut app, "/connect bogus");
+    assert!(matches!(
+        app.tab().transcript.last(),
+        Some(TranscriptEntry::Error { text, .. }) if text == "Usage: /connect [custom]"
+    ));
+
+    submit(&mut app, "/provider bogus");
+    assert!(matches!(
+        app.tab().transcript.last(),
+        Some(TranscriptEntry::Error { text, .. }) if text == "Usage: /provider [custom]"
+    ));
+}
+
+#[test]
+fn temp_command_sets_a_value_and_rejects_out_of_range() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    submit(&mut app, "/temp 0.7");
+    assert_eq!(app.context_temperature, Some(0.7));
+    let actions = app.take_pending_session_actions();
+    assert_eq!(
+        actions,
+        vec![PendingSessionAction::SetSampling {
+            tab_id: app.tab().tab_id,
+            effort: None,
+            temperature: Some(0.7),
+        }]
+    );
+
+    submit(&mut app, "/temp 5");
+    assert_eq!(app.context_temperature, Some(0.7));
+    assert_eq!(
+        app.status_notice.as_deref(),
+        Some("Temperature must be between 0.0 and 2.0.")
+    );
+    assert!(app.take_pending_session_actions().is_empty());
+}
+
+#[test]
 fn acp_command_requires_a_session_opener() {
     let (mut app, _rx, _secrets) = test_app();
 

@@ -19,7 +19,6 @@ pub enum CredentialKind {
     OAuth,
     Webhook,
     Mcp,
-    Telegram,
     Env,
 }
 
@@ -110,7 +109,6 @@ pub enum Credential {
     OAuth(OAuthCredential),
     Webhook(String),
     Mcp(McpCredential),
-    Telegram(String),
     Env(String),
 }
 
@@ -121,7 +119,6 @@ impl Credential {
             Self::OAuth(_) => CredentialKind::OAuth,
             Self::Webhook(_) => CredentialKind::Webhook,
             Self::Mcp(_) => CredentialKind::Mcp,
-            Self::Telegram(_) => CredentialKind::Telegram,
             Self::Env(_) => CredentialKind::Env,
         }
     }
@@ -129,60 +126,35 @@ impl Credential {
     pub fn api_key(&self) -> Option<&str> {
         match self {
             Self::ApiKey(key) => Some(key),
-            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Telegram(_) | Self::Env(_) => {
-                None
-            }
+            Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Env(_) => None,
         }
     }
 
     pub fn oauth(&self) -> Option<&OAuthCredential> {
         match self {
             Self::OAuth(credential) => Some(credential),
-            Self::ApiKey(_)
-            | Self::Webhook(_)
-            | Self::Mcp(_)
-            | Self::Telegram(_)
-            | Self::Env(_) => None,
+            Self::ApiKey(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Env(_) => None,
         }
     }
 
     pub fn webhook(&self) -> Option<&str> {
         match self {
             Self::Webhook(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) | Self::Telegram(_) | Self::Env(_) => {
-                None
-            }
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Mcp(_) | Self::Env(_) => None,
         }
     }
 
     pub fn mcp(&self) -> Option<&McpCredential> {
         match self {
             Self::Mcp(credential) => Some(credential),
-            Self::ApiKey(_)
-            | Self::OAuth(_)
-            | Self::Webhook(_)
-            | Self::Telegram(_)
-            | Self::Env(_) => None,
-        }
-    }
-
-    pub fn telegram(&self) -> Option<&str> {
-        match self {
-            Self::Telegram(token) => Some(token),
-            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) | Self::Env(_) => {
-                None
-            }
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Env(_) => None,
         }
     }
 
     pub fn env(&self) -> Option<&str> {
         match self {
             Self::Env(value) => Some(value),
-            Self::ApiKey(_)
-            | Self::OAuth(_)
-            | Self::Webhook(_)
-            | Self::Mcp(_)
-            | Self::Telegram(_) => None,
+            Self::ApiKey(_) | Self::OAuth(_) | Self::Webhook(_) | Self::Mcp(_) => None,
         }
     }
 }
@@ -212,9 +184,6 @@ pub trait SecretStore: Send + Sync {
             }
             Credential::Mcp(_) => {
                 anyhow::bail!("this credential store cannot persist MCP credentials")
-            }
-            Credential::Telegram(_) => {
-                anyhow::bail!("this credential store cannot persist Telegram credentials")
             }
             Credential::Env(_) => {
                 anyhow::bail!("this credential store cannot persist env variables")
@@ -348,13 +317,6 @@ impl SecretStore for MemorySecretStore {
             }
             Credential::Webhook(token) if token.trim().is_empty() => {
                 anyhow::bail!("webhook token cannot be empty");
-            }
-            Credential::Telegram(token) => {
-                let trimmed = token.trim();
-                if trimmed.is_empty() {
-                    anyhow::bail!("Telegram bot token cannot be empty");
-                }
-                Credential::Telegram(trimmed.to_string())
             }
             Credential::Env(value) => {
                 if value.is_empty() {
@@ -502,27 +464,6 @@ mod tests {
                         token: "   ".to_string()
                     })
                 )
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn memory_store_persists_telegram_tokens_apart_from_providers() {
-        let store = MemorySecretStore::new();
-        store
-            .write_credential("hub:telegram:ws1", &Credential::Telegram("123:abc".into()))
-            .unwrap();
-        assert_eq!(
-            store
-                .read_credential("hub:telegram:ws1")
-                .unwrap()
-                .and_then(|c| c.telegram().map(str::to_string)),
-            Some("123:abc".to_string())
-        );
-        assert!(store.list_providers().unwrap().is_empty());
-        assert!(
-            store
-                .write_credential("hub:telegram:empty", &Credential::Telegram("   ".into()))
                 .is_err()
         );
     }

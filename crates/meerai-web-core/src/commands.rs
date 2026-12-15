@@ -4,6 +4,7 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandItem {
+    pub group: &'static str,
     pub name: &'static str,
     pub args: &'static str,
     pub label: String,
@@ -16,6 +17,7 @@ pub struct CommandItem {
 impl From<&CommandSpec> for CommandItem {
     fn from(spec: &CommandSpec) -> Self {
         Self {
+            group: spec.group.label(),
             name: spec.name,
             args: spec.args,
             label: spec.label(),
@@ -83,19 +85,24 @@ pub fn complete_command(prefix: &str) -> Vec<CommandItem> {
         .filter(|item| item.clients.has_web() && item.alias_of.is_none())
     {
         if query.is_empty() {
-            prefix_matches.push(CommandItem::from(spec));
+            prefix_matches.push(spec);
             continue;
         }
         let name_body = spec.name.strip_prefix('/').unwrap_or(spec.name);
         if name_body.starts_with(query) {
-            prefix_matches.push(CommandItem::from(spec));
+            prefix_matches.push(spec);
         } else if name_body.contains(query) || spec.desc.to_ascii_lowercase().contains(query) {
-            substring_matches.push(CommandItem::from(spec));
+            substring_matches.push(spec);
         }
     }
 
-    prefix_matches.extend(substring_matches);
+    prefix_matches.sort_by_key(|spec| (spec.group, spec.name));
+    substring_matches.sort_by_key(|spec| (spec.group, spec.name));
     prefix_matches
+        .into_iter()
+        .chain(substring_matches)
+        .map(CommandItem::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -131,5 +138,34 @@ mod tests {
         assert!(!items.is_empty());
         assert!(items[0].name.starts_with("/se"));
         assert!(items.iter().all(|c| c.alias_of.is_none()));
+    }
+
+    #[test]
+    fn every_item_carries_its_group_and_completion_is_grouped() {
+        let items = list_commands();
+        assert!(items.iter().all(|c| !c.group.is_empty()));
+        assert!(
+            items
+                .iter()
+                .any(|c| c.name == "/context" && c.group == "Context")
+        );
+        assert!(items.iter().any(|c| c.name == "/mcp" && c.group == "Tools"));
+
+        let completed = complete_command("/");
+        let order: Vec<&str> = meerai_commands::CommandGroup::ALL
+            .iter()
+            .map(|group| group.label())
+            .collect();
+        let mut previous = None;
+        for item in &completed {
+            let rank = order
+                .iter()
+                .position(|label| *label == item.group)
+                .unwrap_or_else(|| panic!("{} has an unknown group {}", item.name, item.group));
+            if let Some(last) = previous {
+                assert!(last <= rank, "{} is out of group order", item.name);
+            }
+            previous = Some(rank);
+        }
     }
 }

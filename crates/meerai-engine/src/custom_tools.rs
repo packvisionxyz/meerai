@@ -10,8 +10,8 @@ use meerai_core::{
     Toolset,
 };
 use meerai_tools::world::{
-    ExecutionWorld, SandboxPolicy, SharedEnvResolver, WorldCommand, WorldExecOutcome,
-    strict_env_allowlist,
+    ExecutionWorld, SandboxPolicy, SharedEnvResolver, SharedNetworkPolicyResolver, WorldCommand,
+    WorldExecOutcome, strict_env_allowlist,
 };
 
 const MAX_OUTPUT_CHARS: usize = 64 * 1024;
@@ -20,6 +20,7 @@ pub struct CustomWorkspaceToolset {
     workspace_root: PathBuf,
     writable_roots: Vec<PathBuf>,
     network_policy: meerai_tools::NetworkPolicy,
+    network_policy_resolver: Option<SharedNetworkPolicyResolver>,
     execution_world: Arc<dyn ExecutionWorld>,
     sensitive_env_vars: Vec<String>,
     require_sandbox: bool,
@@ -48,6 +49,7 @@ impl CustomWorkspaceToolset {
             workspace_root: canonical_ws,
             writable_roots: canonical_roots,
             network_policy,
+            network_policy_resolver: None,
             execution_world,
             sensitive_env_vars,
             require_sandbox,
@@ -64,6 +66,11 @@ impl CustomWorkspaceToolset {
 
     pub fn with_env_resolver(mut self, resolver: SharedEnvResolver) -> Self {
         self.env_resolver = Some(resolver);
+        self
+    }
+
+    pub fn with_network_policy_resolver(mut self, resolver: SharedNetworkPolicyResolver) -> Self {
+        self.network_policy_resolver = Some(resolver);
         self
     }
 
@@ -180,7 +187,11 @@ impl Toolset for CustomWorkspaceToolset {
             CustomToolEffect::External => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
                 writable_roots: self.writable_roots.clone(),
-                network: self.network_policy.clone(),
+                network: self
+                    .network_policy_resolver
+                    .as_ref()
+                    .map(SharedNetworkPolicyResolver::resolve)
+                    .unwrap_or_else(|| self.network_policy.clone()),
             },
         };
 
@@ -203,7 +214,7 @@ impl Toolset for CustomWorkspaceToolset {
                     tool.timeout_ms
                 )));
             }
-            WorldExecOutcome::Output(output) => output,
+            WorldExecOutcome::Output { output, .. } => output,
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);

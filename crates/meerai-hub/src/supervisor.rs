@@ -16,7 +16,7 @@ use meerai_session::{
 use meerai_store::{
     HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess, HubDirPermission,
     HubNotifyMode, HubParkedReason, HubPermissionLevel, HubRun, HubRunOrigin, HubRunState,
-    HubWorkspaceIsolation, NewHubRun, Store,
+    HubSignalKind, HubTaskPatch, HubWorkspaceIsolation, NewHubRun, NewHubSignal, Store,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -42,6 +42,12 @@ use crate::workspace_notifications::{
 const DEFAULT_MAX_TURN_SECS: u64 = 0;
 const STALL_TICK_SECS: u64 = 15;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuedPromptKind {
+    User,
+    OperatorNotice,
+}
+
 #[derive(Clone, Debug)]
 struct QueuedRun {
     run_id: String,
@@ -51,18 +57,35 @@ struct QueuedRun {
     images: Vec<meerai_agents::PromptImage>,
     origin: HubRunOrigin,
     chain_depth: u32,
+    prompt_kind: QueuedPromptKind,
 }
 
 pub(crate) enum ParkedInput {
     Approval(RequestId, ApprovalDecision, Option<GrantScope>),
     Question(RequestId, Option<Vec<QuestionAnswer>>),
-    EnvResume(tokio::sync::oneshot::Sender<()>),
+    WaitResume(tokio::sync::oneshot::Sender<()>),
+}
+
+pub(crate) enum ParkedInputDispatch {
+    Delivered,
+    Queued,
+}
+
+impl ParkedInput {
+    fn matches_request(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Approval(a, _, _), Self::Approval(b, _, _)) => a == b,
+            (Self::Question(a, _), Self::Question(b, _)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 struct ActiveRunState {
     run_id: String,
     agent_id: String,
     workspace: String,
+    origin: HubRunOrigin,
     chain_depth: u32,
     max_cost_usd: Option<f64>,
     cost_window: HubCostWindow,
@@ -85,8 +108,8 @@ struct ActiveRunState {
     write_guard: Option<WriteLockGuard>,
     parked: bool,
     notified_parked_reason: Option<HubParkedReason>,
-    pending_input: Option<ParkedInput>,
-    env_wait_requests: std::collections::HashSet<String>,
+    pending_inputs: VecDeque<ParkedInput>,
+    wait_requests: std::collections::HashSet<String>,
     budget_exceeded: Option<String>,
     deadline_exceeded: bool,
 }
@@ -166,6 +189,7 @@ pub struct HubSupervisor {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     wakeup_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stalled_notified: Mutex<HashSet<String>>,
+    progress_notified: Mutex<HashSet<String>>,
     latest_activity: Mutex<HashMap<String, HubAgentActivityDto>>,
     notif_lock: Mutex<()>,
 }
@@ -205,6 +229,7 @@ impl HubSupervisor {
             tasks: Mutex::new(Vec::new()),
             wakeup_locks: Mutex::new(HashMap::new()),
             stalled_notified: Mutex::new(HashSet::new()),
+            progress_notified: Mutex::new(HashSet::new()),
             latest_activity: Mutex::new(HashMap::new()),
             notif_lock: Mutex::new(()),
         });
@@ -276,8 +301,14 @@ impl HubSupervisor {
             );
             let sup = Arc::clone(self);
             tokio::spawn(async move {
-                sup.enqueue_coalesced_wakeup(&workspace, None, 1, &summary)
-                    .await;
+                sup.record_signal_and_deliver(
+                    &workspace,
+                    None,
+                    1,
+                    HubSignalKind::HubRestarted,
+                    &summary,
+                )
+                .await;
             });
         }
         Ok(reconciled)
@@ -329,6 +360,15 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock() {
             state.policy_dirty_sessions.insert(session_id.clone());
         }
+    }
+
+    fn workspace_dispatch_held(&self, workspace: &str) -> bool {
+        self.store
+            .hub()
+            .get_workspace_by_path(workspace)
+            .ok()
+            .flatten()
+            .is_some_and(|ws| ws.dispatch_held)
     }
 
     fn take_session_policy_dirty(&self, session_id: &SessionId) -> bool {
@@ -431,18 +471,9 @@ impl HubSupervisor {
             return Ok(run);
         };
         if agent.state != HubAgentState::Active {
-            if let Ok(Some(failed)) = hub.update_run_state(
-                &run.id,
-                HubRunState::Failed,
-                None,
-                None,
-                Some("agent was paused before dispatch"),
-            ) {
-                self.emit_sse(HubSseEvent::RunUpdated {
-                    run: failed.clone(),
-                });
-                return Ok(failed);
-            }
+            self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
+            self.push_queued(&run, agent.id, run.chain_depth, Vec::new())?;
+            self.dispatch_notify.notify_one();
             return Ok(run);
         }
         self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
@@ -477,6 +508,17 @@ impl HubSupervisor {
         agent_id: String,
         chain_depth: u32,
         images: Vec<meerai_agents::PromptImage>,
+    ) -> Result<(), HubError> {
+        self.push_queued_with_kind(run, agent_id, chain_depth, images, QueuedPromptKind::User)
+    }
+
+    fn push_queued_with_kind(
+        &self,
+        run: &HubRun,
+        agent_id: String,
+        chain_depth: u32,
+        images: Vec<meerai_agents::PromptImage>,
+        prompt_kind: QueuedPromptKind,
     ) -> Result<(), HubError> {
         {
             let state = self
@@ -514,6 +556,7 @@ impl HubSupervisor {
             images,
             origin: run.origin,
             chain_depth,
+            prompt_kind,
         });
         Ok(())
     }
@@ -607,6 +650,80 @@ impl HubSupervisor {
         Ok(queued)
     }
 
+    pub(crate) fn enqueue_or_coalesce_operator_notice(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        notice_line: &str,
+    ) -> Result<HubRun, HubError> {
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            )));
+        }
+        check_agent_and_workspace_budget(&self.store, agent, now_millis())?;
+
+        let bullet = format!("- {}", notice_line.trim());
+        let existing_update = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
+            state
+                .queue
+                .iter_mut()
+                .find(|queued| {
+                    queued.session_id == session_id
+                        && queued.prompt_kind == QueuedPromptKind::OperatorNotice
+                })
+                .map(|queued| {
+                    if !queued.prompt.lines().any(|line| line.trim() == bullet) {
+                        queued.prompt.push('\n');
+                        queued.prompt.push_str(&bullet);
+                    }
+                    (queued.run_id.clone(), queued.prompt.clone())
+                })
+        };
+
+        let hub = self.store.hub();
+        if let Some((run_id, updated_prompt)) = existing_update {
+            hub.update_run_prompt(&run_id, &updated_prompt)?;
+            let updated = hub
+                .get_run(&run_id)?
+                .ok_or_else(|| HubError::NotFound(format!("run {run_id} not found")))?;
+            self.emit_sse(HubSseEvent::RunUpdated {
+                run: updated.clone(),
+            });
+            return Ok(updated);
+        }
+
+        let prompt = format!("Operator updates (continue your task):\n{bullet}");
+        let queued = hub.create_run(&NewHubRun {
+            agent_id: agent.id.clone(),
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            chain_depth: 0,
+            session_id: session_id.to_string(),
+            prompt,
+            origin: HubRunOrigin::Manual,
+            state: HubRunState::Queued,
+        })?;
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: queued.clone(),
+        });
+        self.push_queued_with_kind(
+            &queued,
+            agent.id.clone(),
+            0,
+            Vec::new(),
+            QueuedPromptKind::OperatorNotice,
+        )?;
+        self.dispatch_notify.notify_one();
+        Ok(queued)
+    }
+
     pub async fn enqueue_coalesced_wakeup(
         self: &Arc<Self>,
         workspace: &str,
@@ -614,9 +731,45 @@ impl HubSupervisor {
         chain_depth: u32,
         line: &str,
     ) -> Option<HubRun> {
+        self.record_signal_and_deliver(
+            workspace,
+            parent_run_id,
+            chain_depth,
+            HubSignalKind::WorkerTransition,
+            line,
+        )
+        .await
+    }
+
+    pub async fn record_signal_and_deliver(
+        self: &Arc<Self>,
+        workspace: &str,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+        kind: HubSignalKind,
+        line: &str,
+    ) -> Option<HubRun> {
         if chain_depth > self.runtime.max_chain_depth {
             return None;
         }
+        let _ = self.store.hub_signals().record(&NewHubSignal {
+            workspace: workspace.to_string(),
+            agent_id: None,
+            run_id: parent_run_id.clone(),
+            kind,
+            payload: line.to_string(),
+            chain_depth,
+        });
+        self.deliver_pending_signals(workspace, parent_run_id, chain_depth)
+            .await
+    }
+
+    pub async fn deliver_pending_signals(
+        self: &Arc<Self>,
+        workspace: &str,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+    ) -> Option<HubRun> {
         let lock = {
             let Ok(mut map) = self.wakeup_locks.lock() else {
                 return None;
@@ -632,6 +785,32 @@ impl HubSupervisor {
             .active_orchestrator_for_workspace(workspace)
             .ok()
             .flatten()?;
+        if hub
+            .get_workspace_by_path(workspace)
+            .ok()
+            .flatten()
+            .is_some_and(|ws| ws.dispatch_held)
+        {
+            return None;
+        }
+        let pending = self.store.hub_signals().list_pending(workspace).ok()?;
+        if pending.is_empty() {
+            return None;
+        }
+        let combined = pending
+            .iter()
+            .map(|signal| signal.payload.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let effective_depth = pending
+            .iter()
+            .map(|signal| signal.chain_depth)
+            .max()
+            .unwrap_or(chain_depth)
+            .max(chain_depth);
+        if effective_depth > self.runtime.max_chain_depth {
+            return None;
+        }
 
         // Coalesce into an already-queued chain run on this orchestrator if present.
         let coalesced_id = {
@@ -644,19 +823,33 @@ impl HubSupervisor {
                 .find(|q| q.agent_id == orchestrator.id && q.origin == HubRunOrigin::Chain)
             {
                 existing.prompt.push('\n');
-                existing.prompt.push_str(line);
-                existing.chain_depth = existing.chain_depth.max(chain_depth);
+                existing.prompt.push_str(&combined);
+                existing.chain_depth = existing.chain_depth.max(effective_depth);
                 Some((existing.run_id.clone(), existing.prompt.clone()))
             } else {
                 None
             }
         };
-        if let Some((run_id, combined)) = coalesced_id {
-            let _ = hub.update_run_prompt(&run_id, &combined);
+        if let Some((run_id, merged)) = coalesced_id {
+            let _ = hub.update_run_prompt(&run_id, &merged);
+            let ids: Vec<String> = pending.iter().map(|signal| signal.id.clone()).collect();
+            let _ = self.store.hub_signals().mark_delivered(&ids);
             if let Ok(Some(run)) = hub.get_run(&run_id) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
                 return Some(run);
             }
+            return None;
+        }
+
+        // A running chain turn already owns the orchestrator's ops thread. Leave
+        // the signals pending; finalize_completed_run delivers them at the boundary.
+        let chain_turn_active = self.state.lock().ok().is_some_and(|state| {
+            state
+                .active
+                .values()
+                .any(|run| run.agent_id == orchestrator.id && run.origin == HubRunOrigin::Chain)
+        });
+        if chain_turn_active {
             return None;
         }
 
@@ -671,16 +864,24 @@ impl HubSupervisor {
         .await
         .ok()?;
 
-        self.enqueue_run_with_depth(
-            &orchestrator,
-            session_id,
-            line.to_string(),
-            HubRunOrigin::Chain,
-            None,
-            parent_run_id,
-            chain_depth,
-        )
-        .ok()
+        let run = self
+            .enqueue_run_with_depth(
+                &orchestrator,
+                session_id,
+                combined,
+                HubRunOrigin::Chain,
+                None,
+                parent_run_id,
+                effective_depth,
+            )
+            .ok()?;
+        let ids: Vec<String> = pending.iter().map(|signal| signal.id.clone()).collect();
+        let _ = self.store.hub_signals().mark_delivered(&ids);
+        Some(run)
+    }
+
+    pub fn notify_dispatch(&self) {
+        self.dispatch_notify.notify_one();
     }
 
     pub fn remove_session_queue(&self, session_id: &SessionId) {
@@ -794,7 +995,9 @@ impl HubSupervisor {
                     }
                 };
                 if agent.state != HubAgentState::Active {
-                    drop_failed.push((item.run_id, format!("agent '{}' is paused", agent.name)));
+                    continue;
+                }
+                if self.workspace_dispatch_held(&agent.workspace) {
                     continue;
                 }
                 let now = now_millis();
@@ -1021,7 +1224,10 @@ impl HubSupervisor {
         };
         if !state.starting.remove(&queued.run_id) {
             drop(state);
+            drop(write_guard);
+            drop(permit);
             self.registry.close_if_idle(&queued.session_id);
+            self.dispatch_notify.notify_one();
             return;
         }
         let run_deadline = Duration::from_secs(agent.run_deadline_secs);
@@ -1041,6 +1247,7 @@ impl HubSupervisor {
                 run_id: queued.run_id.clone(),
                 agent_id: agent.id.clone(),
                 workspace: agent.workspace.clone(),
+                origin: queued.origin,
                 chain_depth: queued.chain_depth,
                 max_cost_usd: agent.max_cost_usd,
                 cost_window: agent.cost_window,
@@ -1063,8 +1270,8 @@ impl HubSupervisor {
                 write_guard,
                 parked: false,
                 notified_parked_reason: None,
-                pending_input: None,
-                env_wait_requests: std::collections::HashSet::new(),
+                pending_inputs: VecDeque::new(),
+                wait_requests: std::collections::HashSet::new(),
                 budget_exceeded: None,
                 deadline_exceeded: false,
             },
@@ -1218,12 +1425,47 @@ impl HubSupervisor {
         Some(active.run_id.clone())
     }
 
+    fn has_pending_live_input(
+        &self,
+        session_id: &SessionId,
+        wait_requests: &HashSet<String>,
+    ) -> bool {
+        !wait_requests.is_empty()
+            || self
+                .registry
+                .session_detail(session_id)
+                .is_some_and(|detail| {
+                    !detail.pending_approvals.is_empty() || !detail.pending_questions.is_empty()
+                })
+    }
+
     fn park_active_run(
         self: &Arc<Self>,
         session_id: &SessionId,
         reason: HubParkedReason,
         question_summary: Option<String>,
     ) {
+        match reason {
+            HubParkedReason::Approval => {
+                if self
+                    .registry
+                    .session_detail(session_id)
+                    .is_some_and(|detail| detail.pending_approvals.is_empty())
+                {
+                    return;
+                }
+            }
+            HubParkedReason::Question => {
+                if self
+                    .registry
+                    .session_detail(session_id)
+                    .is_some_and(|detail| detail.pending_questions.is_empty())
+                {
+                    return;
+                }
+            }
+            HubParkedReason::Env | HubParkedReason::Permission | HubParkedReason::Worker => {}
+        }
         let notify = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -1231,6 +1473,13 @@ impl HubSupervisor {
             let Some(active) = state.active.get_mut(session_id) else {
                 return;
             };
+            if matches!(
+                reason,
+                HubParkedReason::Env | HubParkedReason::Permission | HubParkedReason::Worker
+            ) && active.wait_requests.is_empty()
+            {
+                return;
+            }
             if let Some(handle) = active.deadline_task.take() {
                 handle.abort();
             }
@@ -1249,83 +1498,136 @@ impl HubSupervisor {
             ) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: updated });
             }
-            let should_notify = active.notified_parked_reason != Some(reason)
-                || reason == HubParkedReason::Question;
-            if should_notify {
+            if reason == HubParkedReason::Question {
                 active.notified_parked_reason = Some(reason);
                 Some((
-                    active.run_id.clone(),
+                    Some((
+                        active.run_id.clone(),
+                        active.agent_id.clone(),
+                        active.chain_depth,
+                    )),
                     active.agent_id.clone(),
-                    active.chain_depth,
+                    active.workspace.clone(),
                 ))
+            } else if active.notified_parked_reason != Some(reason) {
+                active.notified_parked_reason = Some(reason);
+                Some((None, active.agent_id.clone(), active.workspace.clone()))
             } else {
                 None
             }
         };
-        if let Some((run_id, agent_id, chain_depth)) = notify {
+        if let Some((manager_target, agent_id, workspace)) = notify {
             let detail = question_summary
                 .unwrap_or_else(|| format!("waiting for operator input ({})", reason.as_str()));
-            self.maybe_notify_manager(
-                agent_id,
-                run_id,
-                chain_depth.saturating_add(1),
-                WorkerTransition::Parked,
-                detail,
-            );
+            if let Some((run_id, worker_agent_id, chain_depth)) = manager_target {
+                self.maybe_notify_manager(
+                    worker_agent_id,
+                    run_id,
+                    chain_depth.saturating_add(1),
+                    WorkerTransition::Parked,
+                    detail,
+                );
+            } else {
+                self.emit_activity(HubAgentActivityDto {
+                    agent_id,
+                    workspace,
+                    session_id: session_id.to_string(),
+                    kind: HubActivityKind::Waiting,
+                    summary: collapse_snippet(&detail, 140),
+                    active_tool: None,
+                    active_subagent: None,
+                    peer_agent_id: None,
+                    direction: None,
+                    updated_at_ms: now_millis(),
+                });
+            }
         }
-        self.emit_sse(HubSseEvent::InboxUpdated);
+        if reason != HubParkedReason::Worker {
+            self.emit_sse(HubSseEvent::InboxUpdated);
+        }
         self.dispatch_notify.notify_one();
     }
 
-    pub(crate) fn park_for_env(
+    pub(crate) fn park_for_wait(
         self: &Arc<Self>,
         session_id: &SessionId,
-        request_id: &str,
+        reason: HubParkedReason,
+        wait_key: &str,
         detail: String,
     ) {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.env_wait_requests.insert(request_id.to_owned());
+            active.wait_requests.insert(wait_key.to_owned());
         }
-        self.park_active_run(session_id, HubParkedReason::Env, Some(detail));
+        self.park_active_run(session_id, reason, Some(detail));
     }
 
-    pub(crate) fn release_env_wait(
+    pub(crate) fn release_wait(
         &self,
         session_id: &SessionId,
-        request_id: &str,
+        wait_key: &str,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let mut state = self.state.lock().ok()?;
         let active = state.active.get_mut(session_id)?;
-        active.env_wait_requests.remove(request_id);
-        if !active.env_wait_requests.is_empty() || !active.parked {
+        active.wait_requests.remove(wait_key);
+        if !active.wait_requests.is_empty() || !active.parked {
             return None;
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        active.pending_input = Some(ParkedInput::EnvResume(tx));
+        active.pending_inputs.push_back(ParkedInput::WaitResume(tx));
         self.dispatch_notify.notify_one();
         Some(rx)
     }
 
-    pub(crate) fn abandon_env_wait(&self, session_id: &SessionId, request_id: &str) {
+    pub(crate) fn abandon_wait(&self, session_id: &SessionId, wait_key: &str) {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.env_wait_requests.remove(request_id);
-            if active.env_wait_requests.is_empty() && active.parked {
+            active.wait_requests.remove(wait_key);
+            if active.wait_requests.is_empty() && active.parked {
                 let (tx, _rx) = tokio::sync::oneshot::channel();
-                active.pending_input = Some(ParkedInput::EnvResume(tx));
+                active.pending_inputs.push_back(ParkedInput::WaitResume(tx));
                 self.dispatch_notify.notify_one();
             }
         }
+    }
+
+    pub(crate) fn has_queued_approval(
+        &self,
+        session_id: &SessionId,
+        request_id: &RequestId,
+    ) -> bool {
+        self.state.lock().ok().is_some_and(|state| {
+            state.active.get(session_id).is_some_and(|active| {
+                active
+                    .pending_inputs
+                    .iter()
+                    .any(|item| matches!(item, ParkedInput::Approval(id, _, _) if id == request_id))
+            })
+        })
+    }
+
+    pub(crate) fn has_queued_question(
+        &self,
+        session_id: &SessionId,
+        request_id: &RequestId,
+    ) -> bool {
+        self.state.lock().ok().is_some_and(|state| {
+            state.active.get(session_id).is_some_and(|active| {
+                active
+                    .pending_inputs
+                    .iter()
+                    .any(|item| matches!(item, ParkedInput::Question(id, _) if id == request_id))
+            })
+        })
     }
 
     pub(crate) fn queue_parked_input(
         &self,
         session_id: &SessionId,
         input: ParkedInput,
-    ) -> Result<(), HubError> {
+    ) -> Result<ParkedInputDispatch, HubError> {
         let mut state = self.state.lock().map_err(|_| {
             HubError::Internal(anyhow::anyhow!("hub supervisor state lock poisoned"))
         })?;
@@ -1333,12 +1635,78 @@ impl HubSupervisor {
             .active
             .get_mut(session_id)
             .ok_or_else(|| HubError::Conflict("the run is no longer active".into()))?;
-        if active.pending_input.is_some() {
-            return Err(HubError::Conflict("a response is already queued".into()));
+        if !active.parked {
+            drop(state);
+            let res = match input {
+                ParkedInput::Approval(id, decision, scope) => self
+                    .registry
+                    .decide_approval(session_id, id, decision, scope),
+                ParkedInput::Question(id, answers) => {
+                    self.registry.answer_question(session_id, id, answers)
+                }
+                ParkedInput::WaitResume(tx) => {
+                    let _ = tx.send(());
+                    Ok(())
+                }
+            };
+            return match res {
+                Ok(()) => {
+                    self.emit_sse(HubSseEvent::InboxUpdated);
+                    Ok(ParkedInputDispatch::Delivered)
+                }
+                Err(
+                    meerai_host::HostError::WorkerClosed
+                    | meerai_host::HostError::SessionNotFound(_)
+                    | meerai_host::HostError::StaleRequest(_),
+                ) => Err(HubError::Conflict("the run is no longer active".into())),
+                Err(err) => Err(HubError::Conflict(err.to_string())),
+            };
         }
-        active.pending_input = Some(input);
+        if let Some(existing) = active
+            .pending_inputs
+            .iter_mut()
+            .find(|existing| existing.matches_request(&input))
+        {
+            *existing = input;
+        } else {
+            active.pending_inputs.push_back(input);
+        }
+        let ready_to_resume = if active.wait_requests.is_empty() {
+            let uncovered = self.registry.session_detail(session_id).is_some_and(|detail| {
+                detail.pending_approvals.iter().any(|req| {
+                    !active.pending_inputs.iter().any(
+                        |item| matches!(item, ParkedInput::Approval(id, _, _) if id == &req.request_id),
+                    )
+                }) || detail.pending_questions.iter().any(|req| {
+                    !active.pending_inputs.iter().any(
+                        |item| matches!(item, ParkedInput::Question(id, _) if id == &req.request_id),
+                    )
+                })
+            });
+            !uncovered
+        } else {
+            false
+        };
+        let activity_target =
+            ready_to_resume.then(|| (active.agent_id.clone(), active.workspace.clone()));
+        drop(state);
+        if let Some((agent_id, workspace)) = activity_target {
+            self.emit_activity(HubAgentActivityDto {
+                agent_id,
+                workspace,
+                session_id: session_id.to_string(),
+                kind: HubActivityKind::Working,
+                summary: "Resuming (waiting for workspace lock)…".to_string(),
+                active_tool: None,
+                active_subagent: None,
+                peer_agent_id: None,
+                direction: None,
+                updated_at_ms: now_millis(),
+            });
+        }
+        self.emit_sse(HubSseEvent::InboxUpdated);
         self.dispatch_notify.notify_one();
-        Ok(())
+        Ok(ParkedInputDispatch::Queued)
     }
 
     fn try_resume_parked_run(
@@ -1354,7 +1722,7 @@ impl HubSupervisor {
             let ready: Vec<_> = state
                 .active
                 .iter()
-                .filter(|(_, run)| run.parked && run.pending_input.is_some())
+                .filter(|(_, run)| run.parked && !run.pending_inputs.is_empty())
                 .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
                 .collect();
             for (sid, agent_id) in ready {
@@ -1380,7 +1748,7 @@ impl HubSupervisor {
                     )
                 {
                     if let Some(active) = state.active.get_mut(&sid) {
-                        active.pending_input = None;
+                        active.pending_inputs.clear();
                         active.budget_exceeded = Some(msg.clone());
                     }
                     if self.registry.cancel_turn(&sid).is_err()
@@ -1410,29 +1778,37 @@ impl HubSupervisor {
                 };
                 let remaining = active.run_deadline.saturating_sub(active.active_elapsed);
                 if !active.run_deadline.is_zero() && remaining.is_zero() {
-                    active.pending_input = None;
+                    active.pending_inputs.clear();
                     active.deadline_exceeded = true;
                     drop(write_guard);
                     let _ = self.registry.cancel_turn(&sid);
                     continue;
                 }
-                let Some(input) = active.pending_input.take() else {
+                let queued_inputs: Vec<_> = active.pending_inputs.drain(..).collect();
+                if queued_inputs.is_empty() {
                     drop(write_guard);
                     continue;
-                };
-                let sent = match input {
-                    ParkedInput::Approval(id, decision, scope) => {
-                        self.registry.decide_approval(&sid, id, decision, scope)
+                }
+                let mut worker_failed = false;
+                for input in queued_inputs {
+                    let sent = match input {
+                        ParkedInput::Approval(id, decision, scope) => {
+                            self.registry.decide_approval(&sid, id, decision, scope)
+                        }
+                        ParkedInput::Question(id, answers) => {
+                            self.registry.answer_question(&sid, id, answers)
+                        }
+                        ParkedInput::WaitResume(tx) => {
+                            let _ = tx.send(());
+                            Ok(())
+                        }
+                    };
+                    if !matches!(sent, Ok(()) | Err(meerai_host::HostError::StaleRequest(_))) {
+                        worker_failed = true;
+                        break;
                     }
-                    ParkedInput::Question(id, answers) => {
-                        self.registry.answer_question(&sid, id, answers)
-                    }
-                    ParkedInput::EnvResume(tx) => {
-                        let _ = tx.send(());
-                        Ok(())
-                    }
-                };
-                if sent.is_err() {
+                }
+                if worker_failed {
                     drop(write_guard);
                     if let Some(mut failed) = state.active.remove(&sid) {
                         if let Some(handle) = failed.deadline_task.take() {
@@ -1448,6 +1824,15 @@ impl HubSupervisor {
                     }
                     continue;
                 }
+                let still_waiting = state
+                    .active
+                    .get(&sid)
+                    .is_some_and(|active| self.has_pending_live_input(&sid, &active.wait_requests));
+                if still_waiting {
+                    drop(write_guard);
+                    self.emit_sse(HubSseEvent::InboxUpdated);
+                    continue;
+                }
                 let Some(active) = state.active.get_mut(&sid) else {
                     drop(write_guard);
                     continue;
@@ -1455,6 +1840,7 @@ impl HubSupervisor {
                 active.active_permit = remaining_permit.take();
                 active.write_guard = write_guard;
                 active.parked = false;
+                active.notified_parked_reason = None;
                 active.last_event_at_ms = now;
                 active.active_since = Some(Instant::now());
                 if !active.run_deadline.is_zero() {
@@ -1490,6 +1876,9 @@ impl HubSupervisor {
             handle.abort();
         }
         if let Ok(mut set) = self.stalled_notified.lock() {
+            set.remove(&active.run_id);
+        }
+        if let Ok(mut set) = self.progress_notified.lock() {
             set.remove(&active.run_id);
         }
         self.registry.clear_pending_inputs(session_id);
@@ -1673,6 +2062,9 @@ impl HubSupervisor {
         if let Ok(mut set) = self.stalled_notified.lock() {
             set.remove(&active.run_id);
         }
+        if let Ok(mut set) = self.progress_notified.lock() {
+            set.remove(&active.run_id);
+        }
         self.registry.clear_pending_inputs(session_id);
         drop(active.write_guard.take());
         drop(active.active_permit.take());
@@ -1730,6 +2122,7 @@ impl HubSupervisor {
                 detail,
             );
         }
+        self.clear_task_active_run(&active.run_id);
         if final_state == HubRunState::Done {
             self.maybe_auto_compact(
                 active.agent_id,
@@ -1737,8 +2130,32 @@ impl HubSupervisor {
                 active.latest_prompt_tokens,
             );
         }
+        if active.origin == HubRunOrigin::Chain {
+            let sup = Arc::clone(self);
+            let workspace = active.workspace.clone();
+            let depth = active.chain_depth;
+            tokio::spawn(async move {
+                sup.deliver_pending_signals(&workspace, None, depth).await;
+            });
+        }
         self.emit_sse(HubSseEvent::InboxUpdated);
         self.dispatch_notify.notify_one();
+    }
+
+    fn clear_task_active_run(&self, run_id: &str) {
+        let hub = self.store.hub();
+        let Ok(tasks) = hub.list_tasks_by_active_run(run_id) else {
+            return;
+        };
+        for task in tasks {
+            let _ = hub.update_task(
+                &task.id,
+                &HubTaskPatch {
+                    active_run_id: Some(None),
+                    ..Default::default()
+                },
+            );
+        }
     }
 
     fn finalize_crashed_run(self: &Arc<Self>, session_id: &SessionId) {
@@ -1753,6 +2170,9 @@ impl HubSupervisor {
                 handle.abort();
             }
             if let Ok(mut set) = self.stalled_notified.lock() {
+                set.remove(&active.run_id);
+            }
+            if let Ok(mut set) = self.progress_notified.lock() {
                 set.remove(&active.run_id);
             }
             self.registry.clear_pending_inputs(session_id);
@@ -1891,8 +2311,14 @@ impl HubSupervisor {
         let workspace = worker.workspace;
         let sup = Arc::clone(self);
         tokio::spawn(async move {
-            sup.enqueue_coalesced_wakeup(&workspace, Some(worker_run_id), next_chain_depth, &line)
-                .await;
+            sup.record_signal_and_deliver(
+                &workspace,
+                Some(worker_run_id),
+                next_chain_depth,
+                HubSignalKind::WorkerTransition,
+                &line,
+            )
+            .await;
         });
     }
 
@@ -1902,13 +2328,19 @@ impl HubSupervisor {
         }
         let sup = Arc::clone(self);
         tokio::spawn(async move {
-            sup.enqueue_coalesced_wakeup(&workspace, None, 1, &line)
-                .await;
+            sup.record_signal_and_deliver(
+                &workspace,
+                None,
+                1,
+                HubSignalKind::PermissionRequest,
+                &line,
+            )
+            .await;
         });
     }
 
     fn spawn_stall_watchdog_loop(self: &Arc<Self>) -> Option<JoinHandle<()>> {
-        if self.runtime.stall_warn_secs == 0 {
+        if self.runtime.stall_warn_secs == 0 && self.runtime.progress_check_secs == 0 {
             return None;
         }
         let sup = Arc::clone(self);
@@ -1918,9 +2350,71 @@ impl HubSupervisor {
             interval.tick().await;
             loop {
                 interval.tick().await;
-                sup.check_stalled_runs(now_millis());
+                let now = now_millis();
+                sup.check_stalled_runs(now);
+                sup.check_progress_runs(now);
             }
         }))
+    }
+
+    pub fn check_progress_runs(self: &Arc<Self>, now_ms: u64) -> Vec<String> {
+        let progress_ms = self.runtime.progress_check_secs.saturating_mul(1_000);
+        if progress_ms == 0 {
+            return Vec::new();
+        }
+        let overdue: Vec<(String, String, u32, u64)> = {
+            let Ok(state) = self.state.lock() else {
+                return Vec::new();
+            };
+            state
+                .active
+                .values()
+                .filter(|run| {
+                    !run.parked
+                        && run.origin != HubRunOrigin::Chain
+                        && now_ms.saturating_sub(run.last_event_at_ms) >= progress_ms
+                })
+                .map(|run| {
+                    (
+                        run.run_id.clone(),
+                        run.agent_id.clone(),
+                        run.chain_depth,
+                        run.last_event_at_ms,
+                    )
+                })
+                .collect()
+        };
+        let mut newly_warned = Vec::new();
+        for (run_id, agent_id, depth, last_event_at_ms) in overdue {
+            let inserted = self
+                .progress_notified
+                .lock()
+                .map(|mut set| set.insert(run_id.clone()))
+                .unwrap_or(false);
+            if !inserted {
+                continue;
+            }
+            newly_warned.push(run_id.clone());
+            if let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) {
+                let silent_secs = now_ms.saturating_sub(last_event_at_ms) / 1_000;
+                let line = format!(
+                    "progress_check: agent '{}' ({agent_id}) run {run_id} has not settled after {silent_secs}s; inspect with hub-follow, steer with hub-amend, or stop it",
+                    agent.name
+                );
+                let sup = Arc::clone(self);
+                tokio::spawn(async move {
+                    sup.record_signal_and_deliver(
+                        &agent.workspace,
+                        Some(run_id),
+                        depth.saturating_add(1),
+                        HubSignalKind::ProgressCheck,
+                        &line,
+                    )
+                    .await;
+                });
+            }
+        }
+        newly_warned
     }
 
     pub fn check_stalled_runs(self: &Arc<Self>, now_ms: u64) -> Vec<String> {
@@ -1959,10 +2453,11 @@ impl HubSupervisor {
                 );
                 let sup = Arc::clone(self);
                 tokio::spawn(async move {
-                    sup.enqueue_coalesced_wakeup(
+                    sup.record_signal_and_deliver(
                         &agent.workspace,
                         Some(run_id),
                         depth.saturating_add(1),
+                        HubSignalKind::Stall,
                         &line,
                     )
                     .await;

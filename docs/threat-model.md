@@ -68,8 +68,13 @@ layer: `.env*` (exact `.env.example`/`.sample`/`.template` exempt),
 key/cert extensions (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`),
 SSH private material, `.aws/credentials`, `.docker/config.json`,
 `.kube/config`, `.netrc`/`_netrc`/`.npmrc`/`.pypirc`/`auth.json`/
-`credentials*`/`.htpasswd`, and non-source/non-doc `*secret*`/
-`*credential*` filenames.
+`credentials*`/`.htpasswd`, and non-source `*secret*`/`*credential*`
+filenames. A `*secret*`/`*credential*` name with a `.md` or `.txt`
+extension is blocked unless the path is under `docs/`, `doc/`,
+`documentation/`, or `notes/`, or the name carries a documentation marker
+(`readme`, `guide`, `example`, `template`, `sample`, `flow`, `doc`). The
+policy layer denies `credentials.txt` and `credentials.md` by exact name
+and `*secret*.txt` by pattern.
 
 ### 2.2 Path guards
 
@@ -89,10 +94,13 @@ to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
 
 - **macOS:** `SeatbeltWorld` via `/usr/bin/sandbox-exec`. Read-all except
   masked sensitive paths; writes only to workspace roots, writable roots,
-  and temp (`/dev/null` only in `ReadOnly`); network denied by default,
-  all-allowed under `NetworkPolicy::AllowAll`, or restricted to the host-side
-  loopback proxy port (`(allow system-socket)` + `(allow network-outbound (remote tcp "localhost:<port>"))`)
-  under `NetworkPolicy::AllowHosts`.
+  and temp (`/dev/null` only in `ReadOnly`); sets `GIT_CONFIG_GLOBAL=/dev/null`
+  on sandboxed commands so `git` does not fail with `EPERM` on the masked
+  `~/.gitconfig` while keeping `~/.gitconfig` and `~/.config/git` unreadable;
+  network denied by default, all-allowed under `NetworkPolicy::AllowAll`, or
+  restricted to the host-side loopback proxy port (`(allow system-socket)` +
+  `(allow network-outbound (remote tcp "localhost:<port>"))`) under
+  `NetworkPolicy::AllowHosts`.
 - **Linux:** `BubblewrapWorld` via `bwrap`: `--ro-bind / /`, `--dev`,
   `--proc`, `--tmpfs /tmp`, `--bind` per writable root, `--unshare-net`
   when `NetworkPolicy::Deny`, `--die-with-parent`. Under `NetworkPolicy::AllowHosts`,
@@ -116,16 +124,28 @@ to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
   validated IP, and active client tunnels shut down on drop.
 - **Sensitive-path masking:** both worlds deny reads (and writes in
   `WorkspaceWrite`) on `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
-  `~/.docker`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,
-  and the meerai config/data dirs, plus bounded workspace sensitive files
-  (`is_sensitive_path`, depth ≤ 5, max 256 files, including gitignored
+  `~/.docker`, `~/.config/gh`, `~/.config/gcloud`, `~/.azure`,
+  `~/.config/op`, `~/.config/helm`, `~/.config/git`, `~/.config/hub`,
+  `~/.config/heroku`, `~/.config/vercel`, `~/.config/netlify`,
+  `~/.config/wrangler`, `~/.config/fly`, `~/.config/doctl`,
+  `~/.config/terraform`, `~/.terraform.d`, `~/.config/rclone`,
+  `~/.config/restic`, `~/.config/borg`, `~/.config/age`, `~/.config/sops`,
+  `~/.config/1password`, `~/.config/Bitwarden`, `~/.config/Code`,
+  `~/.config/google-chrome`, `~/.config/Signal`, `~/.config/Slack`,
+  `~/.config/discord`, `~/.password-store`, `~/.local/share/keyrings`,
+  `~/.mozilla`, `~/.cache/meerai`, `Library/Keychains`, `.netrc`, `_netrc`,
+  `.npmrc`, `.pypirc`, `.git-credentials`, `.gitconfig`, `.bash_history`,
+  `.zsh_history`, `.cargo/credentials`, `.cargo/credentials.toml`,
+  `.gem/credentials`, `.m2/settings.xml`, `.pgpass`, `.my.cnf`, and the
+  meerai config/data dirs, plus bounded workspace sensitive files
+  (`is_sensitive_path`, depth ≤ 8, max 1024 files, including gitignored
   `.env*`). bwrap masks with `--tmpfs`/`--ro-bind /dev/null` after `--bind`.
 - **Fallback:** `HostWorld` (path guards only) with a startup stderr
   warning when the probe fails or `MEERAI_DISABLE_SANDBOX` is set.
   `sandbox.require_for_shell`/`require_for_scripts` refuse `HostWorld`
   (fail closed). The CLI always injects a detected world; a library
-  embedder that constructs `CodeTools::new` without one gets a silent
-  `HostWorld` (§5.3).
+  embedder that constructs `CodeTools::new` or `SearchAsCodeToolset::new`
+  without one gets a `HostWorld` that carries a warning (§5.3).
 - **Limits:** captured stdout/stderr capped at 1 MiB per stream while
   draining; on Unix `pre_exec` sets `RLIMIT_FSIZE` (1 GiB) and
   `RLIMIT_CORE` (0).
@@ -148,26 +168,40 @@ to `NetworkPolicy::Deny` unless configured otherwise via `sandbox.network`
 
 - **Environment scrub** (`scrub_command_env`, `meerai-tools/src/code/shell.rs`):
   before spawning `shell`, `sac-run_script`, or an LSP server, the child
-  environment drops 25 named credential variables (provider keys,
+  environment drops 56 named credential variables (provider keys,
+  `MEERAI_VAULT_PASSPHRASE`, `MEERAI_HUB_VAULT_PASSPHRASE`,
   `GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`, `PYPI_TOKEN`,
   `CARGO_REGISTRY_TOKEN`, `HF_TOKEN`, `VAULT_TOKEN`, `SLACK_TOKEN`,
-  `DISCORD_TOKEN`, AWS keys, and others) and any name ending in one of 17
+  `DISCORD_TOKEN`, AWS keys, and others) and any name ending in one of 22
   suffixes (`_API_KEY`, `_ACCESS_KEY`, `_API_TOKEN`, `_ACCESS_TOKEN`,
   `_AUTH_TOKEN`, `_SESSION_TOKEN`, `_REFRESH_TOKEN`, `_BEARER_TOKEN`,
   `_BOT_TOKEN`, `_SECRET`, `_SECRET_KEY`, `_CLIENT_SECRET`, `_PRIVATE_KEY`,
-  `_PASSWORD`, `_PASSWD`, `_CREDENTIAL`, `_CREDENTIALS`),
-  case-insensitively, plus caller-configured extras.
-- **Redaction** (`redact_run`/`redact_text`, `meerai-agents/src/redact.rs`):
-  13 static regex patterns replace matches with `[REDACTED:<kind>]` —
-  Anthropic `sk-ant-`, Stripe live keys (`sk_live_`/`rk_live_`),
-  OpenAI/OpenRouter `sk-`, Google `AIza`, GitHub `gh[pousr]_`/`github_pat_`,
-  AWS `AKIA`, Slack `xox*`, Telegram bot tokens, JWTs, case-insensitive
-  `Bearer` tokens, URL basic-auth credentials (`http(s)://user:pass@`), and
-  PEM private keys (including alphanumeric labels). Applied to observation
-  stdout/stderr/hint, `ToolOutput` text, `FileChange` diffs, and dispatch
-  errors, immediately after a tool run and before spill, the session log, UI
-  events, and model text. The original value is discarded; there is no
-  log-only copy. Paths are not redacted.
+  `_PASSWORD`, `_PASSWD`, `_PASSPHRASE`, `_CREDENTIAL`, `_CREDENTIALS`),
+  case-insensitively, plus caller-configured extras. The named list also
+  covers path-pointer variables that redirect tools to unmasked files:
+  `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `DOCKER_CONFIG`,
+  `PGPASSFILE`, `NPM_CONFIG_USERCONFIG`, `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_SYSTEM`, `NETRC`, `CURL_HOME`, `SSH_AUTH_SOCK`, and
+  `GIT_ASKPASS`.
+- **Redaction** (`redact_run_with_secrets`/`redact_text_with_secrets`/`redact_text`, `meerai-agents/src/redact.rs`):
+  Three-layer redaction replaces matches with `[REDACTED:<kind>]`:
+  1. exact literal scrubbing for known active Hub vault secrets and connector
+     secrets (minimum 8 characters, matched longest-first);
+  2. structural and unambiguous bare-token patterns — Anthropic `sk-ant-`,
+     Stripe live keys (`sk_live_`/`rk_live_`), OpenAI/OpenRouter `sk-`, Google
+     `AIza`, GitHub `gh[pousr]_`/`github_pat_`, AWS `AKIA`/`ASIA`, Slack
+     `xox*`, JWTs, case-insensitive `Bearer` tokens, `Authorization`/API-key
+     headers, URI userinfo credentials (`scheme://[user]:pass@`), sensitive URL
+     query parameters, and PEM private keys (including alphanumeric labels);
+  3. generic contextual key/value assignment matching for quoted and
+     secret-shaped unquoted values on sensitive key stems (`*_api_key`,
+     `*_token`, `*_secret`, `password`, `credentials`, etc.) while skipping
+     placeholders (`$VAR`, `${VAR}`) and ordinary code identifiers.
+  Applied to observation stdout/stderr/hint, `ToolOutput` text, `FileChange`
+  diffs, dispatch errors, and connector server logs, immediately after a tool
+  run and before spill, the session log, UI events, and model text. The
+  original value is discarded; there is no log-only copy. Paths are not
+  redacted.
 - **Credential storage** (`meerai-providers/src/secrets/vault.rs`):
   `VaultSecretStore` encrypts both API keys and ChatGPT plan OAuth credentials
   with ChaCha20-Poly1305 in `vault_secrets`; the 256-bit DEK is generated on the
@@ -363,6 +397,16 @@ attempt, including the handshake and the tool listing, is bounded by the
 server's `timeout_ms`, and one attempt per server is shared by concurrent
 callers. Diagnostic text is sanitized and capped before it reaches any report.
 
+**Built-in toolsets use the same admission.** `meerai_core::LazyToolset`
+wraps a toolset whose schemas exceed 800 tokens. It exposes one
+`<toolset>-load_tool` loader plus a one-line index, and a schema enters the
+prompt only when the model asks for it. Loaded schemas are capped at 12
+entries and 4,000 tokens per toolset. `contain()` accepts a tool name only
+once its schema is loaded, so a tool that was never admitted cannot be called.
+The loader is a `Read` effect. The host wraps the Hub manager toolset and the
+MCP auth toolset; the wrapper is a context control, not a policy change, so
+`PolicyEngine`, hooks, and the approval gates still decide every call.
+
 **The child is env-scrubbed.** A stdio server inherits the process environment
 minus every name from `meerai_core::redact::SENSITIVE_ENV_NAMES` and the
 sensitive suffix list. `${VAR}`/`{env:VAR}` references in `.mcp.json` expand
@@ -381,11 +425,12 @@ network access. MCP is an extension, not a sandbox boundary.
 `max_steps_per_turn` can cap the turn (default `0`, unlimited; a positive value
 caps it, and `step_limit_continuations` (default 2) can extend a cap; the
 absolute final step strips tools and asks for a summary; subagents get no
-continuations). The per-turn wall clock
-(`max_turn_secs`, default 1800, `0` disables; cumulative across recovery
-and `loop_auto_continue` turns for one user prompt; a subagent child gets
-the parent's remaining turn time minus a 5 s margin, with a 1 s minimum, so it
-normally fails its own turn first), per-tool timeout (default 120 s; `0`
+continuations). The per-turn idle deadline
+(`max_turn_secs`, default 1800, `0` disables; restarted by each stream event
+and each completed step, with human waits paused out; cumulative across
+recovery and `loop_auto_continue` turns for one user prompt; a subagent child
+gets the parent's remaining turn time minus a 5 s margin, with a 1 s minimum,
+so it normally fails its own turn first), per-tool timeout (default 120 s; `0`
 normalized to none; transient retries restricted to `EffectClass::Read`),
 `no_progress_fail_steps` (default 12; a turn that stalls on file edits or
 execute/external calls without a file change, non-file write, or mutating
@@ -519,7 +564,7 @@ processes cannot write or delete the same live session concurrently;
   `auto` mode the model can send arbitrary URLs and queries, so treat this
   as an egress channel.
 
-### 2.16 Hub workspace tools and Telegram bridge
+### 2.16 Hub workspace tools and channel connectors
 
 - **SHA-256 workspace tools trust.** Custom scripts under `<workspace>/.meerai/tools/*.yml`
   are SHA-256 hashed (`hub_trusted_tools`). Pre-existing tool definitions stay `NeedsTrust` until
@@ -528,19 +573,28 @@ processes cannot write or delete the same live session concurrently;
   tools hash is `Trusted` and the `custom-<id>` tool is granted by exact name or explicit
   `custom-*` prefix in `capabilities.tools` (`allow` or `ask`, honoring last-rule-wins `deny` and
   never matching catch-all `*`/`**` wildcards); `code-shell` stays hidden.
-- **Outbound-only Telegram bridge.** Per-workspace bot settings live in
-  `<workspace>/.meerai/telegram.yml` (SHA-256 bound via `hub_trusted_telegram`) and never store
-  the bot token; `telegram/test` also enforces `TrustState::Trusted` before resolving credentials
-  or calling `getMe`, and `api_base_url` allows only `https://` or loopback `http://127.0.0.1` /
-  `http://localhost` / `http://[::1]` without userinfo, query, or fragment. Tokens live AEAD-encrypted
-  in Hub `vault_secrets` (`kind = 'telegram'`, isolated from provider keys) or connect-time
-  `token_env`, `HttpTelegramApi` disables HTTP redirects (`redirect::Policy::none()`)
-  so bearer URLs cannot redirect to third-party hosts, and `reqwest` errors are
-  mapped to fixed static strings without token substrings.
-  `HubTelegramBridge` uses outbound HTTPS `getUpdates` long-polling so `meerai web` remains
-  loopback-only (`127.0.0.1`). Every update checks `msg.chat.id == cfg.chat_id` and sender
-  `from.id` (requiring non-empty `allowed_user_ids` for negative group chat IDs), and callbacks
-  only invoke existing `HubRunner` approval/question/permission methods.
+- **Channel connectors.** Per-workspace connector manifests live in
+  `<workspace>/.meerai/connectors/*.yml` (plus optional bridge-server files under
+  `<workspace>/.meerai/connectors/<id>/`) with zero hardcoded platform templates. Trust is
+  per-connector SHA-256 bound (`hub_trusted_connectors_v2`, refusing symlinks and capping asset
+  dirs at 512 files / 16 MiB); untrusted or disabled connectors never run, resolve secrets, or
+  request secrets, and `base_url` allows only `https://` or loopback `http://127.0.0.1` /
+  `http://localhost` / `http://[::1]` without userinfo, query, or fragment. Secrets live
+  AEAD-encrypted in Hub `vault_secrets` (`kind = 'env'`, isolated from provider keys). Connector
+  HTTP requests disable redirects (`redirect::Policy::none()`) and `reqwest` errors map to fixed
+  static strings without secret substrings. Connectors support `push` and `poll` transports only so
+  `meerai web` remains loopback-only (`127.0.0.1`); inbound webhooks stay on Hub webhook triggers.
+  Optional Hub-managed local connector servers (`server:` block, max 4 per workspace) spawn
+  directly via `argv` inside workspace-contained `cwd`, scrub host credentials via
+  `is_sensitive_env_with`, inject an ephemeral 256-bit `MEERAI_CONNECTOR_TOKEN` plus only
+  declared vault secrets, redact captured logs with `redact_text`, and run as external host
+  processes outside `ExecutionWorld` (not a sandbox). Inbound channel events enforce `sender_policy`
+  (`allowlist` default), `check_agent_and_workspace_budget`, `screen_untrusted_text`, `hub-ops`
+  blocking with `connector:<id>:<thread_key>` namespacing, and workspace/connector/pending/chat/sender
+  checks before invoking existing `HubRunner` decision methods. Declarative connector UI rows (`ui.panel`)
+  render strictly via allowlisted React primitives (no raw HTML or scripts), validate `link` rows to
+  `http://`/`https://`, bound and `redact_text`-filter optional `hub_v1` `GET /ui` responses, and
+  dispatch `custom` panel actions only for `action_id` entries declared in the trusted manifest.
 - **Worktree isolation and run chains.** `GitWorktree` workers resolve worktree
   directories via collision-resistant hashes (`worktree.rs`), serialize per-path
   creation and removal under an in-process mutex table, and honor the worktree
@@ -592,9 +646,11 @@ plaintext on disk (restrict the `.conf` file to mode `0600`); using
 `import-wireguard` stores it encrypted in the vault.
 
 The [inference transport](../crates/meerai-providers/src/network.rs)
-requires HTTPS and retains certificate verification. It rejects redirects
-and never retries directly when the proxy or tunnel fails. The policy does
-not change the tool network policy or the separate OAuth and model catalog
+applies `llm_network` to remote providers only; local `ollama` and `llama-cpp`
+providers bypass it to reach local inference servers directly. For remote
+providers it requires HTTPS and retains certificate verification. It rejects
+redirects and never retries directly when the proxy or tunnel fails. The policy
+does not change the tool network policy or the separate OAuth and model catalog
 clients.
 
 For `require_proxy`, the operator must trust the process listening on that
@@ -664,9 +720,10 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
 
 ## 5. Residual risks and non-guarantees
 
-1. **Best-effort redaction and screening.** Redaction uses 13 static regex
-   patterns with no entropy detection: novel token formats, encoded or
-   split secrets, and file paths are not redacted. Screening uses 10
+1. **Best-effort redaction and screening.** Redaction uses exact known
+   secret values plus static/generic regex patterns with no entropy detection:
+   novel bare token formats without a sensitive key/header/query context,
+   encoded or split secrets, and file paths are not redacted. Screening uses 10
    English/token-marker heuristics: paraphrased, encoded, split, or
    non-English injections do not match, and `<untrusted_content>` wrapping
    does not guarantee the model ignores embedded instructions.
@@ -681,13 +738,19 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
    `require_for_shell`/`require_for_scripts` fail closed. Under `HostWorld`
    there is no kernel filesystem or network isolation (Node `--permission`
    still restricts JS reads when available). A library embedder that builds
-   `CodeTools::new` without injecting a world gets `HostWorld` with no
-   warning; the CLI always injects one.
+   `CodeTools::new` or `SearchAsCodeToolset::new` without injecting a world
+   gets a `HostWorld` that carries a warning; the CLI always injects one.
 4. **Windows.** No OS sandbox (always `HostWorld`) and no ACL equivalent of
    the Unix `0700`/`0600` enforcement on sessions and the vault database.
 5. **Broad read visibility; unscoped LSP.** Both sandbox worlds mask the
    listed sensitive locations but allow other host reads so toolchains
-   work; files beyond the scan cap/depth remain readable. LSP servers are
+   work; files beyond the scan cap/depth remain readable. The mask is
+   path-based, so a tool that follows a path-pointer environment variable
+   can still reach an unmasked file; the scrub removes the known pointer
+   variables (`AWS_SHARED_CREDENTIALS_FILE`, `DOCKER_CONFIG`, `PGPASSFILE`,
+   `NPM_CONFIG_USERCONFIG`, `GIT_CONFIG_GLOBAL`, `NETRC`, `CURL_HOME`,
+   `SSH_AUTH_SOCK`, `GIT_ASKPASS`), but a user-defined pointer variable is
+   not covered. LSP servers are
    env-scrubbed but run unsandboxed; requests time out after 15 s, a
    stalled stdin write retires the server, and `read_frame` caps headers at 64,
    header lines at 8 KiB, and `Content-Length` at 16 MiB, but there is no

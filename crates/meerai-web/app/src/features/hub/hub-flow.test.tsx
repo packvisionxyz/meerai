@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -34,7 +35,6 @@ const WORKSPACE = {
     mcp_trust: "trusted",
     hooks_trust: "absent",
     tools_trust: "absent",
-    telegram_trust: "absent",
     crons_trust: "absent",
     hub_yml_trust: "absent",
     warnings: [],
@@ -126,22 +126,6 @@ describe("HubFlow", () => {
           JSON.stringify({
             workspace: "/repo/hub-demo",
             cost_window: "daily",
-            telegram: {
-              configured: false,
-              enabled: false,
-              trust_state: "absent",
-              token_stored: false,
-              chat_id: 0,
-              allowed_user_ids: [],
-              notify_approvals: true,
-              notify_permissions: true,
-              notify_questions: true,
-              notify_failures: true,
-              notify_completions: true,
-              allow_chat: true,
-              poll_timeout_secs: 25,
-              connected: false,
-            },
             mcp_servers: [],
             subagents: [],
             tools: [],
@@ -644,11 +628,12 @@ describe("HubFlow", () => {
     })
 
     fireEvent.click(screen.getByText("Ops"))
+    const main = document.getElementById("main-content") as HTMLElement
     await waitFor(() => {
-      expect(screen.getByText("Approve & resume")).toBeTruthy()
+      expect(within(main).getByText("Approve & resume")).toBeTruthy()
     })
     expect(screen.queryByText(/^Notifications \(/)).toBeNull()
-    fireEvent.click(screen.getByText("Approve & resume"))
+    fireEvent.click(within(main).getByText("Approve & resume"))
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         "/api/hub/permission-requests/perm-1/decide",
@@ -696,7 +681,7 @@ describe("HubFlow", () => {
       expect(screen.getByText("Workspace Settings")).toBeTruthy()
     })
     fireEvent.click(screen.getByRole("radio", { name: "Integrations" }))
-    expect(screen.getByText("MCP servers")).toBeTruthy()
+    expect(within(main).getByText("MCP servers")).toBeTruthy()
     fireEvent.click(screen.getByRole("radio", { name: "Extensions" }))
     expect(screen.getByText("Custom tools")).toBeTruthy()
     fireEvent.click(screen.getByRole("radio", { name: "Access" }))
@@ -802,22 +787,6 @@ describe("HubFlow", () => {
     const catalogWithMcp = {
       workspace: "/repo/hub-demo",
       cost_window: "daily",
-      telegram: {
-        configured: false,
-        enabled: false,
-        trust_state: "absent",
-        token_stored: false,
-        chat_id: 0,
-        allowed_user_ids: [],
-        notify_approvals: true,
-        notify_permissions: true,
-        notify_questions: true,
-        notify_failures: true,
-        notify_completions: true,
-        allow_chat: true,
-        poll_timeout_secs: 25,
-        connected: false,
-      },
       mcp_servers: [
         {
           name: "packvision",
@@ -887,6 +856,125 @@ describe("HubFlow", () => {
       )
       expect(screen.getByRole("link", { name: "Open" })).toBeTruthy()
       expect(screen.getByRole("button", { name: "Copy URL" })).toBeTruthy()
+    })
+  })
+
+  it("opens a blank composer on + Thread without auto-sending a readiness prompt", async () => {
+    const baseFetch = globalThis.fetch
+    let threadsCreated = false
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString()
+        if (url === "/api/hub/agents/orch-1/run") {
+          threadsCreated = true
+          return new Response(
+            JSON.stringify({
+              id: "run-new-1",
+              agent_id: "orch-1",
+              trigger_id: null,
+              task_id: null,
+              parent_run_id: null,
+              session_id: "hs-new-1",
+              prompt: "Build the release notes",
+              origin: "manual",
+              state: "running",
+              parked_reason: null,
+              started_at_ms: 20,
+              ended_at_ms: null,
+              last_event_at_ms: 20,
+              est_cost_usd: null,
+              error: null,
+            }),
+            { status: 202 },
+          )
+        }
+        if (
+          url.startsWith("/api/hub/agents/orch-1/threads") &&
+          threadsCreated
+        ) {
+          return new Response(
+            JSON.stringify({
+              agent_id: "orch-1",
+              threads: [
+                {
+                  session_id: "hs-new-1",
+                  agent_id: "orch-1",
+                  title: "Build the release notes",
+                  created_at_ms: 20,
+                  updated_at_ms: 20,
+                },
+                {
+                  session_id: "hs-1",
+                  agent_id: "orch-1",
+                  title: "Main Hub Thread",
+                  created_at_ms: 1,
+                  updated_at_ms: 2,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.startsWith("/api/hub/sessions/hs-new-1/events")) {
+          return new Response(
+            JSON.stringify({
+              session_id: "hs-new-1",
+              live: true,
+              status: "running",
+              provider: "anthropic",
+              model: "claude-sonnet-4",
+              entries: [],
+              streaming_text: "",
+              streaming_reasoning: "",
+              total_entries: 0,
+              has_more: false,
+              next_before: null,
+            }),
+            { status: 200 },
+          )
+        }
+        return baseFetch(input, init)
+      },
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    mountHub()
+
+    await waitFor(() => {
+      expect(screen.getByText("latest hello")).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Thread" }))
+
+    await waitFor(() => {
+      expect(screen.getByText("Start a chat with orchestrator")).toBeTruthy()
+    })
+    expect(
+      fetchMock.mock.calls.filter(
+        ([input]) =>
+          (typeof input === "string" ? input : input.toString()) ===
+          "/api/hub/agents/orch-1/run",
+      ),
+    ).toHaveLength(0)
+
+    const textarea = screen.getByLabelText("Prompt composer")
+    fireEvent.change(textarea, {
+      target: { value: "Build the release notes" },
+    })
+    fireEvent.keyDown(textarea, { key: "Enter" })
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/hub/agents/orch-1/run",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            prompt: "Build the release notes",
+            new_thread: true,
+          }),
+        }),
+      )
+      expect(useHubStore.getState().hub.activeChatSessionId).toBe("hs-new-1")
     })
   })
 })

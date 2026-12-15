@@ -55,8 +55,9 @@ counters are reported end to end.
   nothing extra and keep their provider-native implicit caching.
 - Session resume preserves prompt-cache continuity across restarts:
   `MultiTurnAgent::set_harness` derives a deterministic `ses_`-prefixed
-  session identifier from the persisted `SessionId`, sends both `x-session-id`
-  and `x-opencode-session` on turn and compaction requests, and seeds
+  session identifier from the persisted `SessionId`, sends `x-session-id`
+  on turn and compaction requests (and `x-opencode-session` only for OpenCode
+  providers `opencode` and `opencode-go`), and seeds
   `logged_system_prompt` and `system_prompt_generation` from the newest live
   `SessionEvent::SystemMessage`; `SessionHost::build_agent_with_options`
   restores that frozen prompt (unless explicit CLI `--system`/`--agent`/`--skill`
@@ -254,10 +255,10 @@ Implemented in `meerai-tools/src/world.rs`, `code/shell.rs`,
 
 - **Sensitive-path masking.** The Seatbelt profile and bwrap arguments deny
   reads (and writes in `WorkspaceWrite`) on sensitive host paths and on
-  bounded workspace sensitive files (`is_sensitive_path`, depth ≤ 5, max 256
+  bounded workspace sensitive files (`is_sensitive_path`, depth ≤ 8, max 1024
   files, including gitignored `.env*`).
-- **Environment scrubbing and stream caps.** `scrub_command_env` strips 25
-  named credential variables and 17 secret/token/password/credential
+- **Environment scrubbing and stream caps.** `scrub_command_env` strips 56
+  named credential variables and 22 secret/token/password/passphrase/credential
   suffixes, case-insensitively. `run_command` caps captured stdout/stderr at
   1 MiB per stream while draining the pipes.
 - **Interpreter hardening.** `sac-run_script` runs `python3 -I -B` and

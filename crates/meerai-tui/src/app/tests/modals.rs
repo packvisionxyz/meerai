@@ -95,6 +95,91 @@ fn model_context_window_tracks_the_catalog_unless_pinned() {
 }
 
 #[test]
+fn model_input_sets_a_custom_max_context_for_a_local_model() {
+    let (mut app, mut rx, _secrets) = test_app();
+
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    submit(&mut app, "/model");
+    type_text(&mut app, "org/model:Q4_K_M");
+    app.handle_key_event(key(KeyCode::BackTab));
+    type_text(&mut app, "32768");
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert_eq!(app.tab().model, "org/model:Q4_K_M");
+    assert_eq!(
+        app.settings
+            .model_context_window("llama-cpp", "org/model:Q4_K_M"),
+        Some(32_768)
+    );
+    assert_eq!(
+        app.model_context_window("llama-cpp", "org/model:Q4_K_M"),
+        Some(32_768)
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        AgentCommand::SetModel {
+            model: "openai::org/model:Q4_K_M".to_string(),
+            provider: Some("llama-cpp".to_string()),
+            context_window_tokens: Some(32_768),
+            effort_levels: None,
+        }
+    );
+}
+
+#[test]
+fn model_input_rejects_a_zero_max_context() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    submit(&mut app, "/model");
+    type_text(&mut app, "gemini-2.5-pro");
+    app.handle_key_event(key(KeyCode::BackTab));
+    type_text(&mut app, "0");
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ModelInput { ref error, .. })
+            if error.as_deref() == Some("Max context must be greater than 0.")
+    ));
+    assert_eq!(
+        app.settings
+            .model_context_window("gemini", "gemini-2.5-pro"),
+        None
+    );
+}
+
+#[test]
+fn model_input_clearing_max_context_restores_the_catalog_default() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    app.settings
+        .set_model_context_window("gemini", "gemini-2.5-pro", Some(64_000));
+    {
+        let mut rt = app.runtime.write().unwrap();
+        rt.set_model_context_window("gemini", "gemini-2.5-pro", Some(64_000));
+    }
+    assert_eq!(
+        app.model_context_window("gemini", "gemini-2.5-pro"),
+        Some(64_000)
+    );
+
+    submit(&mut app, "/model");
+    type_text(&mut app, "gemini-2.5-pro");
+    app.handle_key_event(key(KeyCode::BackTab));
+    for _ in 0..6 {
+        app.handle_key_event(key(KeyCode::Backspace));
+    }
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.model_context_window("gemini", "gemini-2.5-pro"),
+        Some(1_048_576)
+    );
+}
+
+#[test]
 fn connect_flow_offers_auth_methods_for_openai() {
     let (mut app, _rx, _secrets) = test_app();
 
@@ -1598,6 +1683,7 @@ fn memory_modal_pins_and_deletes_the_selection() {
         selected: 0,
         loading: false,
         error: None,
+        mode: MemoryModalMode::Browse,
     });
 
     app.handle_key_event(key(KeyCode::Char('p')));
@@ -1617,6 +1703,7 @@ fn memory_modal_pins_and_deletes_the_selection() {
         selected: 0,
         loading: false,
         error: None,
+        mode: MemoryModalMode::Browse,
     });
     app.handle_key_event(key(KeyCode::Char('d')));
 
@@ -1634,6 +1721,72 @@ fn memory_modal_pins_and_deletes_the_selection() {
             action: MemoryModalAction::Delete,
             id
         }) if id == "mem-1"
+    ));
+}
+
+#[test]
+fn memory_modal_confirms_and_cancels_compaction() {
+    let (mut app, _rx, _secrets) = test_app();
+    let entries = vec![
+        meerai_host::ProjectMemory {
+            id: "mem-1".to_string(),
+            project_root: "/repo".to_string(),
+            kind: meerai_host::ProjectMemoryKind::Fact,
+            title: "One".to_string(),
+            body: "Body 1".to_string(),
+            source_session_id: None,
+            pinned: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        },
+        meerai_host::ProjectMemory {
+            id: "mem-2".to_string(),
+            project_root: "/repo".to_string(),
+            kind: meerai_host::ProjectMemoryKind::Fact,
+            title: "Two".to_string(),
+            body: "Body 2".to_string(),
+            source_session_id: None,
+            pinned: false,
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        },
+    ];
+    app.modal = Some(ActiveModal::Memory {
+        entries,
+        query: String::new(),
+        selected: 0,
+        loading: false,
+        error: None,
+        mode: MemoryModalMode::Browse,
+    });
+
+    app.handle_key_event(key(KeyCode::Char('c')));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Memory {
+            mode: MemoryModalMode::ConfirmCompact,
+            ..
+        })
+    ));
+
+    app.handle_key_event(key(KeyCode::Char('n')));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Memory {
+            mode: MemoryModalMode::Browse,
+            ..
+        })
+    ));
+    assert!(app.take_pending_session_actions().is_empty());
+
+    app.handle_key_event(key(KeyCode::Char('c')));
+    app.handle_key_event(key(KeyCode::Char('y')));
+    let actions = app.take_pending_session_actions();
+    assert!(matches!(
+        actions.as_slice(),
+        [PendingSessionAction::CompactMemories {
+            include_pinned: false
+        }]
     ));
 }
 
@@ -2070,4 +2223,181 @@ fn shell_runs_track_concurrent_commands_and_output() {
         app.tab().transcript.last(),
         Some(TranscriptEntry::System { text }) if text == "done"
     ));
+}
+
+#[test]
+fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
+    let (mut app, mut rx, secrets) = test_app();
+    submit(&mut app, "/connect");
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ProviderSelect { .. })
+    ));
+
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert!(matches!(app.modal, Some(ActiveModal::CustomProvider(_))));
+
+    for ch in "Acme".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "https://api.example.com/v1/".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "sk-acme-secret".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "acme-1".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "128000".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    app.handle_key_event(key(KeyCode::Char('h')));
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "0.45".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert_eq!(app.tab().active_provider, "acme");
+    assert_eq!(app.tab().model, "acme-1");
+    assert_eq!(app.tab().sampling_effort, Some(EffortLevel::High));
+    assert_eq!(app.tab().sampling_temperature, Some(0.45));
+    assert_eq!(app.context_effort, Some(EffortLevel::High));
+    assert_eq!(app.context_temperature, Some(0.45));
+    assert_eq!(
+        app.settings.model_context_window("acme", "acme-1"),
+        Some(128_000)
+    );
+    assert_eq!(
+        app.runtime
+            .read()
+            .unwrap()
+            .catalog
+            .model_info("acme", "acme-1")
+            .and_then(|info| info.context_window),
+        Some(128_000)
+    );
+    assert_eq!(
+        secrets.get_key("acme").unwrap().as_deref(),
+        Some("sk-acme-secret")
+    );
+    assert_eq!(
+        app.settings.recent_models_for("acme"),
+        &["acme-1".to_string()]
+    );
+
+    let mut commands = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        commands.push(cmd);
+    }
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        AgentCommand::SetModel {
+            model,
+            provider: Some(provider),
+            ..
+        } if model == "openai::acme-1" && provider == "acme"
+    )));
+
+    let actions = app.take_pending_session_actions();
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        PendingSessionAction::SetSampling {
+            effort: Some(EffortLevel::High),
+            temperature: Some(t),
+            ..
+        } if (*t - 0.45).abs() < 0.001
+    )));
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, PendingSessionAction::SyncContext))
+    );
+
+    submit(&mut app, "/model acme-2");
+    assert_eq!(app.tab().model, "acme-2");
+    assert_eq!(
+        app.settings.recent_models_for("acme"),
+        &["acme-2".to_string(), "acme-1".to_string()]
+    );
+    submit(&mut app, "/model gemini/gemini-4-neon");
+    assert_eq!(app.tab().active_provider, "gemini");
+    submit(&mut app, "/model acme/acme-1");
+    assert_eq!(app.tab().active_provider, "acme");
+    assert_eq!(app.tab().model, "acme-1");
+
+    // Re-open /connect, select Acme -> ProviderConnection -> Edit custom provider
+    submit(&mut app, "/connect");
+    let Some(ActiveModal::ProviderSelect { .. }) = &app.modal else {
+        panic!("expected ProviderSelect");
+    };
+    app.handle_key_event(key(KeyCode::Enter));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ProviderConnection { ref provider_id, .. }) if provider_id == "acme"
+    ));
+
+    // Move to "Edit custom provider" (index 1) and press Enter
+    app.handle_key_event(key(KeyCode::Down));
+    app.handle_key_event(key(KeyCode::Enter));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::CustomProvider(ref panel)) if panel.editing_id.as_deref() == Some("acme")
+    ));
+
+    // Modify Base URL and Adapter (openai -> openai_resp)
+    app.handle_key_event(key(KeyCode::Tab));
+    for _ in 0..30 {
+        app.handle_key_event(key(KeyCode::Backspace));
+    }
+    for ch in "https://api.example.com/v2/".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    app.handle_key_event(key(KeyCode::Right));
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    {
+        let rt = app.runtime.read().unwrap();
+        let updated = rt.catalog.provider("acme").unwrap();
+        assert_eq!(updated.adapter, "openai_resp");
+        assert_eq!(
+            rt.effective_base_url(updated).as_deref(),
+            Some("https://api.example.com/v2/")
+        );
+    }
+
+    // Delete custom provider with confirmation
+    submit(&mut app, "/connect");
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::CustomProviderDeleteConfirm { ref provider_id, .. }) if provider_id == "acme"
+    ));
+    app.handle_key_event(key(KeyCode::Char('y')));
+
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ProviderSelect { .. })
+    ));
+    assert!(!app.settings.providers.contains_key("acme"));
+    assert_eq!(secrets.get_key("acme").unwrap(), None);
+    assert!(
+        app.runtime
+            .read()
+            .unwrap()
+            .catalog
+            .provider("acme")
+            .is_none()
+    );
+    assert_ne!(app.tab().active_provider, "acme");
 }

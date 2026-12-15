@@ -319,16 +319,22 @@ async fn fire(entry: &HookEntry, ctx: &HookContext<'_>) -> HookFiring {
 }
 
 struct ProcessGroupGuard {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pid: Option<u32>,
 }
 
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", &format!("-{pid}")])
+        if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -343,7 +349,7 @@ async fn execute(entry: &HookEntry, ctx: &HookContext<'_>) -> Result<HookOutput,
         .spawn()
         .map_err(|error| format!("hook spawn failed: {error}"))?;
     let mut pgid_guard = ProcessGroupGuard {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         pid: child.id(),
     };
     let writer = tokio::spawn(write_payload(child.stdin.take(), payload));
@@ -353,11 +359,11 @@ async fn execute(entry: &HookEntry, ctx: &HookContext<'_>) -> Result<HookOutput,
         child.wait(),
     );
     let status = status.map_err(|error| format!("hook wait failed: {error}"))?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         pgid_guard.pid = None;
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let _ = &mut pgid_guard;
     match writer.await {
         Ok(Ok(())) => {}

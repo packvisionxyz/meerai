@@ -41,8 +41,6 @@ pub struct HubRuntimeConfig {
     pub scheduler_enabled: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
-    #[serde(default)]
-    pub telegram_enabled: bool,
     #[serde(default = "default_run_retention_days")]
     pub run_retention_days: u32,
     #[serde(default = "default_audit_retention_days")]
@@ -67,7 +65,6 @@ impl Default for HubRuntimeConfig {
             live_window_entries: default_live_window_entries(),
             scheduler_enabled: true,
             notifications_enabled: true,
-            telegram_enabled: false,
             run_retention_days: default_run_retention_days(),
             audit_retention_days: default_audit_retention_days(),
             mcp_server_enabled: false,
@@ -130,6 +127,8 @@ pub struct HubWorkspaceDto {
     pub cost_window: HubCostWindow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_policy: Option<HubNetworkPolicy>,
+    #[serde(default)]
+    pub dispatch_held: bool,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -149,6 +148,7 @@ impl From<HubWorkspace> for HubWorkspaceDto {
             max_cost_usd: value.max_cost_usd,
             cost_window: value.cost_window,
             network_policy: value.network_policy,
+            dispatch_held: value.dispatch_held,
             dirs: value
                 .dirs
                 .into_iter()
@@ -211,8 +211,8 @@ pub enum TrustTargetKind {
     Mcp,
     Hooks,
     Tools,
-    Telegram,
     Crons,
+    Connectors,
 }
 
 impl TrustTargetKind {
@@ -221,8 +221,8 @@ impl TrustTargetKind {
             Self::Mcp => "mcp",
             Self::Hooks => "hooks",
             Self::Tools => "tools",
-            Self::Telegram => "telegram",
             Self::Crons => "crons",
+            Self::Connectors => "connectors",
         }
     }
 }
@@ -929,6 +929,168 @@ pub struct WorkspaceToolItemDto {
     pub timeout_ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorDynamicStatusDto {
+    pub label: String,
+    #[serde(default)]
+    pub tone: crate::connector::ConnectorPanelTone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorDynamicStatDto {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub tone: crate::connector::ConnectorPanelTone,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorDynamicUiDto {
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub statuses: std::collections::BTreeMap<String, ConnectorDynamicStatusDto>,
+    #[serde(default)]
+    pub options: std::collections::BTreeMap<String, Vec<crate::connector::ConnectorSelectOption>>,
+    #[serde(default)]
+    pub stats: std::collections::BTreeMap<String, Vec<ConnectorDynamicStatDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConnectorDto {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_update_available: Option<String>,
+    pub transport: crate::connector::ConnectorTransport,
+    pub protocol: crate::connector::ConnectorProtocol,
+    pub trust_state: crate::discovery::TrustState,
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_state: Option<crate::connector_server::ConnectorServerState>,
+    pub sender_policy: crate::connector::ConnectorSenderPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_at_ms: Option<u64>,
+    #[serde(default)]
+    pub recent_logs: Vec<String>,
+    #[serde(default)]
+    pub secrets: Vec<WorkspaceConnectorSecretDto>,
+    #[serde(default)]
+    pub config: Vec<WorkspaceConnectorConfigDto>,
+    #[serde(default)]
+    pub panel: Vec<crate::connector::ConnectorPanelRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_ui: Option<ConnectorDynamicUiDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConnectorSecretDto {
+    pub key: String,
+    pub description: String,
+    pub is_secret: bool,
+    pub is_set: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConnectorConfigDto {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub placeholder: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConnectorPackDto {
+    pub id: String,
+    pub version: String,
+    pub title: String,
+    pub description: String,
+    pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub update_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallWorkspaceConnectorPackRequest {
+    pub workspace: String,
+    pub pack_id: String,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWorkspaceConnectorRequest {
+    pub workspace: String,
+    pub id: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub config: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub secrets: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceConnectorRequest {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestWorkspaceConnectorResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceConnectorRequest {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustWorkspaceConnectorRequest {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorActionRequest {
+    pub workspace: String,
+    pub id: String,
+    pub endpoint: crate::connector::ConnectorActionEndpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorActionResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceCatalogDto {
     pub workspace: String,
@@ -947,7 +1109,11 @@ pub struct WorkspaceCatalogDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
-    pub telegram: WorkspaceTelegramStatusDto,
+    pub dispatch_held: bool,
+    #[serde(default)]
+    pub connectors: Vec<WorkspaceConnectorDto>,
+    #[serde(default)]
+    pub connector_packs: Vec<WorkspaceConnectorPackDto>,
     #[serde(default)]
     pub mcp_servers: Vec<WorkspaceMcpItemDto>,
     #[serde(default)]
@@ -960,83 +1126,6 @@ pub struct WorkspaceCatalogDto {
     pub external_dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceTelegramStatusDto {
-    pub configured: bool,
-    pub enabled: bool,
-    pub trust_state: crate::discovery::TrustState,
-    pub token_stored: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_env: Option<String>,
-    pub chat_id: i64,
-    #[serde(default)]
-    pub allowed_user_ids: Vec<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_base_url: Option<String>,
-    pub notify_approvals: bool,
-    pub notify_permissions: bool,
-    pub notify_questions: bool,
-    pub notify_failures: bool,
-    pub notify_completions: bool,
-    pub allow_chat: bool,
-    pub poll_timeout_secs: u64,
-    pub connected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_poll_at_ms: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SaveWorkspaceTelegramRequest {
-    pub workspace: String,
-    pub enabled: bool,
-    pub chat_id: i64,
-    #[serde(default)]
-    pub allowed_user_ids: Vec<i64>,
-    #[serde(default)]
-    pub bot_token: Option<String>,
-    #[serde(default)]
-    pub token_env: Option<String>,
-    #[serde(default)]
-    pub api_base_url: Option<String>,
-    #[serde(default = "default_true")]
-    pub notify_approvals: bool,
-    #[serde(default = "default_true")]
-    pub notify_permissions: bool,
-    #[serde(default = "default_true")]
-    pub notify_questions: bool,
-    #[serde(default = "default_true")]
-    pub notify_failures: bool,
-    #[serde(default)]
-    pub notify_completions: bool,
-    #[serde(default = "default_true")]
-    pub allow_chat: bool,
-    #[serde(default = "default_telegram_poll_timeout")]
-    pub poll_timeout_secs: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClearWorkspaceTelegramTokenRequest {
-    pub workspace: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TestWorkspaceTelegramRequest {
-    pub workspace: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TestWorkspaceTelegramResponse {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1056,6 +1145,12 @@ pub struct UpdateWorkspaceBudgetRequest {
 pub struct UpdateWorkspaceNetworkRequest {
     pub workspace: String,
     pub network_policy: HubNetworkPolicy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceHoldRequest {
+    pub workspace: String,
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1256,10 +1351,6 @@ fn default_custom_tool_timeout() -> u64 {
     30_000
 }
 
-fn default_telegram_poll_timeout() -> u64 {
-    25
-}
-
 fn default_true() -> bool {
     true
 }
@@ -1424,6 +1515,27 @@ pub struct SummarizeAndDeleteSessionOutcome {
     pub memory: Option<meerai_store::ProjectMemory>,
     pub summary: String,
     pub used_model: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CompactHubBrainRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub include_pinned: bool,
+    #[serde(default)]
+    pub focus: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrainCompactionInput {
+    pub workspace: String,
+    pub include_pinned: bool,
+    pub focus: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub candidate_ids: Vec<String>,
+    pub rendered_memories: String,
+    pub before_count: usize,
 }
 
 pub(crate) fn deserialize_double_option<'de, T, D>(

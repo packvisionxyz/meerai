@@ -78,30 +78,34 @@ export function activitySummary(
     agent: 0,
     thought: thoughts,
   }
-  const active: Record<ActivityCategory, boolean> = {
-    command: false,
-    tool: false,
-    read: false,
-    edit: false,
-    agent: false,
-    thought: false,
+  const activeCounts: Record<ActivityCategory, number> = {
+    command: 0,
+    tool: 0,
+    read: 0,
+    edit: 0,
+    agent: 0,
+    thought: 0,
   }
 
   for (const [name, running] of blocks) {
     const category = activityCategory(name)
     counts[category] += 1
-    active[category] = active[category] || running
+    if (running) activeCounts[category] += 1
   }
 
   const formatPart = (
     count: number,
-    isActive: boolean,
+    activeCount: number,
     gerund: string,
     one: string,
     many: string,
   ): string | null => {
     if (count === 0) return null
-    if (isActive) return `${gerund} ${count}`
+    if (activeCount > 0 && activeCount < count) {
+      const done = count - activeCount
+      return `${gerund} ${activeCount} · ${done} ${done === 1 ? one : many}`
+    }
+    if (activeCount > 0) return `${gerund} ${activeCount}`
     if (count === 1) return `1 ${one}`
     return `${count} ${many}`
   }
@@ -109,18 +113,24 @@ export function activitySummary(
   return [
     formatPart(
       counts.command,
-      active.command,
+      activeCounts.command,
       "Running",
       "command",
       "commands",
     ),
-    formatPart(counts.tool, active.tool, "Calling", "tool", "tools"),
-    formatPart(counts.read, active.read, "Reading", "read", "reads"),
-    formatPart(counts.edit, active.edit, "Editing", "edit", "edits"),
-    formatPart(counts.agent, active.agent, "Delegating", "agent", "agents"),
+    formatPart(counts.tool, activeCounts.tool, "Calling", "tool", "tools"),
+    formatPart(counts.read, activeCounts.read, "Reading", "read", "reads"),
+    formatPart(counts.edit, activeCounts.edit, "Editing", "edit", "edits"),
+    formatPart(
+      counts.agent,
+      activeCounts.agent,
+      "Delegating",
+      "agent",
+      "agents",
+    ),
     formatPart(
       counts.thought,
-      active.thought,
+      activeCounts.thought,
       "Thinking",
       "thought",
       "thoughts",
@@ -207,6 +217,10 @@ export function summarizeToolArgs(name: string, rawArgs: string): string {
   return firstLine(trimmed)
 }
 
+export function isRoutineAutoModeNotice(text: string): boolean {
+  return text.startsWith("auto mode allowed ")
+}
+
 export type DigestItem =
   | {
       kind: "reasoning"
@@ -219,6 +233,10 @@ export type DigestItem =
   | {
       kind: "subagent"
       entry: Extract<TranscriptEntryDto, { type: "subagent" }>
+    }
+  | {
+      kind: "notice"
+      entry: Extract<TranscriptEntryDto, { type: "system" }>
     }
 
 export type TranscriptBlock =
@@ -304,6 +322,10 @@ export function groupTranscriptBlocks(
         })
         break
       case "system":
+        if (isRoutineAutoModeNotice(entry.data.text)) {
+          folded.push({ kind: "notice", entry })
+          break
+        }
         flush()
         blocks.push({ type: "system", entry })
         break

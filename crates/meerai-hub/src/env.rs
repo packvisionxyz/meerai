@@ -5,7 +5,7 @@ use meerai_common::secrets::Credential;
 use meerai_core::redact::is_sensitive_env_with;
 use meerai_session::SessionId;
 use meerai_store::{
-    HubAgentRole, HubAgentState, HubEnvEntry, HubEnvRequest, HubEnvRequestKind,
+    HubAgent, HubAgentRole, HubAgentState, HubEnvEntry, HubEnvRequest, HubEnvRequestKind,
     HubEnvRequestStatus, HubPermissionLevel, NewHubEnvEntry, NewHubEnvRequest,
 };
 use serde::Serialize;
@@ -76,6 +76,23 @@ pub fn validate_env_key(raw: &str) -> Result<String, HubError> {
     Ok(trimmed)
 }
 
+fn agent_allows_env(agent: &HubAgent, key: &str) -> bool {
+    if agent.tool_profile == meerai_store::HubToolProfile::Readonly
+        || agent.approval_mode.eq_ignore_ascii_case("plan")
+    {
+        return false;
+    }
+    match agent.role {
+        HubAgentRole::Orchestrator => {
+            OrchestratorCeiling::from_agent(agent, &[]).env_ceiling(key)
+                == HubPermissionLevel::Allow
+        }
+        HubAgentRole::Worker => agent.capabilities.as_ref().is_some_and(|caps| {
+            match_env_permission(&caps.env_vars, key) == Some(HubPermissionLevel::Allow)
+        }),
+    }
+}
+
 pub fn default_is_secret(key: &str) -> bool {
     let upper = key.trim().to_ascii_uppercase();
     is_sensitive_env_with(&upper, &[])
@@ -110,9 +127,7 @@ impl Drop for EnvWaitGuard<'_> {
             waiters.remove(&self.request_id);
         }
         if let Some(sid) = &self.session_id {
-            self.runner
-                .supervisor()
-                .abandon_env_wait(sid, &self.request_id);
+            self.runner.supervisor().abandon_wait(sid, &self.request_id);
         }
     }
 }
@@ -176,24 +191,43 @@ impl HubRunner {
         {
             return BTreeMap::new();
         }
-        let Some(caps) = &agent.capabilities else {
-            return BTreeMap::new();
-        };
-        if caps.env_vars.is_empty() {
-            return BTreeMap::new();
-        }
         let Ok(entries) = hub.list_env_entries(&agent.workspace) else {
             return BTreeMap::new();
         };
         let mut map = BTreeMap::new();
         for entry in entries {
-            if match_env_permission(&caps.env_vars, &entry.key) == Some(HubPermissionLevel::Allow)
+            if agent_allows_env(&agent, &entry.key)
                 && let Some(value) = self.read_stored_env_value(&agent.workspace, &entry.key)
             {
                 map.insert(entry.key, value);
             }
         }
         map
+    }
+
+    pub fn resolve_agent_secret_values(&self, agent_id: &str) -> Vec<String> {
+        let hub = self.store.hub();
+        let Ok(Some(agent)) = hub.get_agent(agent_id) else {
+            return Vec::new();
+        };
+        if agent.tool_profile == meerai_store::HubToolProfile::Readonly
+            || agent.approval_mode.eq_ignore_ascii_case("plan")
+        {
+            return Vec::new();
+        }
+        let Ok(entries) = hub.list_env_entries(&agent.workspace) else {
+            return Vec::new();
+        };
+        let mut values = Vec::new();
+        for entry in entries {
+            if (entry.is_secret || is_sensitive_env_with(&entry.key, &[]))
+                && agent_allows_env(&agent, &entry.key)
+                && let Some(value) = self.read_stored_env_value(&agent.workspace, &entry.key)
+            {
+                values.push(value);
+            }
+        }
+        values
     }
 
     pub fn set_workspace_env(
@@ -257,6 +291,7 @@ impl HubRunner {
             self.wake_env_waiter(&open_req.id, EnvWaitDecision::Approved);
         }
 
+        self.reload_connectors_for_secret(&canonical, &key);
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical,
         });
@@ -280,6 +315,7 @@ impl HubRunner {
             .delete_credential(&vk)
             .map_err(HubError::Internal)?;
         let deleted = self.store.hub().delete_env_entry(&canonical, &key)?;
+        self.reload_connectors_for_secret(&canonical, &key);
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical,
         });
@@ -334,7 +370,12 @@ impl HubRunner {
                 }
                 Some(target.id)
             }
-            None if agent.role == HubAgentRole::Worker => Some(agent.id.clone()),
+            None if agent.role == HubAgentRole::Worker
+                || (agent.role == HubAgentRole::Orchestrator
+                    && !agent_allows_env(&agent, &key)) =>
+            {
+                Some(agent.id.clone())
+            }
             None => None,
         };
 
@@ -413,20 +454,28 @@ impl HubRunner {
         let entry = hub.get_env_entry(&worker.workspace, &key)?;
         let stored = self.read_stored_env_value(&worker.workspace, &key);
         if let (Some(entry), Some(value)) = (&entry, &stored)
-            && (perm == Some(HubPermissionLevel::Allow)
-                || worker.role == HubAgentRole::Orchestrator)
+            && agent_allows_env(&worker, &key)
         {
             return Ok(build_available_env_outcome(entry, value));
         }
 
         let reason_text = if reason.trim().is_empty() {
-            format!("Worker '{}' needs env var {key}", worker.name)
+            let role_label = if worker.role == HubAgentRole::Orchestrator {
+                "Orchestrator"
+            } else {
+                "Worker"
+            };
+            format!("{role_label} '{}' needs env var {key}", worker.name)
         } else {
             reason.trim().to_string()
         };
 
         let missing_value = entry.is_none() || stored.is_none();
-        let orch = hub.active_orchestrator_for_workspace(&worker.workspace)?;
+        let orch = if worker.role == HubAgentRole::Worker {
+            hub.active_orchestrator_for_workspace(&worker.workspace)?
+        } else {
+            None
+        };
         let (kind, status, is_secret, desc) = if missing_value {
             (
                 HubEnvRequestKind::ProvideAndGrant,
@@ -470,29 +519,21 @@ impl HubRunner {
             target_agent_id: Some(worker.id.clone()),
         })?;
 
-        if let Some(orch) = orch {
-            let line = match kind {
-                HubEnvRequestKind::RequestAccess => {
-                    let ceiling = OrchestratorCeiling::from_agent(
-                        &orch,
-                        &self.workspace_dirs_for(&worker.workspace),
-                    );
-                    let within = ceiling.env_ceiling(&key) >= HubPermissionLevel::Allow;
-                    let hint = if within {
-                        "within your ceiling — call hub-decide_env_request(decision='grant'), 'deny', or 'ask_user'"
-                    } else {
-                        "exceeds your ceiling — call hub-decide_env_request(decision='ask_user') to ask the operator, or 'deny'"
-                    };
-                    format!(
-                        "Worker '{}' ({}) requested env '{}' (id={}, reason='{}'; {hint}).",
-                        worker.name, worker.id, key, created.id, reason_text
-                    )
-                }
-                HubEnvRequestKind::ProvideAndGrant | HubEnvRequestKind::ProvideValue => format!(
-                    "Worker '{}' ({}) requested unset env '{}' (id={}, reason='{}'; awaiting human value entry or orchestrator hub-decide_env_request(decision='deny')).",
-                    worker.name, worker.id, key, created.id, reason_text
-                ),
+        if kind == HubEnvRequestKind::RequestAccess
+            && let Some(orch) = orch
+        {
+            let ceiling =
+                OrchestratorCeiling::from_agent(&orch, &self.workspace_dirs_for(&worker.workspace));
+            let within = ceiling.env_ceiling(&key) >= HubPermissionLevel::Allow;
+            let hint = if within {
+                "within your ceiling — call hub-decide_env_request(decision='grant'), 'deny', or 'ask_user'"
+            } else {
+                "exceeds your ceiling — call hub-decide_env_request(decision='ask_user') to ask the operator, or 'deny'"
             };
+            let line = format!(
+                "Worker '{}' ({}) requested env '{}' (id={}, reason='{}'; {hint}).",
+                worker.name, worker.id, key, created.id, reason_text
+            );
             self.supervisor()
                 .notify_permission_request(worker.workspace.clone(), line);
         }
@@ -553,7 +594,12 @@ impl HubRunner {
         }
         let sid = session_id.map(SessionId::from);
         if let Some(sid) = &sid {
-            self.supervisor().park_for_env(sid, &req.id, detail);
+            self.supervisor().park_for_wait(
+                sid,
+                meerai_store::HubParkedReason::Env,
+                &req.id,
+                detail,
+            );
         }
         let mut guard = EnvWaitGuard {
             runner: self,
@@ -567,7 +613,7 @@ impl HubRunner {
         };
         guard.disarm();
         if let Some(sid) = &sid
-            && let Some(resume_rx) = self.supervisor().release_env_wait(sid, &req.id)
+            && let Some(resume_rx) = self.supervisor().release_wait(sid, &req.id)
         {
             let _ = resume_rx.await;
         }
@@ -630,6 +676,7 @@ impl HubRunner {
             )?
             .ok_or_else(|| HubError::NotFound(format!("env request {request_id} not found")))?;
         self.wake_env_waiter(request_id, EnvWaitDecision::Approved);
+        self.reload_connectors_for_secret(&req.workspace, &req.key);
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: req.workspace,
         });
@@ -842,6 +889,10 @@ impl HubRunner {
                     },
                 )?;
             }
+        }
+
+        if agent.role == HubAgentRole::Orchestrator && agent_allows_env(&agent, key) {
+            return Ok(());
         }
 
         let mut caps = agent.capabilities.clone().unwrap_or_default();

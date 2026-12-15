@@ -5,17 +5,24 @@ use std::path::Path;
 use meerai_core::text::floor_char_boundary;
 use meerai_session::SessionId;
 use meerai_session::replay::{ReplayEntry, ToolCallStatus, replay_from_events};
-use meerai_store::{HubRunState, NewProjectMemory, ProjectMemory, ProjectMemoryKind};
+use meerai_store::{
+    HubRunState, MemoryCompactionOutcome, NewProjectMemory, ProjectMemory, ProjectMemoryKind,
+    parse_compacted_memories_json, render_memories_for_compaction,
+};
 
+use crate::audit::{ACTION_BRAIN_COMPACT, AuditEvent, TARGET_BRAIN};
 use crate::discovery::resolve_stored_workspace_path;
 use crate::dto::{
-    HubSseEvent, SaveHubMemoryRequest, SessionSummaryInput, SummarizeAndDeleteSessionOutcome,
+    BrainCompactionInput, CompactHubBrainRequest, HubSseEvent, SaveHubMemoryRequest,
+    SessionSummaryInput, SummarizeAndDeleteSessionOutcome,
 };
 use crate::error::HubError;
 use crate::runner::{HubRunner, resolve_agent_effective_provider_model};
 
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
 const MAX_SUMMARY_BYTES: usize = 4 * 1024;
+const MAX_BRAIN_COMPACT_INPUT_BYTES: usize = 24 * 1024;
+const MAX_BRAIN_COMPACT_ENTRIES: usize = 12;
 const MAX_TITLE_CHARS: usize = 120;
 
 impl HubRunner {
@@ -305,6 +312,121 @@ impl HubRunner {
             .await?;
         self.commit_session_summary_and_delete(&input, None, false)
             .await
+    }
+
+    pub fn prepare_brain_compaction(
+        &self,
+        workspace: &str,
+        include_pinned: bool,
+        focus: Option<&str>,
+    ) -> Result<BrainCompactionInput, HubError> {
+        let resolved = self.resolve_brain_workspace(workspace)?;
+        let memories = self
+            .store
+            .memories()
+            .list(&resolved)
+            .map_err(HubError::Internal)?;
+        let before_count = memories.len();
+        let candidates: Vec<ProjectMemory> = memories
+            .into_iter()
+            .filter(|m| include_pinned || !m.pinned)
+            .collect();
+        let candidate_ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+        let rendered_memories =
+            render_memories_for_compaction(&candidates, MAX_BRAIN_COMPACT_INPUT_BYTES);
+
+        let hub = self.store.hub();
+        let (ws_provider, ws_model) = hub
+            .get_workspace_by_path(&resolved)?
+            .map(|ws| (ws.orchestrator_provider, ws.orchestrator_model))
+            .unwrap_or((None, None));
+        let (orch_provider, orch_model) = hub
+            .active_orchestrator_for_workspace(&resolved)?
+            .map(|orch| resolve_agent_effective_provider_model(&self.store, &orch))
+            .unwrap_or((None, None));
+
+        Ok(BrainCompactionInput {
+            workspace: resolved,
+            include_pinned,
+            focus: focus
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            provider: orch_provider.or(ws_provider),
+            model: orch_model.or(ws_model),
+            candidate_ids,
+            rendered_memories,
+            before_count,
+        })
+    }
+
+    pub fn commit_brain_compaction(
+        &self,
+        input: &BrainCompactionInput,
+        llm_output: Option<&str>,
+    ) -> Result<MemoryCompactionOutcome, HubError> {
+        let repo = self.store.memories();
+        if input.candidate_ids.len() <= 1 {
+            let memories = repo.list(&input.workspace).map_err(HubError::Internal)?;
+            let count = memories.len();
+            return Ok(MemoryCompactionOutcome {
+                before_count: count,
+                after_count: count,
+                removed_count: 0,
+                merged_count: 0,
+                used_model: false,
+                memories,
+            });
+        }
+
+        let llm_drafts = llm_output
+            .and_then(|raw| {
+                parse_compacted_memories_json(raw, input.include_pinned, MAX_BRAIN_COMPACT_ENTRIES)
+            })
+            .filter(|drafts| drafts.len() < input.candidate_ids.len());
+
+        let outcome = if let Some(drafts) = llm_drafts {
+            repo.replace_compacted(&input.workspace, &input.candidate_ids, &drafts, true)
+                .map_err(HubError::Internal)?
+        } else {
+            repo.compact_deterministic(&input.workspace, input.include_pinned)
+                .map_err(HubError::Internal)?
+        };
+
+        if outcome.removed_count > 0 || outcome.merged_count > 0 {
+            self.emit_sse(HubSseEvent::WorkspaceUpdated {
+                workspace: input.workspace.clone(),
+            });
+            self.record_audit(
+                AuditEvent::operator(ACTION_BRAIN_COMPACT)
+                    .workspace(input.workspace.clone())
+                    .target(TARGET_BRAIN, input.workspace.clone())
+                    .detail(format!(
+                        "{} -> {} ({})",
+                        outcome.before_count,
+                        outcome.after_count,
+                        if outcome.used_model {
+                            "model"
+                        } else {
+                            "deterministic"
+                        }
+                    )),
+            );
+        }
+
+        Ok(outcome)
+    }
+
+    pub fn compact_workspace_brain_deterministic(
+        &self,
+        req: CompactHubBrainRequest,
+    ) -> Result<MemoryCompactionOutcome, HubError> {
+        let input = self.prepare_brain_compaction(
+            &req.workspace,
+            req.include_pinned,
+            req.focus.as_deref(),
+        )?;
+        self.commit_brain_compaction(&input, None)
     }
 }
 

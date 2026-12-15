@@ -100,6 +100,21 @@ pub struct SubagentSpawnPanel {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CustomProviderPanel {
+    pub editing_id: Option<String>,
+    pub name: TextInput,
+    pub base_url: TextInput,
+    pub adapter_idx: usize,
+    pub api_key: TextInput,
+    pub model: TextInput,
+    pub context_window: TextInput,
+    pub effort: EffortLevel,
+    pub temperature: TextInput,
+    pub field: usize,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActiveModal {
     ProviderSelect {
@@ -142,10 +157,17 @@ pub enum ActiveModal {
         existing_key_status: KeyStatus,
         error: Option<String>,
     },
+    CustomProvider(Box<CustomProviderPanel>),
+    CustomProviderDeleteConfirm {
+        provider_id: String,
+        provider_name: String,
+    },
     ModelInput {
         input: TextInput,
         selected: Option<usize>,
         error: Option<String>,
+        context_window: TextInput,
+        editing_context: bool,
     },
     DiffView {
         file_index: usize,
@@ -228,6 +250,7 @@ pub enum ActiveModal {
         selected: usize,
         loading: bool,
         error: Option<String>,
+        mode: MemoryModalMode,
     },
     Routing {
         routes: Vec<meerai_host::ModelRoute>,
@@ -263,6 +286,12 @@ pub enum PackTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryModalMode {
+    Browse,
+    ConfirmCompact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModalAction {
     Delete,
     TogglePin,
@@ -285,8 +314,10 @@ pub struct LocalServerHint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderConnectionAction {
     Next,
+    EditCustom,
     Update,
     Remove,
+    DeleteCustom,
 }
 
 impl ProviderConnectionAction {
@@ -298,11 +329,32 @@ impl ProviderConnectionAction {
         options
     }
 
+    pub fn options_for(
+        status: &KeyStatus,
+        is_custom: bool,
+        requires_credential: bool,
+    ) -> Vec<Self> {
+        if !is_custom {
+            return Self::options(status);
+        }
+        let mut options = vec![Self::Next, Self::EditCustom];
+        if requires_credential {
+            options.push(Self::Update);
+        }
+        if matches!(status, KeyStatus::Stored) {
+            options.push(Self::Remove);
+        }
+        options.push(Self::DeleteCustom);
+        options
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Next => "Continue to model select",
+            Self::EditCustom => "Edit custom provider",
             Self::Update => "Update credential",
             Self::Remove => "Remove saved credential",
+            Self::DeleteCustom => "Delete custom provider",
         }
     }
 }
@@ -370,6 +422,9 @@ pub enum PendingSessionAction {
     MemoryAction {
         action: MemoryModalAction,
         id: String,
+    },
+    CompactMemories {
+        include_pinned: bool,
     },
     RouteAction {
         task_type: String,
@@ -475,6 +530,8 @@ pub enum ApprovalClickAction {
 pub enum ModalHitKind {
     ListItem(usize),
     ApiKeyField(bool),
+    CustomProviderField(usize),
+    OpenCustomProvider,
     ApprovalAction(ApprovalClickAction),
     SearchModeToggle,
     EffortTier(EffortLevel),
@@ -862,6 +919,7 @@ pub struct SessionTab {
     pub(super) next_shell_run_id: u64,
     pub user_turns: HashMap<usize, TurnId>,
     pub turn_activity: HashMap<usize, bool>,
+    pub live_turn_activity: Option<meerai_agents::TurnActivity>,
     pub turn_id: Option<TurnId>,
     pub active_tool: Option<String>,
     pub scroll_offset: usize,
@@ -925,6 +983,7 @@ impl SessionTab {
             pending_questions: Vec::new(),
             user_turns: HashMap::new(),
             turn_activity: HashMap::new(),
+            live_turn_activity: None,
             turn_id: None,
             active_tool: None,
             scroll_offset: 0,
@@ -1632,6 +1691,8 @@ impl AppState {
                 input: TextInput::default(),
                 selected: None,
                 error: None,
+                context_window: TextInput::default(),
+                editing_context: false,
             })
         } else {
             None
@@ -2187,8 +2248,22 @@ impl AppState {
             .and_then(|p| p.default_base_url.clone())
     }
 
-    pub fn local_server_hint(&self, model: &str) -> Option<LocalServerHint> {
+    pub fn local_server_hint(
+        &self,
+        model: &str,
+        context_window: Option<u64>,
+    ) -> Option<LocalServerHint> {
         let provider_id = self.tab().active_provider.clone();
+        let context_window = context_window.or_else(|| {
+            self.settings
+                .model_context_window(&provider_id, model)
+                .or_else(|| {
+                    let rt = self.runtime.read().unwrap();
+                    rt.catalog
+                        .model_info(&provider_id, model)
+                        .and_then(|info| info.context_window)
+                })
+        });
         let rt = self.runtime.read().unwrap();
         let provider = rt.catalog.provider(&provider_id)?;
         let kind = LocalServerKind::for_provider(provider)?;
@@ -2196,7 +2271,7 @@ impl AppState {
         Some(LocalServerHint {
             kind,
             placeholder: kind.model_placeholder(),
-            command: kind.launch_command(model, base_url.as_deref()),
+            command: kind.launch_command(model, base_url.as_deref(), context_window),
         })
     }
 

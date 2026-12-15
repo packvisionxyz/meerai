@@ -13,7 +13,6 @@ publish.workspace = true
 [dependencies]
 meerai-core = { workspace = true }
 
-anyhow = { workspace = true }
 base64 = { workspace = true }
 getrandom = { workspace = true }
 http = { workspace = true }
@@ -33,5 +32,4 @@ url = { workspace = true }
 
 [dev-dependencies]
 meerai-common = { workspace = true }
-tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tempfile = { workspace = true }

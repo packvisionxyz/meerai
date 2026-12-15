@@ -74,9 +74,7 @@ describe("responsive drawers", () => {
       <WorkspaceInspector
         open
         changesOpen
-        diagnoseOpen={false}
         hostInfo={null}
-        activeTab={null}
         sessionId={null}
         fileChanges={[]}
         onToggleSection={noop}
@@ -101,9 +99,7 @@ describe("responsive drawers", () => {
       <WorkspaceInspector
         open={false}
         changesOpen
-        diagnoseOpen={false}
         hostInfo={null}
-        activeTab={null}
         sessionId={null}
         fileChanges={[]}
         onToggleSection={noop}

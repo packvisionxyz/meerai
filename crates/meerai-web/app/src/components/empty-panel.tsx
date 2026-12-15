@@ -18,19 +18,23 @@ export function EmptyPanel({
   return (
     <div
       className={cn(
-        "border-border bg-surface-subtle/50 flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed px-6 py-8 text-center",
+        "border-hairline bg-panel/60 flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed px-6 py-9 text-center",
         className,
       )}
     >
       {icon && (
-        <div className="bg-muted text-muted-foreground flex size-9 items-center justify-center rounded-full">
+        <div className="border-hairline-strong bg-panel-raised text-muted-foreground flex size-10 items-center justify-center rounded-xl border">
           {icon}
         </div>
       )}
-      <div className="max-w-md space-y-1">
-        <p className="text-foreground text-xs font-medium">{title}</p>
+      <div className="max-w-md space-y-1.5">
+        <p className="text-foreground text-sm font-semibold tracking-tight">
+          {title}
+        </p>
         {description && (
-          <p className="text-muted-foreground text-2xs">{description}</p>
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {description}
+          </p>
         )}
       </div>
       {actions && (

@@ -33,6 +33,18 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const selectSession = useAgentStore((s) => s.dispatch)
   const commands = useMemo(() => getWebCore().listCommands(), [])
+  const commandGroups = useMemo(() => {
+    const groups = new Map<string, typeof commands>()
+    for (const cmd of commands) {
+      const bucket = groups.get(cmd.group)
+      if (bucket) {
+        bucket.push(cmd)
+      } else {
+        groups.set(cmd.group, [cmd])
+      }
+    }
+    return [...groups.entries()]
+  }, [commands])
 
   if (!open) return null
 
@@ -77,37 +89,41 @@ export function CommandPalette({
             </CommandGroup>
           )}
 
-          <CommandGroup heading="Commands">
-            {commands.map((cmd) => (
-              <CommandItem
-                key={cmd.name}
-                value={`${cmd.label} ${cmd.name} ${cmd.description}`}
-                onSelect={() => {
-                  onClose()
-                  if (cmd.takesArg) {
-                    onPrefillComposer(`${cmd.insert} `)
-                    return
-                  }
-                  const intent = resolveSlashCommand(cmd.insert)
-                  if (intent) {
-                    void executeSlashIntent(sessionId, intent)
-                  }
-                }}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <span className="text-foreground shrink-0 font-mono font-medium">
-                    {cmd.label}
-                  </span>
-                  <span className="text-faint truncate">{cmd.description}</span>
-                </div>
-                {cmd.takesArg && (
-                  <span className="bg-muted text-faint text-3xs shrink-0 rounded-full px-1.5 py-0.25 font-mono">
-                    args
-                  </span>
-                )}
-              </CommandItem>
-            ))}
-          </CommandGroup>
+          {commandGroups.map(([group, items]) => (
+            <CommandGroup key={group} heading={group}>
+              {items.map((cmd) => (
+                <CommandItem
+                  key={cmd.name}
+                  value={`${cmd.label} ${cmd.name} ${cmd.description}`}
+                  onSelect={() => {
+                    onClose()
+                    if (cmd.takesArg) {
+                      onPrefillComposer(`${cmd.insert} `)
+                      return
+                    }
+                    const intent = resolveSlashCommand(cmd.insert)
+                    if (intent) {
+                      void executeSlashIntent(sessionId, intent)
+                    }
+                  }}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span className="text-foreground shrink-0 font-mono font-medium">
+                      {cmd.label}
+                    </span>
+                    <span className="text-faint truncate">
+                      {cmd.description}
+                    </span>
+                  </div>
+                  {cmd.takesArg && (
+                    <span className="bg-muted text-faint text-3xs shrink-0 rounded-full px-1.5 py-0.25 font-mono">
+                      args
+                    </span>
+                  )}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ))}
         </CommandList>
       </Command>
     </CommandDialog>

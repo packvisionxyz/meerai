@@ -4,9 +4,10 @@ mod config;
 mod db;
 mod files;
 mod hub_audit;
+mod hub_connector;
 mod hub_env;
 mod hub_permissions;
-mod hub_telegram;
+mod hub_signals;
 mod mcp_cache;
 mod memory;
 mod packs;
@@ -29,6 +30,10 @@ pub use hub_audit::{
     HubAuditActorKind, HubAuditEntry, HubAuditOutcome, HubAuditQuery, HubAuditRepo,
     NewHubAuditEntry,
 };
+pub use hub_connector::{
+    HubConnectorItem, HubConnectorItemKind, HubConnectorItemStatus, HubConnectorState,
+    NewHubConnectorItem,
+};
 pub use hub_env::{
     HubEnvEntry, HubEnvRequest, HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry,
     NewHubEnvRequest,
@@ -38,13 +43,13 @@ pub use hub_permissions::{
     HubPermissionLevel, HubPermissionRequest, HubPermissionRequestKind, HubPermissionRequestStatus,
     HubSubagentGrant, HubToolGrant, NewHubPermissionRequest,
 };
-pub use hub_telegram::{
-    HubTelegramItem, HubTelegramItemKind, HubTelegramItemStatus, NewHubTelegramItem,
-};
+pub use hub_signals::{HubSignal, HubSignalKind, HubSignalRepo, NewHubSignal};
 pub use mcp_cache::{CachedMcpTool, McpCacheEntry, McpCacheRepo};
 pub use meerai_core::network::NetworkAccessMode;
 pub use memory::{
-    DEFAULT_MEMORY_PROMPT_BYTES, MemoryRepo, NewProjectMemory, ProjectMemory, ProjectMemoryKind,
+    DEFAULT_MEMORY_PROMPT_BYTES, MemoryCompactionDraft, MemoryCompactionOutcome, MemoryRepo,
+    NewProjectMemory, ProjectMemory, ProjectMemoryKind, parse_compacted_memories_json,
+    render_memories_for_compaction,
 };
 pub use packs::{InstalledPack, PackRepo, PackSourceKind};
 pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};

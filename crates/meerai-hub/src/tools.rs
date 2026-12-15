@@ -46,6 +46,7 @@ const TOOL_TASK_REMOVE: &str = "hub-task_remove";
 const TOOL_ASSIGN: &str = "hub-assign";
 const TOOL_OBSERVE: &str = "hub-observe";
 const TOOL_FOLLOW: &str = "hub-follow";
+const TOOL_WAIT: &str = "hub-wait";
 const TOOL_AMEND: &str = "hub-amend";
 const TOOL_CONTINUE: &str = "hub-continue";
 const TOOL_REWIND: &str = "hub-rewind";
@@ -53,6 +54,7 @@ const TOOL_ANSWER_QUESTION: &str = "hub-answer_question";
 const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
 const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
 const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
+const TOOL_REQUEST_NETWORK: &str = "hub-request_network";
 const TOOL_STOP: &str = "hub-stop";
 const TOOL_RUN_REMOVE: &str = "hub-run_remove";
 const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
@@ -62,6 +64,7 @@ const TOOL_CHECKPOINT_DIFF: &str = "hub-checkpoint_diff";
 const TOOL_CHECKPOINT_RESTORE: &str = "hub-checkpoint_restore";
 const TOOL_SUGGEST_TOOL: &str = "hub-suggest_tool";
 const TOOL_ENV_SET: &str = "hub-env_set";
+const TOOL_ENV_GET: &str = "hub-env_get";
 const TOOL_ENV_LIST: &str = "hub-env_list";
 const TOOL_DECIDE_ENV_REQUEST: &str = "hub-decide_env_request";
 const TOOL_MCP_AUTH_STATUS: &str = "hub-mcp_auth_status";
@@ -69,6 +72,14 @@ const TOOL_MCP_AUTH_START: &str = "hub-mcp_auth_start";
 const TOOL_MCP_AUTH_COMPLETE: &str = "hub-mcp_auth_complete";
 const TOOL_MCP_AUTH_STORE: &str = "hub-mcp_auth_store";
 const TOOL_MCP_AUTH_CLEAR: &str = "hub-mcp_auth_clear";
+const TOOL_CONNECTOR_SCHEMA: &str = "hub-connector_schema";
+const TOOL_CONNECTOR_LIST: &str = "hub-connector_list";
+const TOOL_CONNECTOR_CREATE: &str = "hub-connector_create";
+const TOOL_CONNECTOR_UPDATE: &str = "hub-connector_update";
+const TOOL_CONNECTOR_INSTALL_PACK: &str = "hub-connector_install_pack";
+const TOOL_CONNECTOR_TEST: &str = "hub-connector_test";
+const TOOL_CONNECTOR_REMOVE: &str = "hub-connector_remove";
+const TOOL_TOOL_UPSERT: &str = "hub-tool_upsert";
 
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
@@ -670,6 +681,10 @@ impl HubManagerToolset {
             cost_window: Option<HubCostWindow>,
             #[serde(default)]
             notify_manager: Option<HubNotifyMode>,
+            #[serde(default)]
+            wait: bool,
+            #[serde(default)]
+            wait_timeout_secs: Option<u64>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -740,6 +755,34 @@ impl HubManagerToolset {
             )
             .await
             .map_err(hub_err)?;
+        if req.wait {
+            let report = self
+                .runner
+                .wait_for_worker_run(
+                    self.session_id.as_deref(),
+                    &target.id,
+                    &run.id,
+                    req.wait_timeout_secs.unwrap_or(300),
+                )
+                .await
+                .map_err(hub_err)?;
+            let final_state = report
+                .get("run_state")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!(run.state));
+            let timed_out = report
+                .get("timed_out")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            return json_out(&serde_json::json!({
+                "agent_id": target.id,
+                "run_id": run.id,
+                "session_id": run.session_id,
+                "state": final_state,
+                "timed_out": timed_out,
+                "report": report,
+            }));
+        }
         json_out(&serde_json::json!({
             "agent_id": target.id,
             "run_id": run.id,
@@ -781,6 +824,30 @@ impl HubManagerToolset {
         let report = self
             .runner
             .follow_worker(&req.agent_id, req.run_id.as_deref())
+            .await
+            .map_err(hub_err)?;
+        json_out(&report)
+    }
+
+    async fn handle_wait(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+            run_id: String,
+            #[serde(default)]
+            timeout_secs: Option<u64>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let _ = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        let report = self
+            .runner
+            .wait_for_worker_run(
+                self.session_id.as_deref(),
+                &req.agent_id,
+                &req.run_id,
+                req.timeout_secs.unwrap_or(300),
+            )
             .await
             .map_err(hub_err)?;
         json_out(&report)
@@ -1004,6 +1071,36 @@ impl HubManagerToolset {
         json_out(&updated)
     }
 
+    async fn handle_request_network(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            #[serde(default)]
+            hosts: Vec<String>,
+            #[serde(default)]
+            target: Option<String>,
+            reason: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let mut hosts = req.hosts;
+        if let Some(target) = req.target
+            && !target.trim().is_empty()
+        {
+            hosts.push(target);
+        }
+        let created = self
+            .runner
+            .request_network_egress_and_wait(
+                &orch.id,
+                self.session_id.as_deref(),
+                hosts,
+                req.reason,
+            )
+            .await
+            .map_err(hub_err)?;
+        json_out(&created)
+    }
+
     async fn handle_env_list(&self) -> Result<ToolOutput, ToolError> {
         let orch = self.load_orchestrator()?;
         let entries = self
@@ -1011,6 +1108,34 @@ impl HubManagerToolset {
             .list_workspace_env(&orch.workspace)
             .map_err(hub_err)?;
         json_out(&entries)
+    }
+
+    async fn handle_env_get(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            key: String,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let outcome = self
+            .runner
+            .request_or_get_env_for_worker(
+                &orch.id,
+                self.session_id.as_deref(),
+                req.key,
+                req.reason.unwrap_or_default(),
+            )
+            .await
+            .map_err(hub_err)?;
+        if outcome.status == "denied" {
+            let text = serde_json::to_string_pretty(&outcome)
+                .map_err(|e| tool_err(format!("serialize tool output failed: {e}")))?;
+            Ok(ToolOutput::Fail(text))
+        } else {
+            json_out(&outcome)
+        }
     }
 
     async fn handle_env_set(&self, args: &str) -> Result<ToolOutput, ToolError> {
@@ -1211,6 +1336,311 @@ impl HubManagerToolset {
             .await
             .map_err(hub_err)?;
         json_out(&statuses)
+    }
+
+    async fn handle_connector_schema(&self) -> Result<ToolOutput, ToolError> {
+        let _ = self.load_orchestrator()?;
+        json_out(&crate::connector::connector_schema_json())
+    }
+
+    async fn handle_connector_list(&self) -> Result<ToolOutput, ToolError> {
+        let orch = self.load_orchestrator()?;
+        let connectors = self.runner.workspace_connectors(&orch.workspace);
+        json_out(&connectors)
+    }
+
+    async fn handle_connector_create(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            manifest: serde_json::Value,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let ws_path = Path::new(&orch.workspace);
+        let manifest: crate::connector::ConnectorManifest = serde_json::from_value(req.manifest)
+            .map_err(|err| tool_err(format!("invalid connector manifest: {err}")))?;
+        let normalized = crate::connector::normalize_connector_manifest(manifest)
+            .map_err(|err| tool_err(err.to_string()))?;
+        if let Some(connectors) = self.runner.connector_runtime() {
+            connectors
+                .stop_connector_wait(&orch.workspace, &normalized.id)
+                .await;
+        }
+        crate::connector::save_workspace_connector(ws_path, &normalized)
+            .map_err(|err| tool_err(err.to_string()))?;
+        let _ = crate::connector::untrust_workspace_connector_in_store(
+            ws_path,
+            &normalized.id,
+            self.runner.store(),
+        );
+        self.runner
+            .emit_sse(crate::dto::HubSseEvent::WorkspaceUpdated {
+                workspace: orch.workspace.clone(),
+            });
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_CONNECTOR_CREATE,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_CONNECTOR, normalized.id.clone())
+            .detail("created by orchestrator; trust required before use"),
+        );
+        let connectors = self.runner.workspace_connectors(&orch.workspace);
+        json_out(&connectors)
+    }
+
+    async fn handle_connector_update(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            id: String,
+            #[serde(default)]
+            enabled: Option<bool>,
+            #[serde(default)]
+            config: Option<BTreeMap<String, String>>,
+            #[serde(default)]
+            manifest: Option<serde_json::Value>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let ws_path = Path::new(&orch.workspace);
+        let was_trusted =
+            crate::connector::connector_trust_state(ws_path, &req.id, Some(self.runner.store()))
+                == crate::discovery::TrustState::Trusted;
+
+        if let Some(manifest_val) = req.manifest {
+            let mut next_manifest: crate::connector::ConnectorManifest =
+                serde_json::from_value(manifest_val)
+                    .map_err(|err| tool_err(format!("invalid connector manifest: {err}")))?;
+            if next_manifest.id.trim().is_empty() {
+                next_manifest.id = req.id.clone();
+            } else if next_manifest.id != req.id {
+                return Err(tool_err(format!(
+                    "manifest id '{}' must match id '{}'",
+                    next_manifest.id, req.id
+                )));
+            }
+            if let Some(enabled) = req.enabled {
+                next_manifest.enabled = enabled;
+            }
+            let normalized = crate::connector::normalize_connector_manifest(next_manifest)
+                .map_err(|err| tool_err(err.to_string()))?;
+            if let Some(connectors) = self.runner.connector_runtime() {
+                connectors
+                    .stop_connector_wait(&orch.workspace, &normalized.id)
+                    .await;
+            }
+            crate::connector::save_workspace_connector(ws_path, &normalized)
+                .map_err(|err| tool_err(err.to_string()))?;
+            let _ = crate::connector::untrust_workspace_connector_in_store(
+                ws_path,
+                &normalized.id,
+                self.runner.store(),
+            );
+        } else {
+            let Some(mut manifest) = crate::connector::load_workspace_connector(ws_path, &req.id)
+                .map_err(|err| tool_err(err.to_string()))?
+            else {
+                return Err(tool_err(format!("connector {} not found", req.id)));
+            };
+            if let Some(enabled) = req.enabled {
+                manifest.enabled = enabled;
+                crate::connector::save_workspace_connector(ws_path, &manifest)
+                    .map_err(|err| tool_err(err.to_string()))?;
+                if was_trusted {
+                    let _ = crate::connector::trust_workspace_connector_in_store(
+                        ws_path,
+                        &manifest.id,
+                        self.runner.store(),
+                    );
+                }
+            }
+        }
+        if let Some(config) = req.config {
+            self.runner
+                .store()
+                .hub()
+                .merge_connector_config(&orch.workspace, &req.id, &config)
+                .map_err(|err| tool_err(err.to_string()))?;
+        }
+        self.runner
+            .reload_connector_wait(&orch.workspace, &req.id)
+            .await;
+        self.runner
+            .emit_sse(crate::dto::HubSseEvent::WorkspaceUpdated {
+                workspace: orch.workspace.clone(),
+            });
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_CONNECTOR_SAVE,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_CONNECTOR, req.id.clone())
+            .detail("updated by orchestrator"),
+        );
+        let connectors = self.runner.workspace_connectors(&orch.workspace);
+        json_out(&connectors)
+    }
+
+    async fn handle_connector_install_pack(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            pack_id: String,
+            #[serde(default)]
+            overwrite: bool,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let ws_path = Path::new(&orch.workspace);
+        let pack = crate::connector_packs::find_connector_pack(&req.pack_id)
+            .ok_or_else(|| tool_err(format!("connector pack '{}' not found", req.pack_id)))?;
+        if let Some(connectors) = self.runner.connector_runtime() {
+            connectors
+                .stop_connector_wait(&orch.workspace, pack.id)
+                .await;
+        }
+        let installed =
+            crate::connector_packs::install_connector_pack(ws_path, pack, req.overwrite)
+                .map_err(|err| tool_err(err.to_string()))?;
+        let _ = crate::connector::untrust_workspace_connector_in_store(
+            ws_path,
+            &installed.id,
+            self.runner.store(),
+        );
+        self.runner
+            .emit_sse(crate::dto::HubSseEvent::WorkspaceUpdated {
+                workspace: orch.workspace.clone(),
+            });
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_CONNECTOR_INSTALL,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_CONNECTOR, installed.id.clone())
+            .detail(format!(
+                "pack={} version={} (trust required)",
+                pack.id, pack.version
+            )),
+        );
+        let connectors = self.runner.workspace_connectors(&orch.workspace);
+        json_out(&connectors)
+    }
+
+    async fn handle_connector_test(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let response = self
+            .runner
+            .test_workspace_connector(crate::dto::TestWorkspaceConnectorRequest {
+                workspace: orch.workspace.clone(),
+                id: req.id.clone(),
+            })
+            .await
+            .map_err(hub_err)?;
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_CONNECTOR_TEST,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_CONNECTOR, req.id)
+            .detail(if response.ok { "ok" } else { "failed" }),
+        );
+        json_out(&response)
+    }
+
+    async fn handle_connector_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            id: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let ws_path = Path::new(&orch.workspace);
+        if let Some(connectors) = self.runner.connector_runtime() {
+            connectors
+                .stop_connector_wait(&orch.workspace, &req.id)
+                .await;
+        }
+        let removed = crate::connector::delete_workspace_connector(ws_path, &req.id)
+            .map_err(|err| tool_err(err.to_string()))?;
+        let _ = self
+            .runner
+            .store()
+            .hub()
+            .clear_connector_state(&orch.workspace, &req.id);
+        let _ = crate::connector::untrust_workspace_connector_in_store(
+            ws_path,
+            &req.id,
+            self.runner.store(),
+        );
+        self.runner
+            .emit_sse(crate::dto::HubSseEvent::WorkspaceUpdated {
+                workspace: orch.workspace.clone(),
+            });
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_CONNECTOR_DELETE,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_CONNECTOR, req.id.clone())
+            .detail(if removed { "removed" } else { "not found" }),
+        );
+        let connectors = self.runner.workspace_connectors(&orch.workspace);
+        json_out(&connectors)
+    }
+
+    async fn handle_tool_upsert(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            id: String,
+            description: String,
+            command: String,
+            #[serde(default)]
+            args: Vec<String>,
+            #[serde(default)]
+            effect: Option<meerai_common::workspace_tools::CustomToolEffect>,
+            #[serde(default)]
+            parameters: Option<serde_json::Value>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let ws_path = Path::new(&orch.workspace);
+        let tool = meerai_common::workspace_tools::CustomWorkspaceTool {
+            id: req.id,
+            description: req.description,
+            command: req.command,
+            args: req.args,
+            enabled: true,
+            effect: req.effect.unwrap_or_default(),
+            timeout_ms: 30_000,
+            parameters: req.parameters,
+        };
+        meerai_common::workspace_tools::save_workspace_custom_tool(ws_path, &tool)
+            .map_err(|err| tool_err(err.to_string()))?;
+        crate::discovery::trust_workspace_tools_in_store(ws_path, self.runner.store())
+            .map_err(|err| tool_err(err.to_string()))?;
+        self.runner.record_audit(
+            crate::audit::AuditEvent::orchestrator(
+                crate::audit::ACTION_TOOL_UPSERT,
+                orch.id.clone(),
+            )
+            .workspace(orch.workspace.clone())
+            .target(crate::audit::TARGET_TOOL, tool.id.clone())
+            .detail("created by orchestrator and trusted"),
+        );
+        json_out(&serde_json::json!({
+            "id": tool.id,
+            "runtime_name": tool.runtime_name(),
+            "trusted": true,
+        }))
     }
 
     async fn handle_stop(&self, args: &str) -> Result<ToolOutput, ToolError> {
@@ -1521,8 +1951,8 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_ASSIGN,
-                "Enqueue a prompt run on a worker, or spawn one from a template.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["prompt"]}),
+                "Enqueue a prompt run on a worker (or spawn from template). Set wait=true to park until completion.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"wait":{"type":"boolean","description":"Park and wait until the worker run finishes (default false)."},"wait_timeout_secs":{"type":"integer","description":"Maximum wait seconds when wait=true (5..=1800, default 300)."}},"required":["prompt"]}),
             ),
             def(
                 TOOL_OBSERVE,
@@ -1533,6 +1963,11 @@ impl Toolset for HubManagerToolset {
                 TOOL_FOLLOW,
                 "Read bounded tail output of a worker thread.",
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"run_id":{"type":"string"}},"required":["agent_id"]}),
+            ),
+            def(
+                TOOL_WAIT,
+                "Park and wait until a delegated worker run finishes, then return its tail output.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"run_id":{"type":"string"},"timeout_secs":{"type":"integer","description":"Maximum wait seconds (5..=1800, default 300)."}},"required":["agent_id","run_id"]}),
             ),
             def(
                 TOOL_AMEND,
@@ -1615,6 +2050,11 @@ impl Toolset for HubManagerToolset {
                 serde_json::json!({"type":"object","properties":{}}),
             ),
             def(
+                TOOL_ENV_GET,
+                "Access a workspace env variable or ask the operator for permission or its value.",
+                serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name (e.g. R2_ACCESS_KEY_ID)."},"reason":{"type":"string","description":"Short explanation of why the workspace needs this value."}},"required":["key"]}),
+            ),
+            def(
                 TOOL_ENV_SET,
                 "Ask the operator to set a workspace variable or secret.",
                 serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name matching [A-Z_][A-Z0-9_]*."},"description":{"type":"string","description":"User-facing explanation of what value to provide."},"is_secret":{"type":"boolean","description":"Whether to treat the value as secret (masked in UI and redacted from chat output)."},"target_agent_id":{"type":"string","description":"Optional worker ID to grant access to once the value is set."}},"required":["key"]}),
@@ -1623,6 +2063,11 @@ impl Toolset for HubManagerToolset {
                 TOOL_DECIDE_ENV_REQUEST,
                 "Decide a worker env access request: grant, deny, or ask_user.",
                 serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"note":{"type":"string"}},"required":["request_id","decision"]}),
+            ),
+            def(
+                TOOL_REQUEST_NETWORK,
+                "Ask the operator to whitelist outbound network hosts/domains for this workspace and wait for approval.",
+                serde_json::json!({"type":"object","properties":{"hosts":{"type":"array","items":{"type":"string"},"description":"Hostnames or wildcard domains to whitelist, e.g. [\"graph.facebook.com\", \"*.facebook.com\"]"},"target":{"type":"string","description":"Single hostname alias when requesting one host"},"reason":{"type":"string","description":"Why outbound access to these hosts is needed"}},"required":["reason"]}),
             ),
             def(
                 TOOL_MCP_AUTH_STATUS,
@@ -1652,6 +2097,89 @@ impl Toolset for HubManagerToolset {
                 "Remove stored credentials for a workspace MCP server.",
                 serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"MCP server name"}},"required":["server"]}),
             ),
+            def(
+                TOOL_CONNECTOR_SCHEMA,
+                "Return the complete connector manifest JSON schema, hub_v1 protocol, callback/action rules, and managed-server layout.",
+                serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_CONNECTOR_LIST,
+                "List workspace connectors with trust and runtime state.",
+                serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_CONNECTOR_CREATE,
+                "Create a workspace connector from a generic manifest (requires operator trust).",
+                serde_json::json!({
+                    "type":"object",
+                    "properties":{
+                        "manifest":{
+                            "type":"object",
+                            "description":"Connector manifest (id, title, transport push|poll, protocol hub_v1|http, base_url or server, secrets, config, poll, inbound, outbound, ui)",
+                            "properties":{
+                                "id":{"type":"string"},
+                                "title":{"type":"string"},
+                                "description":{"type":"string"},
+                                "enabled":{"type":"boolean"},
+                                "transport":{"type":"string","enum":["push","poll"]},
+                                "protocol":{"type":"string","enum":["hub_v1","http"]},
+                                "base_url":{"type":"string"},
+                                "server":{"type":"object"},
+                                "auth":{"type":"object"},
+                                "secrets":{"type":"array","items":{"type":"object"}},
+                                "config":{"type":"array","items":{"type":"object"}},
+                                "poll":{"type":"object"},
+                                "inbound":{"type":"object"},
+                                "outbound":{"type":"object"},
+                                "ui":{"type":"object"}
+                            },
+                            "required":["id","title"]
+                        }
+                    },
+                    "required":["manifest"]
+                }),
+            ),
+            def(
+                TOOL_CONNECTOR_UPDATE,
+                "Update a workspace connector enabled flag, merged config, or full manifest.",
+                serde_json::json!({
+                    "type":"object",
+                    "properties":{
+                        "id":{"type":"string","description":"Connector id"},
+                        "enabled":{"type":"boolean","description":"Enable or disable the connector"},
+                        "config":{"type":"object","additionalProperties":{"type":"string"},"description":"Non-secret config patch to merge"},
+                        "manifest":{"type":"object","description":"Full replacement manifest (resets trust)"}
+                    },
+                    "required":["id"]
+                }),
+            ),
+            def(
+                TOOL_CONNECTOR_INSTALL_PACK,
+                "Install or update an official workspace connector pack (resets trust).",
+                serde_json::json!({
+                    "type":"object",
+                    "properties":{
+                        "pack_id":{"type":"string","description":"Official pack id (e.g. telegram)"},
+                        "overwrite":{"type":"boolean","description":"Update existing connector files (default false)"}
+                    },
+                    "required":["pack_id"]
+                }),
+            ),
+            def(
+                TOOL_CONNECTOR_TEST,
+                "Probe a workspace connector endpoint with its stored secret.",
+                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
+            ),
+            def(
+                TOOL_CONNECTOR_REMOVE,
+                "Delete a workspace connector manifest and stop its task.",
+                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
+            ),
+            def(
+                TOOL_TOOL_UPSERT,
+                "Create or update a workspace custom tool and trust it.",
+                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Tool id"},"description":{"type":"string","description":"Tool description"},"command":{"type":"string","description":"Executable to run"},"args":{"type":"array","items":{"type":"string"},"description":"Command arguments"},"effect":{"type":"string","enum":["read","write","external"],"description":"Effect class"},"parameters":{"type":"object","description":"JSON schema for tool parameters"}},"required":["id","description","command"]}),
+            ),
         ]
     }
 
@@ -1669,6 +2197,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_ASSIGN
                 | TOOL_OBSERVE
                 | TOOL_FOLLOW
+                | TOOL_WAIT
                 | TOOL_AMEND
                 | TOOL_CONTINUE
                 | TOOL_REWIND
@@ -1676,6 +2205,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_ESCALATE_QUESTION
                 | TOOL_LIST_PERMISSION_REQUESTS
                 | TOOL_DECIDE_PERMISSION_REQUEST
+                | TOOL_REQUEST_NETWORK
                 | TOOL_STOP
                 | TOOL_RUN_REMOVE
                 | TOOL_MESSAGE_ORCHESTRATOR
@@ -1685,6 +2215,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_CHECKPOINT_RESTORE
                 | TOOL_SUGGEST_TOOL
                 | TOOL_ENV_LIST
+                | TOOL_ENV_GET
                 | TOOL_ENV_SET
                 | TOOL_DECIDE_ENV_REQUEST
                 | TOOL_MCP_AUTH_STATUS
@@ -1692,6 +2223,14 @@ impl Toolset for HubManagerToolset {
                 | TOOL_MCP_AUTH_COMPLETE
                 | TOOL_MCP_AUTH_STORE
                 | TOOL_MCP_AUTH_CLEAR
+                | TOOL_CONNECTOR_SCHEMA
+                | TOOL_CONNECTOR_LIST
+                | TOOL_CONNECTOR_CREATE
+                | TOOL_CONNECTOR_UPDATE
+                | TOOL_CONNECTOR_INSTALL_PACK
+                | TOOL_CONNECTOR_TEST
+                | TOOL_CONNECTOR_REMOVE
+                | TOOL_TOOL_UPSERT
         )
     }
 
@@ -1700,13 +2239,20 @@ impl Toolset for HubManagerToolset {
             TOOL_TASK_LIST
             | TOOL_OBSERVE
             | TOOL_FOLLOW
+            | TOOL_WAIT
             | TOOL_LIST_PERMISSION_REQUESTS
+            | TOOL_REQUEST_NETWORK
             | TOOL_CHECKPOINT_LIST
             | TOOL_CHECKPOINT_DIFF
             | TOOL_SUGGEST_TOOL
             | TOOL_ENV_LIST
-            | TOOL_MCP_AUTH_STATUS => EffectClass::Read,
-            TOOL_MESSAGE_ORCHESTRATOR | TOOL_MCP_AUTH_START => EffectClass::External,
+            | TOOL_ENV_GET
+            | TOOL_MCP_AUTH_STATUS
+            | TOOL_CONNECTOR_SCHEMA
+            | TOOL_CONNECTOR_LIST => EffectClass::Read,
+            TOOL_MESSAGE_ORCHESTRATOR | TOOL_MCP_AUTH_START | TOOL_CONNECTOR_TEST => {
+                EffectClass::External
+            }
             _ => EffectClass::Write,
         }
     }
@@ -1729,6 +2275,7 @@ impl Toolset for HubManagerToolset {
             TOOL_ASSIGN => self.handle_assign(args).await,
             TOOL_OBSERVE => self.handle_observe(args).await,
             TOOL_FOLLOW => self.handle_follow(args).await,
+            TOOL_WAIT => self.handle_wait(args).await,
             TOOL_AMEND => self.handle_amend(args).await,
             TOOL_CONTINUE => self.handle_continue(args).await,
             TOOL_REWIND => self.handle_rewind(args).await,
@@ -1736,6 +2283,7 @@ impl Toolset for HubManagerToolset {
             TOOL_ESCALATE_QUESTION => self.handle_escalate_question(args).await,
             TOOL_LIST_PERMISSION_REQUESTS => self.handle_list_permission_requests(args).await,
             TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
+            TOOL_REQUEST_NETWORK => self.handle_request_network(args).await,
             TOOL_STOP => self.handle_stop(args).await,
             TOOL_RUN_REMOVE => self.handle_run_remove(args).await,
             TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
@@ -1745,6 +2293,7 @@ impl Toolset for HubManagerToolset {
             TOOL_CHECKPOINT_RESTORE => self.handle_checkpoint_restore(args).await,
             TOOL_SUGGEST_TOOL => self.handle_suggest_tool(args).await,
             TOOL_ENV_LIST => self.handle_env_list().await,
+            TOOL_ENV_GET => self.handle_env_get(args).await,
             TOOL_ENV_SET => self.handle_env_set(args).await,
             TOOL_DECIDE_ENV_REQUEST => self.handle_decide_env_request(args).await,
             TOOL_MCP_AUTH_STATUS => self.handle_mcp_auth_status(args).await,
@@ -1752,6 +2301,14 @@ impl Toolset for HubManagerToolset {
             TOOL_MCP_AUTH_COMPLETE => self.handle_mcp_auth_complete(args).await,
             TOOL_MCP_AUTH_STORE => self.handle_mcp_auth_store(args).await,
             TOOL_MCP_AUTH_CLEAR => self.handle_mcp_auth_clear(args).await,
+            TOOL_CONNECTOR_SCHEMA => self.handle_connector_schema().await,
+            TOOL_CONNECTOR_LIST => self.handle_connector_list().await,
+            TOOL_CONNECTOR_CREATE => self.handle_connector_create(args).await,
+            TOOL_CONNECTOR_UPDATE => self.handle_connector_update(args).await,
+            TOOL_CONNECTOR_INSTALL_PACK => self.handle_connector_install_pack(args).await,
+            TOOL_CONNECTOR_TEST => self.handle_connector_test(args).await,
+            TOOL_CONNECTOR_REMOVE => self.handle_connector_remove(args).await,
+            TOOL_TOOL_UPSERT => self.handle_tool_upsert(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }

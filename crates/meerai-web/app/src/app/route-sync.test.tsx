@@ -307,4 +307,41 @@ describe("route to store sync", () => {
       expect(useHubStore.getState().hub.attentionFilter).toBeNull()
     })
   })
+
+  it("switches hub chat sessions sequentially without snapping back to stale URLs", async () => {
+    const probe = await mountAt("/hub/chat/hs-1")
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeChatSessionId).toBe("hs-1")
+    })
+
+    act(() => {
+      useHubStore.getState().dispatch({
+        type: "openChatSession",
+        sessionId: "hs-2",
+        agentId: "orch-1",
+      })
+      useHubStore.getState().dispatch({
+        type: "openChatSession",
+        sessionId: "hs-3",
+        agentId: "orch-1",
+      })
+    })
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeChatSessionId).toBe("hs-3")
+      expect(probe.state.location.pathname).toBe("/hub/chat/hs-3")
+    })
+
+    act(() => {
+      useHubStore
+        .getState()
+        .dispatch({ type: "startNewChatThread", agentId: "orch-1" })
+    })
+
+    await waitFor(() => {
+      expect(useHubStore.getState().hub.activeChatSessionId).toBeNull()
+      expect(probe.state.location.pathname).toBe("/hub/chat")
+    })
+  })
 })

@@ -4,6 +4,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../config/desktop_config.dart';
 import '../../daemon/daemon_controller.dart';
+import '../../theme/meerai_theme.dart';
+import '../../ui/widgets/meerai_banner.dart';
+import '../../ui/widgets/meerai_code_box.dart';
+import '../../ui/widgets/meerai_field.dart';
+import '../../ui/widgets/meerai_segmented_control.dart';
+import '../../ui/widgets/meerai_switch_row.dart';
 import '../desktop_plugin.dart';
 import '../plugin_manager.dart';
 import 'cloudflared_plugin.dart';
@@ -41,7 +47,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     super.initState();
     final cfg = widget.plugin.pluginConfig;
     _binaryController = TextEditingController(text: cfg.binaryPath ?? '');
-    _configFileController = TextEditingController(text: cfg.configFilePath ?? '');
+    _configFileController =
+        TextEditingController(text: cfg.configFilePath ?? '');
     _tunnelNameController = TextEditingController(text: cfg.tunnelName ?? '');
   }
 
@@ -68,7 +75,9 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     super.dispose();
   }
 
-  Future<String?> _pickFile({List<String> allowedExtensions = const []}) async {
+  Future<String?> _pickFile({
+    List<String> allowedExtensions = const [],
+  }) async {
     if (widget.pickFile != null) {
       return widget.pickFile!(allowedExtensions: allowedExtensions);
     }
@@ -113,14 +122,21 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           builder: (ctx, setDialogState) {
             return AlertDialog(
               title: const Text('Set Cloudflare Tunnel Token'),
-              content: TextField(
-                controller: textController,
-                obscureText: true,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Tunnel token (stored in OS keychain)',
-                  errorText: errorText,
-                  border: const OutlineInputBorder(),
+              contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              content: SizedBox(
+                width: 360,
+                child: MeeraiField(
+                  label: 'Tunnel token (stored in OS keychain)',
+                  child: TextField(
+                    controller: textController,
+                    obscureText: true,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'Paste token',
+                      errorText: errorText,
+                    ),
+                  ),
                 ),
               ),
               actions: [
@@ -166,8 +182,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final colors = MeeraiColors.of(context);
     final plugin = widget.plugin;
     final pluginCfg = plugin.pluginConfig;
     final serverCfg = widget.daemon.config;
@@ -183,276 +198,221 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Divider(),
-        const SizedBox(height: 12),
         if (warnings.isNotEmpty) ...[
-          Card(
-            color: scheme.tertiaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.warning_amber_rounded,
-                        color: scheme.onTertiaryContainer,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Access configuration required for Cloudflare Tunnel',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: scheme.onTertiaryContainer,
-                          ),
-                        ),
-                      ),
-                      OutlinedButton(
-                        onPressed: () => widget.onNavigateTab(1),
-                        child: const Text('Open Access'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  for (final warning in warnings)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(
-                        '• $warning',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onTertiaryContainer,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+          MeeraiBanner(
+            tone: MeeraiTone.warning,
+            title: 'Access configuration required for Cloudflare Tunnel',
+            message: '',
+            bullets: warnings,
+            trailing: OutlinedButton(
+              onPressed: () => widget.onNavigateTab(1),
+              child: const Text('Open Access'),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: MeeraiSpacing.lg),
         ],
-        Text('User-installed cloudflared binary',
-            style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
         if (binary != null)
-          Card.outlined(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Detected: ${binary.path}',
-                      style: theme.textTheme.bodyMedium),
-                  if (binary.version != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      binary.version!,
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+          MeeraiBanner(
+            tone: MeeraiTone.success,
+            title: 'Detected: ${binary.path}',
+            message: binary.version ?? '',
           )
         else
-          Card.outlined(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'cloudflared not found on PATH.',
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(color: scheme.error),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Install cloudflared yourself (never bundled by Meerai):\n'
-                    '• macOS: brew install cloudflared\n'
-                    '• Windows: winget install --id Cloudflare.cloudflared\n'
-                    '• Linux: install cloudflared from Cloudflare package repository',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            ),
+          const MeeraiBanner(
+            tone: MeeraiTone.destructive,
+            title: 'cloudflared not found on PATH.',
+            message: 'Install cloudflared yourself (never bundled by Meerai):',
+            bullets: [
+              'macOS: brew install cloudflared',
+              'Windows: winget install --id Cloudflare.cloudflared',
+              'Linux: install cloudflared from Cloudflare package repository',
+            ],
           ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _binaryController,
-                decoration: const InputDecoration(
-                  labelText: 'Custom binary path (optional)',
-                  hintText: 'Auto-detect from PATH',
-                  border: OutlineInputBorder(),
-                ),
-                onSubmitted: (raw) {
-                  final trimmed = raw.trim();
-                  _savePluginConfig(
-                    trimmed.isEmpty
-                        ? pluginCfg.copyWith(clearBinaryPath: true)
-                        : pluginCfg.copyWith(binaryPath: trimmed),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: _browseBinary,
-              child: const Text('Browse…'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: plugin.detectBinary,
-              child: const Text('Re-check'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Text('Tunnel run mode', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
-        SegmentedButton<CloudflaredRunMode>(
-          segments: CloudflaredRunMode.values
-              .map(
-                (m) => ButtonSegment<CloudflaredRunMode>(
-                  value: m,
-                  label: Text(m.label),
-                ),
-              )
-              .toList(growable: false),
-          selected: {pluginCfg.runMode},
-          onSelectionChanged: (selection) {
-            _savePluginConfig(pluginCfg.copyWith(runMode: selection.first));
-          },
-        ),
-        const SizedBox(height: 12),
-        if (pluginCfg.runMode == CloudflaredRunMode.managedToken)
-          Card.outlined(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text('Tunnel token', style: theme.textTheme.titleSmall),
-                      const Spacer(),
-                      Text(
-                        plugin.tokenStatus.configured
-                            ? (plugin.tokenStatus.keychainAvailable
-                                ? 'Stored in OS keychain'
-                                : 'Stored in session memory')
-                            : 'Not configured',
-                        style: theme.textTheme.labelMedium
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.tonal(
-                        onPressed: _showSetTokenDialog,
-                        child: const Text('Set Token…'),
-                      ),
-                      TextButton(
-                        onPressed: plugin.tokenStatus.configured
-                            ? () async {
-                                await plugin.clearToken();
-                                if (!mounted) return;
-                                setState(() {
-                                  _notice = 'Cleared Cloudflare Tunnel token.';
-                                });
-                              }
-                            : null,
-                        child: const Text('Clear Token'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          )
-        else ...[
-          Row(
+        const SizedBox(height: MeeraiSpacing.lg),
+        MeeraiField(
+          label: 'Custom cloudflared binary path (optional)',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _configFileController,
-                  decoration: const InputDecoration(
-                    labelText: 'cloudflared config.yml path',
-                    hintText: '~/.cloudflared/config.yml',
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (raw) {
-                    final trimmed = raw.trim();
-                    _savePluginConfig(
-                      trimmed.isEmpty
-                          ? pluginCfg.copyWith(clearConfigFilePath: true)
-                          : pluginCfg.copyWith(configFilePath: trimmed),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
               OutlinedButton(
-                onPressed: _browseConfigFile,
+                style: MeeraiButtonStyles.fieldOutlined(context),
+                onPressed: _browseBinary,
                 child: const Text('Browse…'),
+              ),
+              const SizedBox(width: MeeraiSpacing.sm),
+              OutlinedButton(
+                style: MeeraiButtonStyles.fieldOutlined(context),
+                onPressed: plugin.detectBinary,
+                child: const Text('Re-check'),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _tunnelNameController,
-            decoration: const InputDecoration(
-              labelText: 'Tunnel name or UUID (optional)',
-              border: OutlineInputBorder(),
-            ),
+          child: TextField(
+            controller: _binaryController,
+            style: MeeraiTypography.monoStyle(12.5, color: colors.foreground),
+            decoration: const InputDecoration(hintText: 'Auto-detect from PATH'),
             onSubmitted: (raw) {
               final trimmed = raw.trim();
               _savePluginConfig(
                 trimmed.isEmpty
-                    ? pluginCfg.copyWith(clearTunnelName: true)
-                    : pluginCfg.copyWith(tunnelName: trimmed),
+                    ? pluginCfg.copyWith(clearBinaryPath: true)
+                    : pluginCfg.copyWith(binaryPath: trimmed),
               );
             },
           ),
-        ],
-        const SizedBox(height: 8),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Auto-start tunnel when server starts'),
-          subtitle: const Text(
-            'Stops the supervised cloudflared process when Meerai stops or quits.',
+        ),
+        const SizedBox(height: MeeraiSpacing.lg),
+        Text(
+          'Tunnel run mode',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: colors.foreground,
           ),
+        ),
+        const SizedBox(height: 6),
+        MeeraiSegmentedControl<CloudflaredRunMode>(
+          value: pluginCfg.runMode,
+          onChanged: (mode) {
+            _savePluginConfig(pluginCfg.copyWith(runMode: mode));
+          },
+          options: CloudflaredRunMode.values
+              .map(
+                (m) => MeeraiSegmentOption<CloudflaredRunMode>(
+                  value: m,
+                  label: m.label,
+                ),
+              )
+              .toList(growable: false),
+        ),
+        const SizedBox(height: MeeraiSpacing.md),
+        if (pluginCfg.runMode == CloudflaredRunMode.managedToken)
+          Container(
+            padding: const EdgeInsets.all(MeeraiSpacing.md),
+            decoration: BoxDecoration(
+              color: colors.background,
+              borderRadius: MeeraiRadii.radiusLg,
+              border: Border.all(color: colors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Tunnel token',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.foreground,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      plugin.tokenStatus.configured
+                          ? (plugin.tokenStatus.keychainAvailable
+                              ? 'Stored in OS keychain'
+                              : 'Stored in session memory')
+                          : 'Not configured',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: MeeraiSpacing.sm),
+                Wrap(
+                  spacing: MeeraiSpacing.sm,
+                  runSpacing: MeeraiSpacing.sm,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _showSetTokenDialog,
+                      child: const Text('Set Token…'),
+                    ),
+                    TextButton(
+                      onPressed: plugin.tokenStatus.configured
+                          ? () async {
+                              await plugin.clearToken();
+                              if (!mounted) return;
+                              setState(() {
+                                _notice = 'Cleared Cloudflare Tunnel token.';
+                              });
+                            }
+                          : null,
+                      child: const Text('Clear Token'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          )
+        else ...[
+          MeeraiField(
+            label: 'cloudflared config.yml path',
+            trailing: OutlinedButton(
+              style: MeeraiButtonStyles.fieldOutlined(context),
+              onPressed: _browseConfigFile,
+              child: const Text('Browse…'),
+            ),
+            child: TextField(
+              controller: _configFileController,
+              style: MeeraiTypography.monoStyle(12.5, color: colors.foreground),
+              decoration:
+                  const InputDecoration(hintText: '~/.cloudflared/config.yml'),
+              onSubmitted: (raw) {
+                final trimmed = raw.trim();
+                _savePluginConfig(
+                  trimmed.isEmpty
+                      ? pluginCfg.copyWith(clearConfigFilePath: true)
+                      : pluginCfg.copyWith(configFilePath: trimmed),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: MeeraiSpacing.md),
+          MeeraiField(
+            label: 'Tunnel name or UUID (optional)',
+            child: TextField(
+              controller: _tunnelNameController,
+              decoration: const InputDecoration(hintText: 'meerai-hub'),
+              onSubmitted: (raw) {
+                final trimmed = raw.trim();
+                _savePluginConfig(
+                  trimmed.isEmpty
+                      ? pluginCfg.copyWith(clearTunnelName: true)
+                      : pluginCfg.copyWith(tunnelName: trimmed),
+                );
+              },
+            ),
+          ),
+        ],
+        const SizedBox(height: MeeraiSpacing.sm),
+        MeeraiSwitchRow(
+          title: 'Auto-start tunnel when server starts',
+          subtitle:
+              'Stops the supervised cloudflared process when Meerai stops or quits.',
           value: pluginCfg.autoStartWithDaemon,
           onChanged: (value) {
             _savePluginConfig(pluginCfg.copyWith(autoStartWithDaemon: value));
           },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: MeeraiSpacing.sm),
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: MeeraiSpacing.sm,
+          runSpacing: MeeraiSpacing.sm,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (plugin.isRunning || plugin.isStarting)
               OutlinedButton.icon(
                 onPressed: plugin.stopTunnel,
-                icon: const Icon(Icons.stop, size: 16),
+                icon: const Icon(Icons.stop, size: 15),
                 label: const Text('Stop Tunnel'),
               )
             else
               FilledButton.icon(
                 onPressed: () => plugin.startTunnel(widget.daemon),
-                icon: const Icon(Icons.play_arrow, size: 18),
+                icon: const Icon(Icons.play_arrow, size: 15),
                 label: const Text('Start Tunnel'),
               ),
             if (plugin.logs.isNotEmpty)
@@ -463,118 +423,61 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             if (_notice != null)
               Text(
                 _notice!,
-                style: theme.textTheme.bodySmall?.copyWith(color: scheme.primary),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: colors.info,
+                ),
               ),
           ],
         ),
         if (plugin.lastError != null) ...[
-          const SizedBox(height: 10),
-          Card(
-            color: scheme.errorContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: SelectableText(
-                plugin.lastError!,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: scheme.onErrorContainer),
-              ),
-            ),
+          const SizedBox(height: MeeraiSpacing.md),
+          MeeraiBanner(
+            tone: MeeraiTone.destructive,
+            message: plugin.lastError!,
+            selectable: true,
           ),
         ],
         if (plugin.logs.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            constraints: const BoxConstraints(maxHeight: 140),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLowest,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: theme.dividerColor),
-            ),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: plugin.logs.length,
-              itemBuilder: (context, index) {
-                return SelectableText(
-                  plugin.logs[index],
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    height: 1.35,
-                  ),
-                );
-              },
-            ),
+          const SizedBox(height: MeeraiSpacing.md),
+          MeeraiLogBox(
+            lines: plugin.logs,
+            maxHeight: 140,
+            padding: const EdgeInsets.all(MeeraiSpacing.md),
           ),
         ],
-        const SizedBox(height: 16),
-        Text('Setup snippets', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
-        _SnippetBox(
+        const SizedBox(height: MeeraiSpacing.lg),
+        Text(
+          'Setup snippets',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: colors.foreground,
+          ),
+        ),
+        const SizedBox(height: MeeraiSpacing.sm),
+        MeeraiSnippetCard(
           title: 'config.yml ingress snippet',
           code: ingressYaml,
           onCopy: () => _copySnippet('Ingress YAML', ingressYaml),
         ),
-        const SizedBox(height: 8),
-        _SnippetBox(
+        const SizedBox(height: MeeraiSpacing.sm),
+        MeeraiSnippetCard(
           title: 'Manual CLI command',
           code: cliSnippet,
           onCopy: () => _copySnippet('CLI command', cliSnippet),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: MeeraiSpacing.sm),
         Text(
           bypassNote,
-          style: theme.textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.4,
+            color: colors.mutedForeground,
+          ),
         ),
       ],
-    );
-  }
-}
-
-class _SnippetBox extends StatelessWidget {
-  const _SnippetBox({
-    required this.title,
-    required this.code,
-    required this.onCopy,
-  });
-
-  final String title;
-  final String code;
-  final VoidCallback onCopy;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card.outlined(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(title, style: theme.textTheme.labelMedium),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: onCopy,
-                  icon: const Icon(Icons.copy, size: 14),
-                  label: const Text('Copy'),
-                ),
-              ],
-            ),
-            SelectableText(
-              code,
-              style: const TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 12,
-                height: 1.4,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

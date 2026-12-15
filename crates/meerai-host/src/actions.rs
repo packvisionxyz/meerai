@@ -41,6 +41,9 @@ pub enum HostAction {
         id: String,
         pinned: bool,
     },
+    CompactMemories {
+        include_pinned: bool,
+    },
     ListRoutes,
     SetRoute {
         task_type: String,
@@ -160,6 +163,10 @@ pub fn parse_host_action(raw: &str) -> Option<HostAction> {
             let id = parts.next()?.to_string();
             let pinned = !matches!(parts.next(), Some("off" | "false" | "unpin"));
             Some(HostAction::PinMemory { id, pinned })
+        }
+        "/compact-memory" => {
+            let include_pinned = matches!(rest.trim(), "all" | "--all");
+            Some(HostAction::CompactMemories { include_pinned })
         }
         "/routing" | "/routes" => parse_routing(rest),
         "/packs" => Some(HostAction::ListPacks),
@@ -554,6 +561,20 @@ pub async fn execute_host_action(ctx: HostActionContext<'_>, action: HostAction)
                 "Memory {} is {}",
                 memory.id,
                 if memory.pinned { "pinned" } else { "unpinned" }
+            ))
+        }
+        HostAction::CompactMemories { include_pinned } => {
+            let outcome = ctx
+                .opener
+                .compact_memories(&ctx.project_root.display().to_string(), include_pinned)
+                .await?;
+            let mode = if outcome.used_model { "model" } else { "dedup" };
+            Ok(format!(
+                "Compacted memories ({mode}): {} -> {} ({} removed, {} merged)",
+                outcome.before_count,
+                outcome.after_count,
+                outcome.removed_count,
+                outcome.merged_count
             ))
         }
         HostAction::ListRoutes => {
@@ -1074,6 +1095,24 @@ mod tests {
             Some(HostAction::PinMemory {
                 id: "mem-1".to_string(),
                 pinned: false
+            })
+        );
+        assert_eq!(
+            parse_host_action("/compact-memory"),
+            Some(HostAction::CompactMemories {
+                include_pinned: false
+            })
+        );
+        assert_eq!(
+            parse_host_action("/compact-memory all"),
+            Some(HostAction::CompactMemories {
+                include_pinned: true
+            })
+        );
+        assert_eq!(
+            parse_host_action("/compact-memory --all"),
+            Some(HostAction::CompactMemories {
+                include_pinned: true
             })
         );
         assert_eq!(

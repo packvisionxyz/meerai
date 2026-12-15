@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use genai::chat::ChatOptions;
 use genai::resolver::{AuthData, Endpoint};
-use genai::{Client, Headers, ModelIden};
+use genai::{Client, ModelIden};
 pub use meerai_common::providers::*;
-pub use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id};
+pub use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id, session_headers};
 
 use crate::network::inference_builder;
 pub use crate::network::inference_error;
@@ -58,7 +58,6 @@ pub fn resolve_auth_data(
         None
         | Some(Credential::Webhook(_))
         | Some(Credential::Mcp(_))
-        | Some(Credential::Telegram(_))
         | Some(Credential::Env(_))
             if !provider.auth.requires_credential() =>
         {
@@ -67,7 +66,6 @@ pub fn resolve_auth_data(
         None
         | Some(Credential::Webhook(_))
         | Some(Credential::Mcp(_))
-        | Some(Credential::Telegram(_))
         | Some(Credential::Env(_)) => Err(format!(
             "No credential configured for provider '{}'. Use /connect to sign in or save a key.",
             provider.id
@@ -89,13 +87,11 @@ pub fn build_genai_client_for(
     let auth_provider = provider_id.clone();
     let target_provider = provider_id;
     let default_session_id = generate_opencode_session_id();
+    let default_headers = session_headers(Some(&auth_provider), None, &default_session_id);
 
     let client = transport
         .builder
-        .with_chat_options(ChatOptions::default().with_extra_headers(Headers::from([
-            ("x-opencode-session", default_session_id.as_str()),
-            ("user-agent", MEERAI_USER_AGENT),
-        ])))
+        .with_chat_options(ChatOptions::default().with_extra_headers(default_headers))
         .with_auth_resolver_fn(move |_model_iden: ModelIden| {
             let _wireguard = &wireguard;
             let state = auth_runtime
@@ -143,13 +139,15 @@ pub fn build_genai_client(
     let auth_secrets = secrets;
     let target_runtime = runtime;
     let default_session_id = generate_opencode_session_id();
+    let active_provider = auth_runtime
+        .read()
+        .ok()
+        .map(|state| state.active_provider_info().id);
+    let default_headers = session_headers(active_provider.as_deref(), None, &default_session_id);
 
     let client = transport
         .builder
-        .with_chat_options(ChatOptions::default().with_extra_headers(Headers::from([
-            ("x-opencode-session", default_session_id.as_str()),
-            ("user-agent", MEERAI_USER_AGENT),
-        ])))
+        .with_chat_options(ChatOptions::default().with_extra_headers(default_headers))
         .with_auth_resolver_fn(move |_model_iden: ModelIden| {
             let _wireguard = &wireguard;
             let state = auth_runtime

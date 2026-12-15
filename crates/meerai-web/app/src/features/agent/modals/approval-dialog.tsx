@@ -133,7 +133,7 @@ export function ApprovalDialog({
         <div className="max-h-[55svh] space-y-3 overflow-y-auto text-xs">
           <CodeBlock
             size="sm"
-            className="bg-surface border-border rounded-xl border ring-0"
+            className="bg-surface border-hairline rounded-xl border ring-0"
           >
             <CodeBlockContent wrap className="max-h-56 px-3.5 py-3 text-xs">
               {approval.detail}

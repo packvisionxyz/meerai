@@ -3,6 +3,10 @@ pub mod blueprint;
 pub mod board;
 pub mod brain;
 pub mod checkpoints;
+pub mod connector;
+pub mod connector_packs;
+pub mod connector_runtime;
+pub mod connector_server;
 pub mod context;
 pub mod discovery;
 pub mod dto;
@@ -17,11 +21,10 @@ pub mod schedule;
 pub mod scheduler;
 pub mod suggestions;
 pub mod supervisor;
-pub mod telegram;
-pub mod telegram_config;
 pub mod templates;
 pub mod threads;
 pub mod tools;
+pub(crate) mod waiters;
 pub mod webhook;
 pub mod worker_tools;
 pub mod workspace;
@@ -43,6 +46,11 @@ pub use board::{
     BoardColor, BoardGroup, BoardNodePosition, BoardNote, BoardSaveOutcome,
     SaveWorkspaceBoardRequest, WorkspaceBoard, WorkspaceBoardResponse, read_workspace_board,
     save_workspace_board,
+};
+pub use connector::{ConnectorPanelTone, ConnectorSelectOption};
+pub use connector_packs::{
+    ConnectorPackFile, ConnectorPackSpec, find_connector_pack, install_connector_pack,
+    official_connector_packs,
 };
 pub use context::{
     build_orchestrator_runtime_context, count_uncompacted_turns, idle_compact_focus,
@@ -69,11 +77,14 @@ pub use dto::{
     WorkspaceOverviewDto,
 };
 pub use dto::{
-    CleanupWorkspaceRequest, CleanupWorkspaceResponse, ClearWorkspaceTelegramTokenRequest,
-    HubCleanupScope, HubCreateWorkspaceRequest, HubDirPermissionDto, HubWorkspaceDirDto,
-    HubWorkspaceDto, ResetWorkspaceCounts, ResetWorkspaceResponse, SaveWorkspaceTelegramRequest,
-    TestWorkspaceTelegramRequest, TestWorkspaceTelegramResponse, UpdateWorkspaceBudgetRequest,
-    UpdateWorkspaceNetworkRequest, WorkspaceTelegramStatusDto,
+    BrainCompactionInput, CompactHubBrainRequest, PinHubMemoryRequest, SaveHubMemoryRequest,
+    SessionSummaryInput, SummarizeAndDeleteSessionOutcome, SummarizeAndDeleteSessionRequest,
+};
+pub use dto::{
+    CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
+    HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto, ResetWorkspaceCounts,
+    ResetWorkspaceResponse, UpdateWorkspaceBudgetRequest, UpdateWorkspaceHoldRequest,
+    UpdateWorkspaceNetworkRequest,
 };
 pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
@@ -86,12 +97,16 @@ pub use dto::{
     WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 pub use dto::{
-    DecideHubEnvRequest, DeleteWorkspaceEnvRequest, ProvideHubEnvRequest, SetWorkspaceEnvRequest,
-    WorkspaceEnvEntryDto,
+    ConnectorActionRequest, ConnectorActionResponse, ConnectorDynamicStatDto,
+    ConnectorDynamicStatusDto, ConnectorDynamicUiDto, DeleteWorkspaceConnectorRequest,
+    InstallWorkspaceConnectorPackRequest, SaveWorkspaceConnectorRequest,
+    TestWorkspaceConnectorRequest, TestWorkspaceConnectorResponse, TrustWorkspaceConnectorRequest,
+    WorkspaceConnectorConfigDto, WorkspaceConnectorDto, WorkspaceConnectorPackDto,
+    WorkspaceConnectorSecretDto,
 };
 pub use dto::{
-    PinHubMemoryRequest, SaveHubMemoryRequest, SessionSummaryInput,
-    SummarizeAndDeleteSessionOutcome, SummarizeAndDeleteSessionRequest,
+    DecideHubEnvRequest, DeleteWorkspaceEnvRequest, ProvideHubEnvRequest, SetWorkspaceEnvRequest,
+    WorkspaceEnvEntryDto,
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use env::{
@@ -100,9 +115,10 @@ pub use env::{
 pub use error::HubError;
 pub use permissions::{
     OrchestratorCeiling, apply_grant_to_capabilities, check_request_within_orchestrator_ceiling,
-    clamp_worker_capabilities, clamp_worker_capabilities_with_workspace_network,
-    default_capabilities_for_template, format_capabilities_brief, is_manager_only_tool,
-    is_read_only_subagent, validate_hub_network_policy,
+    check_request_within_orchestrator_ceiling_with_network, clamp_worker_capabilities,
+    clamp_worker_capabilities_with_workspace_network, default_capabilities_for_template,
+    format_capabilities_brief, is_manager_only_tool, is_read_only_subagent,
+    validate_hub_network_policy, widen_network_policy_with_target,
 };
 pub use profile::{
     ORCHESTRATOR_DELEGATE_ONLY_TOOLS, ToolProfileSpec, allowed_code_tools,
@@ -111,16 +127,6 @@ pub use profile::{
 pub use runner::HubRunner;
 pub use schedule::{ScheduleSpec, parse_timezone};
 pub use scheduler::HubScheduler;
-pub use telegram::{
-    HubTelegramBridge, TelegramApi, TelegramBotInfo, TelegramCallbackQuery, TelegramChat,
-    TelegramInlineButton, TelegramMessage, TelegramReplyRef, TelegramSendMessage, TelegramUpdate,
-    TelegramUser,
-};
-pub use telegram_config::{
-    WorkspaceTelegramConfig, load_workspace_telegram_config, save_workspace_telegram_config,
-    telegram_vault_key, trust_workspace_telegram_in_store, validate_telegram_config,
-    workspace_telegram_trust_state,
-};
 pub use templates::{
     DEFAULT_ORCHESTRATOR_INSTRUCTIONS, DEFAULT_WORKER_TEMPLATES, ORCHESTRATOR_PROMPT_FILE,
     WORKER_PROMPTS_DIR, WorkerTemplate, compose_template_instructions, compose_worker_instructions,

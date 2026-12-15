@@ -1,10 +1,18 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../config/server_config.dart';
 import '../daemon/daemon_client.dart';
 import '../daemon/daemon_controller.dart';
 import '../daemon/secret_store.dart';
+import '../theme/meerai_theme.dart';
+import 'widgets/meerai_banner.dart';
+import 'widgets/meerai_card.dart';
+import 'widgets/meerai_field.dart';
+import 'widgets/meerai_page_body.dart';
+import 'widgets/meerai_section_header.dart';
+import 'widgets/meerai_segmented_control.dart';
+import 'widgets/meerai_status_badge.dart';
 
 class AccessSecurityTab extends StatefulWidget {
   const AccessSecurityTab({
@@ -175,14 +183,21 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
           builder: (ctx, setDialogState) {
             return AlertDialog(
               title: const Text('Set Operator Password'),
-              content: TextField(
-                controller: textController,
-                obscureText: true,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Password (min 8 chars)',
-                  errorText: errorText,
-                  border: const OutlineInputBorder(),
+              contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              content: SizedBox(
+                width: 360,
+                child: MeeraiField(
+                  label: 'Password (min 8 chars)',
+                  child: TextField(
+                    controller: textController,
+                    obscureText: true,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'Enter password',
+                      errorText: errorText,
+                    ),
+                  ),
                 ),
               ),
               actions: [
@@ -257,282 +272,314 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = MeeraiColors.of(context);
     final config = widget.config;
     final secretStatus = widget.controller.secretStatus;
 
-    return ListView(
-      padding: const EdgeInsets.all(24),
+    return MeeraiPageBody(
       children: [
-        Text('Access & Security', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 4),
-        Text(
-          'Control network exposure, allowed HTTPS origins, operator credentials, and Cloudflare Access verification.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
+        const MeeraiSectionHeader(
+          title: 'Access & Security',
+          description:
+              'Control network exposure, allowed HTTPS origins, operator credentials, and Cloudflare Access verification.',
+          icon: Icons.shield_outlined,
+          iconTone: MeeraiTone.info,
         ),
-        const SizedBox(height: 16),
-        Card.outlined(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.info_outline,
-                  color: theme.colorScheme.primary,
-                  size: 20,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'LLM providers, models, workspaces, and Hub teams are managed inside the web UI to keep Agent and Hub profiles isolated.',
-                    style: theme.textTheme.bodySmall,
+        const SizedBox(height: MeeraiSpacing.lg),
+        const MeeraiBanner(
+          tone: MeeraiTone.info,
+          message:
+              'LLM providers, models, workspaces, and Hub teams are managed inside the web UI to keep Agent and Hub profiles isolated.',
+        ),
+        const SizedBox(height: MeeraiSpacing.lg),
+        MeeraiCard(
+          title: 'Network Exposure',
+          subtitle: 'Loopback vs tunnel or reverse proxy host validation.',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              MeeraiSegmentedControl<ExposureMode>(
+                value: config.exposure,
+                onChanged: _updateExposure,
+                options: ExposureMode.values
+                    .map(
+                      (m) => MeeraiSegmentOption<ExposureMode>(
+                        value: m,
+                        label: m.label,
+                      ),
+                    )
+                    .toList(growable: false),
+              ),
+              if (config.exposure == ExposureMode.remoteServer) ...[
+                const SizedBox(height: MeeraiSpacing.lg),
+                MeeraiField(
+                  label: 'Bind IP address',
+                  helperText:
+                      'Recommended: 127.0.0.1 behind a reverse proxy such as Caddy or Nginx.',
+                  child: TextField(
+                    controller: _bindAddrController,
+                    style: MeeraiTypography.monoStyle(
+                      12.5,
+                      color: colors.foreground,
+                    ),
+                    decoration: const InputDecoration(hintText: '127.0.0.1'),
+                    onChanged: (raw) {
+                      final trimmed = raw.trim();
+                      widget.onChanged(
+                        trimmed.isEmpty
+                            ? config.copyWith(clearBindAddr: true)
+                            : config.copyWith(bindAddr: trimmed),
+                      );
+                    },
                   ),
                 ),
               ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        Text('Exposure mode', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
-        SegmentedButton<ExposureMode>(
-          segments: ExposureMode.values
-              .map(
-                (m) => ButtonSegment<ExposureMode>(
-                  value: m,
-                  label: Text(m.label),
-                ),
-              )
-              .toList(growable: false),
-          selected: {config.exposure},
-          onSelectionChanged: (selection) => _updateExposure(selection.first),
-        ),
-        if (config.exposure == ExposureMode.remoteServer) ...[
-          const SizedBox(height: 16),
-          TextField(
-            controller: _bindAddrController,
-            decoration: const InputDecoration(
-              labelText: 'Bind IP address',
-              helperText:
-                  'Recommended: 127.0.0.1 behind a reverse proxy such as Caddy or Nginx.',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (raw) {
-              final trimmed = raw.trim();
-              widget.onChanged(
-                trimmed.isEmpty
-                    ? config.copyWith(clearBindAddr: true)
-                    : config.copyWith(bindAddr: trimmed),
-              );
-            },
-          ),
-        ],
-        if (config.exposure != ExposureMode.localOnly) ...[
-          const SizedBox(height: 20),
-          Text('Allowed public HTTPS origins', style: theme.textTheme.titleSmall),
-          const SizedBox(height: 8),
-          if (config.publicOrigins.isNotEmpty)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: config.publicOrigins
-                  .map(
-                    (origin) => InputChip(
-                      label: Text(origin),
-                      onDeleted: () => _removeOrigin(origin),
-                    ),
-                  )
-                  .toList(growable: false),
-            ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _newOriginController,
-                  decoration: const InputDecoration(
-                    labelText: 'Add HTTPS origin',
-                    hintText: 'https://hub.example.com',
-                    border: OutlineInputBorder(),
+              if (config.exposure != ExposureMode.localOnly) ...[
+                const SizedBox(height: MeeraiSpacing.lg),
+                if (config.publicOrigins.isNotEmpty) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: config.publicOrigins
+                        .map(
+                          (origin) => InputChip(
+                            label: Text(origin),
+                            onDeleted: () => _removeOrigin(origin),
+                          ),
+                        )
+                        .toList(growable: false),
                   ),
-                  onSubmitted: (_) => _addOrigin(),
+                  const SizedBox(height: MeeraiSpacing.md),
+                ],
+                MeeraiField(
+                  label: 'Allowed public HTTPS origins',
+                  trailing: OutlinedButton(
+                    style: MeeraiButtonStyles.fieldOutlined(context),
+                    onPressed: _addOrigin,
+                    child: const Text('Add'),
+                  ),
+                  child: TextField(
+                    controller: _newOriginController,
+                    style: MeeraiTypography.monoStyle(
+                      12.5,
+                      color: colors.foreground,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: 'https://hub.example.com',
+                    ),
+                    onSubmitted: (_) => _addOrigin(),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: _addOrigin,
-                child: const Text('Add'),
-              ),
+              ],
             ],
           ),
-        ],
-        const SizedBox(height: 24),
-        const Divider(),
-        const SizedBox(height: 16),
-        Text('Authentication', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<ServerAuthMode>(
-          key: ValueKey(config.auth.mode),
-          initialValue: config.auth.mode,
-          decoration: const InputDecoration(
-            labelText: 'Auth mode',
-            border: OutlineInputBorder(),
-          ),
-          items: ServerAuthMode.values
-              .map(
-                (mode) => DropdownMenuItem<ServerAuthMode>(
-                  value: mode,
-                  child: Text(mode.label),
-                ),
-              )
-              .toList(growable: false),
-          onChanged: (mode) {
-            if (mode == null) return;
-            widget.onChanged(
-              config.copyWith(auth: config.auth.copyWith(mode: mode)),
-            );
-          },
         ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _usernameController,
-          decoration: const InputDecoration(
-            labelText: 'Operator username',
-            hintText: defaultBasicUsername,
-            border: OutlineInputBorder(),
+        const SizedBox(height: MeeraiSpacing.lg),
+        MeeraiCard(
+          title: 'Authentication & Credentials',
+          subtitle: 'Operator sign-in mode and OS keychain password storage.',
+          trailing: MeeraiStatusBadge(
+            label: secretStatus.configured
+                ? (secretStatus.keychainAvailable
+                    ? 'Keychain stored'
+                    : 'Session memory')
+                : 'No password',
+            tone: secretStatus.configured
+                ? MeeraiTone.success
+                : MeeraiTone.warning,
           ),
-          onChanged: (raw) {
-            final trimmed = raw.trim();
-            widget.onChanged(
-              config.copyWith(
-                auth: trimmed.isEmpty
-                    ? config.auth.copyWith(clearUsername: true)
-                    : config.auth.copyWith(username: trimmed),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 16),
-        Card.outlined(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text('Operator password', style: theme.textTheme.titleSmall),
-                    const Spacer(),
-                    Text(
-                      secretStatus.configured
-                          ? (secretStatus.keychainAvailable
-                              ? 'Stored in OS keychain'
-                              : 'Stored in session memory')
-                          : 'Not configured',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              MeeraiField(
+                label: 'Auth mode',
+                child: DropdownButtonFormField<ServerAuthMode>(
+                  key: ValueKey(config.auth.mode),
+                  initialValue: config.auth.mode,
+                  isDense: true,
+                  iconSize: 16,
+                  style: theme.textTheme.bodyMedium,
+                  items: ServerAuthMode.values
+                      .map(
+                        (mode) => DropdownMenuItem<ServerAuthMode>(
+                          value: mode,
+                          child: Text(
+                            mode.label,
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                      )
+                      .toList(growable: false),
+                  onChanged: (mode) {
+                    if (mode == null) return;
+                    widget.onChanged(
+                      config.copyWith(
+                        auth: config.auth.copyWith(mode: mode),
                       ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonal(
-                      onPressed: _generateSecret,
-                      child: const Text('Generate Strong Password'),
-                    ),
-                    OutlinedButton(
-                      onPressed: _setCustomSecret,
-                      child: const Text('Set Custom…'),
-                    ),
-                    OutlinedButton(
-                      onPressed: secretStatus.configured ? _copySecret : null,
-                      child: const Text('Copy Password'),
-                    ),
-                    TextButton(
-                      onPressed: secretStatus.configured ? _clearSecret : null,
-                      child: const Text('Clear'),
-                    ),
-                  ],
+              ),
+              const SizedBox(height: MeeraiSpacing.lg),
+              MeeraiField(
+                label: 'Operator username',
+                child: TextField(
+                  controller: _usernameController,
+                  decoration: const InputDecoration(
+                    hintText: defaultBasicUsername,
+                  ),
+                  onChanged: (raw) {
+                    final trimmed = raw.trim();
+                    widget.onChanged(
+                      config.copyWith(
+                        auth: trimmed.isEmpty
+                            ? config.auth.copyWith(clearUsername: true)
+                            : config.auth.copyWith(username: trimmed),
+                      ),
+                    );
+                  },
                 ),
-                if (_secretNotice != null) ...[
-                  const SizedBox(height: 10),
+              ),
+              const SizedBox(height: MeeraiSpacing.lg),
+              Divider(color: colors.border),
+              const SizedBox(height: MeeraiSpacing.md),
+              Row(
+                children: [
                   Text(
-                    _secretNotice!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.primary,
+                    'Operator password',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: colors.foreground,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    secretStatus.configured
+                        ? (secretStatus.keychainAvailable
+                            ? 'Stored in OS keychain'
+                            : 'Stored in session memory')
+                        : 'Not configured',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colors.mutedForeground,
                     ),
                   ),
                 ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        const Divider(),
-        const SizedBox(height: 16),
-        Text('Cloudflare Access (Zero Trust JWT)',
-            style: theme.textTheme.titleSmall),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _cfDomainController,
-          decoration: const InputDecoration(
-            labelText: 'Team domain',
-            hintText: 'myteam.cloudflareaccess.com',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (_) => _updateCloudflareFromFields(),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _cfAudienceController,
-          decoration: const InputDecoration(
-            labelText: 'Application Audience (AUD) tag',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (_) => _updateCloudflareFromFields(),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _cfEmailsController,
-          decoration: const InputDecoration(
-            labelText: 'Allowed emails (optional, comma separated)',
-            hintText: 'operator@example.com',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (_) => _updateCloudflareFromFields(),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            OutlinedButton.icon(
-              onPressed: _testingJwks ? null : _testJwks,
-              icon: _testingJwks
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.verified_user_outlined, size: 16),
-              label: const Text('Test JWKS Fetch'),
-            ),
-            const SizedBox(width: 12),
-            if (_jwksResult != null)
-              Expanded(
-                child: Text(
-                  _jwksResult!.message,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: _jwksResult!.ok
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.error,
+              ),
+              const SizedBox(height: MeeraiSpacing.sm),
+              Wrap(
+                spacing: MeeraiSpacing.sm,
+                runSpacing: MeeraiSpacing.sm,
+                children: [
+                  OutlinedButton(
+                    onPressed: _generateSecret,
+                    child: const Text('Generate Strong Password'),
                   ),
+                  OutlinedButton(
+                    onPressed: _setCustomSecret,
+                    child: const Text('Set Custom…'),
+                  ),
+                  OutlinedButton(
+                    onPressed: secretStatus.configured ? _copySecret : null,
+                    child: const Text('Copy Password'),
+                  ),
+                  TextButton(
+                    onPressed: secretStatus.configured ? _clearSecret : null,
+                    child: const Text('Clear'),
+                  ),
+                ],
+              ),
+              if (_secretNotice != null) ...[
+                const SizedBox(height: MeeraiSpacing.md),
+                MeeraiBanner(
+                  tone: MeeraiTone.info,
+                  message: _secretNotice!,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: MeeraiSpacing.lg),
+        MeeraiCard(
+          title: 'Cloudflare Access (Zero Trust JWT)',
+          subtitle: 'Verify edge assertions locally against Cloudflare JWKS.',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              MeeraiField(
+                label: 'Team domain',
+                child: TextField(
+                  controller: _cfDomainController,
+                  style: MeeraiTypography.monoStyle(
+                    12.5,
+                    color: colors.foreground,
+                  ),
+                  decoration: const InputDecoration(
+                    hintText: 'myteam.cloudflareaccess.com',
+                  ),
+                  onChanged: (_) => _updateCloudflareFromFields(),
                 ),
               ),
-          ],
+              const SizedBox(height: MeeraiSpacing.md),
+              MeeraiField(
+                label: 'Application Audience (AUD) tag',
+                child: TextField(
+                  controller: _cfAudienceController,
+                  style: MeeraiTypography.monoStyle(
+                    12.5,
+                    color: colors.foreground,
+                  ),
+                  decoration: const InputDecoration(hintText: 'Optional AUD tag'),
+                  onChanged: (_) => _updateCloudflareFromFields(),
+                ),
+              ),
+              const SizedBox(height: MeeraiSpacing.md),
+              MeeraiField(
+                label: 'Allowed emails (optional, comma separated)',
+                child: TextField(
+                  controller: _cfEmailsController,
+                  decoration: const InputDecoration(
+                    hintText: 'operator@example.com',
+                  ),
+                  onChanged: (_) => _updateCloudflareFromFields(),
+                ),
+              ),
+              const SizedBox(height: MeeraiSpacing.lg),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _testingJwks ? null : _testJwks,
+                    icon: _testingJwks
+                        ? SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colors.primary,
+                            ),
+                          )
+                        : const Icon(Icons.verified_user_outlined, size: 15),
+                    label: const Text('Test JWKS Fetch'),
+                  ),
+                  const SizedBox(width: MeeraiSpacing.md),
+                  if (_jwksResult != null)
+                    Expanded(
+                      child: Text(
+                        _jwksResult!.message,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: _jwksResult!.ok
+                              ? colors.success
+                              : colors.destructive,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );

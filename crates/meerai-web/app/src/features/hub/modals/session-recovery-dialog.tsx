@@ -1,9 +1,15 @@
 import { Alert02Icon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import type { InboxItemDto } from "@/protocol/generated"
 
+import {
+  buildQuestionAnswers,
+  hasQuestionAnswer,
+  QuestionPromptsList,
+  toggleQuestionSelection,
+} from "@/components/question-form.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
 import { Badge } from "@/components/ui/badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
@@ -19,10 +25,12 @@ import { Input } from "@/components/ui/input.tsx"
 import { Switch } from "@/components/ui/switch.tsx"
 import { answerHubQuestion, decideHubApproval } from "@/transport/hub-api.ts"
 
+import { resolveHubQuestionPrompts } from "./hub-question-dialog.tsx"
+
 export interface SessionRecoveryDialogProps {
   open: boolean
   item: InboxItemDto | null
-  onResolved: () => void
+  onResolved: () => void | Promise<void>
   onClose: () => void
 }
 
@@ -34,12 +42,33 @@ export function SessionRecoveryDialog({
 }: SessionRecoveryDialogProps) {
   const [rerun, setRerun] = useState(true)
   const [prompt, setPrompt] = useState("")
+  const [selectedByIdx, setSelectedByIdx] = useState<Record<number, string[]>>(
+    {},
+  )
+  const [customByIdx, setCustomByIdx] = useState<Record<number, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const itemKey = item ? `${item.session_id}:${item.request_id}` : ""
+
+  useEffect(() => {
+    setRerun(true)
+    setPrompt("")
+    setSelectedByIdx({})
+    setCustomByIdx({})
+    setError(null)
+  }, [itemKey])
+
   if (!open || !item) return null
 
+  const questionPrompts =
+    item.kind === "question" ? resolveHubQuestionPrompts(item) : []
+  const canAnswerQuestion =
+    item.kind === "question" &&
+    hasQuestionAnswer(questionPrompts, selectedByIdx, customByIdx)
+
   const resolveApproval = async (accept: boolean) => {
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
@@ -49,7 +78,7 @@ export function SessionRecoveryDialog({
         rerun,
         prompt: rerun && prompt.trim() ? prompt.trim() : null,
       })
-      onResolved()
+      await onResolved()
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Recovery action failed")
@@ -58,16 +87,20 @@ export function SessionRecoveryDialog({
     }
   }
 
-  const dismissQuestion = async () => {
+  const resolveQuestion = async (withAnswers: boolean) => {
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
+      const answers = withAnswers
+        ? buildQuestionAnswers(questionPrompts, selectedByIdx, customByIdx)
+        : null
       await answerHubQuestion(item.session_id, item.request_id, {
-        answers: null,
+        answers,
         rerun,
         prompt: rerun && prompt.trim() ? prompt.trim() : null,
       })
-      onResolved()
+      await onResolved()
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Question recovery failed")
@@ -95,7 +128,7 @@ export function SessionRecoveryDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 text-xs">
+        <div className="max-h-[60svh] space-y-3 overflow-y-auto pr-1 text-xs">
           <div className="flex items-center gap-2">
             <StatusBadge tone="warning">{item.kind}</StatusBadge>
             {item.approval_kind && (
@@ -107,11 +140,28 @@ export function SessionRecoveryDialog({
           </div>
 
           {item.preview && (
-            <pre className="border-border bg-surface text-2xs max-h-40 overflow-auto rounded-xl border p-3 font-mono whitespace-pre-wrap">
+            <pre className="border-hairline bg-surface text-2xs max-h-40 overflow-auto rounded-xl border p-3 font-mono whitespace-pre-wrap">
               {item.preview.title}
               {"\n"}
               {item.preview.detail}
             </pre>
+          )}
+
+          {item.kind === "question" && (
+            <QuestionPromptsList
+              questions={questionPrompts}
+              selectedByIdx={selectedByIdx}
+              customByIdx={customByIdx}
+              onToggleOption={(idx, label, multiple) =>
+                setSelectedByIdx((prev) =>
+                  toggleQuestionSelection(prev, idx, label, multiple),
+                )
+              }
+              onChangeCustom={(idx, value) =>
+                setCustomByIdx((prev) => ({ ...prev, [idx]: value }))
+              }
+              className="space-y-3"
+            />
           )}
 
           <label
@@ -138,8 +188,14 @@ export function SessionRecoveryDialog({
           {error && <p className="text-destructive">{error}</p>}
         </div>
 
-        <DialogFooter>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>
+        <DialogFooter className="flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={onClose}
+          >
             Cancel
           </Button>
           {item.kind === "approval" ? (
@@ -163,14 +219,25 @@ export function SessionRecoveryDialog({
               </Button>
             </>
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              disabled={busy}
-              onClick={() => void dismissQuestion()}
-            >
-              Clear & Recover
-            </Button>
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void resolveQuestion(false)}
+              >
+                Clear & Recover
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || !canAnswerQuestion}
+                onClick={() => void resolveQuestion(true)}
+              >
+                Answer & Recover
+              </Button>
+            </>
           )}
         </DialogFooter>
       </DialogContent>

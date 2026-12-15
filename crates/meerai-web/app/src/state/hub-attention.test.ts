@@ -34,8 +34,8 @@ const DISCOVERY_CLEAN = {
   mcp_trust: "trusted",
   hooks_trust: "absent",
   tools_trust: "absent",
-  telegram_trust: "absent",
   crons_trust: "absent",
+  connectors_trust: "absent",
   hub_yml_trust: "absent",
   warnings: [] as string[],
 } satisfies WorkspaceOverviewDto["discovery"]
@@ -59,6 +59,7 @@ const UNTRUSTED: WorkspaceOverviewDto = {
     ...DISCOVERY_CLEAN,
     mcp_trust: "needs_trust",
     crons_trust: "needs_trust",
+    connectors_trust: "absent",
   },
 }
 

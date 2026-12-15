@@ -180,7 +180,7 @@ export function BlueprintExportDialog({
           </div>
         )}
 
-        <pre className="border-border bg-surface text-foreground text-2xs max-h-80 overflow-auto rounded-xl border p-3.5 font-mono leading-relaxed">
+        <pre className="border-hairline bg-surface text-foreground text-2xs max-h-80 overflow-auto rounded-xl border p-3.5 font-mono leading-relaxed">
           {loading
             ? "Loading blueprint preview…"
             : yaml || "# Empty workspace roster"}

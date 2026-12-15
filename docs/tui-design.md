@@ -73,8 +73,20 @@ composer, and a one-row statusline.
   File Changes never pushes the session block out. The overview keeps its
   11-content-row floor when the sidebar is tall enough. On a short terminal the
   file-changes panel gives up height first.
-- `DIAGNOSE` is shown by default and takes eleven rows. `/diagnose` or a click
-  on the header collapses it to three rows (header only). The rows are
+- `DIAGNOSE` is shown by default and takes eleven rows when no turn activity has
+  been recorded (or fourteen–sixteen rows once a turn records `phase`, `wire`,
+  `llm`, `tool run`, and an optional `last err` row; capped on short terminals so
+  the session overview stays visible). `/diagnose` or a click on the header
+  collapses it to three rows (header only). When `TurnActivity` is present, the
+  leading rows show the active or settled turn phase (`llm: request`,
+  `llm: waiting`, `llm: streaming`, `llm: tool args`, `llm: retry`,
+  `tool: <name>`, or `idle · step N`, plus `(idle …)` / `stall …` when a
+  provider stream has been silent for 5+ s), wire-level SSE timing (`wire`,
+  distinguishing request upload/connect `0f (connecting)` from first raw wire
+  frame `1st <ms>` and first visible content/tool token `tok <ms>`, plus raw
+  frame count), cumulative LLM time and request/retry counts, cumulative tool
+  execution time and call/step counts, and the most recent retry error when one
+  occurred. The remaining rows are
   last-request tokens (`↑prompt ↓completion`), last-request cache hit ratio
   (`cached_tokens / prompt_tokens` from the provider, not an estimate), last-request cache
   write tokens, estimated session cost, output speed and last-turn duration,
@@ -86,7 +98,7 @@ composer, and a one-row statusline.
   cumulative cache ratio: the percentage is always the last request, and a
   fork or a resumed stored session shows `n/a` until a new request reports
   usage. The browser shows the same diagnostic categories under **Diagnose**
-  in the thread header or through `/diagnose`. It uses a dash for unavailable values.
+  from the bottom status bar overlay or through `/diagnose`. It uses a dash for unavailable values.
 - File Changes is shown by default. A click on its header, or the
   `[hide]`/`[show]` action, collapses it to three rows (header only). The
   collapsed header keeps the changed-file count. Hiding either panel gives
@@ -237,16 +249,16 @@ and click-to-open do not conflict.
 ### 2.5 Slash commands
 
 Typing `/` opens completion. The implemented handler set
-(`meerai-tui/src/app/commands.rs`):
+(`meerai-tui/src/app/commands.rs`), grouped by `CommandGroup`:
 
 | Command | Action |
 | --- | --- |
 | `/help` | Commands and shortcuts |
 | `/auth` | Credential sources and the default provider (status only; `/connect` configures) |
-| `/connect`, `/provider` | Configure or switch provider |
+| `/connect [custom]`, `/provider [custom]` | Configure or switch provider; `custom` opens the custom provider form, any other argument prints a usage error |
 | `/model [name]` | Pick or set the model |
-| `/effort [low\|medium\|high\|extrahigh\|max]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
-| `/temp` | Cycle the per-session temperature through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2`, then wrap. Never rewrites the effort |
+| `/effort [low\|medium\|high\|xhigh\|max]` | Set the reasoning tier per session, or open the sampling panel with no argument. Never rewrites an explicit temperature |
+| `/temp [0.0..2.0]` | Set the per-session temperature, or cycle it through `0.0`, `0.2`, `0.5`, `0.7`, `0.9`, `1.2` with no argument. Never rewrites the effort |
 | `/sampling` | Sampling panel: reasoning effort and temperature override together. Left/Right cycle the effort tier; Tab moves between the two fields. The tier row lists only the levels the active model accepts (`low`/`medium`/`high`/`extra high`/`max`). |
 | `/temperature` | Sampling panel focused on the temperature override. Left/Right cycle the tier and `l`/`m`/`h`/`x` pick it directly from either field; the tier row is clickable. The cycle stays inside the model's accepted levels. Type `default` to clear the override. |
 | `/tier [standard\|flex]` | Show or set the inference service tier (`standard` or `flex`) across the active session settings. |
@@ -256,10 +268,11 @@ Typing `/` opens completion. The implemented handler set
 | `/mode [plan\|ask\|auto]` | Show or set the approval mode |
 | `/compact [focus]` | Request context compaction, optionally steered by a focus string |
 | `/context` | Context panel: token buckets, watermark, projection toggles, turn pin/unpin, summarize-from-here, blob viewer, scroll, refresh |
-| `/loop` | Loop panel: objective, done condition, constraints, phase, items with action and observation, round and turn counts. Read-only; `j`/`k`/PageUp/PageDown scroll, `Esc` closes. Use `@goal <instruction>` to start the goal preset, or `@orchestrate <instruction>` for the multi-area preset |
-| `/memory [query]` | Memory panel: list, search, pin, delete |
+| `/loop [resume]` | Loop panel: objective, done condition, constraints, phase, items with action and observation, round and turn counts. Read-only; `j`/`k`/PageUp/PageDown scroll, `Esc` closes. Use `@goal <instruction>` to start the goal preset, or `@orchestrate <instruction>` for the multi-area preset |
+| `/memory [query]` | Memory panel: list, search, pin (`p`), delete (`d`), compact (`c`) |
 | `/remember <note>` | Save a project memory |
 | `/forget <id>`, `/pin <id> [off]` | Delete or pin a project memory |
+| `/compact-memory [all]` | Deduplicate and compact project memories (`all` includes pinned) |
 | `/routing [set <task> <provider::model> ...]` | Routing panel or a route change |
 | `/packs`, `/pack <verb> <id> [rev]` | Packs and definitions panel, or a pack change |
 | `/definitions` | Definitions tab: agents, skills, token estimates, warnings, and a `model`/`manual` marker for skills |
@@ -277,7 +290,7 @@ Typing `/` opens completion. The implemented handler set
 | `/rewind [turn]` | Rewind menu for the latest turn, or for the turn named by id or 1-based index (§2.9) |
 | `/fork` | Fork the session at the latest closed turn into a new tab; refuses while a turn runs |
 | `/btw [question]` | Open a transient, read-only tab seeded from this session; it keeps its own history and never writes to the parent session or the session list |
-| `/acp` | Open a new `agy` ACP tab |
+| `/acp [preset]` | Open a new ACP tab for `agy`, `claude`, or `codex` (default `agy`) |
 | `/reload` | Re-read settings, theme, definitions, policy, hooks, prompt (§2.18) |
 | `/update` | Print the update status and install hint |
 | `/clear` | Clear the transcript view only; the session log is untouched |
@@ -295,10 +308,13 @@ stay dispatch-only.
 
 The table itself lives in `meerai-commands`, shared with the browser client, so
 both clients list the same commands with the same argument hints. Each entry
-carries `clients` (`Tui`, `Web`, or `Both`) and `takes_arg`, which means
+carries `group` (`Session`, `Model`, `Context`, `Memory`, `Tools`, `View`,
+`App`), `clients` (`Tui`, `Web`, or `Both`), and `takes_arg`, which means
 "completion leaves a trailing space for an argument" — not "the command fails
-without one". A unit test fails the build when a listed command has no dispatch
-arm in `app/commands.rs`.
+without one". `requires_arg` is true when `args` starts with `<`; Enter on a
+completion does not auto-submit such a command. Completion sorts by match rank,
+then group, then label, and renders one header per group. A unit test fails the
+build when a listed command has no dispatch arm in `app/commands.rs`.
 
 ### 2.6 Mentions popup and chips
 
@@ -465,12 +481,13 @@ being replayed.
 ### 2.13 Command palette
 
 `ctrl+p`/`ctrl+shift+p` opens the palette unless the completion popup is
-open (there it keeps its Up/Down behavior). Rows group into sections
-(Session, Model, Approval, View, Turn, App) with a right-hand shortcut
-column; typing filters; Enter runs the highlighted row. Palette rows run
-through the same slash-command handler; tab, copy, mode-cycle, and the File
-Changes panel toggle use dedicated palette actions. Labels render as
-`ctrl+<key>`; `ctrl+t` is not bound.
+open (there it keeps its Up/Down behavior). Rows group into the shared
+`CommandGroup` sections (Session, Model, Context, Memory, Tools, View, App)
+with a right-hand shortcut column; typing filters; Enter runs the highlighted
+row. Palette rows run through the same slash-command handler; tab, copy,
+mode-cycle, and the File Changes panel toggle use dedicated palette actions.
+Labels render as `ctrl+<key>`; `ctrl+t` is not bound. The App section carries
+"Check for updates", which runs `/update`.
 
 ### 2.14 User shell (`!`)
 
@@ -493,8 +510,11 @@ clipboard programs (§2.3).
 
 One monochrome row, left to right: workspace path, git branch (when the
 workspace is a git repo), an optional sandbox warning, the `ACP:agy` badge on ACP tabs, clickable `N agents` and `N shells` counters for running work,
-throughput after the first measured stream, and a braille spinner with the
-active tool. Token and cache counters belong to the
+throughput after the first measured stream, and a braille spinner showing the
+live turn phase and phase elapsed / total turn elapsed (for example
+`llm: waiting 12.0s (idle 8.0s · 1st 1.2s · 3f) / 45.0s` or
+`tool: code-shell 2.0s / 15.0s`), falling back to the active tool name or
+`running` when no `TurnActivity` is present. Token and cache counters belong to the
 sidebar `DIAGNOSE` panel, so the statusline stays one row of state, not a
 second usage report. Short notices replace the right side temporarily. The
 statusline does not repeat keyboard hints; the composer and the palette carry
@@ -616,10 +636,22 @@ can.
 
 ### 2.20 ACP surfaces
 
-`/acp` opens a new tab bound to the `agy` adapter. The statusline shows the
-`ACP:agy` badge; the transcript header shows `agy (acp)` with
+`/acp [preset]` opens a new tab bound to the `agy`, `claude`, or `codex`
+adapter (default `agy`). The statusline shows the `ACP:<preset>` badge; the
+transcript header shows `<preset> (acp)` with
 `external agent · policy not applied`. See [acp.md](acp.md) for the trust
 boundary and behavior.
+
+### 2.21 Custom provider form
+
+`/connect custom` or `/provider custom` opens the custom provider form. It has
+eight fields in this order: provider name, base URL, adapter, API key, model,
+max context (tokens), effort, and temperature. `←`/`→` cycles the adapter and
+the effort tier. Max context must be a whole number of tokens; a blank value
+uses the catalog default. The value is stored per model in
+`SavedProviderSettings.models`, and `0` is rejected with
+`Max context must be greater than 0`. The browser client has the same fields
+in the same order; its Hub dialog hides effort and temperature.
 
 ## 3. Planned
 
@@ -632,7 +664,6 @@ boundary and behavior.
 | `Summarize from here` | Rewind-menu option that compacts from a chosen turn | Compaction UX |
 | Inline viewport | Render inside the existing terminal scrollback instead of the alternate screen | Rendering architecture |
 | Statusline step counters | Per-turn step index alongside usage | Statusline design |
-| Completion parity | List `/update` in slash completion and `/help` | Small fix |
 
 ## 4. Reference: implementation architecture
 

@@ -430,7 +430,7 @@ impl MemoryCapture {
             } else {
                 normalize_title(&goal)
             };
-            let _ = self.repo.insert(&NewProjectMemory {
+            let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
                 kind: ProjectMemoryKind::Progress,
                 title,
@@ -444,7 +444,7 @@ impl MemoryCapture {
             if bullet.is_empty() {
                 continue;
             }
-            let _ = self.repo.insert(&NewProjectMemory {
+            let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
                 kind: ProjectMemoryKind::Decision,
                 title: normalize_title(&bullet),
@@ -458,7 +458,7 @@ impl MemoryCapture {
             if bullet.is_empty() {
                 continue;
             }
-            let _ = self.repo.insert(&NewProjectMemory {
+            let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
                 kind: ProjectMemoryKind::Notice,
                 title: normalize_title(&bullet),
@@ -852,5 +852,30 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(denied, ToolOutput::Fail(_)));
+    }
+
+    #[test]
+    fn capture_summary_deduplicates_repeated_compactions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("dedup-mem.db")).unwrap();
+        let capture = MemoryCapture::new(store.clone(), dir.path(), None);
+        capture.capture_summary(
+            "## Goal\nShip Brain compaction\n\n## Completed progress\n- schema\n\n\
+             ## Key decisions\n- Keep SQLite WAL\n",
+        );
+        capture.capture_summary(
+            "## Goal\nShip Brain compaction\n\n## Completed progress\n- schema\n- UI\n\n\
+             ## Key decisions\n- Keep SQLite WAL\n",
+        );
+        let memories = store
+            .memories()
+            .list(&dir.path().display().to_string())
+            .unwrap();
+        assert_eq!(memories.len(), 2);
+        let progress = memories
+            .iter()
+            .find(|m| m.kind == ProjectMemoryKind::Progress)
+            .unwrap();
+        assert!(progress.body.contains("UI"));
     }
 }

@@ -75,7 +75,7 @@ impl Session {
             None => anyhow::bail!("session not found: {id}"),
         };
 
-        let git = GitState::detect(&config.workspace).await;
+        let git = GitState::detect(&meta.cwd).await;
         let mut meta_changed = !existed;
         if meta.git_branch.is_none()
             && let Some(branch) = git.branch
@@ -90,7 +90,6 @@ impl Session {
             meta_changed = true;
         }
         let stored_meta = meta.clone();
-        let workspace = config.workspace.clone();
         let events = {
             let store = store.clone();
             storage::blocking(move || {
@@ -99,7 +98,7 @@ impl Session {
                         if existed {
                             storage::update_meta(tx, &stored_meta)
                         } else {
-                            storage::insert_session(tx, &workspace, &stored_meta)
+                            storage::insert_session(tx, &stored_meta.cwd, &stored_meta)
                         }
                     })?;
                 }

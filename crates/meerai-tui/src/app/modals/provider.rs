@@ -26,8 +26,24 @@ impl AppState {
             });
         }
     }
+    pub(crate) fn provider_connection_options(
+        &self,
+        provider_id: &str,
+        status: &KeyStatus,
+    ) -> Vec<ProviderConnectionAction> {
+        let is_custom = !meerai_common::providers::is_bundled_provider(provider_id);
+        let requires_credential = {
+            let rt = self.runtime.read().unwrap();
+            rt.catalog
+                .provider(provider_id)
+                .is_none_or(|p| p.auth.requires_credential())
+        };
+        ProviderConnectionAction::options_for(status, is_custom, requires_credential)
+    }
+
     pub(crate) fn open_provider_connect(&mut self, provider: &ProviderInfo, status: &KeyStatus) {
-        if status.is_configured() && provider.auth.requires_credential() {
+        let is_custom = !meerai_common::providers::is_bundled_provider(&provider.id);
+        if is_custom || (status.is_configured() && provider.auth.requires_credential()) {
             self.modal = Some(ActiveModal::ProviderConnection {
                 provider_id: provider.id.clone(),
                 provider_name: provider.display_name.clone(),
@@ -59,7 +75,8 @@ impl AppState {
         status: &KeyStatus,
         selected: usize,
     ) {
-        let Some(action) = ProviderConnectionAction::options(status)
+        let Some(action) = self
+            .provider_connection_options(provider_id, status)
             .get(selected)
             .copied()
         else {
@@ -69,6 +86,19 @@ impl AppState {
             ProviderConnectionAction::Next => {
                 self.activate_provider_only(provider_id);
                 self.open_model_input();
+            }
+            ProviderConnectionAction::EditCustom => {
+                let provider = {
+                    let rt = self.runtime.read().unwrap();
+                    rt.catalog.provider(provider_id).cloned()
+                };
+                self.open_custom_provider(provider.as_ref());
+            }
+            ProviderConnectionAction::DeleteCustom => {
+                self.modal = Some(ActiveModal::CustomProviderDeleteConfirm {
+                    provider_id: provider_id.to_string(),
+                    provider_name: provider_name.to_string(),
+                });
             }
             ProviderConnectionAction::Update => {
                 let provider = {
@@ -301,5 +331,238 @@ impl AppState {
             filter: TextInput::default(),
             selected,
         });
+    }
+
+    pub(crate) fn open_custom_provider(&mut self, editing: Option<&ProviderInfo>) {
+        let effort = self
+            .tab()
+            .sampling_effort
+            .or(self.context_effort)
+            .or_else(|| self.settings.context.as_ref().and_then(|c| c.effort))
+            .unwrap_or_default();
+        let temp = self
+            .settings
+            .context
+            .as_ref()
+            .and_then(|c| c.temperature)
+            .map(|t| format!("{:.2}", t.value()))
+            .unwrap_or_default();
+
+        let panel = if let Some(provider) = editing {
+            let saved_url = {
+                let rt = self.runtime.read().unwrap();
+                rt.effective_base_url(provider).unwrap_or_default()
+            };
+            let adapter_idx = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS
+                .iter()
+                .position(|(id, _)| *id == provider.adapter)
+                .unwrap_or(0);
+            let model = self
+                .current_or_default_model(&provider.id)
+                .unwrap_or_default();
+            let context_window = self
+                .settings
+                .model_context_window(&provider.id, &model)
+                .map(|tokens| tokens.to_string())
+                .unwrap_or_default();
+            CustomProviderPanel {
+                editing_id: Some(provider.id.clone()),
+                name: TextInput::new(&provider.display_name),
+                base_url: TextInput::new(saved_url),
+                adapter_idx,
+                api_key: TextInput::default(),
+                model: TextInput::new(model),
+                context_window: TextInput::new(context_window),
+                effort,
+                temperature: TextInput::new(temp),
+                field: 0,
+                error: None,
+            }
+        } else {
+            CustomProviderPanel {
+                editing_id: None,
+                name: TextInput::default(),
+                base_url: TextInput::default(),
+                adapter_idx: 0,
+                api_key: TextInput::default(),
+                model: TextInput::default(),
+                context_window: TextInput::default(),
+                effort,
+                temperature: TextInput::new(temp),
+                field: 0,
+                error: None,
+            }
+        };
+        self.modal = Some(ActiveModal::CustomProvider(Box::new(panel)));
+    }
+
+    pub(crate) fn save_custom_provider_panel(
+        &mut self,
+        panel: &CustomProviderPanel,
+    ) -> std::result::Result<(), String> {
+        let temp_str = panel.temperature.trim();
+        let parsed_temp = if temp_str.is_empty() || temp_str.eq_ignore_ascii_case("default") {
+            None
+        } else {
+            Some(
+                temp_str
+                    .parse::<f32>()
+                    .map_err(|_| "Temperature must be a number from 0.0 to 2.0.".to_string())?,
+            )
+        };
+        let window_str = panel.context_window.trim();
+        let parsed_window = if window_str.is_empty() {
+            None
+        } else {
+            Some(
+                window_str
+                    .parse::<u64>()
+                    .map_err(|_| "Max context must be a whole number of tokens.".to_string())?,
+            )
+        };
+        let adapter = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS
+            .get(panel.adapter_idx)
+            .map(|(id, _)| *id)
+            .unwrap_or("openai")
+            .to_string();
+        let candidate_id = match panel.editing_id.as_deref() {
+            Some(id) => id.to_string(),
+            None => meerai_common::providers::normalize_custom_provider_id(panel.name.trim())
+                .map_err(|err| err.to_string())?,
+        };
+        let has_existing_credential = self
+            .secrets
+            .read_credential(&candidate_id)
+            .ok()
+            .flatten()
+            .is_some()
+            || self.settings.provider_api_key(&candidate_id).is_some();
+
+        let requires_api_key = if !panel.api_key.trim().is_empty() {
+            Some(true)
+        } else if let Some(id) = panel.editing_id.as_deref() {
+            let rt = self.runtime.read().unwrap();
+            Some(
+                rt.catalog
+                    .provider(id)
+                    .is_some_and(|p| p.auth.requires_credential()),
+            )
+        } else {
+            Some(false)
+        };
+
+        let validated = meerai_common::providers::validate_custom_provider_spec(
+            meerai_common::providers::CustomProviderSpec {
+                id: panel.editing_id.clone(),
+                display_name: panel.name.text.clone(),
+                adapter,
+                base_url: panel.base_url.text.clone(),
+                api_key: (!panel.api_key.trim().is_empty())
+                    .then(|| panel.api_key.trim().to_string()),
+                requires_api_key,
+                model: (!panel.model.trim().is_empty()).then(|| panel.model.trim().to_string()),
+                context_window_tokens: parsed_window,
+                effort: Some(panel.effort),
+                temperature: parsed_temp,
+            },
+            has_existing_credential,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let provider_id = validated.info.id.clone();
+        if let Some(ref api_key) = validated.api_key {
+            self.secrets
+                .set_key(&provider_id, api_key)
+                .map_err(|err| format!("{err:#}"))?;
+            self.invalidate_key_status();
+        }
+        self.settings.upsert_custom_provider(
+            &provider_id,
+            Some(validated.info.display_name.clone()),
+            Some(validated.info.adapter.clone()),
+            Some(validated.base_url.clone()),
+            Some(validated.requires_api_key),
+            validated.model.as_deref(),
+        );
+        if let Some(model) = validated.model.as_deref() {
+            self.settings.set_model_context_window(
+                &provider_id,
+                model,
+                validated.context_window_tokens,
+            );
+        }
+        {
+            let context = self.settings.context.get_or_insert_with(Default::default);
+            context.effort = validated.effort;
+            context.temperature = validated.temperature;
+        }
+        {
+            let mut rt = self.runtime.write().unwrap();
+            rt.apply_custom_provider(validated.info.clone(), validated.base_url.clone());
+            if let Some(model) = validated.model.as_deref() {
+                rt.set_model_context_window(&provider_id, model, validated.context_window_tokens);
+            }
+        }
+        self.persist_settings();
+
+        if let Some(ref model) = validated.model {
+            self.select_provider_and_model(&provider_id, model);
+        } else {
+            self.activate_provider_only(&provider_id);
+        }
+
+        let effort = validated.effort.unwrap_or(panel.effort);
+        let effective_temp = validated
+            .temperature
+            .and_then(|t| t.effective())
+            .unwrap_or_else(|| effort.default_temperature());
+        self.context_effort = Some(effort);
+        self.context_temperature = Some(effective_temp);
+        self.tab_mut().sampling_effort = Some(effort);
+        self.tab_mut().sampling_temperature = Some(effective_temp);
+        let tab_id = self.tab().tab_id;
+        self.pending_session_actions
+            .push(PendingSessionAction::SetSampling {
+                tab_id,
+                effort: Some(effort),
+                temperature: validated.temperature.and_then(|t| t.effective()),
+            });
+        self.pending_session_actions
+            .push(PendingSessionAction::SyncContext);
+        self.status_notice = Some(match validated.model.as_deref() {
+            Some(model) => format!(
+                "Saved {provider_id}/{model} · {} · temp {effective_temp:.2}",
+                effort.label()
+            ),
+            None => format!(
+                "Saved custom provider {provider_id} · {} · temp {effective_temp:.2}",
+                effort.label()
+            ),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn delete_custom_provider(&mut self, provider_id: &str) {
+        let canonical = canonical_provider_id(provider_id);
+        if meerai_common::providers::is_bundled_provider(&canonical) {
+            self.status_notice = Some(format!("Cannot delete built-in provider {canonical}"));
+            self.reopen_provider_select_for(&canonical);
+            return;
+        }
+        let _ = self.secrets.delete_credential(&canonical);
+        self.invalidate_key_status();
+        self.settings.remove_custom_provider(&canonical);
+        let fallback_provider = {
+            let mut rt = self.runtime.write().unwrap();
+            rt.remove_custom_provider(&canonical);
+            rt.active_provider.clone()
+        };
+        if self.tab().active_provider == canonical {
+            self.activate_provider_only(&fallback_provider);
+        } else {
+            self.persist_settings();
+        }
+        self.status_notice = Some(format!("Deleted custom provider {canonical}"));
+        self.open_provider_select();
     }
 }
