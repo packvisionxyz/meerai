@@ -6,7 +6,7 @@ controls, and explicit residual risks.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-12-07 |
+| **Status** | Verified against the tree on 2026-12-07. Section 2.18 verified on 2026-12-15. |
 | **Audience** | Security reviewers, operators, contributors |
 | **Scope** | All crates; CI and release packaging (`.github/workflows/`, `deny.toml`) |
 | **Related** | [harness-spec.md](harness-spec.md) · [acp.md](acp.md) · [token-efficiency.md](token-efficiency.md) · [harness-internals.md](harness-internals.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) |
@@ -573,6 +573,39 @@ processes cannot write or delete the same live session concurrently;
   `run_manual_with_attachments`, which means `PolicyEngine`, spend caps,
   workspace scoping, and approval gates apply unchanged. Every tool call and every
   refusal writes an audit row. Tool results are capped at 32 000 characters.
+
+### 2.18 Native LLM proxy
+
+The [profile loader](../crates/meerai-common/src/llm_network.rs) reads
+`llm_network` from `config.yml` once per profile at startup. In `require_proxy`
+mode, only a literal loopback socket can act as the proxy. In `wireguard` mode,
+the [WireGuard module](../crates/meerai-providers/src/wireguard/mod.rs)
+reads either a `.conf` file specified by `llm_network.config` in `config.yml`
+or the profile's encrypted `vault.wireguard.v1` config from the
+[AEAD vault](../crates/meerai-providers/src/secrets/vault.rs), rejects
+routing/hook directives (`PreUp`, `PostUp`, `Table`), zeroizes plaintext
+keys in memory, and runs one userspace `wgproxyrs` (`boringtun` +
+`smoltcp`) stack per profile behind an authenticated ephemeral loopback
+CONNECT listener (`ProxyAuth` random per-tunnel password). Setting
+`llm_network.config` in `config.yml` leaves the WireGuard private key in
+plaintext on disk (restrict the `.conf` file to mode `0600`); using
+`import-wireguard` stores it encrypted in the vault.
+
+The [inference transport](../crates/meerai-providers/src/network.rs)
+requires HTTPS and retains certificate verification. It rejects redirects
+and never retries directly when the proxy or tunnel fails. The policy does
+not change the tool network policy or the separate OAuth and model catalog
+clients.
+
+For `require_proxy`, the operator must trust the process listening on that
+port; other local processes could use the proxy or take over an unused port,
+and meerai cannot verify that an external proxy uses a VPN or stops on
+tunnel loss. For `wireguard`, provider DNS queries run inside the tunnel,
+but a hostname `Endpoint` still resolves on the host at tunnel startup;
+prefer a literal IP `Endpoint` when host DNS leaks are out of policy. In
+both modes, do not install a TLS interception certificate. A missing file, a
+different profile directory or a binary without this feature can restore
+normal routing at startup. See [VPN verification](llm-vpn-plan.md).
 
 ## 3. Planned controls
 

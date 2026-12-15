@@ -102,8 +102,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         )),
     }
 
-    let (mut catalog, catalog_warnings) =
-        ProviderCatalog::load_with_user_dir_checked(paths.config_dir.as_deref());
+    let (mut catalog, catalog_warnings) = ProviderCatalog::load_for_profile_checked(&paths);
     warnings.extend(catalog_warnings);
     catalog.apply_settings(&settings);
 
@@ -265,6 +264,12 @@ mod tests {
     #[tokio::test]
     async fn booting_agent_and_hub_profiles_keeps_stores_and_secrets_isolated() {
         let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("cfg/hub")).unwrap();
+        std::fs::write(
+            tmp.path().join("cfg/hub/config.yml"),
+            "llm_network:\n  mode: require_proxy\n  proxy: 127.0.0.1:7890",
+        )
+        .unwrap();
         let agent_paths = RuntimePaths::for_dirs(
             RuntimeProfile::Agent,
             Some(tmp.path().join("cfg")),
@@ -313,6 +318,18 @@ mod tests {
         .unwrap();
 
         assert_ne!(agent.host.session_config.root, hub.host.session_config.root);
+        use meerai_common::llm_network::LlmNetwork;
+        assert_eq!(
+            agent.runtime.read().unwrap().catalog.llm_network(),
+            &LlmNetwork::Default
+        );
+        assert!(matches!(
+            hub.runtime.read().unwrap().catalog.llm_network(),
+            LlmNetwork::RequireProxy {
+                profile: RuntimeProfile::Hub,
+                ..
+            }
+        ));
         let mut agent_cfg = agent.host.user_settings_snapshot();
         agent_cfg.active_provider = Some("openai".to_string());
         agent.host.persist_user_settings(&agent_cfg).unwrap();

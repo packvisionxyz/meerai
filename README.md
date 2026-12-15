@@ -494,13 +494,86 @@ must be routed around. Use one of these:
 
   To keep the setting, put it in `.env` and load it explicitly with
   `MEERAI_LOAD_DOTENV=1` or `--env-file .env`. Nothing loads implicitly.
-- **VPN** — a system VPN changes the route for all traffic. No meerai setting
-  is needed.
+- **VPN** — run the VPN on the host that runs meerai. No meerai setting
+  is needed if the VPN routes the provider endpoint. A split tunnel may
+  cover only some destinations.
 - **Same model, different route** — switch the transport, for example
   `meerai -p openrouter -m google/gemini-4-hydrogen`, when that endpoint is
   reachable from your network.
 - **Base URL override** — point the provider at a reachable gateway with
   `base_url` in `providers.yml`.
+
+#### Require a local proxy or WireGuard tunnel for LLM requests
+
+Use this option to send native LLM requests through a VPN without changing
+proxy settings or host routes for other clients. Choose either an external
+loopback HTTP CONNECT proxy or the embedded rootless WireGuard client.
+
+Option A — **Local CONNECT proxy**: first start a trusted HTTP CONNECT proxy
+on the machine that runs meerai. Configure the proxy to use the VPN for DNS
+and outbound connections. It must stop forwarding if the tunnel goes down.
+Create `config.yml` in the user profile directory with `llm_network` set to
+the actual listener address of your proxy (for example port 7890):
+
+```yaml
+llm_network:
+  mode: require_proxy
+  proxy: "127.0.0.1:7890"
+```
+
+- Use a literal loopback address and a nonzero port. IPv6 uses the form
+  `"[::1]:7890"`. Omit schemes, paths and credentials.
+
+Option B — **Embedded WireGuard client** (userspace, no OS tunnel or root):
+point `config.yml` directly at your WireGuard `.conf` file, or import
+it into the encrypted profile vault.
+
+Direct file path in `config.yml` (absolute, `~/...`, or relative to
+the profile directory):
+
+```yaml
+llm_network:
+  mode: wireguard
+  config: /path/to/client.conf
+```
+
+Encrypted vault storage (lets you delete the plaintext `.conf` after import):
+
+```sh
+meerai config import-wireguard /path/to/client.conf
+# For Hub, import separately: meerai config --hub import-wireguard /path/to/hub.conf
+```
+
+```yaml
+llm_network:
+  mode: wireguard
+```
+
+- Both forms validate `[Interface]` and `[Peer]` fields (`PreUp`/`PostUp`/`Table`
+  are rejected). `import-wireguard` also prints the client public key; use
+  `--replace` to overwrite or `meerai config [--hub] remove-wireguard --yes`
+  to delete the vault entry.
+
+Profile paths and behavior for both modes:
+
+- Agent uses `~/.config/meerai/config.yml`.
+- Hub uses `~/.config/meerai/hub/config.yml` independently.
+- If set, `XDG_CONFIG_HOME` replaces `~/.config`. Project files have no effect.
+
+Restart the CLI, TUI or server after each change. A browser refresh or
+`/reload` will not change the policy. Both modes use HTTPS endpoints
+only, block redirects and local HTTP models, and override environment
+proxy settings including `NO_PROXY`. An unreadable or invalid file (or a
+missing/invalid WireGuard vault config) blocks inference in that profile. A
+failed proxy or tunnel connection never triggers a direct retry. Removing
+the file restores normal routing on restart.
+
+This covers chat, native subagents, compaction, Hub instructions and
+summaries. OAuth, model discovery, tools, external agents and updates
+keep their own network settings. See the [verification guide](docs/llm-vpn-plan.md)
+and [trust limits](docs/threat-model.md#218-native-llm-proxy).
+
+#### Provider retries
 
 A firewall that silently drops the connection can end a provider stream with
 no text, no tool calls, and no usage. meerai treats that as a transient
@@ -1310,6 +1383,7 @@ OS sandboxing on Windows hosts.
 - [docs/threat-model.md](docs/threat-model.md) — M11 security threat model, trust boundaries, controls, and residual risks
 - [docs/architecture.md](docs/architecture.md) — current implementation notes, target harness architecture, protocol/loop design, and migration plan
 - [docs/harness-internals.md](docs/harness-internals.md) — implementation reference: crate layout, configuration, turn-loop internals, TUI internals, and known traps
+- [docs/llm-vpn-plan.md](docs/llm-vpn-plan.md) — LLM proxy routing and tests for VPN tunnel loss
 - [docs/tui-design.md](docs/tui-design.md) — modal TUI design, keybindings, pickers, diff review, and async Rust rendering architecture
 - [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai web`): host registry, parity HTTP/SSE API, `web.lock`, and the React + TypeScript DOM client (Agent + Hub modes) behind `--features web`
 - [docs/acp.md](docs/acp.md) — Agent Client Protocol: the landed `agy` client (M13), the planned `meerai acp` editor surface (M14), and the trust boundary

@@ -137,6 +137,7 @@ Each fact has one owning document. Others link to it.
 | [harness-spec.md](harness-spec.md) | Product behavior: design principles, session log, item protocol, turn loop, context engine, permissions, safety nets, agents/skills/subagents, retrieval, milestone status table, recorded decisions. |
 | [architecture.md](architecture.md) | Crate layout, dependency direction, build surfaces, design boundaries. |
 | [harness-internals.md](harness-internals.md) | Implementation reference: macro conventions, configuration mechanics, loop internals, traps and invariants, security posture summary. |
+| [llm-vpn-plan.md](llm-vpn-plan.md) | Native LLM proxy routing, profile isolation and VPN verification. |
 | [tui-design.md](tui-design.md) | TUI behavior: layout, modes, keybindings, overlays, rendering invariants, planned UX. |
 | [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
 | [hub-ui-revamp-plan.md](hub-ui-revamp-plan.md) | Hub UI revamp record: unified attention model, shared primitives, collapsible board lanes, and routes. |

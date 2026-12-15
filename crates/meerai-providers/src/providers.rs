@@ -8,6 +8,8 @@ use genai::{Client, Headers, ModelIden};
 pub use meerai_common::providers::*;
 pub use meerai_core::env::{MEERAI_USER_AGENT, generate_opencode_session_id};
 
+use crate::network::inference_builder;
+pub use crate::network::inference_error;
 use meerai_common::secrets::{Credential, SecretStore};
 
 fn now_ms() -> u64 {
@@ -78,6 +80,8 @@ pub fn build_genai_client_for(
     secrets: Arc<dyn SecretStore>,
     provider_id: String,
 ) -> Result<Client> {
+    let transport = inference_builder(&runtime, &secrets, Some(&provider_id))?;
+    let wireguard = transport._wireguard;
     let auth_runtime = runtime.clone();
     let auth_secrets = secrets.clone();
     let target_runtime = runtime;
@@ -86,12 +90,14 @@ pub fn build_genai_client_for(
     let target_provider = provider_id;
     let default_session_id = generate_opencode_session_id();
 
-    let client = Client::builder()
+    let client = transport
+        .builder
         .with_chat_options(ChatOptions::default().with_extra_headers(Headers::from([
             ("x-opencode-session", default_session_id.as_str()),
             ("user-agent", MEERAI_USER_AGENT),
         ])))
         .with_auth_resolver_fn(move |_model_iden: ModelIden| {
+            let _wireguard = &wireguard;
             let state = auth_runtime
                 .read()
                 .map(|guard| guard.clone())
@@ -131,17 +137,21 @@ pub fn build_genai_client(
     runtime: Arc<RwLock<RuntimeProviderState>>,
     secrets: Arc<dyn SecretStore>,
 ) -> Result<Client> {
+    let transport = inference_builder(&runtime, &secrets, None)?;
+    let wireguard = transport._wireguard;
     let auth_runtime = runtime.clone();
     let auth_secrets = secrets;
     let target_runtime = runtime;
     let default_session_id = generate_opencode_session_id();
 
-    let client = Client::builder()
+    let client = transport
+        .builder
         .with_chat_options(ChatOptions::default().with_extra_headers(Headers::from([
             ("x-opencode-session", default_session_id.as_str()),
             ("user-agent", MEERAI_USER_AGENT),
         ])))
         .with_auth_resolver_fn(move |_model_iden: ModelIden| {
+            let _wireguard = &wireguard;
             let state = auth_runtime
                 .read()
                 .map(|guard| guard.clone())

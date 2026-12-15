@@ -19,6 +19,8 @@ use super::{KeychainBackend, REFRESH_WRITE, refresh_matches};
 const PASSPHRASE_ENV: &str = "MEERAI_VAULT_PASSPHRASE";
 const INITIALIZED: &str = "vault.initialized";
 const KEY_META: &str = "vault.key.v1";
+const WIREGUARD_META: &str = "vault.wireguard.v1";
+const WIREGUARD_AAD: &[u8] = b"\xffmeerai vault wireguard v1";
 const WRAP_AAD: &[u8] = b"meerai vault Argon2id DEK wrap v1";
 const SERVICE: &str = "meerai";
 
@@ -122,7 +124,8 @@ impl VaultSecretStore {
                 [],
                 |row| row.get(0),
             )?;
-            let removed = tx.execute("DELETE FROM vault_secrets", [])?;
+            let removed = tx.execute("DELETE FROM vault_secrets", [])?
+                + tx.execute("DELETE FROM meta WHERE key = ?1", [WIREGUARD_META])?;
             tx.execute(
                 "DELETE FROM meta WHERE key IN (?1, ?2)",
                 params![INITIALIZED, KEY_META],
@@ -266,10 +269,11 @@ impl VaultSecretStore {
             params![INITIALIZED, KEY_META], |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let Some(encoded) = encoded else {
-            let occupied: bool =
-                conn.query_row("SELECT EXISTS(SELECT 1 FROM vault_secrets)", [], |r| {
-                    r.get(0)
-                })?;
+            let occupied: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM vault_secrets) OR EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
+                [WIREGUARD_META],
+                |r| r.get(0),
+            )?;
             ensure!(
                 marker.is_none() && !occupied,
                 "credential vault key metadata is missing or unreadable; restore the vault from                  backup or run `meerai auth reset-vault` to discard the unrecoverable saved                  credentials"
@@ -349,6 +353,37 @@ impl VaultSecretStore {
             let result = f(&tx, key.as_ref())?;
             tx.commit()?;
             Ok(result)
+        })
+    }
+
+    pub(crate) fn save_wireguard_config(&self, config: &[u8], replace: bool) -> Result<()> {
+        ensure!(!config.is_empty(), "empty WireGuard configuration");
+        self.database()?.immediate(|tx| {
+            let key = self
+                .key(tx, true)?
+                .context("credential vault is not initialized")?;
+            let nonce = random()?;
+            let ciphertext = seal(&key, &nonce, WIREGUARD_AAD, config)?;
+            let encoded = URL_SAFE_NO_PAD.encode([nonce.as_slice(), &ciphertext].concat());
+            let changed = tx.execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE ?3",
+                params![WIREGUARD_META, encoded, replace],
+            )?;
+            ensure!(
+                changed == 1,
+                "this profile already has a WireGuard configuration"
+            );
+            Ok(())
+        })
+    }
+
+    pub fn remove_wireguard_config(&self) -> Result<bool> {
+        self.database()?.immediate(|tx| {
+            if self.key(tx, false)?.is_none() {
+                return Ok(false);
+            }
+            Ok(tx.execute("DELETE FROM meta WHERE key = ?1", [WIREGUARD_META])? == 1)
         })
     }
 
@@ -525,6 +560,27 @@ fn write_entry(
 }
 
 impl SecretStore for VaultSecretStore {
+    fn read_wireguard_config(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.read(|conn, key| {
+            let missing = "no WireGuard configuration in this profile vault";
+            let key = key.context(missing)?;
+            let encoded: String = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [WIREGUARD_META],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context(missing)?;
+            let invalid = "invalid encrypted WireGuard configuration";
+            let payload = URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| anyhow!(invalid))?;
+            let (nonce, ciphertext) = payload.split_first_chunk::<12>().context(invalid)?;
+            open(key, nonce, WIREGUARD_AAD, ciphertext).context(invalid)
+        })
+    }
+
     fn get_key(&self, provider: &str) -> Result<Option<String>> {
         Ok(self
             .read_credential(provider)?
@@ -673,6 +729,93 @@ pub(crate) mod tests {
                 .remove(&(service.to_string(), account.to_string()));
             Ok(())
         }
+    }
+
+    fn wireguard_payload(store: &Store) -> Vec<u8> {
+        let encoded: String = store
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [WIREGUARD_META],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        URL_SAFE_NO_PAD.decode(encoded).unwrap()
+    }
+
+    #[test]
+    fn wireguard_is_encrypted_and_separate_from_providers_and_other_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = MemoryKeychain::default();
+        let store = Store::open(dir.path().join("agent.db")).unwrap();
+        let agent = VaultSecretStore::with_keychain(store.clone(), Box::new(keychain.clone()));
+        let hub = VaultSecretStore::with_keychain(
+            Store::open(dir.path().join("hub.db")).unwrap(),
+            Box::new(keychain),
+        );
+        let config = b"[Interface]\nPrivateKey = private-fixture";
+        agent.save_wireguard_config(config, false).unwrap();
+        let first = wireguard_payload(&store);
+        assert!(!first.windows(config.len()).any(|window| window == config));
+        assert!(agent.list_credentials().unwrap().is_empty());
+        assert!(agent.read_credential(WIREGUARD_META).unwrap().is_none());
+        agent.set_key(WIREGUARD_META, "provider-key").unwrap();
+        assert!(agent.save_wireguard_config(b"replacement", false).is_err());
+        assert!(agent.read_wireguard_config().unwrap().as_slice() == config);
+        assert!(hub.read_wireguard_config().is_err());
+        agent.save_wireguard_config(config, true).unwrap();
+        assert_ne!(&first[..12], &wireguard_payload(&store)[..12]);
+        hub.save_wireguard_config(b"hub", false).unwrap();
+        assert!(agent.remove_wireguard_config().unwrap());
+        assert!(!agent.remove_wireguard_config().unwrap());
+        assert!(agent.read_wireguard_config().is_err());
+        assert_eq!(
+            agent.get_key(WIREGUARD_META).unwrap().as_deref(),
+            Some("provider-key")
+        );
+        assert!(hub.read_wireguard_config().unwrap().as_slice() == b"hub");
+        assert_eq!(hub.reset().unwrap(), 1);
+        assert!(hub.read_wireguard_config().is_err());
+        hub.save_wireguard_config(b"new", false).unwrap();
+    }
+
+    #[test]
+    fn wireguard_rejects_a_wrong_passphrase_tampering_and_missing_key_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("vault.db")).unwrap();
+        let vault =
+            VaultSecretStore::with_passphrase(store.clone(), Zeroizing::new("passphrase".into()));
+        vault
+            .save_wireguard_config(b"private-fixture", false)
+            .unwrap();
+        let wrong =
+            VaultSecretStore::with_passphrase(store.clone(), Zeroizing::new("wrong".into()));
+        assert!(wrong.read_wireguard_config().is_err());
+        assert!(wrong.remove_wireguard_config().is_err());
+        let mut payload = wireguard_payload(&store);
+        payload[12] ^= 1;
+        store
+            .immediate(|tx| {
+                tx.execute(
+                    "UPDATE meta SET value = ?1 WHERE key = ?2",
+                    params![URL_SAFE_NO_PAD.encode(payload), WIREGUARD_META],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(vault.read_wireguard_config().is_err());
+        store
+            .immediate(|tx| {
+                tx.execute(
+                    "DELETE FROM meta WHERE key IN (?1, ?2)",
+                    params![KEY_META, INITIALIZED],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(vault.save_wireguard_config(b"new", true).is_err());
+        assert!(vault.set_key("openai", "new-key").is_err());
     }
 
     #[test]

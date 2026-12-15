@@ -2,6 +2,9 @@
 version = 2
 unmaintained = "workspace"
 yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0620", allow = ["x25519-dalek@2.0.1"], reason = "AVX-512 backend needs nightly or explicit target features; the workspace builds on stable and only uses x25519 (x-only) multiplication, which the advisory marks unaffected. No fixed curve25519-dalek 5.1.0 is reachable through boringtun 0.7.1 -> x25519-dalek 2.0.1." },
+]
 
 [licenses]
 allow = [
@@ -11,6 +14,7 @@ allow = [
   "BSD-3-Clause",
   "ISC",
   "Zlib",
+  "0BSD",
   "Unicode-3.0",
   "Unicode-DFS-2016",
   "MPL-2.0",

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -192,6 +193,10 @@ pub trait SecretStore: Send + Sync {
     fn delete_key(&self, provider_id: &str) -> Result<()>;
     fn list_providers(&self) -> Result<Vec<String>>;
 
+    fn read_wireguard_config(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        anyhow::bail!("no WireGuard configuration in this profile vault")
+    }
+
     fn read_credential(&self, provider_id: &str) -> Result<Option<Credential>> {
         Ok(self.get_key(provider_id)?.map(Credential::ApiKey))
     }
@@ -242,9 +247,19 @@ pub trait SecretStore: Send + Sync {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemorySecretStore {
     entries: Mutex<HashMap<String, Credential>>,
+    wireguard: Mutex<Option<zeroize::Zeroizing<Vec<u8>>>>,
+}
+
+impl fmt::Debug for MemorySecretStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemorySecretStore")
+            .field("entries", &self.entries)
+            .field("wireguard", &"<redacted>")
+            .finish()
+    }
 }
 
 impl MemorySecretStore {
@@ -262,9 +277,29 @@ impl MemorySecretStore {
         self.entries()?.insert(provider_id.to_string(), credential);
         Ok(())
     }
+
+    pub fn set_wireguard_config(&self, config: impl Into<Vec<u8>>) -> Result<()> {
+        let mut guard = self
+            .wireguard
+            .lock()
+            .map_err(|_| anyhow::anyhow!("wireguard store lock was poisoned"))?;
+        *guard = Some(zeroize::Zeroizing::new(config.into()));
+        Ok(())
+    }
 }
 
 impl SecretStore for MemorySecretStore {
+    fn read_wireguard_config(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let guard = self
+            .wireguard
+            .lock()
+            .map_err(|_| anyhow::anyhow!("wireguard store lock was poisoned"))?;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no WireGuard configuration in this profile vault"))
+    }
+
     fn get_key(&self, provider_id: &str) -> Result<Option<String>> {
         let guard = self.entries()?;
         Ok(guard
@@ -345,7 +380,12 @@ impl SecretStore for MemorySecretStore {
         let mut guard = self.entries()?;
         let removed = guard.len();
         guard.clear();
-        Ok(removed)
+        let mut wg = self
+            .wireguard
+            .lock()
+            .map_err(|_| anyhow::anyhow!("wireguard store lock was poisoned"))?;
+        let wg_removed = usize::from(wg.take().is_some());
+        Ok(removed + wg_removed)
     }
 
     fn list_credentials(&self) -> Result<Vec<(String, CredentialKind)>> {

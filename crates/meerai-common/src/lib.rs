@@ -1,6 +1,7 @@
 pub mod definitions;
 pub mod hooks;
 pub mod jsonc;
+pub mod llm_network;
 pub mod packs;
 pub mod profile;
 pub mod providers;

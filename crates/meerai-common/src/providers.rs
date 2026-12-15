@@ -3,6 +3,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use crate::llm_network::LlmNetwork;
+use crate::profile::RuntimePaths;
 use crate::settings::{
     AppSettings, EffortLevel, ProviderOptions, resolve_config_api_key, user_providers_path,
 };
@@ -273,6 +275,7 @@ fn synthesize_provider(provider_id: &str) -> ProviderInfo {
 
 #[derive(Clone, Debug)]
 pub struct ProviderCatalog {
+    llm_network: LlmNetwork,
     providers: Vec<ProviderInfo>,
     models: Vec<ModelInfo>,
 }
@@ -299,6 +302,7 @@ impl ProviderCatalog {
         let parsed: ProvidersFile =
             serde_yaml::from_str(yaml).context("failed to parse providers.yml configuration")?;
         let mut catalog = Self {
+            llm_network: LlmNetwork::Default,
             providers: Vec::new(),
             models: Vec::new(),
         };
@@ -308,6 +312,20 @@ impl ProviderCatalog {
 
     pub fn load_with_user_dir(config_dir: Option<&Path>) -> Self {
         Self::load_with_user_dir_checked(config_dir).0
+    }
+
+    pub fn load_for_profile_checked(paths: &RuntimePaths) -> (Self, Vec<String>) {
+        let (mut catalog, mut warnings) =
+            Self::load_with_user_dir_checked(paths.config_dir.as_deref());
+        catalog.llm_network = LlmNetwork::load(paths);
+        if let LlmNetwork::Blocked { profile, reason } = &catalog.llm_network {
+            warnings.push(format!("{} inference blocked: {reason}", profile.label()));
+        }
+        (catalog, warnings)
+    }
+
+    pub fn llm_network(&self) -> &LlmNetwork {
+        &self.llm_network
     }
 
     pub fn load_with_user_dir_checked(config_dir: Option<&Path>) -> (Self, Vec<String>) {
@@ -1301,11 +1319,31 @@ mod model_metadata_tests {
     #[test]
     fn a_plain_model_id_never_resolves_to_a_priced_variant() {
         let catalog = ProviderCatalog::new();
+        let plain_entry = catalog
+            .models()
+            .iter()
+            .find(|info| {
+                info.provider == "openrouter" && info.id == "deepseek/deepseek-v4.1-flash-1017"
+            })
+            .expect("the plain id is in the catalog");
+        let tee_entry = catalog
+            .models()
+            .iter()
+            .find(|info| {
+                info.provider == "openrouter" && info.id == "deepseek/deepseek-v4.1-flash-1017:tee"
+            })
+            .expect("the tee variant is in the catalog");
+        assert_ne!(
+            plain_entry.input_cost_per_mtok, tee_entry.input_cost_per_mtok,
+            "the two variants must be priced differently for this test to be meaningful"
+        );
+
         let plain = catalog
             .model_info("openrouter", "deepseek/deepseek-v4.1-flash-1017")
             .expect("the plain id is in the catalog");
-        assert_eq!(plain.input_cost_per_mtok, Some(0.15));
-        assert_eq!(plain.output_cost_per_mtok, Some(0.6));
+        assert_eq!(plain, plain_entry);
+        assert_eq!(plain.input_cost_per_mtok, plain_entry.input_cost_per_mtok);
+        assert_eq!(plain.output_cost_per_mtok, plain_entry.output_cost_per_mtok);
 
         let spec = catalog
             .model_info(
@@ -1314,11 +1352,9 @@ mod model_metadata_tests {
             )
             .expect("the genai spec resolves");
         assert_eq!(
-            spec.input_cost_per_mtok,
-            Some(0.15),
-            "a genai spec must keep the plain price, not the :tee variant"
+            spec, plain_entry,
+            "a genai spec must keep the plain entry, not the :tee variant"
         );
-        assert_eq!(spec.output_cost_per_mtok, Some(0.6));
     }
 
     #[test]

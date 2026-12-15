@@ -30,9 +30,14 @@ chacha20poly1305 = { workspace = true }
 meerai-store = { workspace = true }
 rusqlite = { workspace = true }
 zeroize = { workspace = true }
+wgproxyrs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
-tempfile = "3"
+smoltcp = { workspace = true, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }
+futures = { workspace = true }
+rcgen = { workspace = true, features = ["ring"] }
+tempfile = { workspace = true }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }

@@ -9,7 +9,7 @@ use meerai_common::secrets::SecretStore;
 use meerai_core::async_trait;
 use meerai_core::genai::Client;
 use meerai_core::genai::chat::{ChatOptions, ChatRequest};
-use meerai_providers::providers::build_genai_client_for;
+use meerai_providers::providers::{build_genai_client_for, inference_error};
 
 // One genai client per provider, built on demand. Each client's resolvers close over
 // their provider id, so a request can never authenticate as another provider.
@@ -74,10 +74,15 @@ impl ChatStreamer for ProviderStreamer {
         let response = client
             .exec_chat_stream(model, request, Some(options))
             .await
-            .map_err(|err| anyhow::Error::new(err).context("LLM stream request failed"))?;
-        let mapped = response
-            .stream
-            .map(|item| item.map_err(|err| anyhow::Error::new(err).context("LLM stream error")));
+            .map_err(|err| {
+                inference_error(&self.runtime, &provider, err).context("LLM stream request failed")
+            })?;
+        let runtime = self.runtime.clone();
+        let mapped = response.stream.map(move |item| {
+            item.map_err(|err| {
+                inference_error(&runtime, &provider, err).context("LLM stream error")
+            })
+        });
         Ok(Box::pin(mapped))
     }
 }

@@ -449,8 +449,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    let (mut catalog, warnings) =
-        ProviderCatalog::load_with_user_dir_checked(config_dir.as_deref());
+    let (mut catalog, warnings) = ProviderCatalog::load_for_profile_checked(&paths);
     for warning in warnings {
         eprintln!("Warning: {warning}");
     }

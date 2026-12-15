@@ -203,9 +203,9 @@ pub(crate) fn clock_label(at_ms: u64) -> String {
     let Ok(ts) = jiff::Timestamp::from_millisecond(i64::try_from(at_ms).unwrap_or(i64::MAX)) else {
         return String::new();
     };
-    let zoned = ts.to_zoned(jiff::tz::TimeZone::system());
+    let zoned = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
     let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::system())
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
         .date();
     if zoned.date() == today {
         zoned.strftime("%H:%M").to_string()

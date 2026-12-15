@@ -40,6 +40,14 @@ const COMMANDS: &[HelpRow] = &[
         description: "Replace stored user settings from YAML; API keys must be environment references",
     },
     HelpRow {
+        usage: "config [--hub] import-wireguard <PATH> [--replace]",
+        description: "Import a WireGuard .conf into the profile vault and print the client public key",
+    },
+    HelpRow {
+        usage: "config [--hub] remove-wireguard --yes",
+        description: "Delete the WireGuard configuration from the profile vault",
+    },
+    HelpRow {
         usage: "sessions list",
         description: "List saved sessions: id, updated ms, bytes, title/model",
     },
@@ -265,6 +273,8 @@ pub(crate) fn help_text() -> String {
     meerai auth [--hub] <list|login|logout|reset-vault>\n  \
     meerai config [--hub] export\n  \
     meerai config [--hub] import <PATH>\n  \
+    meerai config [--hub] import-wireguard <PATH> [--replace]\n  \
+    meerai config [--hub] remove-wireguard --yes\n  \
     meerai sessions <list|rm|prune|fork>\n  \
     meerai hooks <trust|untrust|status|verify>\n  \
     meerai tui\n  \
@@ -298,6 +308,17 @@ pub(crate) enum AuthCommand {
 pub(crate) enum ConfigCommand {
     Export,
     Import(PathBuf),
+    ImportWireGuard {
+        path: PathBuf,
+        mode: WireGuardImport,
+    },
+    RemoveWireGuard,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WireGuardImport {
+    Create,
+    Replace,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -945,30 +966,60 @@ where
                             command: ConfigCommand::Export,
                         });
                     }
-                    Some("import") => {
+                    Some(verb @ ("import" | "import-wireguard")) => {
+                        let wireguard = verb == "import-wireguard";
+                        let usage = if wireguard {
+                            "usage: meerai config [--hub] import-wireguard <PATH> [--replace]"
+                        } else {
+                            "usage: meerai config [--hub] import <PATH>"
+                        };
                         let mut path = None;
+                        let mut mode = WireGuardImport::Create;
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
                                 "-h" | "--help" => show_help = true,
+                                "--replace" if wireguard && mode == WireGuardImport::Create => {
+                                    mode = WireGuardImport::Replace;
+                                }
                                 other if path.is_none() && !other.starts_with('-') => {
                                     path = Some(PathBuf::from(other));
                                 }
-                                _ => bail!("usage: meerai config [--hub] import <PATH>"),
+                                _ => bail!(usage),
                             }
                         }
                         if !show_help {
-                            let path = path.ok_or_else(|| {
-                                anyhow::anyhow!("usage: meerai config [--hub] import <PATH>")
-                            })?;
+                            let path = path.ok_or_else(|| anyhow::anyhow!(usage))?;
+                            let command = if wireguard {
+                                ConfigCommand::ImportWireGuard { path, mode }
+                            } else {
+                                ConfigCommand::Import(path)
+                            };
+                            subcommand = Some(CliSubcommand::Config { hub, command });
+                        }
+                    }
+                    Some("remove-wireguard") => {
+                        let mut confirmed = false;
+                        for extra in iter.by_ref() {
+                            match extra.as_str() {
+                                "--hub" => hub = true,
+                                "-h" | "--help" => show_help = true,
+                                "--yes" if !confirmed => confirmed = true,
+                                _ => bail!("usage: meerai config [--hub] remove-wireguard --yes"),
+                            }
+                        }
+                        if !show_help {
+                            if !confirmed {
+                                bail!("usage: meerai config [--hub] remove-wireguard --yes");
+                            }
                             subcommand = Some(CliSubcommand::Config {
                                 hub,
-                                command: ConfigCommand::Import(path),
+                                command: ConfigCommand::RemoveWireGuard,
                             });
                         }
                     }
                     _ => bail!(
-                        "usage: meerai config [--hub] export | meerai config [--hub] import <PATH>"
+                        "usage: meerai config [--hub] <export|import|import-wireguard|remove-wireguard>"
                     ),
                 }
             }

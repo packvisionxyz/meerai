@@ -237,7 +237,7 @@ impl CronSchedule {
         let start_i64 = i64::try_from(next_whole_min_ms).ok()?;
         let start_dt = Timestamp::from_millisecond(start_i64)
             .ok()?
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .datetime();
 
         let mut date = start_dt.date();
@@ -271,7 +271,7 @@ impl CronSchedule {
                         )
                         .ok()?;
                         let ms = tz
-                            .to_ambiguous_zoned(dt)
+                            .to_ambiguous_zoned_datetime(dt)
                             .compatible()
                             .ok()?
                             .timestamp()
@@ -308,7 +308,7 @@ mod tests {
     fn utc_ms(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> u64 {
         DateTime::new(year, month, day, hour, minute, 0, 0)
             .unwrap()
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
             .timestamp()
             .as_millisecond() as u64

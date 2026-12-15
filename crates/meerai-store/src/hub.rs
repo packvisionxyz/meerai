@@ -140,11 +140,11 @@ impl HubCostWindow {
         let ts_i64 = i64::try_from(now_ms).ok()?;
         let dt = jiff::Timestamp::from_millisecond(ts_i64)
             .ok()?
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .datetime();
         let start = jiff::civil::DateTime::new(dt.year(), dt.month(), 1, 0, 0, 0, 0)
             .ok()?
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .ok()?
             .timestamp()
             .as_millisecond();

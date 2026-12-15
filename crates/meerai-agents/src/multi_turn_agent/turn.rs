@@ -213,7 +213,8 @@ fn write_call_summary(tool_calls: &[ToolCall], tools: &[Box<dyn Toolset>]) -> St
 }
 
 fn is_transient_provider_error(error: &anyhow::Error, message: &str) -> bool {
-    is_transient_provider_error_with_status(provider_error_status(error), message)
+    !error.is::<meerai_common::llm_network::InferenceBlocked>()
+        && is_transient_provider_error_with_status(provider_error_status(error), message)
 }
 
 fn stop_reason_text(reason: &StopReason) -> String {
