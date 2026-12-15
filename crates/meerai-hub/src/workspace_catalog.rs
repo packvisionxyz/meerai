@@ -1465,7 +1465,9 @@ impl HubRunner {
                     },
                 )? {
                     self.sync_live_agent(&updated, true);
-                    self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+                    self.emit_sse(HubSseEvent::AgentUpdated {
+                        agent: Box::new(updated),
+                    });
                 }
             } else if agent.provider.is_none()
                 || agent.model.is_none()

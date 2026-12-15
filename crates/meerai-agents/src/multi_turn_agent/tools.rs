@@ -455,8 +455,10 @@ async fn request_sandbox_escape(
                 clock,
                 run_tool_from(
                     tools,
-                    timeout_ms,
-                    max_retries,
+                    ToolRunLimits {
+                        timeout_ms,
+                        max_retries,
+                    },
                     fn_name,
                     args,
                     EffectClass::Execute,
@@ -896,8 +898,10 @@ impl MultiTurnAgent {
                             clock,
                             run_tool_from(
                                 tools,
-                                timeout_ms,
-                                max_retries,
+                                ToolRunLimits {
+                                    timeout_ms,
+                                    max_retries,
+                                },
                                 &fn_name,
                                 &args,
                                 effect,
@@ -963,8 +967,10 @@ impl MultiTurnAgent {
                     async move {
                         let result = run_tool_from(
                             tools,
-                            timeout_ms,
-                            max_retries,
+                            ToolRunLimits {
+                                timeout_ms,
+                                max_retries,
+                            },
                             fn_name,
                             args,
                             EffectClass::Read,
@@ -2809,16 +2815,25 @@ fn unknown_tool_error(tools: &[Box<dyn Toolset>], name: &str) -> anyhow::Error {
     anyhow!(message)
 }
 
-async fn run_tool_from(
-    tools: &[Box<dyn Toolset>],
+#[derive(Clone, Copy)]
+struct ToolRunLimits {
     timeout_ms: Option<u64>,
     max_retries: usize,
+}
+
+async fn run_tool_from(
+    tools: &[Box<dyn Toolset>],
+    limits: ToolRunLimits,
     name: &str,
     args: &str,
     effect: EffectClass,
     unsandboxed: bool,
     cancel: &CancellationToken,
 ) -> Result<ToolRun> {
+    let ToolRunLimits {
+        timeout_ms,
+        max_retries,
+    } = limits;
     let tool = tools
         .iter()
         .find(|tool| tool.contain(name))
@@ -3253,7 +3268,7 @@ mod cancel_tests {
     use meerai_core::{EffectClass, ToolDefinition, ToolError, ToolOutput, Toolset, async_trait};
     use tokio_util::sync::CancellationToken;
 
-    use super::run_tool_from;
+    use super::{ToolRunLimits, run_tool_from};
 
     struct SlowTool;
 
@@ -3285,8 +3300,10 @@ mod cancel_tests {
         let task = tokio::spawn(async move {
             run_tool_from(
                 &tools,
-                Some(60_000),
-                1,
+                ToolRunLimits {
+                    timeout_ms: Some(60_000),
+                    max_retries: 1,
+                },
                 "slow-run",
                 "{}",
                 EffectClass::Read,
@@ -3316,8 +3333,8 @@ mod breaker_tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        BreakerSignal, DiagnosticReason, FailureTracker, normalized_failure, run_tool_from,
-        unknown_tool_error,
+        BreakerSignal, DiagnosticReason, FailureTracker, ToolRunLimits, normalized_failure,
+        run_tool_from, unknown_tool_error,
     };
 
     struct NamedTool;
@@ -3465,8 +3482,10 @@ mod breaker_tests {
         let ok_tools: Vec<Box<dyn Toolset>> = vec![Box::new(OkToolset)];
         let run = run_tool_from(
             &ok_tools,
-            Some(0),
-            1,
+            ToolRunLimits {
+                timeout_ms: Some(0),
+                max_retries: 1,
+            },
             "ok-read",
             "{}",
             EffectClass::Read,
@@ -3483,8 +3502,10 @@ mod breaker_tests {
         })];
         let err = run_tool_from(
             &write_tools,
-            None,
-            3,
+            ToolRunLimits {
+                timeout_ms: None,
+                max_retries: 3,
+            },
             "flaky-op",
             "{}",
             EffectClass::Write,
@@ -3502,8 +3523,10 @@ mod breaker_tests {
         })];
         let _ = run_tool_from(
             &read_tools,
-            None,
-            3,
+            ToolRunLimits {
+                timeout_ms: None,
+                max_retries: 3,
+            },
             "flaky-op",
             "{}",
             EffectClass::Read,

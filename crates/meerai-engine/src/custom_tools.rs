@@ -36,7 +36,6 @@ impl CustomWorkspaceToolset {
         execution_world: Arc<dyn ExecutionWorld>,
         sensitive_env_vars: Vec<String>,
         require_sandbox: bool,
-        strict_env: bool,
         tools: Vec<CustomWorkspaceTool>,
     ) -> Self {
         let canonical_ws = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
@@ -52,10 +51,15 @@ impl CustomWorkspaceToolset {
             execution_world,
             sensitive_env_vars,
             require_sandbox,
-            strict_env,
+            strict_env: false,
             env_resolver: None,
             tools: enabled,
         }
+    }
+
+    pub fn with_strict_env(mut self, strict_env: bool) -> Self {
+        self.strict_env = strict_env;
+        self
     }
 
     pub fn with_env_resolver(mut self, resolver: SharedEnvResolver) -> Self {
@@ -266,7 +270,6 @@ mod tests {
             Arc::new(HostWorld::new()),
             Vec::new(),
             false,
-            false,
             vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
         );
 
@@ -293,7 +296,6 @@ mod tests {
             Arc::new(HostWorld::new()),
             Vec::new(),
             true,
-            false,
             vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
         );
         let err_out = refused.invoke("custom-check", "hello").await.unwrap();
@@ -305,7 +307,6 @@ mod tests {
             meerai_tools::NetworkPolicy::Deny,
             Arc::new(HostWorld::new()),
             Vec::new(),
-            false,
             false,
             vec![sample_tool(CustomToolEffect::Read, vec!["{args}"])],
         );

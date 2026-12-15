@@ -955,7 +955,7 @@ async fn dispatch_privileged_route(
                 "/api/routes" => return handle_routes(state).await,
                 "/api/packs" => return handle_packs(state).await,
                 "/api/definitions/diagnostics" => return handle_definitions(state).await,
-                "/api/mcp/auth/status" => return handle_mcp_auth_status(&state, &req).await,
+                "/api/mcp/auth/status" => return handle_mcp_auth_status(state, &req).await,
                 _ => {}
             }
             if let Some(raw_id) = extract_session_action(path, "context") {
@@ -987,12 +987,12 @@ async fn dispatch_privileged_route(
                 "/api/actions" => return handle_host_action(state, req).await,
                 "/api/settings" => return handle_update_settings(state, req).await,
                 "/api/reload" => return handle_reload(state).await,
-                "/api/mcp/auth/start" => return handle_mcp_auth_start(&state, req).await,
-                "/api/mcp/auth/complete" => return handle_mcp_auth_complete(&state, req).await,
+                "/api/mcp/auth/start" => return handle_mcp_auth_start(state, req).await,
+                "/api/mcp/auth/complete" => return handle_mcp_auth_complete(state, req).await,
                 "/api/mcp/auth/credentials" => {
-                    return handle_mcp_auth_credentials(&state, req).await;
+                    return handle_mcp_auth_credentials(state, req).await;
                 }
-                "/api/mcp/auth/clear" => return handle_mcp_auth_clear(&state, req).await,
+                "/api/mcp/auth/clear" => return handle_mcp_auth_clear(state, req).await,
                 _ => {}
             }
             if let Some(raw_id) = extract_session_subaction(path, "approvals") {

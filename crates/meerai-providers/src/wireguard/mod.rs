@@ -298,14 +298,11 @@ async fn init_engine_handle(
         },
     );
 
-    let mut aborted = false;
     {
         let mut slot = engine_slot
             .lock()
             .map_err(|_| anyhow!("WireGuard engine lock poisoned"))?;
-        if shutdown.load(Ordering::Acquire) {
-            aborted = true;
-        } else {
+        if !shutdown.load(Ordering::Acquire) {
             *slot = Some(RunningEngine {
                 handle: handle.clone(),
                 join: Some(join),
@@ -313,10 +310,8 @@ async fn init_engine_handle(
             return Ok(Some(handle));
         }
     }
-    if aborted {
-        handle.stop();
-        let _ = join.join();
-    }
+    handle.stop();
+    let _ = join.join();
     Ok(None)
 }
 

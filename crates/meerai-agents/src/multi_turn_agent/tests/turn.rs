@@ -1872,31 +1872,33 @@ async fn rolling_message_cache_breakpoints_follow_steps_and_respect_plan_usage()
         .await
         .unwrap();
 
-    let reqs = streamer.requests.lock().unwrap();
-    assert_eq!(reqs.len(), 2);
-    assert_eq!(
-        reqs[0].messages[0]
-            .options
-            .as_ref()
-            .and_then(|opt| opt.cache_control.clone()),
-        Some(genai::chat::CacheControl::Ephemeral)
-    );
-    assert_eq!(reqs[1].messages.len(), 3);
-    assert_eq!(
-        reqs[1].messages[0]
-            .options
-            .as_ref()
-            .and_then(|opt| opt.cache_control.clone()),
-        Some(genai::chat::CacheControl::Ephemeral)
-    );
-    assert_eq!(
-        reqs[1].messages[2]
-            .options
-            .as_ref()
-            .and_then(|opt| opt.cache_control.clone()),
-        Some(genai::chat::CacheControl::Ephemeral)
-    );
-    assert!(reqs[1].messages[1].options.is_none());
+    {
+        let reqs = streamer.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(
+            reqs[0].messages[0]
+                .options
+                .as_ref()
+                .and_then(|opt| opt.cache_control.clone()),
+            Some(genai::chat::CacheControl::Ephemeral)
+        );
+        assert_eq!(reqs[1].messages.len(), 3);
+        assert_eq!(
+            reqs[1].messages[0]
+                .options
+                .as_ref()
+                .and_then(|opt| opt.cache_control.clone()),
+            Some(genai::chat::CacheControl::Ephemeral)
+        );
+        assert_eq!(
+            reqs[1].messages[2]
+                .options
+                .as_ref()
+                .and_then(|opt| opt.cache_control.clone()),
+            Some(genai::chat::CacheControl::Ephemeral)
+        );
+        assert!(reqs[1].messages[1].options.is_none());
+    }
 
     let plan_streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
         text_end("done"),

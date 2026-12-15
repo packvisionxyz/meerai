@@ -163,12 +163,14 @@ pub struct EngineMcpSearchResponse {
     pub instruction: Option<String>,
 }
 
+pub type ProbeStatusMap = BTreeMap<(PathBuf, String), (ServerStatus, Option<String>)>;
+
 #[derive(Debug)]
 pub struct McpAuthRuntime {
     pub pending_oauth: Mutex<BTreeMap<(String, String), PendingMcpOAuthState>>,
     pub live_toolsets: RwLock<BTreeMap<PathBuf, Vec<Arc<McpToolset>>>>,
     pub tool_cache: RwLock<BTreeMap<(PathBuf, String), Vec<McpTool>>>,
-    pub probe_statuses: RwLock<BTreeMap<(PathBuf, String), (ServerStatus, Option<String>)>>,
+    pub probe_statuses: RwLock<ProbeStatusMap>,
     pub events_tx: broadcast::Sender<McpAuthNotice>,
 }
 

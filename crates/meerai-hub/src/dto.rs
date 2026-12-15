@@ -741,7 +741,7 @@ pub enum HubSseEvent {
         workspace: String,
     },
     AgentUpdated {
-        agent: HubAgent,
+        agent: Box<HubAgent>,
     },
     AgentDeleted {
         agent_id: String,

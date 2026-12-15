@@ -354,11 +354,11 @@ fn sed_is_safe(args: &[&str]) -> bool {
             scripts.push(expr);
             continue;
         }
-        if arg.starts_with('-') {
-            if arg.starts_with("--") || arg.len() == 1 {
+        if let Some(flags) = arg.strip_prefix('-') {
+            if flags.starts_with('-') || flags.is_empty() {
                 return false;
             }
-            if !arg[1..].chars().all(|ch| matches!(ch, 'n' | 'E' | 'r')) {
+            if !flags.chars().all(|ch| matches!(ch, 'n' | 'E' | 'r')) {
                 return false;
             }
             continue;

@@ -50,7 +50,9 @@ impl HubRunner {
                     },
                 )?;
                 if let Some(updated) = updated {
-                    self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+                    self.emit_sse(HubSseEvent::AgentUpdated {
+                        agent: Box::new(updated),
+                    });
                 }
             }
             for trigger in hub.list_triggers(Some(&agent.id))? {
@@ -284,7 +286,9 @@ impl HubRunner {
                 effort: None,
                 temperature: None,
             })?;
-            self.emit_sse(HubSseEvent::AgentUpdated { agent });
+            self.emit_sse(HubSseEvent::AgentUpdated {
+                agent: Box::new(agent),
+            });
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical,

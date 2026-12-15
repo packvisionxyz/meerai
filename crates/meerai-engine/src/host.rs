@@ -986,9 +986,9 @@ impl SessionHost {
                         self.execution_world.clone(),
                         self.sensitive_env_vars.clone(),
                         require_for_shell,
-                        strict_env,
                         allowed_custom,
-                    );
+                    )
+                    .with_strict_env(strict_env);
                     if let Some(resolver) = hub_env_resolver.clone() {
                         custom_toolset = custom_toolset.with_env_resolver(resolver);
                     }

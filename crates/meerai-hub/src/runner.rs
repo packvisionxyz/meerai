@@ -890,7 +890,9 @@ impl HubRunner {
                     effort: None,
                     temperature: None,
                 })?;
-                self.emit_sse(HubSseEvent::AgentUpdated { agent });
+                self.emit_sse(HubSseEvent::AgentUpdated {
+                    agent: Box::new(agent),
+                });
             }
         }
 
@@ -1371,7 +1373,7 @@ impl HubRunner {
             temperature: normalize_temperature(req.temperature)?,
         })?;
         self.emit_sse(HubSseEvent::AgentUpdated {
-            agent: agent.clone(),
+            agent: Box::new(agent.clone()),
         });
         self.record_audit(
             AuditEvent::operator(ACTION_AGENT_CREATE)
@@ -1544,7 +1546,7 @@ impl HubRunner {
         }
         self.sync_live_agent(&updated, needs_session_refresh);
         self.emit_sse(HubSseEvent::AgentUpdated {
-            agent: updated.clone(),
+            agent: Box::new(updated.clone()),
         });
         self.record_audit(
             AuditEvent::operator(ACTION_AGENT_UPDATE)
@@ -2132,7 +2134,7 @@ impl HubRunner {
                 temperature: None,
             })?;
             self.emit_sse(HubSseEvent::AgentUpdated {
-                agent: agent.clone(),
+                agent: Box::new(agent.clone()),
             });
             created.push(agent);
         }
@@ -2215,7 +2217,7 @@ impl HubRunner {
             .set_agent_state(id, state)?
             .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
         self.emit_sse(HubSseEvent::AgentUpdated {
-            agent: updated.clone(),
+            agent: Box::new(updated.clone()),
         });
         self.record_audit(
             AuditEvent::operator(ACTION_AGENT_STATE)
@@ -4125,7 +4127,9 @@ impl HubRunner {
                     ..Default::default()
                 },
             ) {
-                self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+                self.emit_sse(HubSseEvent::AgentUpdated {
+                    agent: Box::new(updated),
+                });
             }
         }
         Ok(())
@@ -4204,7 +4208,9 @@ impl HubRunner {
                     update.agent_rules,
                 );
             }
-            self.emit_sse(HubSseEvent::AgentUpdated { agent: updated });
+            self.emit_sse(HubSseEvent::AgentUpdated {
+                agent: Box::new(updated),
+            });
         }
         Ok(())
     }

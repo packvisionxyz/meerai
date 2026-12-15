@@ -390,6 +390,7 @@ impl HubSupervisor {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_run_full_with_images(
         &self,
         agent: &HubAgent,
