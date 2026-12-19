@@ -498,6 +498,45 @@ async fn harness_builds_requests_from_projection() {
 }
 
 #[tokio::test]
+async fn reasoning_completes_before_the_agent_message() {
+    let streamer = Arc::new(FakeStreamer::new(vec![vec![
+        ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "thinking first".to_string(),
+        }),
+        ChatStreamEvent::Chunk(StreamChunk {
+            content: "answer".to_string(),
+        }),
+        ChatStreamEvent::End(text_end("answer")),
+    ]]));
+
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer,
+        "gpt-4o-mini",
+        vec![],
+        "Be precise.",
+        MultiTurnAgentConfig::default(),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let mut completed = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::ItemCompleted { item } = event {
+            match item {
+                SessionItem::Reasoning { .. } => completed.push("reasoning"),
+                SessionItem::AgentMessage { .. } => completed.push("message"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(completed, vec!["reasoning", "message"]);
+}
+
+#[tokio::test]
 async fn projection_cache_reflects_new_events() {
     let streamer = Arc::new(FakeStreamer::new(Vec::new()));
     let session = memory_session();

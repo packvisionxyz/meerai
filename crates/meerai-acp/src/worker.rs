@@ -527,19 +527,19 @@ impl AcpTurnState {
         let Some(turn) = self.turn.take() else {
             return emission;
         };
-        if let Some(id) = turn.text_item {
-            emission.events.push(AgentEvent::ItemCompleted {
-                item: SessionItem::AgentMessage {
-                    id,
-                    text: turn.text.clone(),
-                },
-            });
-        }
         if let Some(id) = turn.reasoning_item {
             emission.events.push(AgentEvent::ItemCompleted {
                 item: SessionItem::Reasoning {
                     id,
                     summary: turn.reasoning.clone(),
+                },
+            });
+        }
+        if let Some(id) = turn.text_item {
+            emission.events.push(AgentEvent::ItemCompleted {
+                item: SessionItem::AgentMessage {
+                    id,
+                    text: turn.text.clone(),
                 },
             });
         }

@@ -1037,19 +1037,19 @@ impl MultiTurnAgent {
                 collected.text
             };
 
-            if !final_text.is_empty() {
-                let _ = event_tx.send(AgentEvent::ItemCompleted {
-                    item: SessionItem::AgentMessage {
-                        id: collected.text_item_id.unwrap_or_default(),
-                        text: final_text.clone(),
-                    },
-                });
-            }
             if !collected.reasoning.is_empty() {
                 let _ = event_tx.send(AgentEvent::ItemCompleted {
                     item: SessionItem::Reasoning {
                         id: collected.reasoning_item_id.unwrap_or_default(),
                         summary: collected.reasoning.clone(),
+                    },
+                });
+            }
+            if !final_text.is_empty() {
+                let _ = event_tx.send(AgentEvent::ItemCompleted {
+                    item: SessionItem::AgentMessage {
+                        id: collected.text_item_id.unwrap_or_default(),
+                        text: final_text.clone(),
                     },
                 });
             }

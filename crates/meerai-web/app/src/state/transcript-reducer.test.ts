@@ -249,6 +249,30 @@ describe("transcriptReducer golden parity", () => {
     ).toEqual(["toolCall", "notice", "toolCall"])
   })
 
+  it("keeps a reasoning entry above the assistant message it precedes", () => {
+    const blocks = groupTranscriptBlocks([
+      {
+        type: "assistant",
+        data: {
+          id: "r-1",
+          text: "",
+          reasoning: "thinking first",
+          atMs: 1,
+        },
+      },
+      {
+        type: "assistant",
+        data: { id: "m-1", text: "answer", reasoning: "", atMs: 2 },
+      },
+    ])
+    expect(blocks.map((b) => b.type)).toEqual(["activityDigest", "assistant"])
+    expect(
+      blocks[0].type === "activityDigest"
+        ? blocks[0].items.map((i) => i.kind)
+        : [],
+    ).toEqual(["reasoning"])
+  })
+
   it("tracks turnActivityUpdated, preserves on turnCompleted, and clears on turnStarted/sessionReset", () => {
     let state = createInitialAgentState()
     state = reduceAgentState(state, {
