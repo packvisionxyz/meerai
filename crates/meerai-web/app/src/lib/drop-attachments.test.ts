@@ -2,7 +2,10 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  imageAttachmentPath,
+  MAX_SENT_IMAGE_BYTES,
   MEERAI_ATTACHMENT_MIME,
+  readImagePart,
   resolveCapturedDropAttachments,
   resolveDroppedPath,
 } from "./drop-attachments.ts"
@@ -164,5 +167,104 @@ describe("drop-attachments", () => {
     )
     expect(resolved).toEqual([{ path: "meerai-host/src/lib.rs", kind: "file" }])
     expect(MEERAI_ATTACHMENT_MIME).toBe("application/x-meerai-attachment")
+  })
+
+  it("keeps the bare name for a dropped image outside the workspace", async () => {
+    const resolved = await resolveCapturedDropAttachments(
+      {
+        customAttachmentJson: "",
+        uriList: "",
+        plainText: "",
+        entries: [
+          {
+            name: "Screenshot 2026-12-19 at 11.40.00.png",
+            kindHint: "file",
+            imagePromise: Promise.resolve({
+              imageBase64: "iVBORw0KGgo=",
+              mimeType: "image/png",
+            }),
+          },
+        ],
+      },
+      FILES,
+      DIRS,
+      "/repo/demo",
+    )
+    expect(resolved).toEqual([
+      {
+        path: "Screenshot 2026-12-19 at 11.40.00.png",
+        kind: "file",
+        imageBase64: "iVBORw0KGgo=",
+        mimeType: "image/png",
+      },
+    ])
+  })
+
+  it("resolves a dropped workspace image to its workspace path", () => {
+    expect(
+      imageAttachmentPath("logo.png", ["assets/logo.png"], "/repo/demo"),
+    ).toBe("/repo/demo/assets/logo.png")
+    expect(imageAttachmentPath("file:///tmp/shot.png", [], "/repo/demo")).toBe(
+      "/tmp/shot.png",
+    )
+  })
+
+  it("falls back to the path when the image read fails", async () => {
+    const resolved = await resolveCapturedDropAttachments(
+      {
+        customAttachmentJson: "",
+        uriList: "",
+        plainText: "",
+        entries: [
+          {
+            name: "gone.png",
+            kindHint: "file",
+            imagePromise: Promise.reject(new Error("NotReadableError")),
+          },
+        ],
+      },
+      FILES,
+      DIRS,
+      "/repo/demo",
+    )
+    expect(resolved).toEqual([{ path: "/repo/demo/gone.png", kind: "file" }])
+  })
+
+  it("reads small images without changing their bytes", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const part = await readImagePart(
+      new File([bytes], "shot.png", { type: "image/png" }),
+    )
+    expect(part).toEqual({ imageBase64: "iVBORw==", mimeType: "image/png" })
+  })
+
+  it("infers the image type from the extension when the browser omits it", async () => {
+    const part = await readImagePart(
+      new File([new Uint8Array([1, 2, 3])], "shot.JPG", { type: "" }),
+    )
+    expect(part).toEqual({ imageBase64: "AQID", mimeType: "image/jpeg" })
+  })
+
+  it("returns null for non-images, unreadable files, and oversized images it cannot resize", async () => {
+    expect(
+      await readImagePart(
+        new File(["text"], "notes.txt", { type: "text/plain" }),
+      ),
+    ).toBeNull()
+
+    const unreadable = new File([new Uint8Array([1])], "gone.png", {
+      type: "image/png",
+    })
+    Object.defineProperty(unreadable, "arrayBuffer", {
+      value: () => Promise.reject(new Error("NotReadableError")),
+    })
+    expect(await readImagePart(unreadable)).toBeNull()
+
+    const oversized = new File(
+      [new Uint8Array(MAX_SENT_IMAGE_BYTES + 1)],
+      "big.png",
+      { type: "image/png" },
+    )
+    expect(await readImagePart(oversized)).toBeNull()
   })
 })

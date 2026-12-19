@@ -289,7 +289,7 @@ selected direct production edges. The diagram and build surfaces are in
 - Sessions live in `$XDG_DATA_HOME/meerai/meerai.db` (`MEERAI_DB_PATH` overrides
   the file). `sessions`, `session_events`, `session_events_fts`,
   `session_blobs`, and `session_snapshots` hold metadata, the append-only event
-  log, spilled output, and checkpoints. Only `session.lock` remains in
+  log, spilled output and prompt images, and checkpoints. Only `session.lock` remains in
   `sessions/<id>/`. Dirs `0700`, files `0600` on Unix. `--continue` picks the
   most recently updated non-child session (falls back to the newest overall
   when only children exist).
@@ -377,6 +377,13 @@ implementation invariants.
   avoids redundant `genai` conversions when tool sets stay unchanged, and
   `step_index > 0` appends newly loaded MCP tools without busting earlier
   cached prefixes.
+- Prompt images are stored once with `Session::put_image` under an
+  `image-<sha256>.<ext>` key in `session_blobs`. The user message logs a
+  `ContentBlock::Image` reference, never the bytes. `derive_messages` loads the
+  base64 into a per-session cache and emits a `genai` binary part; a missing
+  blob becomes a text notice. Forks and `memory_fork` copy the image blobs
+  that their inherited events reference. Context estimates count each image
+  as `IMAGE_TOKEN_ESTIMATE` tokens.
 - `context.prompt_caching` (default true) sets request-level
   `CacheControl::Ephemeral` and applies rolling message cache breakpoints
   (`apply_rolling_cache_breakpoints`) on the last two `User`/`Tool` messages per

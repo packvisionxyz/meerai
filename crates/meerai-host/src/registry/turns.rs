@@ -86,6 +86,7 @@ fn format_attachment_lines(attachments: &[PromptAttachment]) -> String {
         .iter()
         .map(|item| {
             let label = match item.kind {
+                PromptAttachmentKind::File if item.image_base64.is_some() => "image",
                 PromptAttachmentKind::File => "file",
                 PromptAttachmentKind::Dir => "dir",
             };
@@ -93,6 +94,22 @@ fn format_attachment_lines(attachments: &[PromptAttachment]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn steer_attachments(attachments: Vec<PromptAttachment>) -> Vec<PromptAttachment> {
+    attachments
+        .into_iter()
+        .filter_map(|mut item| {
+            if item.image_base64.is_none() {
+                return Some(item);
+            }
+            item.image_base64 = None;
+            item.mime_type = None;
+            std::path::Path::new(&item.path)
+                .is_absolute()
+                .then_some(item)
+        })
+        .collect()
 }
 
 pub fn attachment_images(attachments: &[PromptAttachment]) -> Vec<meerai_agents::PromptImage> {
@@ -318,7 +335,7 @@ impl SessionRegistry {
         display: Option<String>,
         attachments: Vec<PromptAttachment>,
     ) -> Result<(), HostError> {
-        let normalized = normalize_prompt_attachments(&attachments)?;
+        let normalized = steer_attachments(normalize_prompt_attachments(&attachments)?);
         if prompt.trim().is_empty() && normalized.is_empty() {
             return Err(HostError::EmptyPrompt);
         }

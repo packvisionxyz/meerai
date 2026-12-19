@@ -70,11 +70,68 @@ pub struct PromptSection {
     pub content: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ImageMime {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/gif")]
+    Gif,
+    #[serde(rename = "image/webp")]
+    Webp,
+}
+
+impl ImageMime {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "image/png" => Some(Self::Png),
+            "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
+            "image/gif" => Some(Self::Gif),
+            "image/webp" => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Gif => "gif",
+            Self::Webp => "webp",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageRef {
+    pub blob_key: String,
+    pub mime_type: ImageMime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ImageRef {
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.blob_key)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum ContentBlock {
     Text(String),
     Reasoning(String),
+    Image(ImageRef),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +499,43 @@ mod tests {
         };
         let raw = serde_json::to_string(&logged).unwrap();
         assert!(!raw.contains("call_signatures"), "{raw}");
+    }
+
+    #[test]
+    fn image_block_serializes_as_a_blob_reference() {
+        let block = ContentBlock::Image(ImageRef {
+            blob_key: "image-abc.png".to_string(),
+            mime_type: ImageMime::Png,
+            name: Some("shot.png".to_string()),
+        });
+        let raw = serde_json::to_string(&block).unwrap();
+        assert_eq!(
+            raw,
+            r#"{"type":"image","data":{"blob_key":"image-abc.png","mime_type":"image/png","name":"shot.png"}}"#
+        );
+        assert_eq!(serde_json::from_str::<ContentBlock>(&raw).unwrap(), block);
+    }
+
+    #[test]
+    fn legacy_user_message_without_images_still_parses() {
+        let legacy = r#"{"seq":2,"event":{"type":"user_message","source":"user","content":[{"type":"text","data":"hello"}]}}"#;
+        let logged: LoggedEvent = serde_json::from_str(legacy).unwrap();
+        assert_eq!(
+            logged.event,
+            SessionEvent::UserMessage {
+                source: InputSource::User,
+                content: vec![ContentBlock::Text("hello".to_string())],
+            }
+        );
+    }
+
+    #[test]
+    fn image_mime_parses_only_supported_types() {
+        assert_eq!(ImageMime::parse(" IMAGE/PNG "), Some(ImageMime::Png));
+        assert_eq!(ImageMime::parse("image/jpg"), Some(ImageMime::Jpeg));
+        assert_eq!(ImageMime::parse("image/svg+xml"), None);
+        assert_eq!(ImageMime::Webp.as_str(), "image/webp");
+        assert_eq!(ImageMime::Jpeg.extension(), "jpg");
     }
 
     #[test]

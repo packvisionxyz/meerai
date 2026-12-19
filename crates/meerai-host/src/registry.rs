@@ -2490,13 +2490,44 @@ mod tests {
             AgentCommand::SubmitPromptWithImages { prompt, images } => {
                 assert_eq!(
                     prompt,
-                    "what is in this image?\n\nAttached context:\n- [file] shot.png"
+                    "what is in this image?\n\nAttached context:\n- [image] shot.png"
                 );
                 assert_eq!(images.len(), 1);
                 assert_eq!(images[0].mime_type, "image/png");
             }
             other => panic!("expected multimodal submit command, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn steering_drops_image_data_and_pasted_images() {
+        let registry = SessionRegistry::new();
+        let mut worker = open_test_session(&registry, "ses-steer-image", None, Vec::new());
+        registry
+            .submit_prompt(&worker.session_id, "start".to_string(), None)
+            .unwrap();
+        let _ = worker.cmd_rx.try_recv().unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"png-bytes");
+        let image = |path: &str| PromptAttachment {
+            path: path.to_string(),
+            kind: PromptAttachmentKind::File,
+            image_base64: Some(encoded.clone()),
+            mime_type: Some("image/png".to_string()),
+        };
+        registry
+            .steer_prompt_with_attachments(
+                &worker.session_id,
+                "also check this".to_string(),
+                None,
+                vec![image("/repo/assets/logo.png"), image("Screenshot.png")],
+            )
+            .unwrap();
+        assert_eq!(
+            worker.cmd_rx.try_recv().unwrap(),
+            AgentCommand::Steer(
+                "also check this\n\nAttached context:\n- [file] /repo/assets/logo.png".to_string()
+            )
+        );
     }
 
     #[tokio::test]

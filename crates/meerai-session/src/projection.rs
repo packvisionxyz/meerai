@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use genai::chat::{
     ChatMessage, ContentPart, MessageContent, ToolCall as GenaiToolCall, ToolResponse,
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compaction::{COMPACTED_MARKER, summary_message};
 use crate::context::{pinned_turns, turn_is_pinned};
-use crate::event::{ContentBlock, InputSource, LoggedEvent, Seq, SeqRange, SessionEvent};
+use crate::event::{ContentBlock, ImageRef, InputSource, LoggedEvent, Seq, SeqRange, SessionEvent};
 use crate::ids::{CallId, TurnId};
 
 fn default_clear_epoch_turns() -> usize {
@@ -66,6 +67,14 @@ pub(crate) fn should_clear_tool_result(
 }
 
 pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec<ChatMessage> {
+    derive_messages_with_images(events, policy, &|_| None)
+}
+
+pub fn derive_messages_with_images(
+    events: &[LoggedEvent],
+    policy: &ProjectionPolicy,
+    images: &dyn Fn(&ImageRef) -> Option<Arc<str>>,
+) -> Vec<ChatMessage> {
     let shadowed = shadowed_ranges(events);
     let summaries = pending_summaries(events, &shadowed);
     let pinned = pinned_turns(events);
@@ -122,9 +131,8 @@ pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec
                 if policy.strip_ephemera && stale_ephemera {
                     continue;
                 }
-                let text = join_text(content, false);
-                if !text.is_empty() {
-                    messages.push(ChatMessage::user(text));
+                if let Some(content) = user_content(content, images) {
+                    messages.push(ChatMessage::user(content));
                 }
             }
             SessionEvent::AssistantMessage {
@@ -356,6 +364,41 @@ pub fn join_text_blocks(blocks: &[ContentBlock]) -> String {
     join_text(blocks, false)
 }
 
+pub fn image_refs(blocks: &[ContentBlock]) -> impl Iterator<Item = &ImageRef> {
+    blocks.iter().filter_map(|block| match block {
+        ContentBlock::Image(image) => Some(image),
+        ContentBlock::Text(_) | ContentBlock::Reasoning(_) => None,
+    })
+}
+
+fn image_omitted_notice(image: &ImageRef) -> String {
+    format!("[image attachment: {}; image data omitted]", image.label())
+}
+
+fn user_content(
+    blocks: &[ContentBlock],
+    images: &dyn Fn(&ImageRef) -> Option<Arc<str>>,
+) -> Option<MessageContent> {
+    let text = join_text(blocks, false);
+    let mut refs = image_refs(blocks).peekable();
+    if refs.peek().is_none() {
+        return (!text.is_empty()).then(|| MessageContent::from_text(text));
+    }
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(ContentPart::Text(text));
+    }
+    for image in refs {
+        parts.push(match images(image) {
+            Some(data) => {
+                ContentPart::from_binary_base64(image.mime_type.as_str(), data, image.name.clone())
+            }
+            None => ContentPart::Text(image_omitted_notice(image)),
+        });
+    }
+    Some(MessageContent::from_parts(parts))
+}
+
 fn join_text(blocks: &[ContentBlock], keep_reasoning: bool) -> String {
     blocks
         .iter()
@@ -363,6 +406,7 @@ fn join_text(blocks: &[ContentBlock], keep_reasoning: bool) -> String {
             ContentBlock::Text(text) => Some(text.as_str()),
             ContentBlock::Reasoning(text) if keep_reasoning => Some(text.as_str()),
             ContentBlock::Reasoning(_) => None,
+            ContentBlock::Image(_) => None,
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -413,6 +457,65 @@ mod tests {
             source: InputSource::RuntimeContext,
             content: vec![ContentBlock::Text(text.to_string())],
         }
+    }
+
+    fn user_with_image(text: &str) -> SessionEvent {
+        SessionEvent::UserMessage {
+            source: InputSource::User,
+            content: vec![
+                ContentBlock::Text(text.to_string()),
+                ContentBlock::Image(ImageRef {
+                    blob_key: "image-1.png".to_string(),
+                    mime_type: crate::event::ImageMime::Png,
+                    name: Some("shot.png".to_string()),
+                }),
+            ],
+        }
+    }
+
+    #[test]
+    fn user_images_become_binary_parts_when_resolved() {
+        let events = vec![logged(1, user_with_image("look"))];
+        let messages =
+            derive_messages_with_images(&events, &ProjectionPolicy::default(), &|image| {
+                (image.blob_key == "image-1.png").then(|| Arc::from("iVBORw0KGgo="))
+            });
+        assert_eq!(messages.len(), 1);
+        let parts = messages[0].content.parts();
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(&parts[0], ContentPart::Text(text) if text == "look"));
+        match &parts[1] {
+            ContentPart::Binary(binary) => {
+                assert_eq!(binary.content_type, "image/png");
+                assert_eq!(binary.name.as_deref(), Some("shot.png"));
+                assert!(matches!(
+                    &binary.source,
+                    genai::chat::BinarySource::Base64(data) if &**data == "iVBORw0KGgo="
+                ));
+            }
+            other => panic!("expected binary part, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unresolved_user_images_become_a_text_notice() {
+        let events = vec![logged(1, user_with_image("look"))];
+        let messages = derive_messages(&events, &ProjectionPolicy::default());
+        assert_eq!(
+            messages[0].content.texts(),
+            vec!["look", "[image attachment: shot.png; image data omitted]"]
+        );
+        assert!(!messages[0].content.contains_binary());
+    }
+
+    #[test]
+    fn text_only_user_messages_keep_a_single_text_part() {
+        let events = vec![logged(1, user("hello"))];
+        let messages = derive_messages_with_images(&events, &ProjectionPolicy::default(), &|_| {
+            panic!("no image lookups for text-only messages")
+        });
+        assert_eq!(messages[0].content.parts().len(), 1);
+        assert_eq!(messages[0].content.first_text(), Some("hello"));
     }
 
     fn assistant(content: Vec<ContentBlock>, tool_calls: Vec<ToolCall>) -> SessionEvent {

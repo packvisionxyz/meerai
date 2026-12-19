@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +20,7 @@ use crate::event::{
     TurnEndReason, Usage,
 };
 use crate::ids::{CallId, SessionId, TurnId};
-use crate::projection::{ProjectionPolicy, derive_messages, shadowed_ranges};
+use crate::projection::{ProjectionPolicy, shadowed_ranges};
 use crate::{perms, storage};
 
 mod append;
@@ -226,6 +227,7 @@ struct SessionInner {
     dir: Option<PathBuf>,
     config: Option<SessionConfig>,
     store: Store,
+    image_cache: RwLock<HashMap<String, Arc<str>>>,
     events: RwLock<Vec<LoggedEvent>>,
     meta: RwLock<SessionMeta>,
     next_seq: AtomicU64,
@@ -913,6 +915,117 @@ mod tests {
             usage: Usage::default(),
             stream_digest: StreamDigest::default(),
         }
+    }
+
+    const SHOT_BASE64: &str = "iVBORw0KGgo=";
+
+    async fn append_image_turn(session: &Session, turn: &TurnId) {
+        let blob_key = session
+            .put_image(SHOT_BASE64.to_string(), crate::event::ImageMime::Png)
+            .await
+            .unwrap();
+        session.append(started(turn)).await.unwrap();
+        session
+            .append(SessionEvent::UserMessage {
+                source: InputSource::User,
+                content: vec![
+                    ContentBlock::Text("look".to_string()),
+                    ContentBlock::Image(crate::event::ImageRef {
+                        blob_key,
+                        mime_type: crate::event::ImageMime::Png,
+                        name: Some("shot.png".to_string()),
+                    }),
+                ],
+            })
+            .await
+            .unwrap();
+        session.append(ended(turn)).await.unwrap();
+    }
+
+    fn sent_image(session: &Session) -> Option<String> {
+        session
+            .derive_messages(&ProjectionPolicy::default())
+            .iter()
+            .flat_map(|message| message.content.binaries())
+            .find_map(|binary| match &binary.source {
+                genai::chat::BinarySource::Base64(data) => Some(data.to_string()),
+                genai::chat::BinarySource::Url(_) => None,
+            })
+    }
+
+    #[tokio::test]
+    async fn stored_images_survive_a_reopen() {
+        let root = temp_root("image-reopen");
+        let config = config(&root);
+        let id = SessionId::new();
+        let session = Session::open_or_create(&config, id.clone(), PathBuf::from("/tmp/workspace"))
+            .await
+            .unwrap();
+        append_image_turn(&session, &TurnId::new()).await;
+        assert_eq!(sent_image(&session).as_deref(), Some(SHOT_BASE64));
+        session.flush().await.unwrap();
+        drop(session);
+
+        let reopened = Session::open(&config, id, PathBuf::from("/tmp/workspace"))
+            .await
+            .unwrap();
+        assert_eq!(sent_image(&reopened).as_deref(), Some(SHOT_BASE64));
+
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forks_copy_the_images_they_inherit() {
+        let root = temp_root("image-fork");
+        let config = config(&root);
+        let source_id = SessionId::new();
+        let source =
+            Session::open_or_create(&config, source_id.clone(), PathBuf::from("/tmp/workspace"))
+                .await
+                .unwrap();
+        let turn = TurnId::new();
+        append_image_turn(&source, &turn).await;
+        source.flush().await.unwrap();
+
+        let forked = Session::fork(&config, &source, &turn).await.unwrap();
+        assert_eq!(sent_image(&forked).as_deref(), Some(SHOT_BASE64));
+        let latest = Session::fork_latest(&config, &source).await.unwrap();
+        assert_eq!(sent_image(&latest).as_deref(), Some(SHOT_BASE64));
+        let btw = Session::memory_fork(&config, &source_id).await.unwrap();
+        assert_eq!(sent_image(&btw).as_deref(), Some(SHOT_BASE64));
+
+        drop(source);
+        let stored = Session::fork_stored(&config, &source_id, Some(&turn))
+            .await
+            .unwrap();
+        assert_eq!(sent_image(&stored).as_deref(), Some(SHOT_BASE64));
+
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_image_blobs_project_as_a_notice() {
+        let session = Session::memory(SessionId::new(), PathBuf::from("/tmp/workspace"));
+        let turn = TurnId::new();
+        session.append(started(&turn)).await.unwrap();
+        session
+            .append(SessionEvent::UserMessage {
+                source: InputSource::User,
+                content: vec![ContentBlock::Image(crate::event::ImageRef {
+                    blob_key: "image-missing.png".to_string(),
+                    mime_type: crate::event::ImageMime::Png,
+                    name: None,
+                })],
+            })
+            .await
+            .unwrap();
+        session.append(ended(&turn)).await.unwrap();
+
+        let messages = session.derive_messages(&ProjectionPolicy::default());
+        assert_eq!(
+            messages[0].content.texts(),
+            vec!["[image attachment: image-missing.png; image data omitted]"]
+        );
     }
 
     #[tokio::test]

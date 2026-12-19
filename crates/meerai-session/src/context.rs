@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::blob::estimate_tokens;
+use crate::blob::{IMAGE_TOKEN_ESTIMATE, estimate_tokens};
 use crate::event::{ContentBlock, InputSource, LoggedEvent, SessionEvent};
 use crate::ids::TurnId;
 use crate::projection::{ProjectionPolicy, is_shadowed, shadowed_ranges, should_clear_tool_result};
@@ -141,8 +141,14 @@ pub fn context_breakdown(
                     continue;
                 }
                 for block in content {
-                    if let ContentBlock::Text(text) = block {
-                        breakdown.user_messages_tokens += estimate_tokens(text);
+                    match block {
+                        ContentBlock::Text(text) => {
+                            breakdown.user_messages_tokens += estimate_tokens(text);
+                        }
+                        ContentBlock::Image(_) => {
+                            breakdown.user_messages_tokens += IMAGE_TOKEN_ESTIMATE;
+                        }
+                        ContentBlock::Reasoning(_) => {}
                     }
                 }
             }
@@ -160,6 +166,7 @@ pub fn context_breakdown(
                         ContentBlock::Reasoning(text) => {
                             breakdown.reasoning_tokens += estimate_tokens(text)
                         }
+                        ContentBlock::Image(_) => {}
                     }
                 }
                 for call in tool_calls {

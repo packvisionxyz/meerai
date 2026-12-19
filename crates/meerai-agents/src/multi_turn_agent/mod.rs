@@ -29,9 +29,10 @@ use meerai_policy::{
 };
 use meerai_session::{
     ApprovalPreview, BreakerAction, BreakerKind, CompactionId, CompactionResult, CompactionTrigger,
-    ContentBlock, ContextBreakdown, InputSource, ProjectionPolicy, PromptSection, SessionEvent,
-    StepFinish, StepId, StreamDigest, Usage, apply_spill, context_breakdown, derive_messages,
-    estimate_tokens, has_open_compaction, plan_compaction_boundary, summary_message,
+    ContentBlock, ContextBreakdown, IMAGE_TOKEN_ESTIMATE, ImageMime, ImageRef, InputSource,
+    ProjectionPolicy, PromptSection, SessionEvent, StepFinish, StepId, StreamDigest, Usage,
+    apply_spill, context_breakdown, derive_messages, estimate_tokens, has_open_compaction,
+    plan_compaction_boundary, summary_message,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;

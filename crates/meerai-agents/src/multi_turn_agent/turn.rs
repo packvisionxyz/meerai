@@ -444,11 +444,12 @@ impl MultiTurnAgent {
             return (turn_id, Err(TurnError::config(anyhow!(reason))));
         }
         self.sync_system_message(event_tx).await;
+        let user_content = self.user_message_content(prompt, &images, event_tx).await;
         self.log_event(
             event_tx,
             SessionEvent::UserMessage {
                 source: InputSource::User,
-                content: vec![ContentBlock::Text(prompt.to_string())],
+                content: user_content,
             },
         )
         .await;
@@ -540,6 +541,49 @@ impl MultiTurnAgent {
         } else {
             self.heal_chat_history_dangling_tool_calls();
         }
+    }
+
+    async fn user_message_content(
+        &self,
+        prompt: &str,
+        images: &[PromptImage],
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> Vec<ContentBlock> {
+        let mut content = vec![ContentBlock::Text(prompt.to_string())];
+        let Some(harness) = &self.harness else {
+            return content;
+        };
+        for image in images {
+            let label = image.name.as_deref().unwrap_or("image");
+            let Some(mime_type) = ImageMime::parse(&image.mime_type) else {
+                content.push(ContentBlock::Text(format!(
+                    "[image attachment {label} was not sent: unsupported type {}]",
+                    image.mime_type
+                )));
+                continue;
+            };
+            match harness
+                .session
+                .put_image(image.image_base64.clone(), mime_type)
+                .await
+            {
+                Ok(blob_key) => content.push(ContentBlock::Image(ImageRef {
+                    blob_key,
+                    mime_type,
+                    name: image.name.clone(),
+                })),
+                Err(error) => {
+                    let _ = event_tx.send(AgentEvent::Error {
+                        code: ErrorCode::Internal,
+                        message: format!("failed to store image attachment {label}: {error:#}"),
+                    });
+                    content.push(ContentBlock::Text(format!(
+                        "[image attachment {label} could not be stored and was not sent]"
+                    )));
+                }
+            }
+        }
+        content
     }
 
     async fn stream_turn(

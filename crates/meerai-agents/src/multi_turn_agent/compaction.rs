@@ -21,7 +21,8 @@ pub(super) fn estimate_context_tokens(messages: &[ChatMessage]) -> u64 {
                 .iter()
                 .map(|response| estimate_tokens(&response.content))
                 .sum();
-            estimate_tokens(&message_text(message)) + calls + results
+            let images = message.content.binaries().len() as u64 * IMAGE_TOKEN_ESTIMATE;
+            estimate_tokens(&message_text(message)) + calls + results + images
         })
         .sum()
 }

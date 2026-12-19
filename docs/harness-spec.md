@@ -170,7 +170,7 @@ Rules:
 ├── sessions                   # id, project root, cwd, git, title, model, mode, lineage, timestamps
 ├── session_events             # append-only event rows, ordered by (session_id, seq)
 ├── session_events_fts         # FTS5 projection of event text
-├── session_blobs              # zstd spilled tool outputs
+├── session_blobs              # zstd spilled tool outputs and prompt images
 ├── session_snapshots          # checkpoint rows: turn_id, rel_path, existed, zstd content
 └── meta                       # schema version and vault key envelope
 ~/.local/share/meerai/sessions/<session-id>/session.lock   # one worker lock per session

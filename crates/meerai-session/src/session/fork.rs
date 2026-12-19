@@ -8,7 +8,15 @@ impl Session {
     ) -> Result<Session> {
         let events = source.events();
         let meta = source.meta();
-        Self::fork_from_parts(config, source.id(), &meta, &events, Some(boundary_turn)).await
+        Self::fork_from_parts(
+            config,
+            source.id(),
+            &meta,
+            &events,
+            Some(boundary_turn),
+            source.blob_store(),
+        )
+        .await
     }
     pub async fn fork_stored(
         config: &SessionConfig,
@@ -16,7 +24,16 @@ impl Session {
         boundary_turn: Option<&TurnId>,
     ) -> Result<Session> {
         let (meta, events) = read_sqlite_session(config, source_id).await?;
-        Self::fork_from_parts(config, source_id, &meta, &events, boundary_turn).await
+        let source_blobs = stored_blob_store(config, source_id).await?;
+        Self::fork_from_parts(
+            config,
+            source_id,
+            &meta,
+            &events,
+            boundary_turn,
+            source_blobs,
+        )
+        .await
     }
     pub async fn stored_meta(config: &SessionConfig, id: &SessionId) -> Result<SessionMeta> {
         Ok(read_sqlite_session(config, id).await?.0)
@@ -28,6 +45,8 @@ impl Session {
         }
         let session = Self::memory(SessionId::new(), source_meta.cwd.clone());
         session.append_preserved(&events).await?;
+        let source_blobs = stored_blob_store(config, source_id).await?;
+        copy_image_blobs(source_blobs, &session, &events).await?;
         session
             .update_meta(|meta| {
                 meta.provider = source_meta.provider;
@@ -44,6 +63,7 @@ impl Session {
         source_meta: &SessionMeta,
         events: &[LoggedEvent],
         boundary_turn: Option<&TurnId>,
+        source_blobs: Option<BlobStore>,
     ) -> Result<Session> {
         let resolved_boundary = match boundary_turn {
             Some(turn) => turn.clone(),
@@ -59,7 +79,7 @@ impl Session {
         let cwd = source_meta.cwd.clone();
 
         let session = Self::open_or_create(config, SessionId::new(), cwd).await?;
-        if let Err(error) = Self::fill_forked(
+        let filled = match Self::fill_forked(
             &session,
             source_id,
             inherited_event_count,
@@ -70,6 +90,10 @@ impl Session {
         )
         .await
         {
+            Ok(()) => copy_image_blobs(source_blobs, &session, &prefix).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = filled {
             discard_session(&session).await;
             return Err(error);
         }
@@ -99,7 +123,15 @@ impl Session {
     pub async fn fork_latest(config: &SessionConfig, source: &Session) -> Result<Session> {
         let events = source.events();
         let meta = source.meta();
-        Self::fork_from_parts(config, source.id(), &meta, &events, None).await
+        Self::fork_from_parts(
+            config,
+            source.id(),
+            &meta,
+            &events,
+            None,
+            source.blob_store(),
+        )
+        .await
     }
     pub async fn create_child(
         &self,
@@ -197,4 +229,37 @@ pub(super) fn reset_inherited_usage(event: &mut SessionEvent) {
         }
         _ => {}
     }
+}
+async fn stored_blob_store(config: &SessionConfig, id: &SessionId) -> Result<Option<BlobStore>> {
+    let root = config.root.clone();
+    let id = id.clone();
+    storage::blocking(move || Ok(storage::read_only(&root)?.map(|store| BlobStore::new(store, id))))
+        .await
+}
+pub(super) fn referenced_image_keys(events: &[LoggedEvent]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for logged in events {
+        if let SessionEvent::UserMessage { content, .. } = &logged.event {
+            for image in crate::projection::image_refs(content) {
+                if !keys.contains(&image.blob_key) {
+                    keys.push(image.blob_key.clone());
+                }
+            }
+        }
+    }
+    keys
+}
+async fn copy_image_blobs(
+    source: Option<BlobStore>,
+    target: &Session,
+    events: &[LoggedEvent],
+) -> Result<()> {
+    let keys = referenced_image_keys(events);
+    let (Some(source), Some(target)) = (source, target.blob_store()) else {
+        return Ok(());
+    };
+    if keys.is_empty() {
+        return Ok(());
+    }
+    storage::blocking(move || source.copy_into(&target, &keys)).await
 }

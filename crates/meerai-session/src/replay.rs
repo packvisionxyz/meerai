@@ -99,7 +99,7 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
                     .iter()
                     .filter_map(|block| match block {
                         ContentBlock::Reasoning(text) => Some(text.as_str()),
-                        ContentBlock::Text(_) => None,
+                        ContentBlock::Text(_) | ContentBlock::Image(_) => None,
                     })
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()

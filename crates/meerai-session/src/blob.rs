@@ -1,4 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write;
 use std::hash::{Hash, Hasher};
 
 use anyhow::{Context, Result};
@@ -6,8 +7,12 @@ use meerai_core::env::now_millis;
 use meerai_core::text::{ceil_char_boundary, floor_char_boundary};
 use meerai_store::Store;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
+use crate::event::ImageMime;
 use crate::ids::SessionId;
+
+const IMAGE_KEY_PREFIX: &str = "image-";
 
 #[derive(Clone)]
 pub struct BlobStore {
@@ -22,9 +27,43 @@ impl BlobStore {
 
     pub fn put(&self, content: &str) -> Result<String> {
         let key = blob_key(content);
+        self.put_keyed(&key, content)?;
+        Ok(key)
+    }
+
+    pub fn put_image(&self, base64: &str, mime: ImageMime) -> Result<String> {
+        let key = image_blob_key(base64, mime);
+        self.put_keyed(&key, base64)?;
+        Ok(key)
+    }
+
+    pub fn copy_into(&self, target: &BlobStore, keys: &[String]) -> Result<()> {
+        for key in keys {
+            let stored: Option<(i64, Vec<u8>)> = self.store.read(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT byte_len, content_zstd FROM session_blobs WHERE session_id = ?1 AND blob_key = ?2",
+                        params![self.session_id.as_str(), key],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?)
+            })?;
+            let Some((byte_len, compressed)) = stored else {
+                continue;
+            };
+            target.insert_compressed(key, byte_len, &compressed)?;
+        }
+        Ok(())
+    }
+
+    fn put_keyed(&self, key: &str, content: &str) -> Result<()> {
         let compressed =
-            zstd::stream::encode_all(content.as_bytes(), 3).context("compress spilled output")?;
+            zstd::stream::encode_all(content.as_bytes(), 3).context("compress session blob")?;
         let byte_len = i64::try_from(content.len())?;
+        self.insert_compressed(key, byte_len, &compressed)
+    }
+
+    fn insert_compressed(&self, key: &str, byte_len: i64, compressed: &[u8]) -> Result<()> {
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO session_blobs (session_id, blob_key, byte_len, content_zstd, created_at_ms)
@@ -42,8 +81,7 @@ impl BlobStore {
                 ],
             )?;
             Ok(())
-        })?;
-        Ok(key)
+        })
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>> {
@@ -85,6 +123,8 @@ pub struct SpillOutcome {
     pub blob_key: Option<String>,
     pub warning: Option<String>,
 }
+
+pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
 
 pub fn estimate_tokens(text: &str) -> u64 {
     (text.chars().count() as u64).div_ceil(4)
@@ -156,6 +196,22 @@ pub async fn apply_spill(text: &str, budget_tokens: u64, blobs: &BlobStore) -> S
             warning: Some(format!("failed to store spilled output: {err}")),
         },
     }
+}
+
+pub fn is_image_blob_key(key: &str) -> bool {
+    key.starts_with(IMAGE_KEY_PREFIX)
+}
+
+fn image_blob_key(base64: &str, mime: ImageMime) -> String {
+    let digest = Sha256::digest(base64.as_bytes());
+    let mut key = String::with_capacity(IMAGE_KEY_PREFIX.len() + digest.len() * 2 + 5);
+    key.push_str(IMAGE_KEY_PREFIX);
+    for byte in digest {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key.push('.');
+    key.push_str(mime.extension());
+    key
 }
 
 fn blob_key(content: &str) -> String {

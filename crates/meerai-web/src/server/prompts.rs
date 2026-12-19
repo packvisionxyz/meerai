@@ -82,6 +82,19 @@ fn map_prompt_attachments(
     (attachments, notices)
 }
 
+fn steer_image_notices(attachments: &[PromptAttachment]) -> Vec<String> {
+    attachments
+        .iter()
+        .filter(|item| item.image_base64.is_some())
+        .map(|item| {
+            format!(
+                "Attached image {} was not sent: images cannot be added while the agent is running. Send it again after the turn ends.",
+                item.path
+            )
+        })
+        .collect()
+}
+
 pub(super) async fn handle_submit_prompt(
     state: &AppState,
     raw_id: &str,
@@ -130,8 +143,9 @@ pub(super) async fn handle_steer_prompt(
         Err(resp) => return resp,
     };
     let workspace_root = state.opener.workspace_root();
-    let (attachments, attachment_notices) =
+    let (attachments, mut attachment_notices) =
         map_prompt_attachments(prompt_req.attachments, workspace_root.as_deref());
+    attachment_notices.extend(steer_image_notices(&attachments));
     match state.registry.steer_prompt_with_attachments(
         &session_id,
         prompt_req.prompt,
@@ -301,6 +315,31 @@ mod tests {
         assert_eq!(notice, None);
         assert_eq!(hydrated.mime_type.as_deref(), Some("image/png"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn steering_reports_each_image_that_is_not_sent() {
+        let attachments = vec![
+            PromptAttachment {
+                path: "Screenshot.png".to_string(),
+                kind: PromptAttachmentKind::File,
+                image_base64: Some("iVBORw0KGgo=".to_string()),
+                mime_type: Some("image/png".to_string()),
+            },
+            PromptAttachment {
+                path: "src/lib.rs".to_string(),
+                kind: PromptAttachmentKind::File,
+                image_base64: None,
+                mime_type: None,
+            },
+        ];
+        assert_eq!(
+            steer_image_notices(&attachments),
+            vec![
+                "Attached image Screenshot.png was not sent: images cannot be added while the agent is running. Send it again after the turn ends."
+                    .to_string()
+            ]
+        );
     }
 
     #[test]

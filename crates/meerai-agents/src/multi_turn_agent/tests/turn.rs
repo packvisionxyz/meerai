@@ -2877,3 +2877,151 @@ async fn turn_activity_records_wire_frame_and_first_token_timing() {
         Some("content_block_delta")
     );
 }
+
+fn shot_image() -> PromptImage {
+    PromptImage {
+        mime_type: "image/png".to_string(),
+        image_base64: "iVBORw0KGgo=".to_string(),
+        name: Some("shot.png".to_string()),
+    }
+}
+
+fn image_user_message(request: &ChatRequest) -> &ChatMessage {
+    request
+        .messages
+        .iter()
+        .find(|message| message.role == ChatRole::User && message.content.contains_binary())
+        .expect("request carries the image message")
+}
+
+fn assert_shot_image(message: &ChatMessage) {
+    let binaries = message.content.binaries();
+    assert_eq!(binaries.len(), 1);
+    assert_eq!(binaries[0].content_type, "image/png");
+    assert_eq!(binaries[0].name.as_deref(), Some("shot.png"));
+    assert!(matches!(
+        &binaries[0].source,
+        genai::chat::BinarySource::Base64(data) if &**data == "iVBORw0KGgo="
+    ));
+}
+
+#[tokio::test]
+async fn harness_sends_prompt_images_on_every_step() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![tool_call("c1", "hi")]))],
+        vec![ChatStreamEvent::End(text_end("saw it"))],
+    ]));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(EchoToolset)],
+        "Be precise.",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let (_, outcome) = agent
+        .run_turn(
+            "what is this?",
+            vec![shot_image()],
+            &tx,
+            CancellationToken::new(),
+            None,
+        )
+        .await;
+    assert_eq!(outcome.unwrap().0, "saw it");
+
+    let requests = streamer.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        let message = image_user_message(request);
+        assert_eq!(message.content.texts(), vec!["what is this?"]);
+        assert_shot_image(message);
+    }
+    drop(requests);
+
+    let content = session_events(&session)
+        .into_iter()
+        .find_map(|event| match event {
+            SessionEvent::UserMessage {
+                source: InputSource::User,
+                content,
+            } => Some(content),
+            _ => None,
+        })
+        .expect("user message");
+    assert!(matches!(
+        content.as_slice(),
+        [
+            ContentBlock::Text(text),
+            ContentBlock::Image(ImageRef {
+                mime_type: ImageMime::Png,
+                name: Some(name),
+                ..
+            }),
+        ] if text == "what is this?" && name == "shot.png"
+    ));
+    let raw = serde_json::to_string(&content).unwrap();
+    assert!(!raw.contains("iVBORw0KGgo="), "{raw}");
+}
+
+#[tokio::test]
+async fn harness_keeps_prompt_images_after_the_session_reopens() {
+    let root = tempfile::tempdir().unwrap();
+    let config = SessionConfig {
+        root: root.path().to_path_buf(),
+        workspace: root.path().to_path_buf(),
+    };
+    let session = persistent_session(root.path()).await;
+    let session_id = session.id().clone();
+    {
+        let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+            text_end("saw it"),
+        )]]));
+        let mut agent = harness_agent(
+            streamer,
+            Vec::new(),
+            "Be precise.",
+            &session,
+            auto_mode(),
+            HarnessConfig::default(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (_, outcome) = agent
+            .run_turn(
+                "what is this?",
+                vec![shot_image()],
+                &tx,
+                CancellationToken::new(),
+                None,
+            )
+            .await;
+        outcome.unwrap();
+    }
+    drop(session);
+
+    let reopened = Session::open(&config, session_id, PathBuf::from("/tmp/workspace"))
+        .await
+        .unwrap();
+    let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        text_end("still there"),
+    )]]));
+    let mut agent = harness_agent(
+        streamer.clone(),
+        Vec::new(),
+        "Be precise.",
+        &reopened,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (_, outcome) = agent
+        .run_turn("and now?", Vec::new(), &tx, CancellationToken::new(), None)
+        .await;
+    outcome.unwrap();
+
+    let requests = streamer.requests.lock().unwrap();
+    assert_shot_image(image_user_message(&requests[0]));
+}

@@ -1,5 +1,8 @@
 use super::fork::latest_closed_turn_in_events;
 use super::*;
+use crate::blob::is_image_blob_key;
+use crate::event::{ImageMime, ImageRef};
+use crate::projection::{derive_messages_with_images, image_refs};
 
 impl Session {
     pub fn blob_store(&self) -> Option<BlobStore> {
@@ -49,8 +52,52 @@ impl Session {
         read_lock(&self.inner.meta).clone()
     }
     pub fn derive_messages(&self, policy: &ProjectionPolicy) -> Vec<ChatMessage> {
+        let missing: Vec<ImageRef> = {
+            let events = read_lock(&self.inner.events);
+            let cache = read_lock(&self.inner.image_cache);
+            let mut missing: Vec<ImageRef> = Vec::new();
+            for logged in events.iter() {
+                if let SessionEvent::UserMessage { content, .. } = &logged.event {
+                    for image in image_refs(content) {
+                        if !cache.contains_key(&image.blob_key)
+                            && !missing.iter().any(|seen| seen.blob_key == image.blob_key)
+                        {
+                            missing.push(image.clone());
+                        }
+                    }
+                }
+            }
+            missing
+        };
+        for image in &missing {
+            self.load_image(image);
+        }
         let events = read_lock(&self.inner.events);
-        derive_messages(&events, policy)
+        let cache = read_lock(&self.inner.image_cache);
+        derive_messages_with_images(&events, policy, &|image| {
+            cache.get(&image.blob_key).cloned()
+        })
+    }
+    pub async fn put_image(&self, base64: String, mime_type: ImageMime) -> Result<String> {
+        let data: Arc<str> = Arc::from(base64);
+        let blobs = BlobStore::new(self.inner.store.clone(), self.inner.id.clone());
+        let key = storage::blocking({
+            let data = data.clone();
+            move || blobs.put_image(&data, mime_type)
+        })
+        .await?;
+        write_lock(&self.inner.image_cache).insert(key.clone(), data);
+        Ok(key)
+    }
+    fn load_image(&self, image: &ImageRef) {
+        if !is_image_blob_key(&image.blob_key) {
+            return;
+        }
+        let blobs = BlobStore::new(self.inner.store.clone(), self.inner.id.clone());
+        let Ok(Some(data)) = blobs.get(&image.blob_key) else {
+            return;
+        };
+        write_lock(&self.inner.image_cache).insert(image.blob_key.clone(), Arc::from(data));
     }
     pub fn search_events(&self, query: &str, limit: usize) -> Result<Vec<LoggedEvent>> {
         let Some(fts) = fts_query(query) else {
