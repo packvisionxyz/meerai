@@ -532,7 +532,9 @@ impl AppState {
                                 },
                                 TextAction::Edited => {
                                     if panel.field == 5 {
-                                        panel.context_window.text.retain(|c| c.is_ascii_digit());
+                                        panel.context_window.text.retain(|c| {
+                                            c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
+                                        });
                                         panel.context_window.cursor = panel
                                             .context_window
                                             .cursor
@@ -674,7 +676,9 @@ impl AppState {
                             TextAction::Submit => submit = true,
                             TextAction::Edited => {
                                 if editing_context {
-                                    context_window.text.retain(|c| c.is_ascii_digit());
+                                    context_window.text.retain(|c| {
+                                        c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
+                                    });
                                     context_window.cursor =
                                         context_window.cursor.min(context_window.text.len());
                                 } else {
@@ -696,23 +700,10 @@ impl AppState {
                         let provider = self.tab().active_provider.clone();
                         self.current_or_default_model(&provider)
                     };
-                    let window_text = context_window.trim().to_string();
-                    let parsed_window = if window_text.is_empty() {
-                        Ok(None)
-                    } else {
-                        window_text
-                            .parse::<u64>()
-                            .map_err(|_| {
-                                "Max context must be a whole number of tokens.".to_string()
-                            })
-                            .and_then(|tokens| {
-                                if tokens == 0 {
-                                    Err("Max context must be greater than 0.".to_string())
-                                } else {
-                                    Ok(Some(tokens))
-                                }
-                            })
-                    };
+                    let parsed_window = meerai_common::providers::parse_context_window_tokens(
+                        context_window.trim(),
+                    )
+                    .map_err(|err| err.to_string());
                     match (target, parsed_window) {
                         (Some(model), Ok(window)) => {
                             let (target_provider, target_model) = self.resolve_model_target(&model);

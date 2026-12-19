@@ -205,7 +205,7 @@ pub(super) fn render_provider_modal(
                 (
                     "Max context (tokens)",
                     panel.context_window.text.clone(),
-                    "e.g. 128000 (blank = catalog default)",
+                    "e.g. 128000 or 256K (blank = catalog default)",
                     true,
                     panel.context_window.cursor_col(),
                 ),
@@ -268,6 +268,13 @@ pub(super) fn render_provider_modal(
                 Line::from(Span::styled(
                     format!("Error: {err}"),
                     Style::default().fg(theme::p().error),
+                ))
+            } else if let Some(hint) =
+                meerai_common::providers::context_window_hint(&panel.context_window.text)
+            {
+                Line::from(Span::styled(
+                    format!("Max context: {hint}"),
+                    Style::default().fg(theme::p().faint),
                 ))
             } else {
                 Line::from(Span::styled(
@@ -810,11 +817,9 @@ pub(super) fn render_provider_modal(
             let active_model = app.tab().model.clone();
             let local_hint = app.local_server_hint(
                 input.trim(),
-                context_window
-                    .trim()
-                    .parse::<u64>()
+                meerai_common::providers::parse_context_window_tokens(context_window.trim())
                     .ok()
-                    .filter(|tokens| *tokens > 0),
+                    .flatten(),
             );
             let matches = app.model_candidates(&input);
             let hint_rows: u16 = local_hint
@@ -875,7 +880,7 @@ pub(super) fn render_provider_modal(
                 place_input_cursor(frame, input_area, 7 + input.cursor_col());
             }
 
-            let window_placeholder = "(blank = catalog default)";
+            let window_placeholder = "(blank = catalog default, e.g. 256K)";
             let window_display = if context_window.is_empty() {
                 Span::styled(
                     window_placeholder.to_string(),
@@ -887,6 +892,7 @@ pub(super) fn render_provider_modal(
                     Style::default().fg(theme::p().text),
                 )
             };
+            let window_hint = meerai_common::providers::context_window_hint(&context_window.text);
             let window_area = input_band(frame, rows[1], editing_context);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -901,6 +907,12 @@ pub(super) fn render_provider_modal(
                             .add_modifier(Modifier::BOLD),
                     ),
                     window_display,
+                    Span::styled(
+                        window_hint
+                            .map(|hint| format!("  ({hint})"))
+                            .unwrap_or_default(),
+                        Style::default().fg(theme::p().faint),
+                    ),
                 ])),
                 window_area,
             );

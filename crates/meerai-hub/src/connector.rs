@@ -224,6 +224,7 @@ pub enum ConnectorNotifyKind {
     FailedRun,
     Completion,
     Reply,
+    Message,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1182,9 +1183,9 @@ pub fn connector_schema_json() -> serde_json::Value {
         "manifest_schema": schemars::schema_for!(ConnectorManifest),
         "hub_v1": {
             "health": "GET /health -> { ok: true, protocol: 'hub_v1', ready: true, detail? }",
-            "messages": "POST /messages <- { protocol, event, workspace, workspace_name, connector_id, item_id, thread_key, chat_id, title, text, detail, actions, question? } -> { ok?, chat_id?, message_id? }",
+            "messages": "POST /messages <- { protocol, event, workspace, workspace_name, connector_id, item_id, thread_key, chat_id, title, text, detail, actions, question?, questions? } -> { ok?, chat_id?, message_id? }",
             "resolved": "POST /resolved <- { protocol, item_id, external_message_id, chat_id, status }",
-            "events": "GET /events?cursor=&wait_secs=&limit= -> { next_cursor, events: [{ event_key, kind: 'message'|'action', chat_id, thread_key?, sender_id?, sender_name?, text?, action_data?, answer_text? }] }",
+            "events": "GET /events?cursor=&wait_secs=&limit= -> { next_cursor, events: [{ event_key, kind: 'message'|'action', chat_id, thread_key?, sender_id?, sender_name?, text?, action_data?, answer_text?, answers?: [{ header, selected: [string] }] }] }",
             "ui": "GET /ui (optional) -> { fields?: {key: string}, statuses?: {key: {label, tone?}}, options?: {key: [{value, label}]}, stats?: {key: [{label, value, tone?}]} }",
             "actions": "POST /actions (optional, for panel endpoint=custom) <- { protocol, workspace, connector_id, action_id, config } -> { ok, detail?, error?, ui? }",
             "action_payload": {
@@ -1206,7 +1207,7 @@ pub fn connector_schema_json() -> serde_json::Value {
                     "question": "ap",
                     "permission_request": "pm"
                 },
-                "validation": "action_id must match manifest.outbound.actions[].id; chat_id must match recorded external_chat when non-empty"
+                "validation": "action_id must match manifest.outbound.actions[].id, except question items accept 'ap:<short_id>:answers' with validated answers[]; chat_id must match recorded external_chat when non-empty"
             },
             "decisions_by_kind": {
                 "approval": ["accept", "accept_session", "decline"],
@@ -1215,7 +1216,7 @@ pub fn connector_schema_json() -> serde_json::Value {
             },
             "answer_text": {
                 "approval": "for decision='decline', non-empty answer_text resolves as decline_with_reason(answer_text); empty/omitted resolves as decline",
-                "question": "non-empty answer_text is submitted as the answer; otherwise decision 'accept' -> 'yes', 'decline' -> 'no'",
+                "question": "for structured multi-question / option-based questionnaires, Hub sends questions[] with empty actions[] and accepts action_data='ap:<short_id>:answers' + answers=[{header, selected:[...]}]; non-empty answer_text is submitted as a single answer; otherwise decision 'accept' -> 'yes', 'decline' -> 'no'",
                 "permission_request": "non-empty answer_text is appended to the operator decision note"
             },
             "managed_server_layout": {
@@ -1224,6 +1225,40 @@ pub fn connector_schema_json() -> serde_json::Value {
                 "extensions_config": ".meerai/connectors/<id>/extensions.yml (workspace-owned, preserved across official pack updates)",
                 "extensions_dir": ".meerai/connectors/<id>/extensions/ (workspace-owned Python plugins with EXT_API_VERSION = 1 and optional requirements.txt, preserved across pack updates; hashed into connector_sha256)",
                 "trust": "manifest and assets_dir are SHA-256 hashed together; create or update resets trust until operator re-trusts"
+            },
+            "extensions_contract": {
+                "api_version": 1,
+                "declarative_yml": {
+                    "version": 1,
+                    "suppress_events": "list or comma-separated event names",
+                    "commands": "[{ command, description?, mode: 'orchestrator'|'local', prompt_prefix?, prompt_template?, thread_key?, reply? }]",
+                    "outbound_routes": "[{ match: { event?, text_contains?, title_contains?, thread_key? }, chat_id?, message_thread_id?, suppress?, title_prefix? }]"
+                },
+                "python_hooks": {
+                    "required_constant": "EXT_API_VERSION = 1",
+                    "register_commands": "(ctx) -> list[{command, description} | (command, description)]",
+                    "on_inbound": "(ctx, event) -> None | {action: 'pass'|'drop'} | {action: 'reply', text, title?, markdown?} | {action: 'rewrite', event?: {...}, text?, answer_text?, thread_key?}",
+                    "on_outbound": "(ctx, payload) -> None | {action: 'drop'} | {suppress: true} | replacement payload dict",
+                    "on_action": "(ctx, action_id, payload) -> None | result dict"
+                },
+                "context": [
+                    "api_version",
+                    "connector_id",
+                    "workspace",
+                    "default_chat_id",
+                    "config (read-only snapshot excluding keys containing token or secret)",
+                    "log(message)",
+                    "is_allowed(chat_id, sender_id='')",
+                    "await send_message(text, chat_id=None, title='', markdown=True, message_thread_id=None)",
+                    "await send_typing(chat_id)"
+                ],
+                "secrets": "no general vault access; only keys declared in manifest.secrets are injected as env vars into the managed server process",
+                "network_and_deps": "outbound HTTP is allowed; optional extensions/requirements.txt is installed by uv",
+                "schedules": "no built-in scheduler; use Hub schedule triggers with hub-connector_send",
+                "trust": "editing extensions.yml or extensions/*.py updates connector_sha256 and resets trust until operator re-trusts",
+                "sample_extensions_yml": "version: 1\ncommands:\n  - command: alerts\n    description: Summarize open incidents\n    mode: orchestrator\n    prompt_template: \"Summarize active alerts. Focus: {args}\"\n    thread_key: ops-alerts\n  - command: runbook\n    description: Show quick runbook link\n    mode: local\n    reply: \"Runbook: see docs/runbook.md ({args})\"\noutbound_routes:\n  - match:\n      event: message\n      title_contains: \"[CRITICAL]\"\n    title_prefix: \"URGENT \"\n",
+                "sample_plugin_py": "EXT_API_VERSION = 1\n\ndef register_commands(ctx):\n    return [{\"command\": \"extping\", \"description\": \"Check extension status\"}]\n\nasync def on_inbound(ctx, event):\n    text = str(event.get(\"text\") or \"\").strip()\n    if text == \"/extping\":\n        return {\"action\": \"reply\", \"text\": f\"ok from {ctx.connector_id}\"}\n    if text.startswith(\"/note \"):\n        return {\"action\": \"rewrite\", \"text\": f\"[Note] {text[6:].strip()}\", \"thread_key\": \"ops-notes\"}\n    return {\"action\": \"pass\"}\n\ndef on_outbound(ctx, payload):\n    if payload.get(\"event\") == \"message\" and \"[SILENT]\" in str(payload.get(\"text\") or \"\"):\n        return {\"action\": \"drop\"}\n    return None\n",
+                "docs": "docs/hub-connectors.md"
             },
             "managed_server_env": [
                 "MEERAI_CONNECTOR_HOST",
@@ -1271,6 +1306,7 @@ pub fn connector_schema_json() -> serde_json::Value {
             "hub-connector_update": "update enabled flag, merge non-secret config, or replace manifest (resets trust)",
             "hub-connector_install_pack": "install or update an official connector pack into .meerai/connectors/<id> (resets trust)",
             "hub-connector_test": "probe connector endpoint with stored secrets",
+            "hub-connector_send": "send an on-demand message through a trusted, enabled connector (chat_id overrides must match configured chat_id or allowed_chats)",
             "hub-connector_remove": "delete connector manifest and stop runtime task"
         }
     })

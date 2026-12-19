@@ -178,6 +178,26 @@ function clipText(raw: string | null | undefined, max = 64): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
 }
 
+function runRecency(run: HubRunDto): number {
+  return run.ended_at_ms ?? run.last_event_at_ms ?? run.started_at_ms
+}
+
+function activeFailedRun(runs: HubRunDto[]): HubRunDto | null {
+  let latest: HubRunDto | null = null
+  for (const run of runs) {
+    if (run.state !== "failed" || run.dismissed_at_ms != null) continue
+    if (!latest || runRecency(run) > runRecency(latest)) {
+      latest = run
+    }
+  }
+  if (!latest) return null
+  const failedAt = runRecency(latest)
+  if (runs.some((run) => run.state === "done" && runRecency(run) > failedAt)) {
+    return null
+  }
+  return latest
+}
+
 function resolveAgentStatus(
   agent: HubAgentDto,
   runs: HubRunDto[],
@@ -201,10 +221,7 @@ function resolveAgentStatus(
   if (agent.state === "paused") {
     return "paused"
   }
-  if (
-    activity?.kind === "error" ||
-    runs.some((r) => r.agent_id === agent.id && r.state === "failed")
-  ) {
+  if (activity?.kind === "error" || activeFailedRun(runs.filter((r) => r.agent_id === agent.id))) {
     return "error"
   }
   return "idle"
@@ -285,11 +302,19 @@ export function projectHubGraph(input: ProjectHubGraphInput): FlowGraph {
     if (activeSub) subagentKeys.add(activeSub)
 
     const subagentsExpanded = showAllSubagents || expandedOwners.has(agent.id)
-    const liveSummary = activity?.summary
-      ? clipText(activity.summary, 72)
-      : !subagentsExpanded && activeSub && !activity?.active_tool
-        ? `Running ${activeSub}`
-        : null
+    const latestFailedRun = activeFailedRun(agentRuns)
+    const errorSummary =
+      activity?.kind === "error"
+        ? activity.summary
+        : latestFailedRun?.error || "Run failed"
+    const liveSummary =
+      status === "error"
+        ? clipText(errorSummary, 72)
+        : activity?.summary
+          ? clipText(activity.summary, 72)
+          : !subagentsExpanded && activeSub && !activity?.active_tool
+            ? `Running ${activeSub}`
+            : null
 
     pushUniqueNode(nodeMap, {
       id: aNodeId,
@@ -316,7 +341,6 @@ export function projectHubGraph(input: ProjectHubGraphInput): FlowGraph {
 
     if (agent.role === "worker" && primaryOrch) {
       const activeRun = agentRuns.find((r) => isRunActive(r.state)) ?? null
-      const latestFailedRun = agentRuns.find((r) => r.state === "failed") ?? null
 
       let direction: FlowEdgeDirection = "forward"
       let bubbleKind: FlowBubbleKind = "idle"
@@ -337,10 +361,7 @@ export function projectHubGraph(input: ProjectHubGraphInput): FlowGraph {
         bubbleKind = "error"
         fromLabel = agent.name
         toLabel = primaryOrch.name
-        bubbleText = clipText(
-          activity?.summary || latestFailedRun?.error || "Run failed",
-          56,
-        )
+        bubbleText = clipText(errorSummary, 56)
       } else if (activity && activity.kind !== "idle") {
         if (activity.kind === "thinking") {
           direction = "forward"

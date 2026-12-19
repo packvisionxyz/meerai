@@ -100,6 +100,7 @@ pub use dto::{
     ConnectorActionRequest, ConnectorActionResponse, ConnectorDynamicStatDto,
     ConnectorDynamicStatusDto, ConnectorDynamicUiDto, DeleteWorkspaceConnectorRequest,
     InstallWorkspaceConnectorPackRequest, SaveWorkspaceConnectorRequest,
+    SendWorkspaceConnectorMessageRequest, SendWorkspaceConnectorMessageResponse,
     TestWorkspaceConnectorRequest, TestWorkspaceConnectorResponse, TrustWorkspaceConnectorRequest,
     WorkspaceConnectorConfigDto, WorkspaceConnectorDto, WorkspaceConnectorPackDto,
     WorkspaceConnectorSecretDto,

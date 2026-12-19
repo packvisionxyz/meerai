@@ -30,6 +30,11 @@ mod query;
 mod rewind;
 mod update;
 
+pub use query::{
+    HistoryHit, history_event_text, history_event_text_in, search_project_history,
+    search_project_history_in,
+};
+
 const LOCK_FILE: &str = "session.lock";
 const TOOL_INTERRUPTED: &str = "tool execution interrupted before completion";
 
@@ -515,6 +520,116 @@ mod tests {
         assert_eq!(session.meta().cwd, PathBuf::from("/tmp/workspace"));
         session.set_model("gpt-5-mini").await.unwrap();
         assert_eq!(session.meta().model.as_deref(), Some("gpt-5-mini"));
+    }
+
+    #[tokio::test]
+    async fn project_history_search_is_scoped_and_ranked() {
+        let root = temp_root("history");
+        let config = config(&root);
+        let project = PathBuf::from("/work/repo");
+        let nested = PathBuf::from("/work/repo/sub");
+        let other = PathBuf::from("/work/other");
+
+        let first = Session::open_or_create(&config, SessionId::new(), project.clone())
+            .await
+            .unwrap();
+        first
+            .append(user("fix the sqlite vector search bug"))
+            .await
+            .unwrap();
+        first
+            .append(user("unrelated note about lunch"))
+            .await
+            .unwrap();
+        let first_id = first.id().clone();
+        first.flush().await.unwrap();
+        drop(first);
+
+        let second = Session::open_or_create(&config, SessionId::new(), nested.clone())
+            .await
+            .unwrap();
+        second
+            .append(user("sqlite vector search in a subdirectory"))
+            .await
+            .unwrap();
+        let second_id = second.id().clone();
+        second.flush().await.unwrap();
+        drop(second);
+
+        let third = Session::open_or_create(&config, SessionId::new(), other.clone())
+            .await
+            .unwrap();
+        third
+            .append(user("sqlite vector search in another project"))
+            .await
+            .unwrap();
+        third.flush().await.unwrap();
+        drop(third);
+
+        let hits = search_project_history(&root, "/work/repo", "sqlite vector", 10).unwrap();
+        assert_eq!(hits.len(), 2, "got {hits:?}");
+        assert!(
+            hits.iter()
+                .all(|hit| hit.session_id != SessionId::from_raw(""))
+        );
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.session_id.as_str()).collect();
+        assert!(ids.contains(&first_id.as_str()), "got {ids:?}");
+        assert!(ids.contains(&second_id.as_str()), "got {ids:?}");
+        assert!(
+            hits.iter().all(|hit| hit.snippet.contains("sqlite")),
+            "got {hits:?}"
+        );
+
+        let exact = search_project_history(&root, "/work/repo", "lunch", 10).unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].session_id, first_id);
+
+        let none = search_project_history(&root, "/work/repo", "   ", 10).unwrap();
+        assert!(none.is_empty());
+
+        let text = history_event_text(&root, "/work/repo", first_id.as_str(), 1)
+            .unwrap()
+            .expect("event text");
+        assert!(text.contains("sqlite vector search bug"), "got {text}");
+
+        let cross = history_event_text(&root, "/work/repo", first_id.as_str(), 2)
+            .unwrap()
+            .expect("event text");
+        assert!(cross.contains("lunch"), "got {cross}");
+
+        let wrong_project = history_event_text(&root, "/work/other", first_id.as_str(), 1).unwrap();
+        assert!(wrong_project.is_none());
+
+        fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_history_scope_escapes_like_wildcards() {
+        let root = temp_root("history-like");
+        let config = config(&root);
+        let literal = PathBuf::from("/work/a_b%c");
+        let sibling = PathBuf::from("/work/axbZZc");
+
+        let first = Session::open_or_create(&config, SessionId::new(), literal.clone())
+            .await
+            .unwrap();
+        first.append(user("needle in literal path")).await.unwrap();
+        let first_id = first.id().clone();
+        first.flush().await.unwrap();
+        drop(first);
+
+        let second = Session::open_or_create(&config, SessionId::new(), sibling.clone())
+            .await
+            .unwrap();
+        second.append(user("needle in sibling path")).await.unwrap();
+        second.flush().await.unwrap();
+        drop(second);
+
+        let hits = search_project_history(&root, "/work/a_b%c", "needle", 10).unwrap();
+        assert_eq!(hits.len(), 1, "got {hits:?}");
+        assert_eq!(hits[0].session_id, first_id);
+
+        fs::remove_dir_all(&root).await.unwrap();
     }
 
     #[tokio::test]

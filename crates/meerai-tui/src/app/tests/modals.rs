@@ -128,6 +128,25 @@ fn model_input_sets_a_custom_max_context_for_a_local_model() {
 }
 
 #[test]
+fn model_input_expands_a_k_suffix_for_max_context() {
+    let (mut app, _rx, _secrets) = test_app();
+
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    submit(&mut app, "/model");
+    type_text(&mut app, "org/model:Q4_K_M");
+    app.handle_key_event(key(KeyCode::BackTab));
+    type_text(&mut app, "256K");
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.settings
+            .model_context_window("llama-cpp", "org/model:Q4_K_M"),
+        Some(262_144)
+    );
+}
+
+#[test]
 fn model_input_rejects_a_zero_max_context() {
     let (mut app, _rx, _secrets) = test_app();
 
@@ -2254,7 +2273,7 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
         app.handle_key_event(key(KeyCode::Char(ch)));
     }
     app.handle_key_event(key(KeyCode::Tab));
-    for ch in "128000".chars() {
+    for ch in "256K".chars() {
         app.handle_key_event(key(KeyCode::Char(ch)));
     }
     app.handle_key_event(key(KeyCode::Tab));
@@ -2274,7 +2293,7 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
     assert_eq!(app.context_temperature, Some(0.45));
     assert_eq!(
         app.settings.model_context_window("acme", "acme-1"),
-        Some(128_000)
+        Some(262_144)
     );
     assert_eq!(
         app.runtime
@@ -2283,7 +2302,7 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
             .catalog
             .model_info("acme", "acme-1")
             .and_then(|info| info.context_window),
-        Some(128_000)
+        Some(262_144)
     );
     assert_eq!(
         secrets.get_key("acme").unwrap().as_deref(),

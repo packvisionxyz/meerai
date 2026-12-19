@@ -9,6 +9,7 @@ pub const ORCHESTRATOR_DELEGATE_ONLY_TOOLS: &[&str] = &[
     "retrieval-*",
     "lsp-*",
     "memory-*",
+    "history-*",
     "question-*",
     "skill-*",
 ];
@@ -25,6 +26,7 @@ pub fn is_non_writing_tool_pattern(pattern: &str) -> bool {
             | "retrieval-*"
             | "lsp-*"
             | "memory-*"
+            | "history-*"
             | "question-*"
             | "skill-*"
             | "web-*"
@@ -37,6 +39,7 @@ pub fn is_non_writing_tool_pattern(pattern: &str) -> bool {
         || trimmed.starts_with("retrieval-")
         || trimmed.starts_with("lsp-")
         || trimmed.starts_with("memory-")
+        || trimmed.starts_with("history-")
         || trimmed.starts_with("question-")
         || trimmed.starts_with("skill-")
         || trimmed.starts_with("web-")

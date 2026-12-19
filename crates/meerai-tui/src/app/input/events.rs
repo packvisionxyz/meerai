@@ -36,7 +36,9 @@ impl AppState {
                                 4 => panel.model.insert_str(&clean),
                                 5 => {
                                     panel.context_window.insert_str(&clean);
-                                    panel.context_window.text.retain(|c| c.is_ascii_digit());
+                                    panel.context_window.text.retain(|c| {
+                                        c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
+                                    });
                                     panel.context_window.cursor = panel
                                         .context_window
                                         .cursor
@@ -64,7 +66,9 @@ impl AppState {
                         } => {
                             if *editing_context {
                                 context_window.insert_str(&clean);
-                                context_window.text.retain(|c| c.is_ascii_digit());
+                                context_window.text.retain(|c| {
+                                    c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
+                                });
                                 context_window.cursor =
                                     context_window.cursor.min(context_window.text.len());
                             } else {

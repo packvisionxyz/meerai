@@ -48,6 +48,8 @@ pub const READ_ONLY_SUBAGENT_TOOLS: &[&str] = &[
     "lsp-get_diagnostics",
     "memory-search",
     "memory-get",
+    "history-search",
+    "history-get",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

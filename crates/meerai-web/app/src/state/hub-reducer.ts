@@ -318,6 +318,31 @@ function upsertById<T extends { id: string }>(
   return copy
 }
 
+const RUN_STATE_RANK: Record<HubRunDto["state"], number> = {
+  queued: 0,
+  running: 1,
+  parked: 1,
+  done: 2,
+  failed: 2,
+  cancelled: 2,
+  interrupted: 2,
+}
+
+function upsertRun(
+  runs: ReadonlyArray<HubRunDto>,
+  next: HubRunDto,
+): ReadonlyArray<HubRunDto> {
+  const idx = runs.findIndex((item) => item.id === next.id)
+  if (idx === -1) return [next, ...runs]
+  const existing = runs[idx]!
+  if (RUN_STATE_RANK[next.state] < RUN_STATE_RANK[existing.state]) {
+    return runs
+  }
+  const copy = runs.slice()
+  copy[idx] = next
+  return copy
+}
+
 function toggleKey(
   map: Record<string, true>,
   key: string,
@@ -507,8 +532,12 @@ function reduceHubEvent(state: HubState, event: HubSseEvent): HubState {
         chatThreadSelection: "auto",
       }
     }
-    case "run_updated":
-      return { ...state, runs: upsertById(state.runs, event.data.run) }
+    case "run_updated": {
+      const nextRuns = upsertRun(state.runs, event.data.run)
+      return nextRuns === state.runs
+        ? state
+        : { ...state, runs: nextRuns as HubRunDto[] }
+    }
     case "task_updated":
       return { ...state, tasks: upsertById(state.tasks, event.data.task) }
     case "trigger_updated":

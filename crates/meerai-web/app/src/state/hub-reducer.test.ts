@@ -727,4 +727,51 @@ describe("hubReducer", () => {
     })
     expect(state.workspaces).toEqual([firstUpdated, second])
   })
+
+  it("ignores stale run_updated regressions from running or terminal back to queued", () => {
+    const baseRun = {
+      id: "run-1",
+      agent_id: ORCHESTRATOR.id,
+      trigger_id: null,
+      task_id: null,
+      parent_run_id: null,
+      session_id: "ses-1",
+      prompt: "restart telegram",
+      origin: "manual" as const,
+      parked_reason: null,
+      started_at_ms: 100,
+      ended_at_ms: null,
+      last_event_at_ms: 100,
+      est_cost_usd: null,
+      error: null,
+      dismissed_at_ms: null,
+    }
+    let state = createInitialHubState()
+    state = reduceHubState(state, {
+      type: "applyHubEvent",
+      event: { type: "run_updated", data: { run: { ...baseRun, state: "running" } } },
+    })
+    expect(state.runs[0]?.state).toBe("running")
+
+    state = reduceHubState(state, {
+      type: "applyHubEvent",
+      event: { type: "run_updated", data: { run: { ...baseRun, state: "queued" } } },
+    })
+    expect(state.runs[0]?.state).toBe("running")
+
+    state = reduceHubState(state, {
+      type: "applyHubEvent",
+      event: {
+        type: "run_updated",
+        data: { run: { ...baseRun, state: "done", ended_at_ms: 200 } },
+      },
+    })
+    expect(state.runs[0]?.state).toBe("done")
+
+    state = reduceHubState(state, {
+      type: "applyHubEvent",
+      event: { type: "run_updated", data: { run: { ...baseRun, state: "running" } } },
+    })
+    expect(state.runs[0]?.state).toBe("done")
+  })
 })

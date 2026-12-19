@@ -105,6 +105,40 @@ describe("SharedModelPickerDialog local server hint", () => {
     )
   })
 
+  it("expands a K suffix and shows the resolved token count", () => {
+    const onChangeContextWindow = vi.fn().mockResolvedValue(undefined)
+    render(
+      <SharedModelPickerDialog
+        open
+        target={{
+          provider: "llama-cpp",
+          model: "org/model:Q4_K_M",
+          effort: null,
+          temperature: null,
+        }}
+        providersData={PROVIDERS}
+        onLoadProviders={vi.fn().mockResolvedValue(PROVIDERS)}
+        onSelectModel={vi.fn().mockResolvedValue(undefined)}
+        onChangeEffort={vi.fn().mockResolvedValue(undefined)}
+        onChangeTemperature={vi.fn().mockResolvedValue(undefined)}
+        onChangeContextWindow={onChangeContextWindow}
+        onOpenProviders={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText("Max context (tokens)"), {
+      target: { value: "256K" },
+    })
+    expect(screen.getByText("256K = 262144 tokens")).toBeTruthy()
+    fireEvent.click(screen.getAllByRole("button", { name: "Apply" })[1])
+    expect(onChangeContextWindow).toHaveBeenCalledWith(
+      "llama-cpp",
+      "org/model:Q4_K_M",
+      262144,
+    )
+  })
+
   it("rejects a non-positive max context before applying", () => {
     const onChangeContextWindow = vi.fn().mockResolvedValue(undefined)
     render(

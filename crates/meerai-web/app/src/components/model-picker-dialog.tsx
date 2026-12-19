@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dialog.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { Separator } from "@/components/ui/separator.tsx"
+import { contextWindowHint, parseContextWindow } from "@/lib/context-window.ts"
 import { localServerHint } from "@/lib/local-server.ts"
 import { cn } from "@/lib/utils.ts"
 
@@ -180,14 +181,14 @@ export function SharedModelPickerDialog({
 
   const [localModelDraft, setLocalModelDraft] = useState("")
 
+  const parsedContextDraft = useMemo(() => {
+    const parsed = parseContextWindow(contextDraft)
+    return parsed.ok ? parsed.value : null
+  }, [contextDraft])
+
   const localHint = useMemo(
-    () =>
-      localServerHint(
-        activeProvider,
-        localModelDraft,
-        contextDraft.trim() === "" ? null : Number(contextDraft.trim()),
-      ),
-    [activeProvider, localModelDraft, contextDraft],
+    () => localServerHint(activeProvider, localModelDraft, parsedContextDraft),
+    [activeProvider, localModelDraft, parsedContextDraft],
   )
   useEffect(() => {
     if (!open) return
@@ -259,12 +260,16 @@ export function SharedModelPickerDialog({
     const raw = contextDraft.trim()
     let value: number | null = null
     if (raw !== "") {
-      const n = Number(raw)
-      if (!Number.isInteger(n) || n <= 0) {
-        setError("Max context must be a whole number of tokens")
+      const parsed = parseContextWindow(raw)
+      if (!parsed.ok) {
+        setError(
+          parsed.reason === "outOfRange"
+            ? "Max context is out of range"
+            : "Max context must be a whole number of tokens",
+        )
         return
       }
-      value = n
+      value = parsed.value
     }
     setBusy(true)
     setError(null)
@@ -433,6 +438,11 @@ export function SharedModelPickerDialog({
               >
                 Apply
               </Button>
+              {contextWindowHint(contextDraft) && (
+                <span className="text-faint text-2xs">
+                  {contextWindowHint(contextDraft)}
+                </span>
+              )}
             </div>
           )}
 

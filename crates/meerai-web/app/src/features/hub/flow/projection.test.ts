@@ -359,6 +359,145 @@ describe("projection & org layout", () => {
     })
   })
 
+  it("ignores dismissed failed runs and stale failures superseded by a newer done run", () => {
+    const dismissedGraph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_B],
+      runs: [
+        {
+          ...RUNS[0]!,
+          id: "run-err-dismissed",
+          agent_id: "worker-2",
+          state: "failed",
+          error: "Old failure",
+          dismissed_at_ms: 500,
+        },
+      ],
+      inbox: [],
+      permissionRequests: [],
+      envRequests: [],
+      catalog: CATALOG,
+      activitiesByAgent: {
+        "worker-2": {
+          agent_id: "worker-2",
+          workspace: WORKSPACE,
+          session_id: "ses-2",
+          kind: "inform",
+          summary: "All stale values replaced. Triage complete.",
+          peer_agent_id: ORCH.id,
+          direction: "to_manager",
+          updated_at_ms: 600,
+        },
+      },
+    })
+    const dismissedNode = dismissedGraph.nodes.find(
+      (n) => n.id === "agent:reviewer",
+    )
+    const dismissedEdge = dismissedGraph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:reviewer",
+    )
+    expect(dismissedNode?.status).toBe("idle")
+    expect(dismissedNode?.liveSummary).toBe(
+      "All stale values replaced. Triage complete.",
+    )
+    expect(dismissedEdge?.bubbleKind).toBe("inform")
+    expect(dismissedEdge?.status).toBe("normal")
+
+    const recoveredGraph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_B],
+      runs: [
+        {
+          ...RUNS[0]!,
+          id: "run-err-old",
+          agent_id: "worker-2",
+          state: "failed",
+          error: "Old failure",
+          started_at_ms: 100,
+          ended_at_ms: 150,
+          dismissed_at_ms: null,
+        },
+        {
+          ...RUNS[0]!,
+          id: "run-done-new",
+          agent_id: "worker-2",
+          state: "done",
+          error: null,
+          started_at_ms: 200,
+          ended_at_ms: 250,
+          dismissed_at_ms: null,
+        },
+      ],
+      inbox: [],
+      permissionRequests: [],
+      envRequests: [],
+      catalog: CATALOG,
+      activitiesByAgent: {
+        "worker-2": {
+          agent_id: "worker-2",
+          workspace: WORKSPACE,
+          session_id: "ses-2",
+          kind: "inform",
+          summary: "Triage complete.",
+          peer_agent_id: ORCH.id,
+          direction: "to_manager",
+          updated_at_ms: 250,
+        },
+      },
+    })
+    expect(
+      recoveredGraph.nodes.find((n) => n.id === "agent:reviewer")?.status,
+    ).toBe("idle")
+    expect(
+      recoveredGraph.edges.find(
+        (e) => e.id === "edge:agent:orchestrator->agent:reviewer",
+      )?.bubbleKind,
+    ).toBe("inform")
+
+    const activeErrWithInformGraph = projectHubGraph({
+      workspace: WORKSPACE,
+      agents: [ORCH, WORKER_B],
+      runs: [
+        {
+          ...RUNS[0]!,
+          id: "run-err-active",
+          agent_id: "worker-2",
+          state: "failed",
+          error: "Boom",
+          started_at_ms: 300,
+          ended_at_ms: 310,
+          dismissed_at_ms: null,
+        },
+      ],
+      inbox: [],
+      permissionRequests: [],
+      envRequests: [],
+      catalog: CATALOG,
+      activitiesByAgent: {
+        "worker-2": {
+          agent_id: "worker-2",
+          workspace: WORKSPACE,
+          session_id: "ses-2",
+          kind: "inform",
+          summary: "Normal report text",
+          peer_agent_id: ORCH.id,
+          direction: "to_manager",
+          updated_at_ms: 320,
+        },
+      },
+    })
+    const activeErrNode = activeErrWithInformGraph.nodes.find(
+      (n) => n.id === "agent:reviewer",
+    )
+    const activeErrEdge = activeErrWithInformGraph.edges.find(
+      (e) => e.id === "edge:agent:orchestrator->agent:reviewer",
+    )
+    expect(activeErrNode?.status).toBe("error")
+    expect(activeErrNode?.liveSummary).toBe("Boom")
+    expect(activeErrEdge?.bubbleKind).toBe("error")
+    expect(activeErrEdge?.bubbleText).toBe("Boom")
+  })
+
   it("lays out manager above workers and expanded subagents without horizontal overlap while preserving saved positions", () => {
     const multiSubWorker: HubAgentDto = {
       ...WORKER_A,

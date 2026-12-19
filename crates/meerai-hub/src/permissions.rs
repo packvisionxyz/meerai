@@ -25,6 +25,8 @@ const READ_TOOLS: &[&str] = &[
     "skill-load",
     "memory-search",
     "memory-get",
+    "history-search",
+    "history-get",
 ];
 
 #[derive(Clone, Debug)]
@@ -1067,6 +1069,8 @@ fn tool_ceiling_for_profile_and_mode(
             | "skill-load"
             | "question-ask"
             | "memory-search"
+            | "history-search"
+            | "history-get"
             | "hub-request_permission"
             | "hub-env_get"
             | "hub-env_set"

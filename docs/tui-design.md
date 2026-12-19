@@ -647,9 +647,10 @@ boundary and behavior.
 `/connect custom` or `/provider custom` opens the custom provider form. It has
 eight fields in this order: provider name, base URL, adapter, API key, model,
 max context (tokens), effort, and temperature. `←`/`→` cycles the adapter and
-the effort tier. Max context must be a whole number of tokens; a blank value
-uses the catalog default. The value is stored per model in
-`SavedProviderSettings.models`, and `0` is rejected with
+the effort tier. Max context accepts a whole number of tokens or a `K`/`M`
+suffix (`256K` becomes `262144`); a blank value uses the catalog default. The
+field shows the resolved token count when a suffix is typed. The value is
+stored per model in `SavedProviderSettings.models`, and `0` is rejected with
 `Max context must be greater than 0`. The browser client has the same fields
 in the same order; its Hub dialog hides effort and temperature.
 

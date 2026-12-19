@@ -494,6 +494,14 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
         .unwrap();
     let orch_names = built_orch.registered_tool_names();
     assert!(orch_names.contains(&"code-read_file".to_string()));
+    assert!(
+        orch_names.contains(&"history-search".to_string()),
+        "got {orch_names:?}"
+    );
+    assert!(
+        orch_names.contains(&"history-get".to_string()),
+        "got {orch_names:?}"
+    );
     for forbidden in [
         "code-write_file",
         "code-edit_file",

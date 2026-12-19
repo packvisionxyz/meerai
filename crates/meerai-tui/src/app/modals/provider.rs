@@ -410,16 +410,9 @@ impl AppState {
                     .map_err(|_| "Temperature must be a number from 0.0 to 2.0.".to_string())?,
             )
         };
-        let window_str = panel.context_window.trim();
-        let parsed_window = if window_str.is_empty() {
-            None
-        } else {
-            Some(
-                window_str
-                    .parse::<u64>()
-                    .map_err(|_| "Max context must be a whole number of tokens.".to_string())?,
-            )
-        };
+        let parsed_window =
+            meerai_common::providers::parse_context_window_tokens(panel.context_window.trim())
+                .map_err(|err| err.to_string())?;
         let adapter = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS
             .get(panel.adapter_idx)
             .map(|(id, _)| *id)

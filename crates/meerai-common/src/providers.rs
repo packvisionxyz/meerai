@@ -319,6 +319,56 @@ pub fn normalize_custom_provider_id(raw: &str) -> Result<String> {
     Ok(canonical_provider_id(&slug))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextWindowError {
+    NotWholeNumber,
+    Zero,
+    OutOfRange,
+}
+
+impl std::fmt::Display for ContextWindowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotWholeNumber => f.write_str("Max context must be a whole number of tokens."),
+            Self::Zero => f.write_str("Max context must be greater than 0."),
+            Self::OutOfRange => f.write_str("Max context is out of range."),
+        }
+    }
+}
+
+pub fn parse_context_window_tokens(raw: &str) -> Result<Option<u64>, ContextWindowError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (digits, multiplier) = match lower.chars().last() {
+        Some('k') => (&lower[..lower.len() - 1], 1024u64),
+        Some('m') => (&lower[..lower.len() - 1], 1024u64 * 1024),
+        _ => (lower.as_str(), 1u64),
+    };
+    let digits = digits.trim();
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ContextWindowError::NotWholeNumber);
+    }
+    let value = digits
+        .parse::<u64>()
+        .map_err(|_| ContextWindowError::OutOfRange)?;
+    let tokens = value
+        .checked_mul(multiplier)
+        .ok_or(ContextWindowError::OutOfRange)?;
+    if tokens == 0 {
+        return Err(ContextWindowError::Zero);
+    }
+    Ok(Some(tokens))
+}
+
+pub fn context_window_hint(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let tokens = parse_context_window_tokens(trimmed).ok().flatten()?;
+    (trimmed != tokens.to_string()).then(|| format!("{trimmed} = {tokens} tokens"))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomProviderSpec {
     pub id: Option<String>,
@@ -1856,6 +1906,28 @@ mod model_metadata_tests {
         assert!(!output.contains("hub:webhook:trg-1"));
         assert!(!output.contains("whsec-super-secret-token"));
         assert!(!output.contains("webhook"));
+    }
+
+    #[test]
+    fn context_window_accepts_k_and_m_suffixes() {
+        assert_eq!(parse_context_window_tokens("256K"), Ok(Some(262_144)));
+        assert_eq!(parse_context_window_tokens("256k"), Ok(Some(262_144)));
+        assert_eq!(parse_context_window_tokens("1M"), Ok(Some(1_048_576)));
+        assert_eq!(parse_context_window_tokens("128000"), Ok(Some(128_000)));
+        assert_eq!(parse_context_window_tokens("  "), Ok(None));
+        assert_eq!(
+            parse_context_window_tokens("0"),
+            Err(ContextWindowError::Zero)
+        );
+        assert_eq!(
+            parse_context_window_tokens("abc"),
+            Err(ContextWindowError::NotWholeNumber)
+        );
+        assert_eq!(
+            context_window_hint("256K").as_deref(),
+            Some("256K = 262144 tokens")
+        );
+        assert_eq!(context_window_hint("262144"), None);
     }
 
     #[test]

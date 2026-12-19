@@ -3059,3 +3059,467 @@ async fn observe_workspace_compacts_fields_and_failed_connector_run_notifies_res
 
     shutdown_engine(&engine).await;
 }
+
+#[tokio::test]
+async fn connector_send_tool_enforces_trust_allowlist_and_delivers_message() {
+    let (_dir, ws, engine, orch, _opener, store) = setup();
+    let runner = engine.runner();
+    let ws_str = ws.to_string_lossy().to_string();
+
+    let (base_url, recorded) = start_mock_http_server(Arc::new(|req| {
+        if req.method == "POST" && req.target == "/messages" {
+            return (
+                200,
+                r#"{"ok":true,"chat_id":"100","message_id":"m-42"}"#.to_string(),
+                vec![],
+            );
+        }
+        (
+            200,
+            r#"{"ok":true,"protocol":"hub_v1","ready":true}"#.to_string(),
+            vec![],
+        )
+    }))
+    .await;
+
+    let manifest = ConnectorManifest {
+        id: "ops-push".to_string(),
+        title: "Ops Push".to_string(),
+        description: "Test push connector".to_string(),
+        enabled: true,
+        pack: None,
+        transport: ConnectorTransport::Push,
+        protocol: ConnectorProtocol::HubV1,
+        base_url: Some(base_url),
+        server: None,
+        auth: None,
+        secrets: Vec::new(),
+        config: vec![ConnectorConfigSpec {
+            key: "allowed_chats".to_string(),
+            label: "Allowed chats".to_string(),
+            default: "100,200".to_string(),
+            description: String::new(),
+            placeholder: String::new(),
+        }],
+        poll: None,
+        inbound: ConnectorInboundSpec {
+            sender_policy: ConnectorSenderPolicy::Allowlist,
+            allowed_chats_config: Some("allowed_chats".to_string()),
+            ..Default::default()
+        },
+        outbound: ConnectorOutboundSpec {
+            notify: vec![ConnectorNotifyKind::FailedRun],
+            path: Some("/messages".to_string()),
+            chat_id: Some("100".to_string()),
+            ..Default::default()
+        },
+        ui: ConnectorUiSpec::default(),
+    };
+    meerai_hub::connector::save_workspace_connector(&ws, &manifest).unwrap();
+
+    let toolset = HubManagerToolset::new(Arc::clone(runner), orch.id.clone());
+    assert_eq!(
+        toolset.effect_of("hub-connector_send"),
+        EffectClass::External
+    );
+
+    let untrusted: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({ "id": "ops-push", "text": "station 3 down" }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(untrusted["ok"], false);
+    assert!(
+        untrusted["error"]
+            .as_str()
+            .unwrap()
+            .contains("must be trusted")
+    );
+    assert!(recorded.lock().unwrap().is_empty());
+
+    runner
+        .trust_workspace_connector(TrustWorkspaceConnectorRequest {
+            workspace: ws_str.clone(),
+            id: "ops-push".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let bad_chat: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({
+                    "id": "ops-push",
+                    "chat_id": "999",
+                    "text": "exfil attempt"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(bad_chat["ok"], false);
+    assert!(bad_chat["error"].as_str().unwrap().contains("not allowed"));
+    assert!(recorded.lock().unwrap().is_empty());
+
+    let bad_thread: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({
+                    "id": "ops-push",
+                    "text": "reserved thread",
+                    "thread_key": "hub-ops"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(bad_thread["ok"], false);
+    assert!(bad_thread["error"].as_str().unwrap().contains("thread_key"));
+
+    let empty_text: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({ "id": "ops-push", "text": "   " }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(empty_text["ok"], false);
+
+    let sent: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({
+                    "id": "ops-push",
+                    "chat_id": "200",
+                    "title": "Station Alert",
+                    "text": "Station 3 went offline",
+                    "thread_key": "ops-alerts"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(sent["ok"], true, "unexpected error: {sent}");
+    assert_eq!(sent["message_id"], "m-42");
+
+    {
+        let reqs = recorded.lock().unwrap();
+        let messages: Vec<_> = reqs
+            .iter()
+            .filter(|r| r.method == "POST" && r.target == "/messages")
+            .collect();
+        assert_eq!(messages.len(), 1);
+        let payload: serde_json::Value = serde_json::from_str(&messages[0].body).unwrap();
+        assert_eq!(payload["event"], "message");
+        assert_eq!(payload["chat_id"], "200");
+        assert_eq!(payload["title"], "Station Alert");
+        assert_eq!(payload["text"], "Station 3 went offline");
+        assert_eq!(payload["thread_key"], "ops-alerts");
+    }
+
+    let mut disabled = manifest;
+    disabled.enabled = false;
+    meerai_hub::connector::save_workspace_connector(&ws, &disabled).unwrap();
+    runner
+        .trust_workspace_connector(TrustWorkspaceConnectorRequest {
+            workspace: ws_str.clone(),
+            id: "ops-push".to_string(),
+        })
+        .await
+        .unwrap();
+    let disabled_res: serde_json::Value = tool_json(
+        toolset
+            .invoke(
+                "hub-connector_send",
+                &serde_json::json!({ "id": "ops-push", "text": "should fail" }).to_string(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(disabled_res["ok"], false);
+    assert!(disabled_res["error"].as_str().unwrap().contains("disabled"));
+
+    let audits = store
+        .hub_audit()
+        .list(&HubAuditQuery {
+            workspace: Some(ws_str),
+            action: Some("connector.send".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(audits.len(), 6);
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.outcome == meerai_store::HubAuditOutcome::Allowed)
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.outcome == meerai_store::HubAuditOutcome::Denied)
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.outcome == meerai_store::HubAuditOutcome::Failed)
+    );
+
+    let schema: serde_json::Value =
+        tool_json(toolset.invoke("hub-connector_schema", "{}").await.unwrap());
+    assert!(schema["tools"]["hub-connector_send"].is_string());
+    assert_eq!(schema["hub_v1"]["extensions_contract"]["api_version"], 1);
+    assert!(schema["hub_v1"]["extensions_contract"]["sample_extensions_yml"].is_string());
+    assert!(schema["hub_v1"]["extensions_contract"]["sample_plugin_py"].is_string());
+
+    shutdown_engine(&engine).await;
+}
+
+#[tokio::test]
+async fn hub_v1_questionnaire_delivers_all_questions_and_resolves_structured_answers() {
+    let (_dir, ws, engine, orch, opener, store) = setup();
+    let runner = engine.runner();
+    let ws_str = ws.to_string_lossy().to_string();
+
+    let queued_events: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let queued_clone = Arc::clone(&queued_events);
+    let (base_url, recorded) = start_mock_http_server(Arc::new(move |req| {
+        if req.method == "GET" && req.target.starts_with("/events") {
+            let drained: Vec<serde_json::Value> = {
+                let mut q = queued_clone.lock().unwrap();
+                std::mem::take(&mut *q)
+            };
+            let body = serde_json::json!({
+                "next_cursor": "cur-q",
+                "events": drained
+            })
+            .to_string();
+            return (200, body, vec![]);
+        }
+        if req.method == "POST" && req.target == "/messages" {
+            return (
+                200,
+                r#"{"ok":true,"chat_id":"chat-9","message_id":"msg-9"}"#.to_string(),
+                vec![],
+            );
+        }
+        (
+            200,
+            r#"{"ok":true,"protocol":"hub_v1","ready":true}"#.to_string(),
+            vec![],
+        )
+    }))
+    .await;
+
+    let manifest = ConnectorManifest {
+        id: "survey".to_string(),
+        title: "Survey".to_string(),
+        description: "Questionnaire test connector".to_string(),
+        enabled: true,
+        pack: None,
+        transport: ConnectorTransport::Poll,
+        protocol: ConnectorProtocol::HubV1,
+        base_url: Some(base_url),
+        server: None,
+        auth: None,
+        secrets: Vec::new(),
+        config: Vec::new(),
+        poll: Some(ConnectorPollSpec {
+            path: Some("/events".to_string()),
+            method: "GET".to_string(),
+            headers: BTreeMap::new(),
+            query: BTreeMap::new(),
+            body: None,
+            interval_secs: 1,
+            long_poll_secs: 0,
+            timeout_secs: 10,
+            limit: 50,
+            items_path: None,
+            cursor_field: None,
+            cursor: None,
+        }),
+        inbound: ConnectorInboundSpec {
+            sender_policy: ConnectorSenderPolicy::Allowlist,
+            allowed_senders: vec!["alice".to_string()],
+            reply_mode: ConnectorReplyMode::None,
+            ..Default::default()
+        },
+        outbound: ConnectorOutboundSpec {
+            notify: vec![ConnectorNotifyKind::Question],
+            actions: vec![
+                ConnectorActionSpec {
+                    id: "accept".to_string(),
+                    label: "Approve".to_string(),
+                    decision: ConnectorActionDecision::Accept,
+                },
+                ConnectorActionSpec {
+                    id: "decline".to_string(),
+                    label: "Decline".to_string(),
+                    decision: ConnectorActionDecision::Decline,
+                },
+            ],
+            ..Default::default()
+        },
+        ui: ConnectorUiSpec::default(),
+    };
+    meerai_hub::connector::save_workspace_connector(&ws, &manifest).unwrap();
+    runner
+        .trust_workspace_connector(TrustWorkspaceConnectorRequest {
+            workspace: ws_str.clone(),
+            id: "survey".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let run = runner
+        .run_manual(&orch.id, "Ask questionnaire".to_string())
+        .await
+        .unwrap();
+    let hw = wait_for_worker(&opener, &run.session_id).await;
+    assert!(matches!(
+        next_cmd(&hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+
+    let q_req = RequestId::from_raw("q-multi-1");
+    let qs = vec![
+        QuestionPrompt {
+            header: "Environment".to_string(),
+            question: "Which environment?".to_string(),
+            options: vec![
+                QuestionOption {
+                    label: "staging".to_string(),
+                    description: Some(String::new()),
+                },
+                QuestionOption {
+                    label: "prod".to_string(),
+                    description: Some(String::new()),
+                },
+            ],
+            multiple: false,
+        },
+        QuestionPrompt {
+            header: "Channels".to_string(),
+            question: "Which channels to notify?".to_string(),
+            options: vec![
+                QuestionOption {
+                    label: "Telegram".to_string(),
+                    description: Some(String::new()),
+                },
+                QuestionOption {
+                    label: "Email".to_string(),
+                    description: Some(String::new()),
+                },
+            ],
+            multiple: true,
+        },
+    ];
+    opener.push_event(
+        &run.session_id,
+        101,
+        SessionEvent::QuestionAsked {
+            request_id: q_req.clone(),
+            questions: qs.clone(),
+        },
+    );
+    hw.event_tx
+        .as_ref()
+        .unwrap()
+        .send(AgentEvent::QuestionAsked {
+            request: QuestionRequest {
+                request_id: q_req.clone(),
+                turn_id: TurnId::from("t-q-multi"),
+                questions: qs,
+            },
+        })
+        .unwrap();
+
+    wait_until(|| {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "POST" && r.target == "/messages")
+    })
+    .await;
+    let q_msg: serde_json::Value = {
+        let reqs = recorded.lock().unwrap();
+        let raw = reqs
+            .iter()
+            .find(|r| r.method == "POST" && r.target == "/messages")
+            .unwrap();
+        serde_json::from_str(&raw.body).unwrap()
+    };
+    assert_eq!(q_msg["event"], "question");
+    assert_eq!(q_msg["actions"].as_array().unwrap().len(), 0);
+    assert_eq!(q_msg["questions"].as_array().unwrap().len(), 2);
+    assert_eq!(q_msg["questions"][0]["header"], "Environment");
+    assert_eq!(q_msg["questions"][0]["multi_select"], false);
+    assert_eq!(q_msg["questions"][1]["header"], "Channels");
+    assert_eq!(q_msg["questions"][1]["multi_select"], true);
+    let q_short_id = q_msg["item_id"].as_str().unwrap().to_string();
+
+    {
+        let mut q = queued_events.lock().unwrap();
+        q.push(serde_json::json!({
+            "event_key": "ev-q-bad-header",
+            "kind": "action",
+            "chat_id": "chat-9",
+            "sender_id": "alice",
+            "action_data": format!("ap:{q_short_id}:answers"),
+            "answers": [{ "header": "Bogus", "selected": ["nope"] }]
+        }));
+        q.push(serde_json::json!({
+            "event_key": "ev-q-valid",
+            "kind": "action",
+            "chat_id": "chat-9",
+            "sender_id": "alice",
+            "action_data": format!("ap:{q_short_id}:answers"),
+            "answers": [
+                { "header": "Environment", "selected": ["prod"] },
+                { "header": "Channels", "selected": ["Telegram", "Email"] }
+            ]
+        }));
+    }
+
+    let cmd = next_cmd(&hw).await;
+    match cmd {
+        AgentCommand::AnswerQuestion {
+            request_id,
+            answers,
+        } => {
+            assert_eq!(request_id, q_req);
+            let ans = answers.expect("answers");
+            assert_eq!(ans.len(), 2);
+            assert_eq!(ans[0].header, "Environment");
+            assert_eq!(ans[0].selected, vec!["prod".to_string()]);
+            assert_eq!(ans[1].header, "Channels");
+            assert_eq!(
+                ans[1].selected,
+                vec!["Telegram".to_string(), "Email".to_string()]
+            );
+        }
+        other => panic!("expected AnswerQuestion, got {other:?}"),
+    }
+    wait_until(|| {
+        store
+            .hub()
+            .get_connector_item(&q_short_id)
+            .unwrap()
+            .is_some_and(|item| item.status == HubConnectorItemStatus::Resolved)
+    })
+    .await;
+
+    shutdown_engine(&engine).await;
+}

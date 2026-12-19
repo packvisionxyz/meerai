@@ -723,3 +723,163 @@ def on_outbound(ctx, payload):
         assert "error" in ui_data["fields"]["extensions"]
         assert "boom inbound" in ui_data["fields"]["extension_errors"]
         assert "boom outbound" in ui_data["fields"]["extension_errors"]
+
+
+@pytest.mark.asyncio
+async def test_message_event_skips_default_title_and_keeps_custom_title(tmp_path) -> None:
+    bot = FakeBot()
+    headers = {"Authorization": "Bearer secret-token"}
+    async with make_client(bot, base_dir=tmp_path) as client:
+        plain_res = await (
+            await client.post(
+                "/messages",
+                headers=headers,
+                json={"event": "message", "text": "Station 3 went offline"},
+            )
+        ).json()
+        assert plain_res["ok"] is True
+        assert bot.sent_messages[-1]["text"] == "Station 3 went offline"
+
+        titled_res = await (
+            await client.post(
+                "/messages",
+                headers=headers,
+                json={
+                    "event": "message",
+                    "title": "Station Alert",
+                    "text": "Station 3 went offline",
+                },
+            )
+        ).json()
+        assert titled_res["ok"] is True
+        assert "<b>Station Alert</b>" in bot.sent_messages[-1]["text"]
+        assert "Station 3 went offline" in bot.sent_messages[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_questionnaire_single_multi_custom_back_and_auth(tmp_path) -> None:
+    bot = FakeBot()
+    headers = {"Authorization": "Bearer secret-token"}
+    async with make_client(bot, base_dir=tmp_path) as client:
+        sent = await (
+            await client.post(
+                "/messages",
+                headers=headers,
+                json={
+                    "event": "question",
+                    "item_id": "q1234",
+                    "title": "[Question q1234]",
+                    "workspace_name": "PackVision",
+                    "actions": [],
+                    "questions": [
+                        {
+                            "header": "Environment",
+                            "prompt": "Which environment?",
+                            "options": ["staging", "prod"],
+                            "multi_select": False,
+                        },
+                        {
+                            "header": "Channels",
+                            "prompt": "Notify which channels?",
+                            "options": ["Telegram", "Email"],
+                            "multi_select": True,
+                        },
+                        {
+                            "header": "Note",
+                            "prompt": "Any extra context?",
+                            "options": [],
+                            "multi_select": False,
+                        },
+                    ],
+                },
+            )
+        ).json()
+        assert sent["ok"] is True
+        msg_id = int(sent["message_id"])
+
+        def cb_update(uid: int, data: str, sender: int = 42, chat: int = 555):
+            return SimpleNamespace(
+                update_id=uid,
+                message=None,
+                edited_message=None,
+                callback_query=SimpleNamespace(
+                    id=f"cb-{uid}",
+                    data=data,
+                    from_user=SimpleNamespace(id=sender, first_name="Nam", last_name="", username="nam"),
+                    message=SimpleNamespace(message_id=msg_id, chat=SimpleNamespace(id=chat)),
+                ),
+            )
+
+        # Unauthorized tap is rejected and does not advance.
+        bot.updates = [cb_update(1, "q:q1234:s:0:1", sender=999, chat=999)]
+        polled = await (await client.get("/events?cursor=&wait_secs=0&limit=50", headers=headers)).json()
+        assert polled["events"] == []
+
+        # Single-choice advances to question 2.
+        bot.updates = [cb_update(2, "q:q1234:s:0:1")]
+        polled = await (await client.get("/events?cursor=2&wait_secs=0&limit=50", headers=headers)).json()
+        assert polled["events"] == []
+
+        # Empty multi-choice Next is rejected.
+        bot.updates = [cb_update(3, "q:q1234:n:1")]
+        polled = await (await client.get("/events?cursor=3&wait_secs=0&limit=50", headers=headers)).json()
+        assert polled["events"] == []
+
+        # Toggle both options, go Back, pick staging instead, advance, submit multi-choice.
+        bot.updates = [
+            cb_update(4, "q:q1234:t:1:0"),
+            cb_update(5, "q:q1234:t:1:1"),
+            cb_update(6, "q:q1234:b:1"),
+            cb_update(7, "q:q1234:s:0:0"),
+            cb_update(8, "q:q1234:n:1"),
+        ]
+        polled = await (await client.get("/events?cursor=4&wait_secs=0&limit=50", headers=headers)).json()
+        assert polled["events"] == []
+
+        # Reply with custom text for question 3 -> emits full structured answers.
+        bot.updates = [
+            SimpleNamespace(
+                update_id=9,
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(id=555),
+                    from_user=SimpleNamespace(id=42, first_name="Nam", last_name="", username="nam"),
+                    text="roll out at noon",
+                    caption=None,
+                    reply_to_message=SimpleNamespace(message_id=msg_id),
+                ),
+                edited_message=None,
+                callback_query=None,
+            )
+        ]
+        polled = await (await client.get("/events?cursor=9&wait_secs=0&limit=50", headers=headers)).json()
+        assert len(polled["events"]) == 1
+        ev = polled["events"][0]
+        assert ev["kind"] == "action"
+        assert ev["action_data"] == "ap:q1234:answers"
+        assert ev["answers"] == [
+            {"header": "Environment", "selected": ["staging"]},
+            {"header": "Channels", "selected": ["Telegram", "Email"]},
+            {"header": "Note", "selected": ["roll out at noon"]},
+        ]
+
+        # /resolved cleans up active questionnaire state cleanly.
+        await client.post(
+            "/messages",
+            headers=headers,
+            json={
+                "event": "question",
+                "item_id": "q9999",
+                "actions": [],
+                "questions": [
+                    {"header": "Pick", "prompt": "One?", "options": ["A", "B"], "multi_select": False}
+                ],
+            },
+        )
+        service = client.app[server.SERVICE_KEY]
+        assert service.state.get_questionnaire("q9999") is not None
+        await client.post(
+            "/resolved",
+            headers=headers,
+            json={"item_id": "q9999", "chat_id": "555", "status": "resolved"},
+        )
+        assert service.state.get_questionnaire("q9999") is None

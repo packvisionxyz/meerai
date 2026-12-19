@@ -2,6 +2,7 @@ mod acp_subagent;
 mod checkpoint;
 pub mod events;
 mod harness;
+pub mod history;
 pub mod hooks;
 pub mod intercept;
 mod loop_interceptor;
@@ -25,6 +26,7 @@ pub use events::{
     TurnActivity, TurnEndReason, TurnId, TurnPhase, Usage,
 };
 pub use harness::{AgentHarness, HarnessConfig, TokenPricing};
+pub use history::{HISTORY_GET, HISTORY_SEARCH, HISTORY_TOOLSET, HistoryToolset};
 pub use hooks::{HookContext, HookDecision, HookEngine, HookFiring, HookReport};
 pub use intercept::{
     Interceptor, SharedInterceptor, StepAction, StepPlan, ToolContext, ToolOutcome, ToolPlan,

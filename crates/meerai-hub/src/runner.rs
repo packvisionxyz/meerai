@@ -59,9 +59,10 @@ use crate::dto::{
     DeleteWorkspaceLinkRequest, HubActivityKind, HubAgentActivityDto, HubMessageDirection,
     HubNotificationDto, HubRuntimeConfig, HubSseEvent, InboxActionResponse, InboxItemDto,
     InboxItemKind, InstallWorkspaceConnectorPackRequest, PermissionDecisionAction,
-    RegisterWorkspaceRequest, SaveWorkspaceConnectorRequest, SessionEventsResponse,
-    TestWorkspaceConnectorRequest, TestWorkspaceConnectorResponse, TriggerCreatedResponse,
-    TrustTargetKind, TrustWorkspaceConnectorRequest, UpdateAgentRequest, UpdateTriggerRequest,
+    RegisterWorkspaceRequest, SaveWorkspaceConnectorRequest, SendWorkspaceConnectorMessageRequest,
+    SendWorkspaceConnectorMessageResponse, SessionEventsResponse, TestWorkspaceConnectorRequest,
+    TestWorkspaceConnectorResponse, TriggerCreatedResponse, TrustTargetKind,
+    TrustWorkspaceConnectorRequest, UpdateAgentRequest, UpdateTriggerRequest,
     UpdateWorkspaceBudgetRequest, UpdateWorkspaceHoldRequest, UpdateWorkspaceNetworkRequest,
     UpsertTaskRequest, WebhookPayload, WebhookTokenResponse, WorkerTemplateDto,
     WorkspaceCatalogDto, WorkspaceConnectorConfigDto, WorkspaceConnectorDto,
@@ -1592,6 +1593,91 @@ impl HubRunner {
             }),
             Err(err) => Ok(TestWorkspaceConnectorResponse {
                 ok: false,
+                error: Some(err),
+            }),
+        }
+    }
+
+    pub async fn send_workspace_connector_message(
+        &self,
+        req: SendWorkspaceConnectorMessageRequest,
+    ) -> Result<SendWorkspaceConnectorMessageResponse, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        if crate::connector::connector_trust_state(ws_path, &req.id, Some(&self.store))
+            != crate::discovery::TrustState::Trusted
+        {
+            return Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
+                error: Some("connector configuration must be trusted before sending".to_string()),
+            });
+        }
+        let Some(manifest) = crate::connector::load_workspace_connector(ws_path, &req.id)
+            .map_err(|err| HubError::BadRequest(err.to_string()))?
+        else {
+            return Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
+                error: Some(format!("connector {} not found", req.id)),
+            });
+        };
+        if !manifest.enabled {
+            return Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
+                error: Some(format!("connector {} is disabled", req.id)),
+            });
+        }
+        let missing = manifest
+            .secrets
+            .iter()
+            .filter(|secret| {
+                !crate::connector_runtime::secret_is_set(self, &canonical, &secret.key)
+            })
+            .map(|secret| secret.key.clone())
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
+                error: Some(format!("missing secret {}", missing.join(", "))),
+            });
+        }
+        let Some(runtime) = self.connectors.get() else {
+            return Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
+                error: Some("connector runtime is unavailable".to_string()),
+            });
+        };
+        match runtime
+            .send_message(
+                &canonical,
+                &manifest,
+                &req.text,
+                req.title.as_deref(),
+                req.chat_id.as_deref(),
+                req.thread_key.as_deref(),
+            )
+            .await
+        {
+            Ok(delivery) => Ok(SendWorkspaceConnectorMessageResponse {
+                ok: true,
+                chat_id: delivery.chat_id,
+                message_id: delivery.message_id,
+                error: None,
+            }),
+            Err(err) => Ok(SendWorkspaceConnectorMessageResponse {
+                ok: false,
+                chat_id: None,
+                message_id: None,
                 error: Some(err),
             }),
         }
@@ -6126,6 +6212,8 @@ fn is_read_only_tool_name(name: &str) -> bool {
             | "lsp-find_references"
             | "lsp-get_diagnostics"
             | "memory-search"
+            | "history-search"
+            | "history-get"
             | "skill-load"
             | "hub-observe"
             | "hub-follow"

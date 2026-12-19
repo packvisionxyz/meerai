@@ -34,6 +34,7 @@ pub const ACTION_CONNECTOR_SAVE: &str = "connector.save";
 pub const ACTION_CONNECTOR_DELETE: &str = "connector.delete";
 pub const ACTION_CONNECTOR_CREATE: &str = "connector.create";
 pub const ACTION_CONNECTOR_TEST: &str = "connector.test";
+pub const ACTION_CONNECTOR_SEND: &str = "connector.send";
 pub const ACTION_CONNECTOR_TRUST: &str = "connector.trust";
 pub const ACTION_CONNECTOR_INSTALL: &str = "connector.install";
 pub const ACTION_CONNECTOR_INBOUND: &str = "connector.inbound";

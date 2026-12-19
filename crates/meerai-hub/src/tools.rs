@@ -78,6 +78,7 @@ const TOOL_CONNECTOR_CREATE: &str = "hub-connector_create";
 const TOOL_CONNECTOR_UPDATE: &str = "hub-connector_update";
 const TOOL_CONNECTOR_INSTALL_PACK: &str = "hub-connector_install_pack";
 const TOOL_CONNECTOR_TEST: &str = "hub-connector_test";
+const TOOL_CONNECTOR_SEND: &str = "hub-connector_send";
 const TOOL_CONNECTOR_REMOVE: &str = "hub-connector_remove";
 const TOOL_TOOL_UPSERT: &str = "hub-tool_upsert";
 
@@ -1555,6 +1556,54 @@ impl HubManagerToolset {
         json_out(&response)
     }
 
+    async fn handle_connector_send(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            id: String,
+            text: String,
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            thread_key: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let response = self
+            .runner
+            .send_workspace_connector_message(crate::dto::SendWorkspaceConnectorMessageRequest {
+                workspace: orch.workspace.clone(),
+                id: req.id.clone(),
+                text: req.text,
+                title: req.title,
+                chat_id: req.chat_id,
+                thread_key: req.thread_key,
+            })
+            .await
+            .map_err(hub_err)?;
+        let audit = crate::audit::AuditEvent::orchestrator(
+            crate::audit::ACTION_CONNECTOR_SEND,
+            orch.id.clone(),
+        )
+        .workspace(orch.workspace.clone())
+        .target(crate::audit::TARGET_CONNECTOR, req.id);
+        let audit = if response.ok {
+            audit.detail("ok")
+        } else {
+            let err = response.error.as_deref().unwrap_or("failed");
+            let denied = err.contains("must be trusted") || err.contains("not allowed");
+            let event = if denied {
+                audit.denied()
+            } else {
+                audit.failed()
+            };
+            event.detail(err.to_string())
+        };
+        self.runner.record_audit(audit);
+        json_out(&response)
+    }
+
     async fn handle_connector_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
@@ -2171,6 +2220,21 @@ impl Toolset for HubManagerToolset {
                 serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
             ),
             def(
+                TOOL_CONNECTOR_SEND,
+                "Send an on-demand message through a trusted, enabled workspace connector. Explicit chat_id overrides must match configured chat_id or allowed_chats (unless sender_policy is open).",
+                serde_json::json!({
+                    "type":"object",
+                    "properties":{
+                        "id":{"type":"string","description":"Connector id"},
+                        "text":{"type":"string","description":"Message body text"},
+                        "title":{"type":"string","description":"Optional message title"},
+                        "chat_id":{"type":"string","description":"Optional target chat id (defaults to connector chat_id)"},
+                        "thread_key":{"type":"string","description":"Optional thread key for follow-up routing"}
+                    },
+                    "required":["id","text"]
+                }),
+            ),
+            def(
                 TOOL_CONNECTOR_REMOVE,
                 "Delete a workspace connector manifest and stop its task.",
                 serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
@@ -2229,6 +2293,7 @@ impl Toolset for HubManagerToolset {
                 | TOOL_CONNECTOR_UPDATE
                 | TOOL_CONNECTOR_INSTALL_PACK
                 | TOOL_CONNECTOR_TEST
+                | TOOL_CONNECTOR_SEND
                 | TOOL_CONNECTOR_REMOVE
                 | TOOL_TOOL_UPSERT
         )
@@ -2250,9 +2315,10 @@ impl Toolset for HubManagerToolset {
             | TOOL_MCP_AUTH_STATUS
             | TOOL_CONNECTOR_SCHEMA
             | TOOL_CONNECTOR_LIST => EffectClass::Read,
-            TOOL_MESSAGE_ORCHESTRATOR | TOOL_MCP_AUTH_START | TOOL_CONNECTOR_TEST => {
-                EffectClass::External
-            }
+            TOOL_MESSAGE_ORCHESTRATOR
+            | TOOL_MCP_AUTH_START
+            | TOOL_CONNECTOR_TEST
+            | TOOL_CONNECTOR_SEND => EffectClass::External,
             _ => EffectClass::Write,
         }
     }
@@ -2307,6 +2373,7 @@ impl Toolset for HubManagerToolset {
             TOOL_CONNECTOR_UPDATE => self.handle_connector_update(args).await,
             TOOL_CONNECTOR_INSTALL_PACK => self.handle_connector_install_pack(args).await,
             TOOL_CONNECTOR_TEST => self.handle_connector_test(args).await,
+            TOOL_CONNECTOR_SEND => self.handle_connector_send(args).await,
             TOOL_CONNECTOR_REMOVE => self.handle_connector_remove(args).await,
             TOOL_TOOL_UPSERT => self.handle_tool_upsert(args).await,
             other => Err(ToolError::InvalidFunctionName(other.to_string())),

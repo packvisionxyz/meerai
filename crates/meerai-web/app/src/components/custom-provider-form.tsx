@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select.tsx"
+import { contextWindowHint, parseContextWindow } from "@/lib/context-window.ts"
 
 export const CUSTOM_PROVIDER_ADAPTERS: ReadonlyArray<{
   id: string
@@ -98,9 +99,7 @@ export function CustomProviderForm({
       initialContextWindow != null ? String(initialContextWindow) : "",
     )
     setEffort(initialEffort ?? "medium")
-    setTemperature(
-      initialTemperature != null ? String(initialTemperature) : "",
-    )
+    setTemperature(initialTemperature != null ? String(initialTemperature) : "")
     setLocalError(null)
   }, [
     initialProvider?.id,
@@ -136,12 +135,16 @@ export function CustomProviderForm({
     }
     let parsedContextWindow: number | null = null
     if (contextWindow.trim() !== "") {
-      const n = Number(contextWindow.trim())
-      if (!Number.isInteger(n) || n <= 0) {
-        setLocalError("Max context must be a whole number of tokens")
+      const parsed = parseContextWindow(contextWindow)
+      if (!parsed.ok) {
+        setLocalError(
+          parsed.reason === "outOfRange"
+            ? "Max context is out of range"
+            : "Max context must be a whole number of tokens",
+        )
         return
       }
-      parsedContextWindow = n
+      parsedContextWindow = parsed.value
     }
 
     await onSubmit({
@@ -207,10 +210,7 @@ export function CustomProviderForm({
           >
             Adapter
           </label>
-          <Select
-            value={adapter}
-            onValueChange={(v) => v && setAdapter(v)}
-          >
+          <Select value={adapter} onValueChange={(v) => v && setAdapter(v)}>
             <SelectTrigger id={`${baseId}-adapter`} className="w-full">
               <SelectValue>{adapterLabel}</SelectValue>
             </SelectTrigger>
@@ -289,9 +289,14 @@ export function CustomProviderForm({
           id={`${baseId}-context-window`}
           value={contextWindow}
           onChange={(e) => setContextWindow(e.target.value)}
-          placeholder="e.g. 128000 (blank = catalog default)"
+          placeholder="e.g. 128000 or 256K (blank = catalog default)"
           className="font-mono"
         />
+        {contextWindowHint(contextWindow) && (
+          <p className="text-faint text-2xs">
+            {contextWindowHint(contextWindow)}
+          </p>
+        )}
       </div>
 
       {showSampling && (

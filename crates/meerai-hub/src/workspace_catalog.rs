@@ -153,6 +153,16 @@ const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
         "Remove outdated workspace memories.",
     ),
     (
+        "history-search",
+        WorkspaceToolEffect::Read,
+        "Search past session history in this project.",
+    ),
+    (
+        "history-get",
+        WorkspaceToolEffect::Read,
+        "Fetch the full text of one session history event.",
+    ),
+    (
         "skill-load",
         WorkspaceToolEffect::Read,
         "Load a skill definition and its supporting files.",

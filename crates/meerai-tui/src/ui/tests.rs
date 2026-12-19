@@ -2062,6 +2062,22 @@ fn renders_the_max_context_field_and_its_launch_flag() {
 }
 
 #[test]
+fn renders_the_resolved_max_context_hint_for_a_suffix() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::new("ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
+        selected: None,
+        error: None,
+        context_window: TextInput::new("256K"),
+        editing_context: true,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("256K = 262144 tokens"));
+    assert!(screen.contains("--ctx-size 262144"));
+}
+
+#[test]
 fn renders_the_ollama_context_environment_hint() {
     let mut app = test_app();
     app.tab_mut().active_provider = "ollama".to_string();

@@ -33,6 +33,7 @@ PACK_VERSION = "1.0.0"
 MAX_TEXT = 4096
 MAX_CALLBACK_BYTES = 64
 MAX_SENT_CACHE = 500
+MAX_QUESTIONNAIRES = 200
 DEFAULT_SUPPRESS_EVENTS = "completion"
 TYPING_REFRESH_SECS = 4.0
 TYPING_MAX_SECS = 300.0
@@ -44,6 +45,7 @@ EVENT_PREFIX = {
     "failed_run": "\u26a0\ufe0f Run failed",
     "completion": "\u2705 Run completed",
     "reply": "\U0001f4ac Reply",
+    "message": "\U0001f4e3 Message",
 }
 
 CALLBACK_PREFIX = {
@@ -365,7 +367,11 @@ def build_blocks(payload: dict[str, Any]) -> list[str]:
         note = ""
 
     blocks: list[str] = []
-    skip_title = event == "reply" and (not raw_title or raw_title.lower() == "reply") and bool(body)
+    skip_title = (
+        event in ("reply", "message")
+        and (not raw_title or raw_title.lower() == event)
+        and bool(body)
+    )
     if not skip_title:
         blocks.append(f"<b>{escape_html(title)}</b>")
     if body:
@@ -441,6 +447,155 @@ def truncate(text: str, limit: int = MAX_TEXT) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1] + "\u2026"
+
+
+def extract_questionnaire(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    if str(payload.get("event") or "").strip() != "question":
+        return []
+    actions = payload.get("actions") or []
+    if isinstance(actions, list) and actions:
+        return []
+    raw_list = payload.get("questions")
+    items: list[Any]
+    if isinstance(raw_list, list) and raw_list:
+        items = raw_list
+    elif isinstance(payload.get("question"), dict):
+        items = [payload["question"]]
+    else:
+        return []
+
+    questions: list[dict[str, Any]] = []
+    for idx, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            continue
+        header = str(raw.get("header") or "").strip() or f"Q{idx + 1}"
+        prompt = str(raw.get("prompt") or raw.get("question") or "").strip()
+        raw_opts = raw.get("options") or []
+        options: list[str] = []
+        if isinstance(raw_opts, list):
+            for opt in raw_opts:
+                if isinstance(opt, dict):
+                    label = str(opt.get("label") or opt.get("value") or opt.get("id") or "").strip()
+                else:
+                    label = str(opt).strip()
+                if label:
+                    options.append(label)
+        questions.append(
+            {
+                "header": header,
+                "prompt": prompt,
+                "options": options,
+                "multi_select": bool(raw.get("multi_select") or raw.get("multiple")),
+            }
+        )
+    return questions
+
+
+@dataclass
+class QuestionnaireState:
+    item_id: str
+    chat_id: str
+    message_id: str
+    workspace_name: str
+    title: str
+    questions: list[dict[str, Any]]
+    current: int = 0
+    selections: dict[int, list[str]] = field(default_factory=dict)
+    awaiting_custom: int | None = None
+
+    def to_answers(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for idx, q in enumerate(self.questions):
+            chosen = [str(v).strip() for v in self.selections.get(idx, []) if str(v).strip()]
+            if chosen:
+                result.append({"header": q["header"], "selected": chosen})
+        return result
+
+
+def render_questionnaire_card(qs: QuestionnaireState) -> tuple[str, InlineKeyboardMarkup]:
+    total = len(qs.questions)
+    idx = max(0, min(qs.current, total - 1))
+    q = qs.questions[idx]
+    selected = qs.selections.get(idx, [])
+    options: list[str] = q["options"]
+    multi = bool(q["multi_select"])
+    awaiting_custom = qs.awaiting_custom == idx
+
+    lines: list[str] = []
+    heading = qs.title or f"Question {qs.item_id}"
+    lines.append(f"<b>{escape_html(heading)}</b>")
+    if qs.workspace_name:
+        lines.append(f"Workspace: <code>{escape_html(qs.workspace_name)}</code>")
+    if total > 1:
+        lines.append(f"<i>Question {idx + 1} of {total}</i>")
+    lines.append("")
+    lines.append(f"<b>{escape_html(q['header'])}</b>")
+    if q["prompt"]:
+        lines.append(escape_html(q["prompt"]))
+    if awaiting_custom or not options:
+        lines.append("")
+        lines.append("<i>Reply to this message with your custom answer.</i>")
+    elif multi:
+        lines.append("")
+        lines.append("<i>Select one or more options, then tap Next/Submit.</i>")
+    if selected and not awaiting_custom:
+        lines.append("")
+        lines.append("Selected: " + escape_html(", ".join(selected)))
+
+    rows: list[list[InlineKeyboardButton]] = []
+    if not awaiting_custom and options:
+        op = "t" if multi else "s"
+        for oidx, label in enumerate(options):
+            if multi:
+                prefix = "\u2705 " if label in selected else "\u2610 "
+            else:
+                prefix = "\u2713 " if label in selected else ""
+            cb = f"q:{qs.item_id}:{op}:{idx}:{oidx}"
+            if len(cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
+                continue
+            rows.append([InlineKeyboardButton(text=f"{prefix}{label}"[:64], callback_data=cb)])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="\u270f\ufe0f Other (reply)",
+                    callback_data=f"q:{qs.item_id}:c:{idx}",
+                )
+            ]
+        )
+
+    nav: list[InlineKeyboardButton] = []
+    if idx > 0:
+        nav.append(
+            InlineKeyboardButton(
+                text="\u2b05\ufe0f Back",
+                callback_data=f"q:{qs.item_id}:b:{idx}",
+            )
+        )
+    if multi and not awaiting_custom:
+        next_label = "\u2705 Submit" if idx == total - 1 else "Next \u27a1\ufe0f"
+        nav.append(
+            InlineKeyboardButton(
+                text=next_label,
+                callback_data=f"q:{qs.item_id}:n:{idx}",
+            )
+        )
+    if nav:
+        rows.append(nav)
+
+    return truncate("\n".join(lines)), InlineKeyboardMarkup(rows)
+
+
+def render_questionnaire_summary(qs: QuestionnaireState, who: str) -> str:
+    heading = qs.title or f"Question {qs.item_id}"
+    lines = [f"<b>{escape_html(heading)}</b>"]
+    for idx, q in enumerate(qs.questions):
+        chosen = qs.selections.get(idx, [])
+        val = ", ".join(chosen) if chosen else "(skipped)"
+        lines.append(f"\u2022 <b>{escape_html(q['header'])}</b>: {escape_html(val)}")
+    suffix = f"\u2705 Answered by {escape_html(who)}" if who else "\u2705 Answered"
+    lines.append("")
+    lines.append(suffix)
+    return truncate("\n".join(lines))
 
 
 def build_keyboard(payload: dict[str, Any]) -> InlineKeyboardMarkup | None:
@@ -527,6 +682,8 @@ class ConnectorState:
     sent: dict[tuple[str, str], str] = field(default_factory=dict)
     sent_order: list[tuple[str, str]] = field(default_factory=list)
     meta: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    questionnaires: dict[str, QuestionnaireState] = field(default_factory=dict)
+    questionnaire_order: list[str] = field(default_factory=list)
     extensions: ExtensionManager | None = None
 
     def default_chat_id(self) -> str:
@@ -575,6 +732,23 @@ class ConnectorState:
         meta = self.meta.get((chat_id, message_id))
         if meta is not None:
             meta["decision_label"] = label
+
+    def remember_questionnaire(self, qs: QuestionnaireState) -> None:
+        if qs.item_id not in self.questionnaires:
+            self.questionnaire_order.append(qs.item_id)
+        self.questionnaires[qs.item_id] = qs
+        while len(self.questionnaire_order) > MAX_QUESTIONNAIRES:
+            old = self.questionnaire_order.pop(0)
+            self.questionnaires.pop(old, None)
+
+    def get_questionnaire(self, item_id: str) -> QuestionnaireState | None:
+        return self.questionnaires.get(item_id)
+
+    def pop_questionnaire(self, item_id: str) -> QuestionnaireState | None:
+        qs = self.questionnaires.pop(item_id, None)
+        if item_id in self.questionnaire_order:
+            self.questionnaire_order.remove(item_id)
+        return qs
 
     def ui_payload(self) -> dict[str, Any]:
         if not self.token and self.bot is None:
@@ -777,8 +951,47 @@ class ConnectorService:
             )
         event = str(payload.get("event") or "").strip()
         thread_id = parse_message_thread_id(payload.get("message_thread_id"))
+        item_id = str(payload.get("item_id") or "").strip()
+        questionnaire_items = extract_questionnaire(payload) if item_id else []
 
         self.stop_typing(chat_id)
+        if questionnaire_items:
+            qs = QuestionnaireState(
+                item_id=item_id,
+                chat_id=chat_id,
+                message_id="",
+                workspace_name=str(payload.get("workspace_name") or "").strip(),
+                title=str(payload.get("title") or "").strip(),
+                questions=questionnaire_items,
+            )
+            card_text, card_markup = render_questionnaire_card(qs)
+            kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "text": card_text,
+                "parse_mode": ParseMode.HTML,
+                "disable_web_page_preview": True,
+                "reply_markup": card_markup,
+            }
+            if thread_id is not None:
+                kwargs["message_thread_id"] = thread_id
+            sent = await bot.send_message(**kwargs)
+            last_message_id = str(sent.message_id)
+            qs.message_id = last_message_id
+            self.state.remember_questionnaire(qs)
+            self.state.remember(
+                chat_id,
+                last_message_id,
+                card_text,
+                {
+                    "item_id": item_id,
+                    "thread_key": str(payload.get("thread_key") or "").strip(),
+                    "event": event,
+                },
+            )
+            self.state.sent_count += 1
+            self.state.last_error = None
+            return {"ok": True, "chat_id": chat_id, "message_id": last_message_id}
+
         chunks = split_html_blocks(build_blocks(payload))
         keyboard = build_keyboard(payload)
         last_message_id = ""
@@ -833,6 +1046,9 @@ class ConnectorService:
         if chat_id:
             self.stop_typing(chat_id)
         message_id = str(payload.get("external_message_id") or "").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        if item_id:
+            self.state.pop_questionnaire(item_id)
         status = str(payload.get("status") or "resolved").strip()
         if not chat_id or not message_id:
             return {"ok": True, "detail": "nothing to update"}
@@ -1007,6 +1223,161 @@ class ConnectorService:
         except TelegramError as exc:
             log(f"decision edit skipped: {exc}")
 
+    async def _edit_questionnaire_card(
+        self, qs: QuestionnaireState, text: str, markup: InlineKeyboardMarkup
+    ) -> None:
+        if self.state.bot is None or not qs.chat_id or not qs.message_id:
+            return
+        try:
+            await self.state.bot.edit_message_text(
+                chat_id=qs.chat_id,
+                message_id=int(qs.message_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=markup,
+            )
+        except TelegramError as exc:
+            log(f"questionnaire edit skipped: {exc}")
+
+    async def _finish_questionnaire(
+        self,
+        qs: QuestionnaireState,
+        *,
+        update_id: Any,
+        sender_id: str,
+        who: str,
+    ) -> dict[str, Any]:
+        answers = qs.to_answers()
+        summary = render_questionnaire_summary(qs, who)
+        self.state.pop_questionnaire(qs.item_id)
+        self.state.note_decision(qs.chat_id, qs.message_id, summary)
+        await self._edit_questionnaire_card(qs, summary, InlineKeyboardMarkup([]))
+        return {
+            "event_key": f"tg:{update_id}",
+            "kind": "action",
+            "chat_id": qs.chat_id,
+            "sender_id": sender_id,
+            "sender_name": who,
+            "action_data": f"ap:{qs.item_id}:answers",
+            "answers": answers,
+        }
+
+    async def _handle_questionnaire_callback(
+        self,
+        bot: Bot,
+        callback: Any,
+        update_id: Any,
+        chat_id: str,
+        sender_id: str,
+        who: str,
+        data: str,
+    ) -> dict[str, Any] | None:
+        if not self.state.is_allowed(chat_id, sender_id):
+            await self._answer_callback(bot, callback, "Not authorized")
+            return None
+        parts = data.split(":")
+        if len(parts) < 4:
+            await self._answer_callback(bot, callback, "Invalid button")
+            return None
+        item_id, op = parts[1], parts[2]
+        try:
+            q_idx = int(parts[3])
+            o_idx = int(parts[4]) if len(parts) >= 5 else None
+        except ValueError:
+            await self._answer_callback(bot, callback, "Invalid button")
+            return None
+
+        qs = self.state.get_questionnaire(item_id)
+        if qs is None or qs.chat_id != chat_id:
+            await self._answer_callback(bot, callback, "Questionnaire expired")
+            return None
+        if q_idx < 0 or q_idx >= len(qs.questions):
+            await self._answer_callback(bot, callback, "Invalid question")
+            return None
+
+        q = qs.questions[q_idx]
+        options: list[str] = q["options"]
+
+        if op == "t":
+            if o_idx is None or o_idx < 0 or o_idx >= len(options):
+                await self._answer_callback(bot, callback, "Invalid option")
+                return None
+            label = options[o_idx]
+            current = list(qs.selections.get(q_idx, []))
+            if label in current:
+                current.remove(label)
+            else:
+                current.append(label)
+            qs.selections[q_idx] = current
+            qs.awaiting_custom = None
+            card_text, card_markup = render_questionnaire_card(qs)
+            await self._edit_questionnaire_card(qs, card_text, card_markup)
+            await self._answer_callback(bot, callback, "Updated")
+            return None
+
+        if op == "s":
+            if o_idx is None or o_idx < 0 or o_idx >= len(options):
+                await self._answer_callback(bot, callback, "Invalid option")
+                return None
+            qs.selections[q_idx] = [options[o_idx]]
+            qs.awaiting_custom = None
+            if q_idx + 1 >= len(qs.questions):
+                await self._answer_callback(bot, callback, "Submitted")
+                return await self._finish_questionnaire(
+                    qs, update_id=update_id, sender_id=sender_id, who=who
+                )
+            qs.current = q_idx + 1
+            card_text, card_markup = render_questionnaire_card(qs)
+            await self._edit_questionnaire_card(qs, card_text, card_markup)
+            await self._answer_callback(bot, callback, "Next question")
+            return None
+
+        if op == "c":
+            qs.current = q_idx
+            qs.awaiting_custom = q_idx
+            card_text, card_markup = render_questionnaire_card(qs)
+            await self._edit_questionnaire_card(qs, card_text, card_markup)
+            await self._answer_callback(bot, callback, "Reply with your answer")
+            return None
+
+        if op == "b":
+            qs.current = max(0, q_idx - 1)
+            qs.awaiting_custom = None
+            card_text, card_markup = render_questionnaire_card(qs)
+            await self._edit_questionnaire_card(qs, card_text, card_markup)
+            await self._answer_callback(bot, callback, "Previous question")
+            return None
+
+        if op == "n":
+            if not qs.selections.get(q_idx):
+                await self._answer_callback(bot, callback, "Select at least one option")
+                return None
+            qs.awaiting_custom = None
+            if q_idx + 1 >= len(qs.questions):
+                await self._answer_callback(bot, callback, "Submitted")
+                return await self._finish_questionnaire(
+                    qs, update_id=update_id, sender_id=sender_id, who=who
+                )
+            qs.current = q_idx + 1
+            card_text, card_markup = render_questionnaire_card(qs)
+            await self._edit_questionnaire_card(qs, card_text, card_markup)
+            await self._answer_callback(bot, callback, "Next question")
+            return None
+
+        await self._answer_callback(bot, callback, "Unknown action")
+        return None
+
+    async def _answer_callback(self, bot: Bot, callback: Any, text: str) -> None:
+        try:
+            await bot.answer_callback_query(
+                callback_query_id=getattr(callback, "id", ""),
+                text=text,
+                read_timeout=10,
+            )
+        except TelegramError as exc:
+            log(f"answerCallbackQuery failed: {exc}")
+
     async def poll_events(self, cursor: str, wait_secs: int, limit: int) -> dict[str, Any]:
         bot = self.require_bot()
         offset: int | None = None
@@ -1062,6 +1433,37 @@ class ConnectorService:
                 if reply_id is not None:
                     meta = self.state.recall_meta(chat_id, str(reply_id))
                     if meta:
+                        item_id = str(meta.get("item_id") or "").strip()
+                        qs = self.state.get_questionnaire(item_id) if item_id else None
+                        if (
+                            qs is not None
+                            and qs.chat_id == chat_id
+                            and text.strip()
+                            and self.state.is_allowed(chat_id, event["sender_id"])
+                        ):
+                            target_idx = (
+                                qs.awaiting_custom
+                                if qs.awaiting_custom is not None
+                                else qs.current
+                            )
+                            qs.selections[target_idx] = [text.strip()]
+                            qs.awaiting_custom = None
+                            if target_idx + 1 < len(qs.questions):
+                                qs.current = target_idx + 1
+                                card_text, card_markup = render_questionnaire_card(qs)
+                                await self._edit_questionnaire_card(
+                                    qs, card_text, card_markup
+                                )
+                            else:
+                                events.append(
+                                    await self._finish_questionnaire(
+                                        qs,
+                                        update_id=update_id,
+                                        sender_id=event["sender_id"],
+                                        who=event["sender_name"],
+                                    )
+                                )
+                            continue
                         key = meta.get("thread_key") or meta.get("item_id")
                         if key:
                             event["thread_key"] = key
@@ -1115,27 +1517,28 @@ class ConnectorService:
                 data = str(getattr(callback, "data", "") or "")
                 chat_id = str(getattr(cb_chat, "id", "") or "")
                 message_id = str(getattr(cb_msg, "message_id", "") or "")
+                sender_id = str(getattr(cb_user, "id", "") or "")
                 who = sender_name(cb_user)
+                if data.startswith("q:"):
+                    submitted = await self._handle_questionnaire_callback(
+                        bot, callback, update_id, chat_id, sender_id, who, data
+                    )
+                    if submitted is not None:
+                        events.append(submitted)
+                    continue
                 events.append(
                     {
                         "event_key": f"tg:{update_id}",
                         "kind": "action",
                         "chat_id": chat_id,
-                        "sender_id": str(getattr(cb_user, "id", "") or ""),
+                        "sender_id": sender_id,
                         "sender_name": who,
                         "action_data": data,
                     }
                 )
                 action_id = data.rsplit(":", 1)[-1] if ":" in data else data
                 toast = DECISION_LABEL.get(action_id, "Received")
-                try:
-                    await bot.answer_callback_query(
-                        callback_query_id=getattr(callback, "id", ""),
-                        text=toast,
-                        read_timeout=10,
-                    )
-                except TelegramError as exc:
-                    log(f"answerCallbackQuery failed: {exc}")
+                await self._answer_callback(bot, callback, toast)
                 await self.apply_decision(chat_id, message_id, action_id, who)
 
         for event in events:

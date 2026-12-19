@@ -598,6 +598,13 @@ implementation invariants.
   appends the store's bounded `prompt_block` under `## Project memory` and
   screens it with `screen_untrusted_text`. The block is stable for the turn,
   so the prompt-cache prefix stays warm.
+- Session history: `HistoryToolset` exposes `history-search` and `history-get`
+  (Read). Both read the existing `session_events_fts` index, scoped to the
+  session's `project_root` and its subdirectories, and rank with `bm25`.
+  `history-search` returns `session_id#seq` hits with a snippet;
+  `history-get` returns the typed event text for one hit. The session log
+  stays authoritative; the index is a projection. Both tools are available
+  in read-only sessions and to subagents.
 - Manual subagents: `SpawnSubagent` and `CancelSubagent` run through the
   same `SubagentToolset` runtime as `subagent-run`, with an explicit
   `item_id`. Approval modes are clamped to the parent (`plan` forces

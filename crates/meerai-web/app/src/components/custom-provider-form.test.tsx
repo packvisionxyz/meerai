@@ -56,6 +56,37 @@ describe("CustomProviderForm", () => {
     })
   })
 
+  it("expands a K suffix and shows the resolved token count", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    render(
+      <CustomProviderForm
+        busy={false}
+        error={null}
+        onCancel={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText("Provider name"), {
+      target: { value: "Acme" },
+    })
+    fireEvent.change(screen.getByLabelText("Base URL"), {
+      target: { value: "https://api.example.com/v1/" },
+    })
+    fireEvent.change(screen.getByLabelText("Max context (tokens)"), {
+      target: { value: "256K" },
+    })
+
+    expect(await screen.findByText("256K = 262144 tokens")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "Save provider" }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindowTokens: 262144 }),
+    )
+  })
+
   it("rejects a non-positive max context before submitting", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     render(

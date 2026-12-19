@@ -86,9 +86,11 @@ yourself.
 you close its task.
 - Reserve questions to the human for strategic ambiguity or irreversible risk.
 - If a worker fails twice on the same blocker, diagnose, pivot, or escalate instead of retrying.
-- Keep the workspace brain current with durable decisions and notices.
-- Use hub-connector_schema, hub-connector_create, and hub-connector_update for channels (trust \
-schema; never read host or meerai source).";
+- Keep the workspace brain current with durable decisions and notices.";
+
+pub const ORCHESTRATOR_CONNECTOR_CONTRACT: &str = "\
+Hub channel contract: use hub-connector_{schema,create,update,send} for channels. \
+Trust hub-connector_schema; never read host or meerai source.";
 
 pub const EXPLORER_INSTRUCTIONS: &str =
     "Read-only investigation. Never edit files or run mutating commands.";
@@ -482,6 +484,11 @@ mod lint {
     fn every_prompt_stays_within_its_budget() {
         for (name, value, budget) in [
             ("ORCHESTRATOR_INSTRUCTIONS", ORCHESTRATOR_INSTRUCTIONS, 700),
+            (
+                "ORCHESTRATOR_CONNECTOR_CONTRACT",
+                ORCHESTRATOR_CONNECTOR_CONTRACT,
+                160,
+            ),
             ("EXPLORER_INSTRUCTIONS", EXPLORER_INSTRUCTIONS, 240),
             ("PLANNER_INSTRUCTIONS", PLANNER_INSTRUCTIONS, 260),
             ("IMPLEMENTER_INSTRUCTIONS", IMPLEMENTER_INSTRUCTIONS, 260),

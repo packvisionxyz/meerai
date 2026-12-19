@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog.tsx"
 import { Input } from "@/components/ui/input.tsx"
 import { Switch } from "@/components/ui/switch.tsx"
+import { contextWindowHint, parseContextWindow } from "@/lib/context-window.ts"
 import { BROWSER_THEME_OPTIONS, type BrowserTheme } from "@/lib/theme.ts"
 import { reloadHost, updateSettings } from "@/transport/agent-api.ts"
 
@@ -107,10 +108,15 @@ export function SettingsDialog({
     setNotice(null)
     setError(null)
     try {
-      const contextWindowTokens = parseOptionalInt(
-        contextWindow,
-        "Context window tokens",
-      )
+      const parsedContextWindow = parseContextWindow(contextWindow)
+      if (!parsedContextWindow.ok) {
+        throw new Error(
+          parsedContextWindow.reason === "outOfRange"
+            ? "Context window tokens is out of range"
+            : "Context window tokens must be a non-negative whole number",
+        )
+      }
+      const contextWindowTokens = parsedContextWindow.value
       const verbatimWindowTurns = parseOptionalInt(
         verbatimTurns,
         "Verbatim window turns",
@@ -227,6 +233,11 @@ export function SettingsDialog({
                   onChange={(e) => setContextWindow(e.target.value)}
                   placeholder="Model default"
                 />
+                {contextWindowHint(contextWindow) && (
+                  <p className="text-faint text-2xs">
+                    {contextWindowHint(contextWindow)}
+                  </p>
+                )}
               </div>
               <div className="space-y-1">
                 <label

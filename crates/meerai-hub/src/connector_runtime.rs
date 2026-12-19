@@ -56,6 +56,9 @@ const MAX_DYNAMIC_OPTION_GROUPS: usize = 16;
 const MAX_DYNAMIC_OPTIONS_PER_GROUP: usize = 100;
 const MAX_DYNAMIC_STAT_GROUPS: usize = 8;
 const MAX_DYNAMIC_STATS_PER_GROUP: usize = 8;
+const MAX_QUESTION_ANSWERS: usize = 32;
+const MAX_SELECTED_PER_QUESTION: usize = 32;
+const MAX_ANSWER_VALUE_CHARS: usize = 512;
 
 #[derive(Clone, Debug, Default)]
 pub struct ConnectorRuntimeStatus {
@@ -90,6 +93,7 @@ struct NormalizedInboundEvent {
     text: Option<String>,
     action_data: Option<String>,
     answer_text: Option<String>,
+    answers: Option<Vec<QuestionAnswer>>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +123,8 @@ struct HubV1InboundEvent {
     action_data: Option<String>,
     #[serde(default)]
     answer_text: Option<String>,
+    #[serde(default)]
+    answers: Option<Vec<QuestionAnswer>>,
 }
 
 #[derive(Serialize)]
@@ -141,6 +147,8 @@ struct HubV1OutboundMessage<'a> {
     actions: Vec<HubV1ActionPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     question: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    questions: Option<Vec<Value>>,
 }
 
 #[derive(Serialize)]
@@ -163,9 +171,9 @@ struct HubV1ResolvedPayload<'a> {
 }
 
 #[derive(Default)]
-struct OutboundDelivery {
-    chat_id: Option<String>,
-    message_id: Option<String>,
+pub(crate) struct OutboundDelivery {
+    pub(crate) chat_id: Option<String>,
+    pub(crate) message_id: Option<String>,
 }
 
 struct OutboundContext<'a> {
@@ -177,6 +185,7 @@ struct OutboundContext<'a> {
     thread_key: Option<&'a str>,
     actions: Option<(&'a str, &'a str)>,
     question: Option<Value>,
+    questions: Option<Vec<Value>>,
 }
 
 pub struct HubConnectorRuntime {
@@ -1132,6 +1141,7 @@ impl HubConnectorRuntime {
                         text: ev.text,
                         action_data: ev.action_data,
                         answer_text: ev.answer_text.filter(|s| !s.trim().is_empty()),
+                        answers: ev.answers.filter(|v| !v.is_empty()),
                     };
                     self.process_inbound_event(runner, workspace, manifest, &config, event)
                         .await;
@@ -1240,6 +1250,7 @@ impl HubConnectorRuntime {
                     &event.chat_id,
                     event.sender_id.as_deref(),
                     event.answer_text.as_deref(),
+                    event.answers.as_deref(),
                 )
                 .await;
             }
@@ -1371,6 +1382,7 @@ impl HubConnectorRuntime {
         chat: &str,
         sender_id: Option<&str>,
         answer_text: Option<&str>,
+        answers: Option<&[QuestionAnswer]>,
     ) {
         let parts: Vec<&str> = data.split(':').collect();
         if parts.len() != 3 {
@@ -1397,14 +1409,6 @@ impl HubConnectorRuntime {
             );
             return;
         }
-        let Some(action) = manifest
-            .outbound
-            .actions
-            .iter()
-            .find(|candidate| candidate.id == action_id)
-        else {
-            return;
-        };
         let expected_prefix = match item.kind {
             HubConnectorItemKind::Approval | HubConnectorItemKind::Question => "ap",
             HubConnectorItemKind::PermissionRequest => "pm",
@@ -1413,6 +1417,39 @@ impl HubConnectorRuntime {
         if prefix != expected_prefix {
             return;
         }
+        if item.kind == HubConnectorItemKind::Question && action_id == "answers" {
+            let (Some(session_id), Some(request_id), Some(raw_answers)) = (
+                item.session_id.as_deref(),
+                item.request_id.as_deref(),
+                answers,
+            ) else {
+                return;
+            };
+            let resolved =
+                resolve_question_answers(runner, workspace, session_id, request_id, raw_answers)
+                    .await;
+            if resolved {
+                let _ = hub.resolve_connector_item(short_id, HubConnectorItemStatus::Resolved);
+                runner.record_audit(
+                    AuditEvent::webhook(ACTION_CONNECTOR_ACTION)
+                        .workspace(workspace.to_string())
+                        .target(TARGET_CONNECTOR, manifest.id.clone())
+                        .detail(format!(
+                            "{short_id}:answers sender={}",
+                            sender_id.unwrap_or("unknown")
+                        )),
+                );
+            }
+            return;
+        }
+        let Some(action) = manifest
+            .outbound
+            .actions
+            .iter()
+            .find(|candidate| candidate.id == action_id)
+        else {
+            return;
+        };
 
         let resolved = match item.kind {
             HubConnectorItemKind::Approval => {
@@ -1594,20 +1631,16 @@ impl HubConnectorRuntime {
             orch
         };
 
-        if let Some(raw_key) = event.thread_key.as_deref() {
-            let trimmed = raw_key.trim();
-            if trimmed.chars().count() > MAX_THREAD_KEY_CHARS
-                || trimmed.chars().any(char::is_control)
-                || trimmed.eq_ignore_ascii_case(crate::threads::INTERNAL_OPS_THREAD_KEY)
-            {
-                self.record_dispatch_failure(
-                    runner,
-                    workspace,
-                    &manifest.id,
-                    "invalid or reserved thread_key",
-                );
-                return;
-            }
+        if let Some(raw_key) = event.thread_key.as_deref()
+            && !is_valid_thread_key(raw_key.trim())
+        {
+            self.record_dispatch_failure(
+                runner,
+                workspace,
+                &manifest.id,
+                "invalid or reserved thread_key",
+            );
+            return;
         }
 
         if let Err(err) = crate::supervisor::check_agent_and_workspace_budget(
@@ -1719,6 +1752,59 @@ impl HubConnectorRuntime {
             let _ = runner.supervisor().adopt_persisted_run(run);
             let _ = hub.mark_ingress_dispatched(&ingress_id);
         }
+    }
+
+    pub(crate) async fn send_message(
+        &self,
+        workspace: &str,
+        manifest: &ConnectorManifest,
+        text: &str,
+        title: Option<&str>,
+        chat_id: Option<&str>,
+        thread_key: Option<&str>,
+    ) -> Result<OutboundDelivery, String> {
+        let Some(runner) = self.runner.upgrade() else {
+            return Err("connector runtime is unavailable".to_string());
+        };
+        let trimmed_text = text.trim();
+        if trimmed_text.is_empty() {
+            return Err("message text must not be empty".to_string());
+        }
+        let body = truncate_chars(trimmed_text, MAX_MESSAGE_CHARS);
+        let clean_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 200))
+            .unwrap_or_default();
+        let clean_thread = match thread_key.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(key) if !is_valid_thread_key(key) => {
+                return Err("invalid or reserved thread_key".to_string());
+            }
+            other => other,
+        };
+        let state = runner
+            .store()
+            .hub()
+            .connector_state(workspace, &manifest.id)
+            .map_err(|e| e.to_string())?;
+        let config = state.map(|s| s.config).unwrap_or_default();
+        let default_chat = manifest.outbound.chat_id.as_deref().map(|raw| {
+            substitute_plain(raw, &runner, workspace, manifest, &config, "", None, None)
+        });
+        let target_chat =
+            authorize_outbound_chat_id(manifest, &config, default_chat.as_deref(), chat_id)?;
+        let ctx = OutboundContext {
+            kind: ConnectorNotifyKind::Message,
+            title: &clean_title,
+            text: &body,
+            detail: None,
+            chat_id: target_chat.as_deref(),
+            thread_key: clean_thread,
+            actions: None,
+            question: None,
+            questions: None,
+        };
+        self.send_outbound(&runner, workspace, manifest, &ctx).await
     }
 
     pub async fn probe(&self, workspace: &str, manifest: &ConnectorManifest) -> Result<(), String> {
@@ -2141,6 +2227,7 @@ impl HubConnectorRuntime {
                         thread_key,
                         actions: None,
                         question: None,
+                        questions: None,
                     };
                     let _ = self
                         .send_outbound(runner, &item.workspace, &manifest, &ctx)
@@ -2299,7 +2386,8 @@ impl HubConnectorRuntime {
                 else {
                     continue;
                 };
-                let (title, text, detail, question) = format_inbox_parts(&record.short_id, item);
+                let (title, text, detail, question, questions) =
+                    format_inbox_parts(&record.short_id, item);
                 let notify_kind = match item.kind {
                     InboxItemKind::Approval => ConnectorNotifyKind::Approval,
                     InboxItemKind::Question => ConnectorNotifyKind::Question,
@@ -2313,6 +2401,7 @@ impl HubConnectorRuntime {
                     thread_key: None,
                     actions: Some((&record.short_id, record.kind.as_str())),
                     question,
+                    questions,
                 };
                 match self.send_outbound(runner, workspace, &manifest, &ctx).await {
                     Ok(delivery) => {
@@ -2388,6 +2477,7 @@ impl HubConnectorRuntime {
                 thread_key: None,
                 actions: Some((&record.short_id, "permission_request")),
                 question: None,
+                questions: None,
             };
             match self.send_outbound(runner, workspace, manifest, &ctx).await {
                 Ok(delivery) => {
@@ -2448,6 +2538,7 @@ impl HubConnectorRuntime {
                 thread_key: None,
                 actions: None,
                 question: None,
+                questions: None,
             };
             let _ = self.send_outbound(runner, workspace, &manifest, &ctx).await;
         }
@@ -2489,7 +2580,16 @@ impl HubConnectorRuntime {
                     &manifest.outbound.headers,
                     managed_token.as_deref(),
                 );
-                let actions = build_hub_v1_actions(manifest, ctx.actions);
+                let actions = if ctx.kind == ConnectorNotifyKind::Question
+                    && ctx
+                        .questions
+                        .as_deref()
+                        .is_some_and(has_structured_questionnaire)
+                {
+                    Vec::new()
+                } else {
+                    build_hub_v1_actions(manifest, ctx.actions)
+                };
                 let event_name = notify_kind_str(ctx.kind);
                 let item_id = ctx.actions.map(|(short_id, _)| short_id);
                 let payload = HubV1OutboundMessage {
@@ -2506,6 +2606,7 @@ impl HubConnectorRuntime {
                     detail: ctx.detail,
                     actions,
                     question: ctx.question.clone(),
+                    questions: ctx.questions.clone(),
                 };
                 let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
                 let resp = self
@@ -2673,6 +2774,92 @@ async fn resolve_question_item(
         .is_ok()
 }
 
+fn normalize_question_answers(
+    raw: &[QuestionAnswer],
+    expected_headers: Option<&[String]>,
+) -> Option<Vec<QuestionAnswer>> {
+    if raw.is_empty() || raw.len() > MAX_QUESTION_ANSWERS {
+        return None;
+    }
+    let mut normalized = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let header = entry.header.trim();
+        if header.is_empty() {
+            return None;
+        }
+        if let Some(headers) = expected_headers
+            && !headers.is_empty()
+            && !headers.iter().any(|h| h == header)
+        {
+            return None;
+        }
+        let selected: Vec<String> = entry
+            .selected
+            .iter()
+            .map(|s| truncate_chars(s.trim(), MAX_ANSWER_VALUE_CHARS))
+            .filter(|s| !s.is_empty())
+            .take(MAX_SELECTED_PER_QUESTION)
+            .collect();
+        if selected.is_empty() {
+            return None;
+        }
+        normalized.push(QuestionAnswer {
+            header: header.to_string(),
+            selected,
+        });
+    }
+    Some(normalized)
+}
+
+async fn resolve_question_answers(
+    runner: &Arc<HubRunner>,
+    workspace: &str,
+    session_id: &str,
+    request_id: &str,
+    raw_answers: &[QuestionAnswer],
+) -> bool {
+    let expected_headers = runner
+        .list_inbox(Some(workspace))
+        .await
+        .ok()
+        .and_then(|items| {
+            items
+                .into_iter()
+                .find(|entry| entry.session_id == session_id && entry.request_id == request_id)
+                .and_then(|entry| entry.questions)
+                .map(|questions| {
+                    questions
+                        .into_iter()
+                        .map(|question| question.header.trim().to_string())
+                        .collect::<Vec<_>>()
+                })
+        });
+    let Some(answers) = normalize_question_answers(raw_answers, expected_headers.as_deref()) else {
+        return false;
+    };
+    runner
+        .answer_inbox_question(
+            session_id,
+            request_id,
+            crate::dto::AnswerQuestionRequest {
+                answers: Some(answers),
+                rerun: true,
+                prompt: None,
+            },
+        )
+        .await
+        .is_ok()
+}
+
+fn has_structured_questionnaire(questions: &[Value]) -> bool {
+    questions.len() > 1
+        || questions.iter().any(|q| {
+            q.get("options")
+                .and_then(Value::as_array)
+                .is_some_and(|opts| !opts.is_empty())
+        })
+}
+
 fn is_workspace_stopped(runner: &HubRunner, workspace: &str) -> bool {
     runner
         .store()
@@ -2816,6 +3003,7 @@ fn extract_http_inbound_event(
             text: None,
             action_data,
             answer_text: None,
+            answers: None,
         });
     }
     let prompt = manifest
@@ -2858,6 +3046,7 @@ fn extract_http_inbound_event(
         text: Some(prompt),
         action_data: None,
         answer_text: None,
+        answers: None,
     })
 }
 
@@ -3248,6 +3437,67 @@ fn decision_matches_kind(decision: ConnectorActionDecision, kind: &str) -> bool 
     }
 }
 
+fn is_valid_thread_key(trimmed: &str) -> bool {
+    trimmed.chars().count() <= MAX_THREAD_KEY_CHARS
+        && !trimmed.chars().any(char::is_control)
+        && !trimmed.eq_ignore_ascii_case(crate::threads::INTERNAL_OPS_THREAD_KEY)
+}
+
+fn authorize_outbound_chat_id(
+    manifest: &ConnectorManifest,
+    config: &BTreeMap<String, String>,
+    default_chat: Option<&str>,
+    requested_chat: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(raw) = requested_chat else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("chat_id must not contain control characters".to_string());
+    }
+    let mut allowed = resolve_allowlist(
+        &manifest.inbound.allowed_chats,
+        manifest.inbound.allowed_chats_config.as_deref(),
+        manifest,
+        config,
+    );
+    if let Some(chat) = default_chat.map(str::trim).filter(|s| !s.is_empty()) {
+        allowed.push(chat.to_string());
+    }
+    if let Some(cfg_chat) = config
+        .get("chat_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        allowed.push(cfg_chat.to_string());
+    } else if let Some(spec) = manifest.config.iter().find(|c| c.key == "chat_id") {
+        let def = spec.default.trim();
+        if !def.is_empty() {
+            allowed.push(def.to_string());
+        }
+    }
+    if allowed.is_empty() {
+        if manifest.inbound.sender_policy == ConnectorSenderPolicy::Open {
+            return Ok(Some(trimmed.to_string()));
+        }
+        return Err(format!(
+            "chat_id override is not allowed until chat_id or allowed_chats is configured for connector '{}'",
+            manifest.id
+        ));
+    }
+    if allowed.iter().any(|entry| entry == trimmed) {
+        return Ok(Some(trimmed.to_string()));
+    }
+    Err(format!(
+        "chat_id '{trimmed}' is not allowed for connector '{}'",
+        manifest.id
+    ))
+}
+
 fn notify_kind_str(kind: ConnectorNotifyKind) -> &'static str {
     match kind {
         ConnectorNotifyKind::Approval => "approval",
@@ -3256,6 +3506,7 @@ fn notify_kind_str(kind: ConnectorNotifyKind) -> &'static str {
         ConnectorNotifyKind::FailedRun => "failed_run",
         ConnectorNotifyKind::Completion => "completion",
         ConnectorNotifyKind::Reply => "reply",
+        ConnectorNotifyKind::Message => "message",
     }
 }
 
@@ -3372,7 +3623,13 @@ fn extract_final_assistant_text(events: &[meerai_session::LoggedEvent]) -> Optio
 fn format_inbox_parts(
     short_id: &str,
     item: &InboxItemDto,
-) -> (String, String, Option<String>, Option<Value>) {
+) -> (
+    String,
+    String,
+    Option<String>,
+    Option<Value>,
+    Option<Vec<Value>>,
+) {
     let ws = short_ws(&item.workspace);
     match item.kind {
         InboxItemKind::Approval => {
@@ -3394,7 +3651,7 @@ fn format_inbox_parts(
                 ),
                 MAX_MESSAGE_CHARS,
             );
-            (title, text, detail, None)
+            (title, text, detail, None, None)
         }
         InboxItemKind::Question => {
             let questions = item.questions.as_deref().unwrap_or(&[]);
@@ -3409,19 +3666,25 @@ fn format_inbox_parts(
                     body.push_str(&format!("  - {}) {}\n", oidx + 1, opt.label));
                 }
             }
-            let first_q = questions.first().map(|q| {
-                serde_json::json!({
-                    "header": q.header,
-                    "prompt": q.question,
-                    "options": q.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
-                    "multi_select": q.multiple,
+            let all_qs: Vec<Value> = questions
+                .iter()
+                .map(|q| {
+                    serde_json::json!({
+                        "header": q.header,
+                        "prompt": q.question,
+                        "options": q.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
+                        "multi_select": q.multiple,
+                    })
                 })
-            });
+                .collect();
+            let first_q = all_qs.first().cloned();
+            let questions_opt = (!all_qs.is_empty()).then_some(all_qs);
             (
                 title,
                 truncate_chars(&body, MAX_MESSAGE_CHARS),
                 None,
                 first_q,
+                questions_opt,
             )
         }
     }
@@ -3656,6 +3919,7 @@ mod tests {
             text: Some("hi".to_string()),
             action_data: None,
             answer_text: None,
+            answers: None,
         };
         assert!(authorize_inbound(&manifest, &BTreeMap::new(), &ev).is_err());
 
@@ -3749,6 +4013,69 @@ mod tests {
         assert_eq!(
             format_permission_decision_note("Telegram", Some(" only read access ")),
             "Decided via Telegram: only read access"
+        );
+    }
+
+    #[test]
+    fn normalize_question_answers_and_structured_detection() {
+        let multi = vec![serde_json::json!({
+            "header": "Target",
+            "prompt": "Where?",
+            "options": [],
+            "multi_select": false
+        })];
+        assert!(!has_structured_questionnaire(&multi));
+
+        let with_opts = vec![serde_json::json!({
+            "header": "Env",
+            "prompt": "Which?",
+            "options": ["staging", "prod"],
+            "multi_select": false
+        })];
+        assert!(has_structured_questionnaire(&with_opts));
+
+        let headers = vec!["Env".to_string(), "Channels".to_string()];
+        let valid = normalize_question_answers(
+            &[
+                QuestionAnswer {
+                    header: " Env ".to_string(),
+                    selected: vec![" staging ".to_string(), " ".to_string()],
+                },
+                QuestionAnswer {
+                    header: "Channels".to_string(),
+                    selected: vec!["Telegram".to_string(), "Email".to_string()],
+                },
+            ],
+            Some(&headers),
+        )
+        .expect("valid answers");
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].header, "Env");
+        assert_eq!(valid[0].selected, vec!["staging".to_string()]);
+        assert_eq!(
+            valid[1].selected,
+            vec!["Telegram".to_string(), "Email".to_string()]
+        );
+
+        assert!(
+            normalize_question_answers(
+                &[QuestionAnswer {
+                    header: "Unknown".to_string(),
+                    selected: vec!["x".to_string()],
+                }],
+                Some(&headers),
+            )
+            .is_none()
+        );
+        assert!(
+            normalize_question_answers(
+                &[QuestionAnswer {
+                    header: "Env".to_string(),
+                    selected: vec!["   ".to_string()],
+                }],
+                Some(&headers),
+            )
+            .is_none()
         );
     }
 }

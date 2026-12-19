@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use anyhow::Result;
 use meerai_agents::{
     AcpRunToolset, AgentHarness, ChatStreamer, DEFAULT_GLOBAL_CONCURRENCY, HarnessConfig,
-    HookEngine, LoopInterceptor, MemoryCapture, MemoryToolset, MultiTurnAgent,
+    HistoryToolset, HookEngine, LoopInterceptor, MemoryCapture, MemoryToolset, MultiTurnAgent,
     MultiTurnAgentConfig, QuestionToolset, RoutingCoordinator, SubagentToolFactory,
     SubagentToolset, TokenPricing, WorkspaceToolset, load_memory_prompt,
 };
@@ -631,6 +631,8 @@ impl SessionHost {
                 system.push_str(&meerai_hub::orchestrator_instructions(Path::new(
                     &agent.workspace,
                 )));
+                system.push_str("\n\n");
+                system.push_str(meerai_core::prompt::ORCHESTRATOR_CONNECTOR_CONTRACT);
             }
             if let (Some(def_id), Some(catalog)) =
                 (agent.agent_definition.as_deref(), ws_catalog.as_ref())
@@ -983,6 +985,10 @@ impl SessionHost {
                 }
             }
         }
+        initial_tools.push(Box::new(HistoryToolset::new(
+            &self.session_config.root,
+            &memory_project_root,
+        )));
         if effective_skills.iter().any(|skill| skill.model_invocable) {
             initial_tools.push(Box::new(SkillToolset::new(effective_skills)));
         }
@@ -1267,6 +1273,7 @@ impl SessionHost {
         let subagent_disabled = settings.disabled_tools.clone();
         let subagent_store = shared_store.clone();
         let subagent_memory_root = memory_project_root.clone();
+        let subagent_session_root = self.session_config.root.clone();
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || effective_read_only;
             let mut tools = build_workspace_toolsets_for_profile(
@@ -1282,6 +1289,10 @@ impl SessionHost {
                     MemoryToolset::new(store.clone(), &subagent_memory_root).with_read_only(true),
                 ));
             }
+            tools.push(Box::new(HistoryToolset::new(
+                &subagent_session_root,
+                &subagent_memory_root,
+            )));
             for server in mcp_for_subagents.servers() {
                 if !server.is_connectable() || effective_sub_ro {
                     continue;
@@ -1755,7 +1766,25 @@ fn session_used_mcp_servers(
                         && !server.is_empty()
                     {
                         used_servers.insert(server.to_string());
-                        if tool != meerai_mcp::LOAD_TOOL_SCHEMA {
+                        if tool == meerai_mcp::LOAD_TOOL_SCHEMA {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&call.args)
+                                && let Some(raw_name) =
+                                    val.get("name").and_then(serde_json::Value::as_str)
+                            {
+                                let trimmed = raw_name.trim();
+                                if !trimmed.is_empty() {
+                                    let runtime_name = if trimmed.starts_with("mcp__") {
+                                        trimmed.to_string()
+                                    } else {
+                                        format!("mcp__{server}__{trimmed}")
+                                    };
+                                    let list = used_tools.entry(server.to_string()).or_default();
+                                    if !list.contains(&runtime_name) {
+                                        list.push(runtime_name);
+                                    }
+                                }
+                            }
+                        } else {
                             let list = used_tools.entry(server.to_string()).or_default();
                             if !list.contains(&call.name) {
                                 list.push(call.name.clone());
@@ -1773,6 +1802,15 @@ fn session_used_mcp_servers(
                     for server in resp.servers {
                         if server.callable_now {
                             used_servers.insert(server.server);
+                        }
+                    }
+                    for matched in resp.matches {
+                        if matched.callable_now {
+                            used_servers.insert(matched.server.clone());
+                            let list = used_tools.entry(matched.server).or_default();
+                            if !list.contains(&matched.runtime_name) {
+                                list.push(matched.runtime_name);
+                            }
                         }
                     }
                 }
@@ -2089,6 +2127,85 @@ mod resume_cache_tests {
         assert_eq!(
             restored_session_system(reopened_session).as_deref(),
             Some("Original frozen system")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_used_mcp_servers_restores_load_tool_schema_and_mcp_search_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+
+        session
+            .append(SessionEvent::AssistantMessage {
+                provider: "openrouter".to_string(),
+                model: "m".to_string(),
+                content: Vec::new(),
+                tool_calls: vec![
+                    ToolCall {
+                        id: "c1".to_string(),
+                        name: "mcp__meta__load_tool_schema".to_string(),
+                        args: r#"{"name":"get_insights"}"#.to_string(),
+                    },
+                    ToolCall {
+                        id: "c2".to_string(),
+                        name: crate::mcp_auth::TOOL_MCP_SEARCH.to_string(),
+                        args: r#"{"query":"leads"}"#.to_string(),
+                    },
+                ],
+                call_signatures: Vec::new(),
+                usage: Usage::default(),
+                stream_digest: StreamDigest::default(),
+            })
+            .await
+            .unwrap();
+        session
+            .append(SessionEvent::ToolResult {
+                call_id: meerai_agents::CallId("c2".to_string()),
+                output: ToolObservation::success(
+                    serde_json::json!({
+                        "servers": [{
+                            "server": "crm",
+                            "callable_now": true,
+                            "auth_required": false,
+                            "status": "connected",
+                            "cached_tools": 2,
+                            "live_tools": 2
+                        }],
+                        "matches": [{
+                            "server": "crm",
+                            "name": "list_leads",
+                            "runtime_name": "mcp__crm__list_leads",
+                            "description": "List leads",
+                            "read_only": true,
+                            "callable_now": true,
+                            "auth_required": false,
+                            "source": "live",
+                            "params": []
+                        }]
+                    })
+                    .to_string(),
+                ),
+            })
+            .await
+            .unwrap();
+
+        let (servers, tools) = session_used_mcp_servers(&session.events());
+        assert!(servers.contains("meta"));
+        assert!(servers.contains("crm"));
+        assert_eq!(
+            tools.get("meta"),
+            Some(&vec!["mcp__meta__get_insights".to_string()])
+        );
+        assert_eq!(
+            tools.get("crm"),
+            Some(&vec!["mcp__crm__list_leads".to_string()])
         );
     }
 }
