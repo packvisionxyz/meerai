@@ -1313,7 +1313,8 @@ async fn ac_5_11_stall_watchdog_hub_restarted_continue_inspection_gate_and_rewin
 
     engine.shutdown();
 
-    // Seed an interrupted worker run and restart the engine to verify hub_restarted wakeup.
+    // Seed an interrupted worker run and restart the engine: the restart is only
+    // recorded as a pending signal, never auto-injected as a chain wake-up run.
     let _interrupted = store
         .hub()
         .create_run(&meerai_store::NewHubRun {
@@ -1336,9 +1337,51 @@ async fn ac_5_11_stall_watchdog_hub_restarted_continue_inspection_gate_and_rewin
         .list_runs(Some(&orch.workspace), None, 20)
         .unwrap();
     assert!(
-        post_restart_runs
+        !post_restart_runs
             .iter()
-            .any(|r| r.origin == HubRunOrigin::Chain && r.prompt.contains("hub_restarted"))
+            .any(|r| r.origin == HubRunOrigin::Chain && r.prompt.contains("hub_restarted")),
+        "a hub restart must not auto-inject a chain wake-up run"
+    );
+    let pending = store.hub_signals().list_pending(&orch.workspace).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, meerai_store::HubSignalKind::HubRestarted);
+    assert!(pending[0].payload.contains("hub_restarted"));
+
+    let next_run = trigger_manual_run(&engine2, &orch.id, "what happened?").await;
+    let orch_hw = wait_for_worker(&opener, &next_run.session_id).await;
+    assert!(matches!(
+        next_cmd(&orch_hw).await,
+        AgentCommand::SubmitPrompt { .. }
+    ));
+    let brief = opener
+        .events_for(&next_run.session_id)
+        .into_iter()
+        .filter_map(|logged| match logged.event {
+            SessionEvent::UserMessage {
+                source: InputSource::RuntimeContext,
+                content,
+            } => Some(
+                content
+                    .into_iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text(text) => Some(text),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        brief.contains("hub_restarted"),
+        "the next orchestrator run must receive the restart signal: {brief}"
+    );
+    assert_eq!(
+        store.hub_signals().count_pending(&orch.workspace).unwrap(),
+        0,
+        "the restart signal is delivered once the next run injects it"
     );
     engine2.shutdown();
 }

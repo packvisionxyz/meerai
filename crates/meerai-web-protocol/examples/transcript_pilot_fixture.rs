@@ -38,6 +38,7 @@ fn main() -> Result<(), serde_json::Error> {
             temperature: None,
             transient: false,
             shell_runs: Vec::new(),
+            cwd: None,
         },
         entries: vec![
             TranscriptEntryDto::User {

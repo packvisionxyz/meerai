@@ -15,13 +15,10 @@ function rail() {
       open
       activeSessionId={null}
       history={[]}
-      workspaceRoot="/repo"
       onNewSession={noop}
       onOpenStoredSession={noop}
       onDeleteSession={noop}
       onForkSession={noop}
-      onSwitchWorkspace={noop}
-      onRevealWorkspace={noop}
       onCloseRail={noop}
     />,
   )
@@ -45,13 +42,10 @@ describe("responsive drawers", () => {
         open
         activeSessionId={null}
         history={[]}
-        workspaceRoot="/repo"
         onNewSession={noop}
         onOpenStoredSession={noop}
         onDeleteSession={noop}
         onForkSession={noop}
-        onSwitchWorkspace={noop}
-        onRevealWorkspace={noop}
         onCloseRail={onCloseRail}
       />,
     )

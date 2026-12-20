@@ -25,13 +25,10 @@ function renderAgentRail() {
       open
       activeSessionId={null}
       history={[]}
-      workspaceRoot="/repo"
       onNewSession={noop}
       onOpenStoredSession={noop}
       onDeleteSession={noop}
       onForkSession={noop}
-      onSwitchWorkspace={noop}
-      onRevealWorkspace={noop}
       onCloseRail={noop}
     />,
   )

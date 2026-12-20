@@ -262,53 +262,39 @@ impl HubSupervisor {
         }
     }
 
-    pub fn reconcile_on_startup(self: &Arc<Self>) -> Result<Vec<HubRun>, HubError> {
+    pub fn reconcile_on_startup(&self) -> Result<Vec<HubRun>, HubError> {
         let reconciled = self
             .store
             .hub()
             .reconcile_interrupted_runs("interrupted by hub restart")?;
         let mut restarted_by_ws: HashMap<String, Vec<String>> = HashMap::new();
-        let mut broken_orch_workspaces: HashSet<String> = HashSet::new();
         for run in &reconciled {
             self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
-            if let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) {
-                match agent.role {
-                    HubAgentRole::Worker => {
-                        restarted_by_ws
-                            .entry(agent.workspace)
-                            .or_default()
-                            .push(run.id.clone());
-                    }
-                    HubAgentRole::Orchestrator => {
-                        broken_orch_workspaces.insert(agent.workspace);
-                    }
-                }
+            if let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id)
+                && agent.role == HubAgentRole::Worker
+            {
+                restarted_by_ws
+                    .entry(agent.workspace)
+                    .or_default()
+                    .push(run.id.clone());
             }
         }
         if !reconciled.is_empty() {
             self.emit_sse(HubSseEvent::InboxUpdated);
         }
         for (workspace, run_ids) in restarted_by_ws {
-            if broken_orch_workspaces.contains(&workspace)
-                || self.workspace_orchestrator_has_broken_latest_run(&workspace)
-            {
-                continue;
-            }
             let summary = format!(
                 "hub_restarted: {} worker run(s) interrupted by hub restart ({})",
                 run_ids.len(),
                 run_ids.join(", ")
             );
-            let sup = Arc::clone(self);
-            tokio::spawn(async move {
-                sup.record_signal_and_deliver(
-                    &workspace,
-                    None,
-                    1,
-                    HubSignalKind::HubRestarted,
-                    &summary,
-                )
-                .await;
+            let _ = self.store.hub_signals().record(&NewHubSignal {
+                workspace,
+                agent_id: None,
+                run_id: None,
+                kind: HubSignalKind::HubRestarted,
+                payload: summary,
+                chain_depth: 1,
             });
         }
         Ok(reconciled)
@@ -319,20 +305,6 @@ impl HubSupervisor {
             state,
             HubRunState::Interrupted | HubRunState::Failed | HubRunState::Cancelled
         )
-    }
-
-    fn workspace_orchestrator_has_broken_latest_run(&self, workspace: &str) -> bool {
-        let hub = self.store.hub();
-        let Ok(Some(orch)) = hub.active_orchestrator_for_workspace(workspace) else {
-            return false;
-        };
-        let Ok(runs) = hub.list_runs(Some(workspace), Some(&orch.id), 10) else {
-            return false;
-        };
-        runs.into_iter()
-            .filter(|run| run.state != HubRunState::Queued)
-            .max_by_key(|run| run.started_at_ms)
-            .is_some_and(|latest| Self::is_broken_run_state(latest.state))
     }
 
     fn should_hold_queued_run_for_recovery(&self, run: &HubRun) -> bool {
@@ -793,7 +765,14 @@ impl HubSupervisor {
         {
             return None;
         }
-        let pending = self.store.hub_signals().list_pending(workspace).ok()?;
+        let pending: Vec<_> = self
+            .store
+            .hub_signals()
+            .list_pending(workspace)
+            .ok()?
+            .into_iter()
+            .filter(|signal| signal.kind != HubSignalKind::HubRestarted)
+            .collect();
         if pending.is_empty() {
             return None;
         }
@@ -1186,7 +1165,7 @@ impl HubSupervisor {
                     brief.push_str(&section);
                 }
             }
-            let _ = self
+            let appended = self
                 .opener
                 .append_session_event(
                     &queued.session_id,
@@ -1195,7 +1174,20 @@ impl HubSupervisor {
                         content: vec![ContentBlock::Text(brief)],
                     },
                 )
-                .await;
+                .await
+                .is_ok();
+            if appended {
+                let delivered: Vec<String> = self
+                    .store
+                    .hub_signals()
+                    .list_pending(&agent.workspace)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|signal| signal.kind == HubSignalKind::HubRestarted)
+                    .map(|signal| signal.id)
+                    .collect();
+                let _ = self.store.hub_signals().mark_delivered(&delivered);
+            }
         }
 
         let now = now_millis();

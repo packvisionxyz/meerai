@@ -88,6 +88,7 @@ pub fn map_summary(summary: LiveSessionSummary) -> SessionSummaryDto {
                 started_at_ms: run.started_at_ms,
             })
             .collect(),
+        cwd: summary.cwd,
     }
 }
 

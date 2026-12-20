@@ -17,6 +17,7 @@ fn sample_summary() -> SessionSummaryDto {
         temperature: Some(0.5),
         transient: false,
         shell_runs: Vec::new(),
+        cwd: None,
     }
 }
 

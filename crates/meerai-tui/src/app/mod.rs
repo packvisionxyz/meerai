@@ -115,6 +115,12 @@ pub struct CustomProviderPanel {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspacePickerPurpose {
+    NewSession,
+    SwitchSession,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActiveModal {
     ProviderSelect {
@@ -269,6 +275,11 @@ pub enum ActiveModal {
     SubagentSpawn(Box<SubagentSpawnPanel>),
     VaultReset {
         input: TextInput,
+        error: Option<String>,
+    },
+    WorkspacePicker {
+        input: TextInput,
+        purpose: WorkspacePickerPurpose,
         error: Option<String>,
     },
     Sampling {
@@ -903,6 +914,7 @@ pub struct SessionTab {
     pub model: String,
     pub approval_mode: ApprovalMode,
     pub ephemeral: bool,
+    pub cwd: PathBuf,
     pub input: String,
     pub cursor: usize,
     pub transcript: Vec<TranscriptEntry>,
@@ -943,6 +955,7 @@ pub struct TabInit {
     pub active_provider: String,
     pub model: String,
     pub approval_mode: ApprovalMode,
+    pub cwd: PathBuf,
     pub cmd_tx: mpsc::UnboundedSender<AgentCommand>,
 }
 
@@ -955,6 +968,7 @@ impl SessionTab {
             active_provider,
             model,
             approval_mode,
+            cwd,
             cmd_tx,
         } = init;
         Self {
@@ -966,6 +980,7 @@ impl SessionTab {
             model,
             approval_mode,
             ephemeral: false,
+            cwd,
             input: String::new(),
             cursor: 0,
             transcript: Vec::new(),
@@ -1705,6 +1720,7 @@ impl AppState {
             active_provider,
             model,
             approval_mode: ApprovalMode::Ask,
+            cwd: workspace_root.clone(),
             cmd_tx,
         });
 
@@ -1863,9 +1879,91 @@ impl AppState {
             }
             return;
         }
-        self.status_notice = Some("Opening new session tab...".to_string());
-        self.pending_session_actions
-            .push(PendingSessionAction::CreateNewTab);
+        self.open_workspace_picker(WorkspacePickerPurpose::NewSession);
+    }
+
+    pub(super) fn open_workspace_picker(&mut self, purpose: WorkspacePickerPurpose) {
+        let initial = self.tab().cwd.display().to_string();
+        self.modal = Some(ActiveModal::WorkspacePicker {
+            input: TextInput::new(initial),
+            purpose,
+            error: None,
+        });
+    }
+
+    pub(super) fn apply_workspace_picker(&mut self, path: &str, purpose: WorkspacePickerPurpose) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            self.modal = Some(ActiveModal::WorkspacePicker {
+                input: TextInput::new(path),
+                purpose,
+                error: Some("Enter a directory path.".to_string()),
+            });
+            return;
+        }
+        let expanded = match trimmed.strip_prefix("~/") {
+            Some(rest) => match std::env::var_os("HOME") {
+                Some(home) => PathBuf::from(home).join(rest),
+                None => {
+                    self.modal = Some(ActiveModal::WorkspacePicker {
+                        input: TextInput::new(path),
+                        purpose,
+                        error: Some("Cannot expand ~ without HOME.".to_string()),
+                    });
+                    return;
+                }
+            },
+            None if trimmed == "~" => match std::env::var_os("HOME") {
+                Some(home) => PathBuf::from(home),
+                None => {
+                    self.modal = Some(ActiveModal::WorkspacePicker {
+                        input: TextInput::new(path),
+                        purpose,
+                        error: Some("Cannot expand ~ without HOME.".to_string()),
+                    });
+                    return;
+                }
+            },
+            None => PathBuf::from(trimmed),
+        };
+        let target = if expanded.is_absolute() {
+            expanded
+        } else {
+            self.tab().cwd.join(expanded)
+        };
+        let Ok(target) = target.canonicalize() else {
+            self.modal = Some(ActiveModal::WorkspacePicker {
+                input: TextInput::new(path),
+                purpose,
+                error: Some(format!("Not a directory: {}", target.display())),
+            });
+            return;
+        };
+        if !target.is_dir() {
+            self.modal = Some(ActiveModal::WorkspacePicker {
+                input: TextInput::new(path),
+                purpose,
+                error: Some(format!("Not a directory: {}", target.display())),
+            });
+            return;
+        }
+        self.modal = None;
+        match purpose {
+            WorkspacePickerPurpose::NewSession => {
+                self.status_notice = Some("Opening new session tab...".to_string());
+                self.pending_session_actions
+                    .push(PendingSessionAction::CreateTabAt { path: target });
+            }
+            WorkspacePickerPurpose::SwitchSession => {
+                let session_id = self.tab().session_id.clone();
+                self.status_notice = Some("Switching working directory...".to_string());
+                self.pending_session_actions
+                    .push(PendingSessionAction::SwitchWorkspace {
+                        session_id,
+                        path: target,
+                    });
+            }
+        }
     }
 
     pub fn take_pending_session_actions(&mut self) -> Vec<PendingSessionAction> {
@@ -1963,6 +2061,19 @@ impl AppState {
         }
     }
 
+    pub(crate) fn sync_active_workspace(&mut self) {
+        let cwd = self.tab().cwd.clone();
+        if cwd == self.workspace_root {
+            return;
+        }
+        self.workspace_root = cwd.clone();
+        self.workspace = local_workspace(cwd.clone());
+        self.completion = CompletionEngine::new(cwd.clone());
+        self.git_branch = crate::diff::current_branch(&cwd);
+        self.file_changes.clear();
+        self.sync_completion_models();
+    }
+
     pub fn switch_to_tab(&mut self, index: usize) -> bool {
         if index >= self.tabs.len() || index == self.active_tab {
             if let Some(tab) = self.tabs.get_mut(index) {
@@ -1981,6 +2092,7 @@ impl AppState {
         self.persist_tabs();
 
         self.sync_active_provider_runtime();
+        self.sync_active_workspace();
         self.sync_completion_models();
         self.open_pending_question();
 
@@ -2107,7 +2219,14 @@ impl AppState {
     ) -> Option<(u64, mpsc::UnboundedReceiver<meerai_agents::AgentEvent>)> {
         if let Some(existing_idx) = self.tab_index_for_session(&opened.session_id) {
             let _ = opened.cmd_tx.send(AgentCommand::Quit);
+            let cwd_changed = self.tabs[existing_idx].cwd != opened.cwd;
+            if cwd_changed {
+                self.tabs[existing_idx].cwd = opened.cwd;
+            }
             self.switch_to_tab(existing_idx);
+            if cwd_changed {
+                self.sync_active_workspace();
+            }
             self.status_notice = Some(format!("Switched to open tab {}", existing_idx + 1));
             return None;
         }
@@ -2125,6 +2244,7 @@ impl AppState {
             active_provider: opened.provider,
             model: opened.model,
             approval_mode: opened.approval_mode,
+            cwd: opened.cwd,
             cmd_tx: opened.cmd_tx,
         });
         tab.backend = opened.backend;
@@ -2153,6 +2273,7 @@ impl AppState {
             self.active_tab = 0;
             self.reset_ephemeral_ui_state();
             self.sync_active_provider_runtime();
+            self.sync_active_workspace();
             self.sync_completion_models();
             self.open_pending_question();
             self.persist_tabs();

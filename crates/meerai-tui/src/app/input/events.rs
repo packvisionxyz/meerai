@@ -103,6 +103,10 @@ impl AppState {
                             input.insert_str(&clean);
                             *error = None;
                         }
+                        ActiveModal::WorkspacePicker { input, error, .. } => {
+                            input.insert_str(&clean);
+                            *error = None;
+                        }
                         ActiveModal::Sampling {
                             temperature, error, ..
                         } => {

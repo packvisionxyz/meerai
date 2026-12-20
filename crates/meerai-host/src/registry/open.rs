@@ -49,6 +49,7 @@ impl SessionRegistry {
             user_shell_running: false,
             transient: opened.transient,
             shell_runs: Vec::new(),
+            cwd: Some(opened.cwd.display().to_string()),
         };
 
         let Ok(mut state) = self.lock_state() else {

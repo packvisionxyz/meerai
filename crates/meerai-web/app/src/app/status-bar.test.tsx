@@ -46,16 +46,57 @@ describe("StatusBar", () => {
     expect(screen.getByText("MCP")).toBeTruthy()
   })
 
-  it("exposes the full workspace path without adding a focus stop", () => {
+  it("exposes the full workspace path without truncating it", () => {
     const path = `/workspaces/${"long-directory/".repeat(12)}app`
     renderStatusBar({ workspacePath: path })
 
     const visible = screen.getByText(path)
     const host = visible.closest<HTMLElement>("span[title]")
 
-    expect(host?.tabIndex).toBe(-1)
     expect(host?.getAttribute("title")).toBe(`Workspace: ${path}`)
     expect(screen.getByText(`Workspace: ${path}`)).toBeTruthy()
+    expect(visible.className).not.toContain("truncate")
+  })
+
+  it("opens the working directory picker when the path is clicked", () => {
+    const onSwitchWorkspace = vi.fn()
+    renderStatusBar({
+      workspacePath: "/repo/app",
+      onSwitchWorkspace,
+    })
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Workspace: /repo/app. Change working directory",
+      }),
+    )
+    expect(onSwitchWorkspace).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the active session working directory instead of the host root", () => {
+    renderStatusBar({
+      workspacePath: "/repo/session-b",
+      activeSession: {
+        id: "ses-b",
+        title: "Session B",
+        backend: { type: "native" },
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        approvalMode: "ask",
+        status: "idle",
+        activeTurnId: null,
+        activeTool: null,
+        turnStartedAtMs: null,
+        userShellRunning: false,
+        effort: "medium",
+        temperature: null,
+        transient: false,
+        shellRuns: [],
+        cwd: "/repo/session-b",
+      },
+    })
+
+    expect(screen.getByText("/repo/session-b")).toBeTruthy()
   })
 
   it("shows only selected workspace path without root label and hides MCP in hub mode", () => {

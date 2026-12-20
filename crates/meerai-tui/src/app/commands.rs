@@ -317,6 +317,13 @@ impl AppState {
             "/new" => {
                 self.request_new_tab();
             }
+            "/cd" => {
+                if arg.is_empty() {
+                    self.open_workspace_picker(WorkspacePickerPurpose::SwitchSession);
+                } else {
+                    self.apply_workspace_picker(arg, WorkspacePickerPurpose::SwitchSession);
+                }
+            }
             "/close" => {
                 self.close_active_tab();
             }
@@ -768,6 +775,7 @@ impl AppState {
             .map(|tab| SessionSummary {
                 id: tab.session_id.clone(),
                 dir: self.workspace_root.clone(),
+                cwd: tab.cwd.clone(),
                 title: Some(tab.display_title()),
                 model: (!tab.model.trim().is_empty()).then(|| tab.model.clone()),
                 created_at_ms: 0,

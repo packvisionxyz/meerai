@@ -139,6 +139,7 @@ pub async fn run_tui(
                 .context_temperature
                 .and_then(|value| meerai_common::settings::Temperature::new(value).effective())
                 .map(meerai_common::settings::Temperature::new),
+            cwd: workspace_root.clone(),
             events: config.initial_events,
             cmd_tx,
             event_rx,

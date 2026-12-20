@@ -291,9 +291,11 @@ eventually loses exact IDs (`agent_id`, `run_id`, `trigger_id`) and active assig
   task panic or exit), and exposes a dedicated lossless lifecycle channel carrying only turn
   start/end, approval/question, usage, and worker exit events — never per-token `ItemDelta`s — so
   high-throughput streaming can never lag out `TurnCompleted` or `ApprovalRequested`.
-- **Post-restart recovery wake-up.** After startup reconciliation marks half-runs `interrupted`, the
-  dispatcher enqueues one `hub_restarted` `chain` wake-up per workspace that has `interrupted`
-  runs so its orchestrator reviews what stopped, reports it to the operator, and decides recovery.
+- **Post-restart recovery signal.** After startup reconciliation marks half-runs `interrupted`, the
+  reconciler records one pending `hub_restarted` signal per workspace that has `interrupted` worker
+  runs. It never enqueues a wake-up run on open. The next orchestrator run injects the signal in its
+  `RuntimeContext` brief and marks it delivered, so the orchestrator reviews what stopped, reports
+  it to the operator, and decides recovery.
 - **First-class `Continue` (`hub-continue` + UI button).** Resumes an `interrupted`, `cancelled`,
   or `failed` run on its **same thread** after `heal_dangling_tool_calls`, injecting an explicit
   continuation prompt ("previous run stopped at X; reuse findings above, verify workspace state,
@@ -551,9 +553,10 @@ CREATE TABLE hub_workspace_links (
    normally unless it belongs to an orchestrator whose previous run on that session ended as
    `interrupted`, `failed`, or `cancelled` (in which case the queued run is marked `interrupted`
    for explicit user recovery). For every workspace that had `interrupted` worker runs, the
-   reconciler enqueues one `hub_restarted` `chain` wake-up for that workspace's active orchestrator
-   unless that orchestrator's own latest run is broken (`interrupted`, `failed`, or `cancelled`),
-   letting the Hub UI open a recovery dialog (continue, compact, new session, or inspect) instead.
+   reconciler records one pending `hub_restarted` signal for that workspace. It does not enqueue a
+   wake-up run on open; the next orchestrator run injects the signal in its `RuntimeContext` brief
+   and marks it delivered, letting the Hub UI open a recovery dialog (continue, compact, new
+   session, or inspect) instead.
 3. **Scheduler & workspace JSONC state.** Scheduled crons and workspace model/budget defaults live in `<workspace>/.meerai/config.jsonc` (validated against `site/schemas/workspace-config.schema.json`; runtime `next_fire_ms` state lives in SQLite `config` under `hub_cron_runtime_state`), while webhook triggers remain in `hub_triggers`. Each workspace's `<workspace>/.meerai/notifications.jsonc` stores durable run notifications (`v9.sql` drops `hub_notifications` and clears legacy schedule rows from `hub_triggers`), and pre-existing `.meerai/config.jsonc` crons remain `NeedsTrust` until explicitly SHA-256 trusted. The tick loop selects due enabled cron entries for trusted workspaces: for an active agent it first prepares the thread (created inside the agent's worktree when `workspace_isolation = git_worktree`), then advances `next_fire_ms` and inserts the `queued` run. Disabled crons or paused agents still advance `next_fire_ms` past `now` without enqueuing runs so they never accumulate a fire backlog. A thread that cannot be prepared leaves the occurrence pending for the next tick and surfaces the error. `Supervisor` skips manager chain wake-ups on operator-cancelled runs (`HubRunState::Cancelled`), suppresses duplicate `Parked` chain wake-ups for the same `HubParkedReason` on one run, and rebuilds live worker `PolicyEngine` state on the next run when agent permissions change while parked or running.
 4. **Dispatcher and supervisor.** Subscribes to `SessionRegistry`'s **lossless lifecycle channel**
    (and watches `last_event_at_ms` on a stall-watchdog tick). For each queued run:
@@ -919,7 +922,7 @@ my-business/
 | R27 | Long-running hub threads compact automatically when idle above `hub.idle_compact_watermark_pct` or `hub.compact_after_turns` (and on manual request), using the cache-aware non-destructive compaction path and role-appropriate focus | NEED |
 | R28 | Orchestrator turns receive a fresh injected workspace `RuntimeContext` brief and use durable `hub_tasks` so repeated compactions never lose active orders, IDs, or roster state | NEED |
 | R29 | `SessionRegistry` emits a terminal exit event on unexpected worker crash and exposes a lossless lifecycle channel separate from token deltas; a stall watchdog wakes the workspace orchestrator on silent stalls | INSIST |
-| R30 | Interrupted, stopped, or failed runs support same-thread continuation (`hub-continue`) with post-restart `hub_restarted` manager wake-up, read-only vs. write/external idempotency guards, and `CheckpointCreated`/`Rewind` rollback for partial edits | NEED |
+| R30 | Interrupted, stopped, or failed runs support same-thread continuation (`hub-continue`) with a post-restart `hub_restarted` signal injected into the next manager run, read-only vs. write/external idempotency guards, and `CheckpointCreated`/`Rewind` rollback for partial edits | NEED |
 | R31 | Workspace-writing workers serialize via directory-scoped write locks by default (disjoint `working_dirs` run concurrently; overlapping paths serialize) or isolate in opt-in `git_worktree`, while read-only and external-only workers run concurrently | INSIST |
 | R32 | Hub agents support per-agent least-privilege `tool_profile`/`allowed_tools`/tighten-only `permissions_yaml`, `notify_manager` modes (`always \| on_exception \| never`), and multi-conversation `thread_key` webhook routing with untrusted-input screening | INSIST |
 | R33 | Single-instance hub engine manages all workspaces (with lockfile and Hub UI **New workspace**), discovers existing workspace conventions automatically, and applies optional `.meerai/hub.yml` blueprints only on explicit operator trust/sync (SHA-256 bound, tighten-only, no secrets, no MCP duplication) | INSIST |
@@ -1110,8 +1113,9 @@ active order, worker ID, run status, and schedule accurately.
 Failure: repeated compaction causes the manager to lose track of delegated workers or orders.
 
 **AC-5.11** Given a worker silent past `hub.stall_warn_secs`, or a hub restart leaving `interrupted`
-runs in workspace A, then workspace A's orchestrator receives a `stalled` or `hub_restarted`
-`chain` wake-up; `hub-continue` resumes an interrupted read-only exploration run on the same
+runs in workspace A, then workspace A's orchestrator receives a `stalled` `chain` wake-up, and the
+next orchestrator run after a restart injects the pending `hub_restarted` signal in its
+`RuntimeContext` brief; `hub-continue` resumes an interrupted read-only exploration run on the same
 thread reusing prior findings, while interrupted write/external runs require inspection (and support
 `hub-rewind`) before replay.
 Failure: stalled workers run silently until killed, restart leaves work abandoned, or interrupted
@@ -1171,7 +1175,7 @@ orchestrator ping-pong loops indefinitely.
 | Crate boundaries | `meerai-hub` is the hub engine, mounted by `meerai-web` through the `web` feature on `meerai-cli`. It depends on `meerai-store`, `meerai-session`, `meerai-agents`, `meerai-policy`, `meerai-providers`, `meerai-mcp`, and `meerai-host`. `meerai-web` depends on `meerai-hub`; `meerai-tui` and `meerai-commands` do not. |
 | Surfaces | New crate `meerai-hub` (engine, scheduler, dispatcher, manager toolset, workspace links, stall watchdog, idle compaction driver); `meerai-web` (mounts `/api/hub/*`, Hub UI); `meerai-cli` (per-workspace loading, stripped/profile-scoped worker builder); `meerai-mcp` (reserve `"hub"` in `RESERVED_SERVER_NAMES`); `meerai-store` (hub/task/link repos, `UsageRepo::cost_by_agent_since`); `meerai-session` (unresolved approval/question query, uncompacted-turn count helper); `meerai-agents` (dynamic `plan_mode` refresh in `turn.rs`, `AgentCommand::SetBudget`, `AgentHarness.agent_id`, `max_turn_secs = 0` support); `meerai-host` (lossless lifecycle channel, `WorkerExited` on pump close, bounded live entry window). |
 | Localization | None in the codebase; nothing new is user-visible prose outside docs. |
-| Failure states | Missing provider key: run fails with config error. Budget exhausted: run refused before submit or cancelled mid-run on `UsageUpdated` (idle auto-compaction skipped). Provider outage: existing retry and circuit breaker apply. Worker panic/exit: `WorkerExited` marks `failed` and wakes orchestrator. Process death: reconciler marks `interrupted` and wakes orchestrator (`hub_restarted`). Disk full: fails at log append. |
+| Failure states | Missing provider key: run fails with config error. Budget exhausted: run refused before submit or cancelled mid-run on `UsageUpdated` (idle auto-compaction skipped). Provider outage: existing retry and circuit breaker apply. Worker panic/exit: `WorkerExited` marks `failed` and wakes orchestrator. Process death: reconciler marks `interrupted` and records a pending `hub_restarted` signal for the next orchestrator run. Disk full: fails at log append. |
 | Observability | `hub_runs` and `hub_tasks` are the durable record: origin, task, parent run, state, parked reason, `last_event_at_ms`, duration, cost, and error survive restart. |
 | Rollout | Behind a dedicated `hub` feature on `meerai-cli` (independent of `tui` and `web`). No flag gates it beyond the subcommand; on-disk schema v3 migrates forward only, and nothing downgrades. |
 | Support | The Hub UI shows the workspace overview, task board, run list with live telemetry and error text, `Continue` / `Rewind` recovery controls, compaction markers, and global inbox with `interrupted` / `stale` flags. |
@@ -1284,9 +1288,9 @@ a schedule that fires into an unobservable process is worse than no schedule at 
 4. **Claims happen inside a transaction.** A due schedule trigger is advanced and claimed in one
    `BEGIN IMMEDIATE` transaction, or a late tick double-fires.
 5. **A restart is not a silent resume.** Startup reconciles to `interrupted`, heals through the
-   existing idempotent helper, and notifies the workspace orchestrator (`hub_restarted`);
-   post-restart approvals resolve via explicit continuation re-run. Never call `Session::open` from
-   a read path.
+   existing idempotent helper, and records a pending `hub_restarted` signal for the workspace
+   orchestrator; the next orchestrator run injects it. Post-restart approvals resolve via explicit
+   continuation re-run. Never call `Session::open` from a read path.
 6. **No second approval path.** `ApprovalRequested` is answered only by the operator through
    `SessionRegistry::decide_approval`. Never auto-approve in the hub or via the orchestrator.
 7. **Manager-first questions, operator escalation.** Worker `QuestionAsked` parks and wakes the

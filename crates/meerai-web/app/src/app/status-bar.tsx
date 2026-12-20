@@ -48,6 +48,7 @@ export interface StatusBarProps {
   onOpenQueue: () => void
   onToggleDiagnose?: () => void
   onOpenHelp: () => void
+  onSwitchWorkspace?: () => void
 }
 
 function formatTokens(n: number): string {
@@ -103,29 +104,52 @@ function StatusPath({
   path,
   label,
   className,
+  onClick,
 }: {
   path: string
   label: string
   className: string
+  onClick?: () => void
 }) {
-  return (
-    <span
-      className={cn(
-        "hidden h-6 min-w-0 items-center gap-1 rounded font-mono leading-none",
-        className,
-      )}
-      title={`${label}: ${path}`}
-    >
+  const content = (
+    <>
       <HugeiconsIcon
         icon={Folder01Icon}
         strokeWidth={2}
         className="size-3 shrink-0"
         aria-hidden="true"
       />
-      <span className="max-w-55 truncate">{path}</span>
+      <span className="whitespace-nowrap">{path}</span>
       <span className="sr-only">
         {label}: {path}
       </span>
+    </>
+  )
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={`${label}: ${path}. Change working directory`}
+        title={`${label}: ${path} — click to change working directory`}
+        className={cn(
+          "hover:bg-surface-hover focus-visible:ring-ring/40 inline-flex h-6 min-w-0 shrink-0 items-center gap-1 rounded px-1 font-mono leading-none transition-colors outline-none focus-visible:ring-2",
+          className,
+        )}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 min-w-0 shrink-0 items-center gap-1 rounded font-mono leading-none",
+        className,
+      )}
+      title={`${label}: ${path}`}
+    >
+      {content}
     </span>
   )
 }
@@ -183,6 +207,7 @@ export function StatusBar({
   onOpenQueue,
   onToggleDiagnose,
   onOpenHelp,
+  onSwitchWorkspace,
 }: StatusBarProps) {
   const mcp = mcpSummary(mcpServers)
   const ctx = activeTab?.context
@@ -273,7 +298,8 @@ export function StatusBar({
             <StatusPath
               path={workspacePath}
               label="Workspace"
-              className="text-muted-foreground sm:inline-flex"
+              className="text-muted-foreground"
+              onClick={onSwitchWorkspace}
             />
           </>
         ) : null}

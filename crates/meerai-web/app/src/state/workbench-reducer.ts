@@ -86,6 +86,7 @@ export type AgentModal =
   | { kind: "vaultReset" }
   | { kind: "help" }
   | { kind: "sessionPicker" }
+  | { kind: "workspacePicker"; purpose: "newSession" | "switchSession" }
 
 export interface QueuedPrompt {
   id: string

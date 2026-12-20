@@ -127,6 +127,7 @@ impl SessionMeta {
 pub struct SessionSummary {
     pub id: SessionId,
     pub dir: PathBuf,
+    pub cwd: PathBuf,
     pub title: Option<String>,
     pub model: Option<String>,
     pub created_at_ms: u64,

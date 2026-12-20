@@ -30,7 +30,6 @@ function renderRail(props: {
   history: StoredSessionDto[]
   liveSessions?: SessionSummaryDto[]
   onOpenStoredSession?: (id: string) => void | Promise<void>
-  onRevealWorkspace?: () => void
 }) {
   return render(
     <SessionsRail
@@ -38,13 +37,10 @@ function renderRail(props: {
       activeSessionId={props.activeSessionId ?? null}
       history={props.history}
       liveSessions={props.liveSessions}
-      workspaceRoot="/repo/demo"
       onNewSession={noop}
       onOpenStoredSession={props.onOpenStoredSession ?? noop}
       onDeleteSession={noop}
       onForkSession={noop}
-      onSwitchWorkspace={noop}
-      onRevealWorkspace={props.onRevealWorkspace ?? noop}
       onCloseRail={noop}
     />,
   )
@@ -178,13 +174,10 @@ describe("sessions rail", () => {
     expect(await screen.findByText("session is locked")).toBeTruthy()
   })
 
-  it("reveals the workspace folder from the footer", () => {
-    const onRevealWorkspace = vi.fn()
-    renderRail({ history: [], onRevealWorkspace })
+  it("does not show the workspace path in the sidebar", () => {
+    renderRail({ history: [] })
 
-    expect(screen.getByText("/repo/demo")).toBeTruthy()
-    fireEvent.click(screen.getByTitle(/Reveal \/repo\/demo/))
-    expect(onRevealWorkspace).toHaveBeenCalled()
+    expect(screen.queryByText("/repo/demo")).toBeNull()
   })
 
   it("badges a running session with an info tone", () => {

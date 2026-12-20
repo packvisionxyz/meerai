@@ -96,6 +96,20 @@ export async function createAndSelectSession(cwd?: string): Promise<void> {
   }
 }
 
+export function requestNewSession(): void {
+  useWorkbenchStore.getState().dispatch({
+    type: "openModal",
+    modal: { kind: "workspacePicker", purpose: "newSession" },
+  })
+}
+
+export function requestSwitchWorkspace(): void {
+  useWorkbenchStore.getState().dispatch({
+    type: "openModal",
+    modal: { kind: "workspacePicker", purpose: "switchSession" },
+  })
+}
+
 export async function openAndSelectSession(sessionId: string): Promise<void> {
   const state = useAgentStore.getState()
   const alreadyOpen = state.agent.sessions.some(
@@ -387,7 +401,14 @@ export async function executeSlashIntent(
 
   switch (intent.kind) {
     case "newSession":
-      await createAndSelectSession()
+      requestNewSession()
+      return
+    case "switchWorkspace":
+      if (intent.path && sessionId) {
+        await switchSessionWorkspace(sessionId, intent.path)
+      } else {
+        requestSwitchWorkspace()
+      }
       return
     case "openSessions":
       await refreshHistoryAndFiles()

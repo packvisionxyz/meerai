@@ -12,10 +12,11 @@ import {
 import { SettingsDialog } from "@/features/agent/modals/settings-dialog.tsx"
 import {
   closeSessionTab,
-  createAndSelectSession,
   cycleSessionMode,
   drainNextQueuedPrompt,
   refreshHistoryAndFiles,
+  requestNewSession,
+  requestSwitchWorkspace,
   selectBrowserTheme,
 } from "@/features/agent/use-agent-actions.ts"
 import { basename } from "@/lib/path.ts"
@@ -348,7 +349,7 @@ export function AppShell() {
             dispatchAgent({ type: "selectSession", sessionId: id })
           }
           onCloseTab={(id) => void closeSessionTab(id)}
-          onNewSession={() => void createAndSelectSession()}
+          onNewSession={requestNewSession}
           onOpenCommandPalette={() =>
             dispatchWb({ type: "openModal", modal: { kind: "commandPalette" } })
           }
@@ -372,7 +373,9 @@ export function AppShell() {
           workspacePath={
             mode === "hub"
               ? selectedHubWs
-              : (agent.hostInfo?.workspaceRoot ?? null)
+              : (activeAgentSession?.cwd ??
+                agent.hostInfo?.workspaceRoot ??
+                null)
           }
           showMcp={mode === "agent"}
           diagnoseOpen={diagnoseOpen}
@@ -405,6 +408,11 @@ export function AppShell() {
           }}
           onOpenHelp={() =>
             dispatchWb({ type: "openModal", modal: { kind: "help" } })
+          }
+          onSwitchWorkspace={
+            mode === "agent" && agent.activeSessionId
+              ? requestSwitchWorkspace
+              : undefined
           }
         />
 

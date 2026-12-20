@@ -64,6 +64,66 @@ pub(super) fn render_misc_modal(
                 rows[3],
             );
         }
+        ActiveModal::WorkspacePicker {
+            input,
+            purpose,
+            error,
+        } => {
+            let title = match purpose {
+                crate::app::WorkspacePickerPurpose::NewSession => {
+                    "Choose a working directory (/new)"
+                }
+                crate::app::WorkspacePickerPurpose::SwitchSession => {
+                    "Switch working directory (/cd)"
+                }
+            };
+            let popup = cap_width(centered_rect(area, 72, 40, 46, 10), 72);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, title, true);
+            let rows = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            let hint = match purpose {
+                crate::app::WorkspacePickerPurpose::NewSession => {
+                    "The new session starts in this folder."
+                }
+                crate::app::WorkspacePickerPurpose::SwitchSession => {
+                    "This session continues in this folder. Its history is kept."
+                }
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(hint, Style::default().fg(theme::p().muted)))
+                    .wrap(Wrap { trim: true }),
+                rows[0],
+            );
+            let input_area = input_band(frame, rows[1], true);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    input.text.clone(),
+                    Style::default().fg(theme::p().text),
+                ))),
+                input_area,
+            );
+            place_input_cursor(frame, input_area, input.cursor_col());
+            if let Some(error) = error {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        error.clone(),
+                        Style::default().fg(theme::p().error),
+                    ))
+                    .wrap(Wrap { trim: true }),
+                    rows[2],
+                );
+            }
+            frame.render_widget(
+                key_hints_line(&[("Enter", "confirm"), ("Esc", "cancel")]),
+                rows[3],
+            );
+        }
         ActiveModal::SubagentSpawn(panel) => {
             let popup = cap_width(centered_rect(area, 70, 52, 48, 14), 70);
             dim_backdrop(frame, area, popup);

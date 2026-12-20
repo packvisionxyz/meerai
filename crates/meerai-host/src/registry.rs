@@ -228,6 +228,8 @@ pub struct LiveSessionSummary {
     pub transient: bool,
     #[serde(default)]
     pub shell_runs: Vec<LiveShellRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveSessionDetail {
@@ -1197,6 +1199,7 @@ mod tests {
         AbortCause, ApprovalKind, ApprovalPreview, ContentBlock, InputSource, LoggedEvent, Seq,
         SessionEvent,
     };
+    use std::path::PathBuf;
     struct TestWorker {
         session_id: SessionId,
         cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
@@ -1221,6 +1224,7 @@ mod tests {
             transient: false,
             effort: None,
             temperature: None,
+            cwd: PathBuf::from("."),
             events,
             cmd_tx,
             event_rx,

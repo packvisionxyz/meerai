@@ -2,6 +2,7 @@ import { SparklesIcon, TerminalIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useMemo, useState } from "react"
 
+import { DirectoryPickerDialog } from "@/components/directory-picker-dialog.tsx"
 import { ErrorBanner } from "@/components/error-banner.tsx"
 import { WorkbenchHeader } from "@/components/shell/workbench-header.tsx"
 import { StatusBadge } from "@/components/status-badge.tsx"
@@ -46,7 +47,7 @@ import {
   openAndSelectSession,
   openInEditor,
   refreshHistoryAndFiles,
-  revealWorkspace,
+  requestNewSession,
   steerQueuedOrDraft,
   submitComposerText,
   switchSessionWorkspace,
@@ -114,13 +115,10 @@ export function AgentWorkbench() {
         history={wb.sessionsHistory}
         liveSessions={agent.sessions}
         pendingSubmit={wb.pendingSubmit}
-        workspaceRoot={agent.hostInfo?.workspaceRoot ?? ""}
-        onNewSession={() => createAndSelectSession()}
+        onNewSession={requestNewSession}
         onOpenStoredSession={openAndSelectSession}
         onDeleteSession={deletePersistedSession}
         onForkSession={forkActiveSession}
-        onSwitchWorkspace={switchSessionWorkspace}
-        onRevealWorkspace={revealWorkspace}
         onCloseRail={() =>
           dispatchWb({ type: "toggleSessionsRail", open: false })
         }
@@ -624,6 +622,42 @@ export function AgentWorkbench() {
         open={wb.activeModal?.kind === "sessionPicker"}
         history={wb.sessionsHistory}
         openSessionIds={visibleTabIds}
+        onClose={() => dispatchWb({ type: "closeModal" })}
+      />
+
+      <DirectoryPickerDialog
+        open={wb.activeModal?.kind === "workspacePicker"}
+        title={
+          wb.activeModal?.kind === "workspacePicker" &&
+          wb.activeModal.purpose === "newSession"
+            ? "Choose a working directory"
+            : "Switch working directory"
+        }
+        description={
+          wb.activeModal?.kind === "workspacePicker" &&
+          wb.activeModal.purpose === "newSession"
+            ? "Pick the folder the new session starts in."
+            : "Pick the folder this session continues in. Its history is kept."
+        }
+        confirmLabel={
+          wb.activeModal?.kind === "workspacePicker" &&
+          wb.activeModal.purpose === "newSession"
+            ? "Start session"
+            : "Switch"
+        }
+        initialPath={agent.hostInfo?.workspaceRoot}
+        onSelect={async (path) => {
+          if (
+            wb.activeModal?.kind === "workspacePicker" &&
+            wb.activeModal.purpose === "newSession"
+          ) {
+            await createAndSelectSession(path)
+            return
+          }
+          if (activeSessionId) {
+            await switchSessionWorkspace(activeSessionId, path)
+          }
+        }}
         onClose={() => dispatchWb({ type: "closeModal" })}
       />
     </div>

@@ -37,9 +37,9 @@ impl AppState {
             | ActiveModal::Routing { .. }
             | ActiveModal::Packs { .. }
             | ActiveModal::Sampling { .. } => self.keys_insight(modal, key, has_ctrl, has_alt),
-            ActiveModal::VaultReset { .. } | ActiveModal::SubagentSpawn(_) => {
-                self.keys_misc(modal, key, has_ctrl, has_alt)
-            }
+            ActiveModal::VaultReset { .. }
+            | ActiveModal::WorkspacePicker { .. }
+            | ActiveModal::SubagentSpawn(_) => self.keys_misc(modal, key, has_ctrl, has_alt),
         }
     }
     pub(crate) fn modal_hit_at(&self, col: u16, row: u16) -> Option<ModalHitKind> {

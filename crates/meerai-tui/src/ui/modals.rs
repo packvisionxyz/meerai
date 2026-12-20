@@ -61,9 +61,9 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::Routing { .. }
         | ActiveModal::Packs { .. }
         | ActiveModal::Sampling { .. } => render_insight_modal(app, frame, area, modal),
-        ActiveModal::VaultReset { .. } | ActiveModal::SubagentSpawn(_) => {
-            render_misc_modal(app, frame, area, modal)
-        }
+        ActiveModal::VaultReset { .. }
+        | ActiveModal::WorkspacePicker { .. }
+        | ActiveModal::SubagentSpawn(_) => render_misc_modal(app, frame, area, modal),
     }
 }
 

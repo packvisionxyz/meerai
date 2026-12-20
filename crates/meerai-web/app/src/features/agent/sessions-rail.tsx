@@ -1,9 +1,6 @@
 import {
   Add01Icon,
-  ArrowUpRightIcon,
   Delete02Icon,
-  FolderEditIcon,
-  FolderOpenIcon,
   GitBranchIcon,
   MoreHorizontalIcon,
   Search01Icon,
@@ -18,12 +15,7 @@ import { EmptyState } from "@/components/empty-state.tsx"
 import { IconButton } from "@/components/icon-button.tsx"
 import { Pending } from "@/components/pending.tsx"
 import { ResizeHandle } from "@/components/resize-handle.tsx"
-import {
-  RailBody,
-  RailFooter,
-  RailHeader,
-  RailRow,
-} from "@/components/shell/rail.tsx"
+import { RailBody, RailHeader, RailRow } from "@/components/shell/rail.tsx"
 import { StatusBadge, type StatusTone } from "@/components/status-badge.tsx"
 import { Button } from "@/components/ui/button.tsx"
 import {
@@ -42,13 +34,10 @@ export interface SessionsRailProps {
   history: ReadonlyArray<StoredSessionDto>
   liveSessions?: ReadonlyArray<SessionSummaryDto>
   pendingSubmit?: Readonly<Record<string, string | null>>
-  workspaceRoot: string
   onNewSession: () => void | Promise<void>
   onOpenStoredSession: (sessionId: string) => void | Promise<void>
   onDeleteSession: (sessionId: string) => void | Promise<void>
   onForkSession: (sessionId: string) => void | Promise<void>
-  onSwitchWorkspace: (sessionId: string, path: string) => void | Promise<void>
-  onRevealWorkspace: () => void | Promise<void>
   onCloseRail: () => void
 }
 
@@ -101,18 +90,13 @@ export function SessionsRail({
   history,
   liveSessions,
   pendingSubmit,
-  workspaceRoot,
   onNewSession,
   onOpenStoredSession,
   onDeleteSession,
   onForkSession,
-  onSwitchWorkspace,
-  onRevealWorkspace,
   onCloseRail,
 }: SessionsRailProps) {
   const [filter, setFilter] = useState("")
-  const [cwdDraft, setCwdDraft] = useState("")
-  const [showCwdInput, setShowCwdInput] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string
     label: string
@@ -120,7 +104,6 @@ export function SessionsRail({
   const [actions, setActions] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [creating, setCreating] = useState(false)
-  const [footerBusy, setFooterBusy] = useState<string | null>(null)
   const [footerError, setFooterError] = useState<string | null>(null)
 
   const rows = useMemo(() => {
@@ -202,21 +185,12 @@ export function SessionsRail({
     }
   }
 
-  async function runFooterAction(
-    key: string,
-    label: string,
-    action: () => void | Promise<void>,
-  ) {
-    const result = action()
-    if (!result) return
-    setFooterBusy(label)
+  async function runCreateSession() {
     setFooterError(null)
     try {
-      await result
+      await onNewSession()
     } catch (err) {
-      setFooterError(errorMessage(err, "Action failed"))
-    } finally {
-      setFooterBusy(null)
+      setFooterError(errorMessage(err, "Failed to create session"))
     }
   }
 
@@ -258,11 +232,7 @@ export function SessionsRail({
                 disabled={creating}
                 onClick={() => {
                   setCreating(true)
-                  void runFooterAction(
-                    "create",
-                    "Creating session…",
-                    onNewSession,
-                  ).finally(() => setCreating(false))
+                  void runCreateSession().finally(() => setCreating(false))
                 }}
                 icon={
                   <HugeiconsIcon
@@ -464,96 +434,11 @@ export function SessionsRail({
           )}
         </RailBody>
 
-        <RailFooter>
-          {footerError && (
-            <p role="alert" className="text-destructive text-2xs mb-1.5 px-1">
-              {footerError}
-            </p>
-          )}
-          {showCwdInput && activeSessionId ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                if (cwdDraft.trim()) {
-                  void runFooterAction("switch", "Switching workspace…", () =>
-                    onSwitchWorkspace(activeSessionId, cwdDraft.trim()),
-                  )
-                  setShowCwdInput(false)
-                }
-              }}
-              className="space-y-1.5"
-            >
-              <Input
-                value={cwdDraft}
-                onChange={(e) => setCwdDraft(e.target.value)}
-                placeholder="/path/to/workspace"
-                aria-label="Workspace path"
-                className="h-8 font-mono text-xs"
-              />
-              <div className="flex justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setShowCwdInput(false)}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" size="xs">
-                  Switch
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() =>
-                  void runFooterAction(
-                    "reveal",
-                    "Opening folder…",
-                    onRevealWorkspace,
-                  )
-                }
-                disabled={Boolean(footerBusy)}
-                title={`Reveal ${workspaceRoot} in the file manager`}
-                className="hover:bg-surface-hover focus-visible:ring-ring/40 group flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2"
-              >
-                <HugeiconsIcon
-                  icon={FolderOpenIcon}
-                  strokeWidth={2}
-                  className="text-faint size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="text-muted-foreground text-2xs truncate font-mono">
-                  {footerBusy ?? (workspaceRoot || "No workspace")}
-                </span>
-                <HugeiconsIcon
-                  icon={ArrowUpRightIcon}
-                  strokeWidth={2}
-                  className="text-faint size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-                  aria-hidden="true"
-                />
-              </button>
-              <IconButton
-                label="Switch workspace folder"
-                disabled={!activeSessionId}
-                onClick={() => {
-                  setCwdDraft(workspaceRoot)
-                  setShowCwdInput(true)
-                }}
-                icon={
-                  <HugeiconsIcon
-                    icon={FolderEditIcon}
-                    strokeWidth={2}
-                    className="size-3.5"
-                    aria-hidden="true"
-                  />
-                }
-              />
-            </div>
-          )}
-        </RailFooter>
+        {footerError && (
+          <p role="alert" className="text-destructive text-2xs px-3 pb-2">
+            {footerError}
+          </p>
+        )}
 
         <ConfirmDialog
           open={deleteTarget !== null}

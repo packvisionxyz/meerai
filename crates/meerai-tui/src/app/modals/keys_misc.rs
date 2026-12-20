@@ -50,6 +50,36 @@ impl AppState {
                 }
                 true
             }
+            ActiveModal::WorkspacePicker {
+                mut input,
+                purpose,
+                error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    self.modal = None;
+                    return true;
+                }
+                match handle_text_key(&mut input, key, 96, false, false) {
+                    TextAction::Submit => {
+                        self.apply_workspace_picker(input.text(), purpose);
+                    }
+                    TextAction::Edited => {
+                        self.modal = Some(ActiveModal::WorkspacePicker {
+                            input,
+                            purpose,
+                            error: None,
+                        });
+                    }
+                    TextAction::Ignored => {
+                        self.modal = Some(ActiveModal::WorkspacePicker {
+                            input,
+                            purpose,
+                            error,
+                        });
+                    }
+                }
+                true
+            }
             ActiveModal::SubagentSpawn(mut panel) => {
                 const FIELDS: usize = 9;
                 let width = self.terminal_width.saturating_sub(16).max(20) as usize;

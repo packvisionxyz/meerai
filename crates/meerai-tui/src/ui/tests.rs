@@ -632,6 +632,7 @@ fn session_picker_shows_delete_and_confirmation_hints() {
         sessions: vec![meerai_session::SessionSummary {
             id: meerai_session::SessionId::from_raw("ses-old"),
             dir: std::path::PathBuf::from("/tmp/ses-old"),
+            cwd: std::path::PathBuf::from("/tmp/ses-old"),
             title: Some("Old".to_string()),
             model: None,
             created_at_ms: 1,
@@ -2379,6 +2380,7 @@ fn renders_session_tabs_badges_and_session_select_modal() {
             transient: false,
             effort: None,
             temperature: None,
+            cwd: PathBuf::from("."),
             events: Vec::new(),
             cmd_tx: tx2,
             event_rx: erx2,
@@ -2401,6 +2403,7 @@ fn renders_session_tabs_badges_and_session_select_modal() {
             meerai_session::SessionSummary {
                 id: meerai_session::SessionId::from_raw("sess-first"),
                 dir: PathBuf::from("/tmp/sess-first"),
+                cwd: PathBuf::from("/tmp/sess-first"),
                 title: Some("First Tab".to_string()),
                 model: Some("gemini-3.8-flash".to_string()),
                 created_at_ms: 100,
@@ -2411,6 +2414,7 @@ fn renders_session_tabs_badges_and_session_select_modal() {
             meerai_session::SessionSummary {
                 id: meerai_session::SessionId::from_raw("sess-second"),
                 dir: PathBuf::from("/tmp/sess-second"),
+                cwd: PathBuf::from("/tmp/sess-second"),
                 title: Some("Second Tab".to_string()),
                 model: Some("gemini-3.8-flash".to_string()),
                 created_at_ms: 80,
@@ -2421,6 +2425,7 @@ fn renders_session_tabs_badges_and_session_select_modal() {
             meerai_session::SessionSummary {
                 id: meerai_session::SessionId::from_raw("sess-other"),
                 dir: PathBuf::from("/tmp/sess-other"),
+                cwd: PathBuf::from("/tmp/sess-other"),
                 title: Some("Other Task".to_string()),
                 model: Some("gemini-3.8-flash".to_string()),
                 created_at_ms: 50,

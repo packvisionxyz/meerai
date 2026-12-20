@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -89,6 +90,7 @@ impl SessionOpener for FakeOpener {
             transient: false,
             effort: None,
             temperature: None,
+            cwd: PathBuf::from("."),
             events: Vec::new(),
             cmd_tx,
             event_rx,
@@ -128,6 +130,7 @@ fn register_fake_session(
         transient: false,
         effort: None,
         temperature: None,
+        cwd: PathBuf::from("."),
         events,
         cmd_tx,
         event_rx,

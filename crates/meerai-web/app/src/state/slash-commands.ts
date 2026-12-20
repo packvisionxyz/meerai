@@ -10,6 +10,7 @@ import type { ControlPanelTab } from "./workbench-reducer.ts"
 
 export type SlashCommandIntent =
   | { kind: "newSession" }
+  | { kind: "switchWorkspace"; path?: string }
   | { kind: "openSessions" }
   | { kind: "closeSession" }
   | { kind: "deleteSession" }
@@ -126,6 +127,8 @@ export function resolveSlashCommand(
   switch (name) {
     case "new":
       return { kind: "newSession" }
+    case "cd":
+      return { kind: "switchWorkspace", path: arg || undefined }
     case "open":
     case "sessions":
       return { kind: "openSessions" }

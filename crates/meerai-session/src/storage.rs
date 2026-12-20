@@ -225,7 +225,8 @@ pub(crate) fn list(conn: &Connection, root: &Path) -> Result<Vec<SessionSummary>
         "SELECT id, title, model, created_at_ms, updated_at_ms, parent_session_id,
          COALESCE((SELECT SUM(length(CAST(payload_json AS BLOB))) FROM session_events WHERE session_id = s.id), 0)
          + COALESCE((SELECT SUM(length(content_zstd)) FROM session_blobs WHERE session_id = s.id), 0)
-         + COALESCE((SELECT SUM(length(content_zstd)) FROM session_snapshots WHERE session_id = s.id), 0)
+         + COALESCE((SELECT SUM(length(content_zstd)) FROM session_snapshots WHERE session_id = s.id), 0),
+         cwd
          FROM sessions AS s ORDER BY updated_at_ms DESC, id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -233,6 +234,7 @@ pub(crate) fn list(conn: &Connection, root: &Path) -> Result<Vec<SessionSummary>
         Ok(SessionSummary {
             dir: root.join(id.as_str()),
             id,
+            cwd: PathBuf::from(row.get::<_, String>(7)?),
             title: row.get(1)?,
             model: row.get(2)?,
             created_at_ms: row.get(3)?,

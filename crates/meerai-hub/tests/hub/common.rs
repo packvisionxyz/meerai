@@ -203,6 +203,7 @@ impl FakeOpener {
             transient: false,
             effort: None,
             temperature: None,
+            cwd: PathBuf::from("."),
             events,
             cmd_tx,
             event_rx,

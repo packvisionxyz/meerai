@@ -5,4 +5,4 @@ import type { EffortDto } from "./EffortDto";
 import type { SessionStatus } from "./SessionStatus";
 import type { ShellRunDto } from "./ShellRunDto";
 
-export type SessionSummaryDto = { id: string, title?: string | null, backend: BackendKind, provider: string, model: string, approvalMode: ApprovalModeDto, status: SessionStatus, activeTurnId?: string | null, activeTool?: string | null, turnStartedAtMs?: number | null, userShellRunning: boolean, effort?: EffortDto | null, temperature?: number | null, transient: boolean, shellRuns: Array<ShellRunDto>, };
+export type SessionSummaryDto = { id: string, title?: string | null, backend: BackendKind, provider: string, model: string, approvalMode: ApprovalModeDto, status: SessionStatus, activeTurnId?: string | null, activeTool?: string | null, turnStartedAtMs?: number | null, userShellRunning: boolean, effort?: EffortDto | null, temperature?: number | null, transient: boolean, shellRuns: Array<ShellRunDto>, cwd?: string | null, };

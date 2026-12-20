@@ -56,6 +56,8 @@ pub struct SessionSummaryDto {
     pub transient: bool,
     #[serde(default)]
     pub shell_runs: Vec<ShellRunDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

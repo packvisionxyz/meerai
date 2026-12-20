@@ -172,6 +172,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     both(
         CommandGroup::Session,
+        "/cd",
+        "[path]",
+        "Switch this session's working directory",
+        true,
+    ),
+    both(
+        CommandGroup::Session,
         "/fork",
         "",
         "Fork the session at the latest closed turn into a new tab",

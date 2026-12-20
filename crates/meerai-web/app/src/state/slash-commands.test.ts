@@ -5,6 +5,14 @@ import { resolveSlashCommand } from "./slash-commands.ts"
 describe("slashCommands", () => {
   it("resolves session lifecycle and mode commands", () => {
     expect(resolveSlashCommand("/new")).toEqual({ kind: "newSession" })
+    expect(resolveSlashCommand("/cd")).toEqual({
+      kind: "switchWorkspace",
+      path: undefined,
+    })
+    expect(resolveSlashCommand("/cd /repo/other")).toEqual({
+      kind: "switchWorkspace",
+      path: "/repo/other",
+    })
     expect(resolveSlashCommand("/plan")).toEqual({
       kind: "setMode",
       mode: "plan",

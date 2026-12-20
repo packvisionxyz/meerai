@@ -40,6 +40,7 @@ pub struct OpenedSession {
     pub transient: bool,
     pub effort: Option<meerai_common::settings::EffortLevel>,
     pub temperature: Option<meerai_common::settings::Temperature>,
+    pub cwd: PathBuf,
     pub events: Vec<LoggedEvent>,
     pub cmd_tx: mpsc::UnboundedSender<AgentCommand>,
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,
