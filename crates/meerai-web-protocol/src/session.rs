@@ -143,6 +143,8 @@ pub struct SessionEventsResponse {
     pub session_id: String,
     pub entries: Vec<TranscriptEntryDto>,
     pub usage: UsageDto,
+    #[serde(default)]
+    pub metrics: TurnMetricsDto,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

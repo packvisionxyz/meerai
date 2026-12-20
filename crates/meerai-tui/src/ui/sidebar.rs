@@ -574,7 +574,7 @@ fn diagnose_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
     let speed = match (
         tab.metrics
             .last_tokens_per_sec
-            .filter(|s| s.is_finite() && *s > 0.0),
+            .filter(|s| s.is_finite() && *s >= 0.0),
         tab.metrics.last_turn_ms,
     ) {
         (Some(speed), Some(ms)) => format!("{speed:.1} tok/s · {}", format_compact_ms(ms)),

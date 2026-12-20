@@ -128,6 +128,7 @@ impl RegistryState {
                 usage,
                 cumulative,
                 est_cost_usd,
+                tokens_per_sec,
             } => {
                 let (usage_snap, metrics_snap) = {
                     let Some(record) = state.sessions.get_mut(session_id) else {
@@ -147,13 +148,8 @@ impl RegistryState {
                         cumulative.cached_tokens.unwrap_or(0).max(0) as u64;
                     record.metrics.session_cache_creation_tokens =
                         cumulative.cache_creation_tokens.unwrap_or(0).max(0) as u64;
-                    if let (Some(started), Some(tokens)) =
-                        (record.turn_started_instant, usage.completion_tokens)
-                    {
-                        let secs = started.elapsed().as_secs_f64();
-                        if secs > 0.05 && tokens > 0 {
-                            record.metrics.tokens_per_sec = Some(tokens as f64 / secs);
-                        }
+                    if let Some(speed) = tokens_per_sec.filter(|s| s.is_finite() && *s > 0.0) {
+                        record.metrics.tokens_per_sec = Some(speed);
                     }
                     record.usage = UsageStatsSnapshot {
                         prompt_tokens: usage.prompt_tokens,
@@ -161,7 +157,7 @@ impl RegistryState {
                         total_tokens: usage.total_tokens,
                         cached_tokens: usage.cached_tokens,
                         cache_creation_tokens: usage.cache_creation_tokens,
-                        est_cost_usd,
+                        est_cost_usd: est_cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0),
                     };
                     (record.usage.clone(), record.metrics.clone())
                 };

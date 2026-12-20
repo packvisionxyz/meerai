@@ -10,7 +10,9 @@ mod runs;
 mod tests;
 mod text_input;
 
-pub use events::{session_usage_from_events, transcript_from_events, user_turn_map};
+pub use events::{
+    session_timing_from_events, session_usage_from_events, transcript_from_events, user_turn_map,
+};
 pub use input::{clamp_pos_to_bounds, normalize_selection_in_bounds};
 pub(crate) use palette::{PaletteAction, filtered_commands};
 
@@ -886,16 +888,9 @@ impl TurnMetrics {
         }
     }
 
-    pub fn update_speed(&mut self, completion_tokens: Option<i32>) {
-        let Some(tokens) = completion_tokens.filter(|t| *t > 0) else {
-            return;
-        };
-        let anchor = self.first_token_at.or(self.turn_started_at);
-        if let Some(start) = anchor {
-            let secs = start.elapsed().as_secs_f64();
-            if secs >= 0.005 {
-                self.last_tokens_per_sec = Some(tokens as f64 / secs);
-            }
+    pub fn record_speed(&mut self, tokens_per_sec: Option<f64>) {
+        if let Some(speed) = tokens_per_sec.filter(|speed| speed.is_finite() && *speed > 0.0) {
+            self.last_tokens_per_sec = Some(speed);
         }
     }
 
@@ -1056,7 +1051,14 @@ impl SessionTab {
                 .map(|total| total.max(0) as u64)
                 .unwrap_or(prompt + completion);
             self.metrics.session_cached_tokens = usage.cached_tokens.unwrap_or(0).max(0) as u64;
+            self.metrics.session_cache_creation_tokens =
+                usage.cache_creation_tokens.unwrap_or(0).max(0) as u64;
         }
+        let (last_turn_ms, tokens_per_sec) = session_timing_from_events(events);
+        if last_turn_ms.is_some() {
+            self.metrics.last_turn_ms = last_turn_ms;
+        }
+        self.metrics.record_speed(tokens_per_sec);
     }
 
     pub fn has_conversation(&self) -> bool {

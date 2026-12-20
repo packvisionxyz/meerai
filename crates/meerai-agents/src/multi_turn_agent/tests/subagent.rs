@@ -1880,6 +1880,7 @@ async fn subagent_child_usage_emits_monotonically_increasing_cumulative_costs() 
         input_per_mtok: 3.0,
         output_per_mtok: 15.0,
         cache_read_per_mtok: None,
+        cache_write_per_mtok: None,
     };
     let config = HarnessConfig {
         token_pricing: Some(pricing),

@@ -375,7 +375,7 @@ export function StatusBar({
           </span>
         )}
 
-        {tokensPerSec !== null && tokensPerSec > 0 && (
+        {tokensPerSec !== null && tokensPerSec >= 0 && (
           <span
             className="text-faint hidden h-6 shrink-0 items-center font-mono leading-none sm:inline-flex"
             title="Output tokens per second on the last turn"

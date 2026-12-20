@@ -1420,6 +1420,7 @@ fn renders_transcript_completion_and_statusline() {
             cache_creation_tokens: None,
         },
         est_cost_usd: None,
+        tokens_per_sec: None,
     });
     app.handle_agent_event(AgentEvent::ItemCompleted {
         item: SessionItem::AgentMessage {

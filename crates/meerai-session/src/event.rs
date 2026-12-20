@@ -374,6 +374,8 @@ pub enum SessionEvent {
     UsageUpdated {
         usage: Usage,
         cumulative: Usage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_per_sec: Option<f64>,
     },
     ApprovalRequested {
         request_id: RequestId,

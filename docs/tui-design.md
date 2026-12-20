@@ -94,10 +94,13 @@ composer, and a one-row statusline.
   schema tokens. A provider
   that reports no cache details shows `n/a`. The cost row shows `n/a` when the
   provider catalog has no pricing for the model. The speed row shows `n/a`
-  until a turn reports completion tokens. The block does not show a
+  until a step reports completion tokens. Output speed is the step's completion
+  tokens divided by the time from its first token to the end of the stream, so
+  tool time and earlier steps do not lower it. The block does not show a
   cumulative cache ratio: the percentage is always the last request, and a
   fork or a resumed stored session shows `n/a` until a new request reports
-  usage. The browser shows the same diagnostic categories under **Diagnose**
+  usage. A resumed session restores the last turn duration and output speed
+  from the log. The browser shows the same diagnostic categories under **Diagnose**
   from the bottom status bar overlay or through `/diagnose`. It uses a dash for unavailable values.
 - File Changes is shown by default. A click on its header, or the
   `[hide]`/`[show]` action, collapses it to three rows (header only). The

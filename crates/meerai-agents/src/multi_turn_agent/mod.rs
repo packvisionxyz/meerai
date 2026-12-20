@@ -202,6 +202,9 @@ pub(super) struct CollectedStream {
     pub(super) tool_calls: Vec<ToolCall>,
     text_item_id: Option<ItemId>,
     reasoning_item_id: Option<ItemId>,
+    pub(super) generation_ms: Option<u64>,
+    pub(super) cache_read_reported: bool,
+    pub(super) cache_write_reported: bool,
 }
 
 pub(super) enum StreamFailure {
@@ -1059,6 +1062,7 @@ impl MultiTurnAgent {
                         usage,
                         cumulative: self.cumulative_usage,
                         est_cost_usd: cumulative_cost_usd,
+                        tokens_per_sec: None,
                     });
                 }
                 Some(grant) = grant_rx.recv() => {
@@ -1351,6 +1355,16 @@ pub(super) fn accumulate_cost(total: &mut Option<f64>, delta: Option<f64>) -> Op
         *total = Some(total.unwrap_or(0.0) + step);
     }
     *total
+}
+
+pub(super) fn step_output_speed(
+    completion_tokens: Option<i32>,
+    generation_ms: Option<u64>,
+) -> Option<f64> {
+    let tokens = completion_tokens.filter(|tokens| *tokens > 0)?;
+    let ms = generation_ms.filter(|ms| *ms > 0)?;
+    let speed = tokens as f64 / (ms as f64 / 1000.0);
+    (speed.is_finite() && speed > 0.0).then_some(speed)
 }
 
 impl MultiTurnAgent {

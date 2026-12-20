@@ -180,18 +180,20 @@ pub(super) async fn handle_session_events(state: &AppState, raw_id: &str) -> Res
                 session_id: session_id.to_string(),
                 entries: mapped.entries,
                 usage: mapped.usage,
+                metrics: mapped.metrics,
             },
         );
     }
     match state.opener.read_session_events(&session_id).await {
         Ok(events) => {
-            let (entries, usage) = mapper::map_stored_events(&events);
+            let (entries, usage, metrics) = mapper::map_stored_events(&events);
             json_response(
                 StatusCode::OK,
                 &SessionEventsResponse {
                     session_id: session_id.to_string(),
                     entries,
                     usage,
+                    metrics,
                 },
             )
         }

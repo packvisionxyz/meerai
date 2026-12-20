@@ -357,10 +357,15 @@ Cache writes come from `cache_creation_tokens`. The sidebar `DIAGNOSE` block
 (`/diagnose`) is shown by default; a click on its header collapses it. It shows
 the last request's hit ratio and cache writes, the estimated session cost
 when the provider catalog carries pricing for the model, the context
-use, and the memory and tool-schema tokens. The sidebar File Changes block is
+use, and the memory and tool-schema tokens. The cost bills cache reads and
+cache writes at their own catalog prices when the catalog carries them, and
+falls back to the input price when it does not. Output speed is the step's
+completion tokens divided by the time from its first token to the end of the
+stream. The sidebar File Changes block is
 also shown by default and has its own `hide`/`show` toggle. Neither block shows a cumulative cache
 ratio. A fork or a resumed stored session shows `n/a` until a new request
-reports usage.
+reports usage. A resumed session restores the last turn duration and output
+speed from the log.
 
 On Anthropic routes meerai sets one ephemeral breakpoint on the system block,
 which ends with the project-memory section. The cache therefore covers the

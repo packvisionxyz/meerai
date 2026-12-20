@@ -22,6 +22,41 @@ struct WireSinkState {
     first_frame_event: Option<String>,
     last_frame_event: Option<String>,
     last_sent_ms: u64,
+    cache_read_reported: bool,
+    cache_write_reported: bool,
+}
+
+fn json_reports_cache(value: &serde_json::Value, read: &mut bool, write: &mut bool) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                match key.as_str() {
+                    "cached_tokens"
+                    | "cache_read_input_tokens"
+                    | "cachedContentTokenCount"
+                    | "prompt_eval_cached_count"
+                    | "cache_read_tokens" => *read = true,
+                    "cache_creation_input_tokens" | "cache_write_tokens" => *write = true,
+                    _ => json_reports_cache(child, read, write),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                json_reports_cache(item, read, write);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn frame_reports_cache(frame: RawFrameRef<'_>) -> (bool, bool) {
+    let mut read = false;
+    let mut write = false;
+    if let Some(value) = frame.json() {
+        json_reports_cache(&value, &mut read, &mut write);
+    }
+    (read, write)
 }
 
 pub(super) struct WireFrameSink {
@@ -70,6 +105,13 @@ impl WireFrameSink {
             last_frame_event: state.last_frame_event.clone(),
         }
     }
+
+    pub(super) fn cache_reported(&self) -> (bool, bool) {
+        self.state
+            .lock()
+            .map(|state| (state.cache_read_reported, state.cache_write_reported))
+            .unwrap_or((false, false))
+    }
 }
 
 impl ChatFrameSink for WireFrameSink {
@@ -79,6 +121,13 @@ impl ChatFrameSink for WireFrameSink {
             return;
         };
         state.raw_frames += 1;
+        if (!state.cache_read_reported || !state.cache_write_reported)
+            && frame.data.contains("cache")
+        {
+            let (read, write) = frame_reports_cache(frame);
+            state.cache_read_reported |= read;
+            state.cache_write_reported |= write;
+        }
         let is_first = state.raw_frames == 1;
         let should_emit = is_first
             || elapsed_ms.saturating_sub(state.last_sent_ms) >= WIRE_FRAME_SAMPLE_INTERVAL_MS;

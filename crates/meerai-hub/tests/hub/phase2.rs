@@ -300,6 +300,7 @@ async fn ac_2_2_spend_cap_refuses_pre_dispatch_and_cancels_mid_run() {
         usage: Usage::default(),
         cumulative: Usage::default(),
         est_cost_usd: Some(0.25),
+        tokens_per_sec: None,
     })
     .unwrap();
 
@@ -985,6 +986,7 @@ async fn ac_2_7_shared_routing_coordinator_has_no_shared_cap_wiped_by_accept_for
         usage: Usage::default(),
         cumulative: Usage::default(),
         est_cost_usd: Some(0.60),
+        tokens_per_sec: None,
     })
     .unwrap();
     let cancel_b = tokio::time::timeout(Duration::from_secs(2), wb.cmd_rx.lock().await.recv())
@@ -1246,12 +1248,14 @@ async fn multi_step_and_reused_session_run_cost_stays_linear() {
         usage: Usage::default(),
         cumulative: Usage::default(),
         est_cost_usd: Some(0.20),
+        tokens_per_sec: None,
     })
     .unwrap();
     tx.send(AgentEvent::UsageUpdated {
         usage: Usage::default(),
         cumulative: Usage::default(),
         est_cost_usd: Some(0.45),
+        tokens_per_sec: None,
     })
     .unwrap();
     tx.send(AgentEvent::TurnCompleted {
@@ -1281,6 +1285,7 @@ async fn multi_step_and_reused_session_run_cost_stays_linear() {
         usage: Usage::default(),
         cumulative: Usage::default(),
         est_cost_usd: Some(0.55),
+        tokens_per_sec: None,
     })
     .unwrap();
     tx.send(AgentEvent::TurnCompleted {

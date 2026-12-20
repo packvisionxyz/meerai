@@ -1621,6 +1621,7 @@ async fn attaching_a_harness_seeds_cumulative_usage() {
         .append(SessionEvent::UsageUpdated {
             usage: seeded,
             cumulative: seeded,
+            tokens_per_sec: None,
         })
         .await
         .unwrap();
@@ -1663,6 +1664,15 @@ async fn attaching_a_harness_seeds_cumulative_usage() {
     assert_eq!(logged.total_tokens, Some(155));
 }
 
+#[test]
+fn step_output_speed_uses_generation_time_not_turn_time() {
+    assert_eq!(step_output_speed(Some(100), Some(2_000)), Some(50.0));
+    assert_eq!(step_output_speed(Some(100), None), None);
+    assert_eq!(step_output_speed(None, Some(2_000)), None);
+    assert_eq!(step_output_speed(Some(0), Some(2_000)), None);
+    assert_eq!(step_output_speed(Some(100), Some(0)), None);
+}
+
 #[tokio::test]
 async fn usage_reports_estimated_cost_when_pricing_is_configured() {
     let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
@@ -1674,6 +1684,7 @@ async fn usage_reports_estimated_cost_when_pricing_is_configured() {
             input_per_mtok: 3.0,
             output_per_mtok: 15.0,
             cache_read_per_mtok: None,
+            cache_write_per_mtok: None,
         }),
         ..HarnessConfig::default()
     };
@@ -1721,6 +1732,7 @@ async fn multi_step_cost_accounting_is_linear_across_routing_and_ledger() {
             input_per_mtok: 3.0,
             output_per_mtok: 15.0,
             cache_read_per_mtok: None,
+            cache_write_per_mtok: None,
         }),
         ..HarnessConfig::default()
     };
@@ -2044,6 +2056,27 @@ fn usage_copies_cache_token_details() {
     let converted = meerai_session::Usage::from(usage);
     assert_eq!(converted.cached_tokens, Some(60));
     assert_eq!(converted.cache_creation_tokens, Some(40));
+}
+
+#[test]
+fn a_reported_zero_cache_count_stays_zero_not_missing() {
+    let usage = Usage {
+        prompt_tokens: Some(100),
+        completion_tokens: Some(5),
+        total_tokens: Some(105),
+        prompt_tokens_details: Some(genai::chat::PromptTokensDetails {
+            cache_creation_tokens: None,
+            cached_tokens: Some(0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let converted = meerai_session::Usage::from(usage);
+    assert_eq!(
+        converted.cached_tokens,
+        Some(0),
+        "a provider that reports zero cached tokens must not read as unreported"
+    );
 }
 
 struct PlanningCancelToolset {
@@ -2914,6 +2947,83 @@ async fn turn_activity_records_wire_frame_and_first_token_timing() {
     assert_eq!(
         final_probe.last_frame_event.as_deref(),
         Some("content_block_delta")
+    );
+}
+
+#[tokio::test]
+async fn a_wire_frame_reporting_zero_cache_tokens_yields_zero_not_missing() {
+    struct ZeroCacheStreamer;
+
+    #[async_trait]
+    impl ChatStreamer for ZeroCacheStreamer {
+        async fn stream_chat(
+            &self,
+            _provider: Option<&str>,
+            model: &str,
+            _request: ChatRequest,
+            options: &ChatOptions,
+        ) -> Result<BoxedChatStream> {
+            let sink = options.raw_frame_sink.clone();
+            let ctx = genai::chat::FrameCtx {
+                stream_id: 1,
+                model_iden: genai::ModelIden::new(genai::adapter::AdapterKind::Anthropic, model),
+            };
+            if let Some(sink) = sink.as_ref() {
+                sink.on_frame(
+                    &ctx,
+                    genai::chat::RawFrameRef {
+                        index: 0,
+                        event: Some("message_start"),
+                        data: r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#,
+                        elapsed_us: 1_000_000,
+                    },
+                );
+            }
+            let events = vec![
+                Ok(ChatStreamEvent::Start),
+                Ok(ChatStreamEvent::Chunk(StreamChunk {
+                    content: "hello".to_string(),
+                })),
+                Ok(ChatStreamEvent::End(text_end("hello"))),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    let session = memory_session();
+    let mut agent = MultiTurnAgent::with_streamer(
+        Arc::new(ZeroCacheStreamer),
+        "anthropic::claude-haiku-4-5",
+        Vec::new(),
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_provider("anthropic");
+    agent.set_harness(harness(&session, auto_mode(), HarnessConfig::default()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming("hi", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    drop(tx);
+
+    let mut usage = None;
+    while let Some(ev) = rx.recv().await {
+        if let AgentEvent::UsageUpdated { usage: step, .. } = ev {
+            usage = Some(step);
+        }
+    }
+    let usage = usage.expect("usage reported");
+    assert_eq!(
+        usage.cached_tokens,
+        Some(0),
+        "a provider that reports zero cache reads must not read as unreported"
+    );
+    assert_eq!(
+        usage.cache_creation_tokens,
+        Some(0),
+        "a provider that reports zero cache writes must not read as unreported"
     );
 }
 

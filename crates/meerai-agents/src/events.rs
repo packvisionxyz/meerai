@@ -232,6 +232,8 @@ pub enum AgentEvent {
         usage: Usage,
         cumulative: Usage,
         est_cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_per_sec: Option<f64>,
     },
     TurnCompleted {
         turn_id: TurnId,

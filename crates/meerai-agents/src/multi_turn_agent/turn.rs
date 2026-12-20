@@ -1003,11 +1003,19 @@ impl MultiTurnAgent {
             };
 
             let end = collected.end;
-            let step_usage = end
+            let mut step_usage = end
                 .captured_usage
                 .clone()
                 .map(Usage::from)
                 .unwrap_or_default();
+            if collected.cache_read_reported && step_usage.cached_tokens.is_none() {
+                step_usage.cached_tokens = Some(0);
+            }
+            if collected.cache_write_reported && step_usage.cache_creation_tokens.is_none() {
+                step_usage.cache_creation_tokens = Some(0);
+            }
+            let step_speed =
+                step_output_speed(step_usage.completion_tokens, collected.generation_ms);
             if end.captured_usage.is_some() {
                 self.last_prompt_tokens = step_usage
                     .prompt_tokens
@@ -1028,6 +1036,7 @@ impl MultiTurnAgent {
                     usage: step_usage,
                     cumulative: self.cumulative_usage,
                     est_cost_usd: cumulative_cost_usd,
+                    tokens_per_sec: step_speed,
                 });
             }
 
@@ -1270,6 +1279,7 @@ impl MultiTurnAgent {
                 SessionEvent::UsageUpdated {
                     usage: step_usage,
                     cumulative: self.cumulative_usage,
+                    tokens_per_sec: step_speed,
                 },
             )
             .await;
@@ -1513,6 +1523,8 @@ impl MultiTurnAgent {
         let wire_sink = Arc::new(activity::WireFrameSink::new(frame_tx));
         let stream_options = options.clone().with_raw_frame_sink_arc(wire_sink.clone());
         let started = Instant::now();
+        let mut first_token_at: Option<Instant> = None;
+        let mut generation_ms: Option<u64> = None;
         let streamer = self.streamer.clone();
         let mut stream = match clock.remaining() {
             Some(remaining) => tokio::select! {
@@ -1580,6 +1592,7 @@ impl MultiTurnAgent {
                     match event {
                         ChatStreamEvent::Chunk(chunk) => {
                             if !chunk.content.is_empty() {
+                                first_token_at.get_or_insert_with(Instant::now);
                                 if let Some(tracker) = &mut self.turn_activity {
                                     tracker.sync_stream_probe(wire_sink.snapshot(None));
                                     tracker.note_first_token(started.elapsed().as_millis() as u64);
@@ -1600,6 +1613,7 @@ impl MultiTurnAgent {
                         }
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             if !chunk.content.is_empty() {
+                                first_token_at.get_or_insert_with(Instant::now);
                                 if let Some(tracker) = &mut self.turn_activity {
                                     tracker.sync_stream_probe(wire_sink.snapshot(None));
                                     tracker.note_first_token(started.elapsed().as_millis() as u64);
@@ -1619,6 +1633,9 @@ impl MultiTurnAgent {
                             }
                         }
                         ChatStreamEvent::End(stream_end) => {
+                            generation_ms = first_token_at
+                                .map(|at| at.elapsed().as_millis() as u64)
+                                .or(generation_ms);
                             if let Some(tracker) = &mut self.turn_activity {
                                 tracker.sync_stream_probe(wire_sink.snapshot(None));
                                 if let Some(phase) = tracker.current_phase() {
@@ -1629,6 +1646,7 @@ impl MultiTurnAgent {
                             end = Some(stream_end);
                         }
                         ChatStreamEvent::ToolCallChunk(chunk) => {
+                            first_token_at.get_or_insert_with(Instant::now);
                             if let Some(tracker) = &mut self.turn_activity {
                                 tracker.sync_stream_probe(wire_sink.snapshot(None));
                                 tracker.note_first_token(started.elapsed().as_millis() as u64);
@@ -1672,6 +1690,9 @@ impl MultiTurnAgent {
                     return Err(StreamFailure::Provider { error, items });
                 }
                 None => {
+                    generation_ms = first_token_at
+                        .map(|at| at.elapsed().as_millis() as u64)
+                        .or(generation_ms);
                     if let Some(tracker) = &mut self.turn_activity {
                         tracker.sync_stream_probe(wire_sink.snapshot(None));
                     }
@@ -1711,6 +1732,7 @@ impl MultiTurnAgent {
             return Err(StreamFailure::EmptyStream { detail, retryable });
         }
 
+        let (cache_read_reported, cache_write_reported) = wire_sink.cache_reported();
         Ok(CollectedStream {
             end,
             text,
@@ -1718,6 +1740,9 @@ impl MultiTurnAgent {
             tool_calls,
             text_item_id,
             reasoning_item_id,
+            generation_ms,
+            cache_read_reported,
+            cache_write_reported,
         })
     }
 

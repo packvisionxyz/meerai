@@ -8,7 +8,7 @@ use meerai_core::EffectClass;
 use meerai_session::replay::{ReplayEntry, ReplaySubagent, ReplayToolCall, replay_from_events};
 use meerai_session::{LoggedEvent, SessionEvent};
 
-pub use meerai_session::replay::session_usage_from_events;
+pub use meerai_session::replay::{session_timing_from_events, session_usage_from_events};
 
 use super::*;
 
@@ -272,7 +272,6 @@ impl SessionTab {
                 self.is_running = true;
                 self.turn_id = Some(turn_id);
                 self.live_turn_activity = None;
-                self.usage = UsageStats::default();
                 self.metrics.turn_started_at = Some(Instant::now());
                 self.metrics.first_token_at = None;
                 let display_model = model
@@ -682,6 +681,7 @@ impl SessionTab {
                 usage,
                 cumulative,
                 est_cost_usd,
+                tokens_per_sec,
             } => {
                 let session_prompt = cumulative.prompt_tokens.unwrap_or(0).max(0) as u64;
                 let session_completion = cumulative.completion_tokens.unwrap_or(0).max(0) as u64;
@@ -696,7 +696,7 @@ impl SessionTab {
                     cumulative.cached_tokens.unwrap_or(0).max(0) as u64;
                 self.metrics.session_cache_creation_tokens =
                     cumulative.cache_creation_tokens.unwrap_or(0).max(0) as u64;
-                self.metrics.update_speed(usage.completion_tokens);
+                self.metrics.record_speed(tokens_per_sec);
                 self.usage = UsageStats {
                     prompt_tokens: usage.prompt_tokens,
                     completion_tokens: usage.completion_tokens,
@@ -717,7 +717,6 @@ impl SessionTab {
                 self.metrics.turn_started_at = None;
                 match reason {
                     TurnEndReason::Completed => {
-                        self.metrics.update_speed(self.usage.completion_tokens);
                         self.finalize_pending_assistant();
                         self.finalize_pending_subagents(ToolCallStatus::Failed);
                     }

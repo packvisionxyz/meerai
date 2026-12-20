@@ -21,7 +21,8 @@ use meerai_host::{
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::replay::{
-    ReplayEntry, ToolCallStatus, replay_from_events, session_usage_from_events,
+    ReplayEntry, ToolCallStatus, replay_from_events, session_timing_from_events,
+    session_usage_from_events,
 };
 use meerai_session::{ApprovalDecision, ApprovalKind, GrantScope, LoggedEvent};
 use meerai_web_protocol::{
@@ -355,7 +356,9 @@ pub fn map_entry(entry: LiveEntry) -> TranscriptEntryDto {
     }
 }
 
-pub fn map_stored_events(events: &[LoggedEvent]) -> (Vec<TranscriptEntryDto>, UsageDto) {
+pub fn map_stored_events(
+    events: &[LoggedEvent],
+) -> (Vec<TranscriptEntryDto>, UsageDto, TurnMetricsDto) {
     let entries = replay_from_events(events)
         .into_iter()
         .enumerate()
@@ -446,7 +449,24 @@ pub fn map_stored_events(events: &[LoggedEvent]) -> (Vec<TranscriptEntryDto>, Us
         },
         None => UsageDto::default(),
     };
-    (entries, usage)
+    let (last_turn_ms, tokens_per_sec) = session_timing_from_events(events);
+    let metrics = TurnMetricsDto {
+        session_prompt_tokens: usage.prompt_tokens.unwrap_or(0).max(0) as u64,
+        session_completion_tokens: usage.completion_tokens.unwrap_or(0).max(0) as u64,
+        session_total_tokens: usage
+            .total_tokens
+            .map(|total| total.max(0) as u64)
+            .unwrap_or(
+                usage.prompt_tokens.unwrap_or(0).max(0) as u64
+                    + usage.completion_tokens.unwrap_or(0).max(0) as u64,
+            ),
+        session_cached_tokens: usage.cached_tokens.unwrap_or(0).max(0) as u64,
+        session_cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0).max(0) as u64,
+        last_turn_ms,
+        tokens_per_sec,
+        ..TurnMetricsDto::default()
+    };
+    (entries, usage, metrics)
 }
 
 pub fn map_view_event(kind: RegistryEventKind) -> ViewEvent {

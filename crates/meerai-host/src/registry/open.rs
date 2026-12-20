@@ -30,7 +30,9 @@ impl SessionRegistry {
         let turn_ids = collect_user_turn_ids(&opened.events);
         let mut turn_iter = turn_ids.into_iter();
         let cumulative = session_usage_from_events(&opened.events);
-        let metrics = cumulative_metrics_from_usage(cumulative.as_ref());
+        let (last_turn_ms, tokens_per_sec) = session_timing_from_events(&opened.events);
+        let metrics =
+            cumulative_metrics_from_usage(cumulative.as_ref(), last_turn_ms, tokens_per_sec);
 
         let session_id = opened.session_id;
         let summary = LiveSessionSummary {

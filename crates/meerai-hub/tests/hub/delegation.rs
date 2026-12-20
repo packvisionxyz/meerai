@@ -837,6 +837,7 @@ async fn monotonic_child_usage_cost_rolls_through_registry_into_hub_run() {
             usage: Default::default(),
             cumulative: Default::default(),
             est_cost_usd: Some(cumulative),
+            tokens_per_sec: None,
         })
         .unwrap();
     }

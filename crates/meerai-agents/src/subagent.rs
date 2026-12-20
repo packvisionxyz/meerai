@@ -254,6 +254,7 @@ fn bundled_model_pricing(provider: &str, model: &str) -> Option<TokenPricing> {
         input_per_mtok: info.input_cost_per_mtok?,
         output_per_mtok: info.output_cost_per_mtok?,
         cache_read_per_mtok: info.cache_read_cost_per_mtok,
+        cache_write_per_mtok: info.cache_write_cost_per_mtok,
     })
 }
 
@@ -1332,6 +1333,7 @@ mod lenient_tests {
                 input_per_mtok: 1_000_000.0,
                 output_per_mtok: 2_000_000.0,
                 cache_read_per_mtok: None,
+                cache_write_per_mtok: None,
             }),
             ..HarnessConfig::default()
         };

@@ -2585,6 +2585,7 @@ fn record_child_usage(
         usage,
         cumulative: *cumulative_usage,
         est_cost_usd: total,
+        tokens_per_sec: None,
     });
 }
 

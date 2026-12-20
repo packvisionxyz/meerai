@@ -224,6 +224,32 @@ pub fn session_usage_from_events(events: &[LoggedEvent]) -> Option<Usage> {
     })
 }
 
+pub fn session_timing_from_events(events: &[LoggedEvent]) -> (Option<u64>, Option<f64>) {
+    let mut turn_started_ms: Option<u64> = None;
+    let mut last_turn_ms: Option<u64> = None;
+    let mut tokens_per_sec: Option<f64> = None;
+    for logged in events {
+        match &logged.event {
+            SessionEvent::TurnStarted { .. } => {
+                turn_started_ms = Some(logged.ts_ms);
+            }
+            SessionEvent::TurnEnded { .. } => {
+                if let Some(started) = turn_started_ms.take() {
+                    last_turn_ms = Some(logged.ts_ms.saturating_sub(started));
+                }
+            }
+            SessionEvent::UsageUpdated {
+                tokens_per_sec: Some(speed),
+                ..
+            } if speed.is_finite() && *speed >= 0.0 => {
+                tokens_per_sec = Some(*speed);
+            }
+            _ => {}
+        }
+    }
+    (last_turn_ms, tokens_per_sec)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingApproval {
     pub request_id: RequestId,
@@ -690,6 +716,7 @@ mod tests {
                         cached_tokens: None,
                         cache_creation_tokens: None,
                     },
+                    tokens_per_sec: None,
                 },
             },
             LoggedEvent {
@@ -704,6 +731,7 @@ mod tests {
                         cached_tokens: None,
                         cache_creation_tokens: None,
                     },
+                    tokens_per_sec: None,
                 },
             },
         ];
@@ -719,6 +747,43 @@ mod tests {
             })
         );
         assert_eq!(session_usage_from_events(&[]), None);
+    }
+
+    #[test]
+    fn session_timing_from_events_restores_last_turn_and_speed() {
+        let events = vec![
+            LoggedEvent {
+                ts_ms: 1_000,
+                seq: Seq(1),
+                event: SessionEvent::TurnStarted {
+                    turn_id: TurnId::from_raw("t1"),
+                    trigger: TurnTrigger::UserPrompt,
+                },
+            },
+            LoggedEvent {
+                ts_ms: 1_500,
+                seq: Seq(2),
+                event: SessionEvent::UsageUpdated {
+                    usage: Usage::default(),
+                    cumulative: Usage::default(),
+                    tokens_per_sec: Some(42.5),
+                },
+            },
+            LoggedEvent {
+                ts_ms: 3_400,
+                seq: Seq(3),
+                event: SessionEvent::TurnEnded {
+                    turn_id: TurnId::from_raw("t1"),
+                    reason: crate::TurnEndReason::Completed,
+                },
+            },
+        ];
+
+        assert_eq!(
+            session_timing_from_events(&events),
+            (Some(2_400), Some(42.5))
+        );
+        assert_eq!(session_timing_from_events(&[]), (None, None));
     }
 
     #[test]

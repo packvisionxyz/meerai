@@ -989,6 +989,7 @@ fn session_rows_prefer_title_then_model() {
     let base = SessionSummary {
         id: SessionId::from_raw("ses-1"),
         dir: std::path::PathBuf::from("/tmp/ses-1"),
+        cwd: std::path::PathBuf::from("/tmp/ses-1"),
         title: Some("Fix build".to_string()),
         model: Some("glm-5.3".to_string()),
         created_at_ms: 1,
@@ -1043,6 +1044,7 @@ fn session_summary(id: &str, updated_at_ms: u64) -> SessionSummary {
     SessionSummary {
         id: SessionId::from_raw(id),
         dir: std::path::PathBuf::from(format!("/tmp/{id}")),
+        cwd: std::path::PathBuf::from(format!("/tmp/{id}")),
         title: None,
         model: None,
         created_at_ms: updated_at_ms,

@@ -170,6 +170,8 @@ pub struct ModelInfo {
     #[serde(default)]
     pub cache_read_cost_per_mtok: Option<f64>,
     #[serde(default)]
+    pub cache_write_cost_per_mtok: Option<f64>,
+    #[serde(default)]
     pub effort_levels: Option<Vec<EffortLevel>>,
 }
 
@@ -184,6 +186,7 @@ impl ModelInfo {
             && self.input_cost_per_mtok.is_none()
             && self.output_cost_per_mtok.is_none()
             && self.cache_read_cost_per_mtok.is_none()
+            && self.cache_write_cost_per_mtok.is_none()
             && self.effort_levels.is_none()
     }
 }
@@ -665,6 +668,7 @@ impl ProviderCatalog {
                 input_cost_per_mtok: entry.input_cost_per_mtok,
                 output_cost_per_mtok: entry.output_cost_per_mtok,
                 cache_read_cost_per_mtok: entry.cache_read_cost_per_mtok,
+                cache_write_cost_per_mtok: entry.cache_write_cost_per_mtok,
                 effort_levels: entry.effort_levels,
             };
             if let Some(existing) = self
@@ -686,6 +690,9 @@ impl ProviderCatalog {
                 }
                 if info.cache_read_cost_per_mtok.is_some() {
                     existing.cache_read_cost_per_mtok = info.cache_read_cost_per_mtok;
+                }
+                if info.cache_write_cost_per_mtok.is_some() {
+                    existing.cache_write_cost_per_mtok = info.cache_write_cost_per_mtok;
                 }
                 if info.effort_levels.is_some() {
                     existing.effort_levels = info.effort_levels;
@@ -1872,6 +1879,7 @@ mod model_metadata_tests {
                 input_cost_per_mtok: Some(0.2),
                 output_cost_per_mtok: Some(0.8),
                 cache_read_cost_per_mtok: None,
+                cache_write_cost_per_mtok: None,
                 effort_levels: None,
             }],
         });

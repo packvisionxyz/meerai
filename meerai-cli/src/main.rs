@@ -961,6 +961,7 @@ async fn main() -> Result<()> {
             transient: false,
             effort: session_effort,
             temperature: session_temperature,
+            cwd: meta.cwd,
             events,
             cmd_tx,
             event_rx,

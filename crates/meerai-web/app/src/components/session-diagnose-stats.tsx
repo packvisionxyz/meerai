@@ -65,7 +65,7 @@ function formatCost(value: number | null | undefined): string {
 }
 
 function formatSpeed(value: number | null | undefined): string {
-  return value != null && Number.isFinite(value) && value > 0
+  return value != null && Number.isFinite(value) && value >= 0
     ? `${value.toFixed(1)} tok/s`
     : "—"
 }
@@ -242,7 +242,7 @@ export function SessionDiagnoseStats({
   if (
     metrics?.tokensPerSec != null &&
     Number.isFinite(metrics.tokensPerSec) &&
-    metrics.tokensPerSec > 0
+    metrics.tokensPerSec >= 0
   ) {
     primaryRows.push(
       <StatRow

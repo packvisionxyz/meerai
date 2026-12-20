@@ -369,7 +369,10 @@ async fn compaction_usage_counts_toward_cumulative() {
 
     let mut logged = Vec::new();
     for event in session_events(&session) {
-        if let SessionEvent::UsageUpdated { usage, cumulative } = event {
+        if let SessionEvent::UsageUpdated {
+            usage, cumulative, ..
+        } = event
+        {
             logged.push((usage.total_tokens, cumulative.total_tokens));
         }
     }

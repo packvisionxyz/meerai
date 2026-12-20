@@ -72,8 +72,11 @@ counters are reported end to end.
 - The headless stderr summary prints `cached=<n>` when the provider reports
   cache reads; the TUI session line shows `↻<n>`
   (`meerai-cli/src/headless.rs`, `meerai-tui/src/ui/statusline.rs`).
-- Cache counts do not change `est_cost_usd`. Pricing stays token-only
-  (decision Q2).
+- Cache counts change `est_cost_usd`: cache reads bill at
+  `cache_read_cost_per_mtok` and cache writes at `cache_write_cost_per_mtok`
+  when the catalog carries them, and fall back to the input price when it does
+  not. A provider that reports a zero cache count keeps `Some(0)` so the UI can
+  tell it from an unreported count.
 
 ### 2.1b Flex inference (`service_tier: flex`)
 

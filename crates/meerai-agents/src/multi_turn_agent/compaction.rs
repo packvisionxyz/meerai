@@ -546,12 +546,14 @@ impl MultiTurnAgent {
             usage,
             cumulative: self.cumulative_usage,
             est_cost_usd: cumulative_cost_usd,
+            tokens_per_sec: None,
         });
         self.log_event(
             event_tx,
             SessionEvent::UsageUpdated {
                 usage,
                 cumulative: self.cumulative_usage,
+                tokens_per_sec: None,
             },
         )
         .await;

@@ -1262,6 +1262,7 @@ mod tests {
             .append(SessionEvent::UsageUpdated {
                 usage,
                 cumulative: usage,
+                tokens_per_sec: None,
             })
             .await
             .unwrap();
@@ -1288,7 +1289,9 @@ mod tests {
                     assert_eq!(usage, Usage::default());
                     assert_eq!(stream_digest.usage, Usage::default());
                 }
-                SessionEvent::UsageUpdated { usage, cumulative } => {
+                SessionEvent::UsageUpdated {
+                    usage, cumulative, ..
+                } => {
                     assert_eq!(usage, Usage::default());
                     assert_eq!(cumulative, Usage::default());
                 }

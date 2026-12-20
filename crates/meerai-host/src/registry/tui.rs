@@ -109,6 +109,7 @@ impl SessionRegistry {
         record.pending_approvals.clear();
         record.pending_questions.clear();
         record.usage = UsageStatsSnapshot::default();
+        record.last_est_cost_usd = None;
         record.metrics = TurnMetricsSnapshot::default();
         record.turn_activity = None;
         record.summary.active_turn_id = None;

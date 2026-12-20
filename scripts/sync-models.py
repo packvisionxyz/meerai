@@ -166,6 +166,7 @@ def render(models: list[tuple[str, list[dict]]]) -> str:
                 ("input", "input_cost_per_mtok"),
                 ("output", "output_cost_per_mtok"),
                 ("cache_read", "cache_read_cost_per_mtok"),
+                ("cache_write", "cache_write_cost_per_mtok"),
             ):
                 value = cost.get(key)
                 if value is not None:

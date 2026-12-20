@@ -123,6 +123,7 @@ fn agent_event_streaming_updates_transcript_and_status() {
             cache_creation_tokens: None,
         },
         est_cost_usd: None,
+        tokens_per_sec: None,
     });
     assert_eq!(app.tab().usage.total_tokens, Some(150));
     assert_eq!(app.tab().metrics.session_total_tokens, 150);
@@ -1395,4 +1396,100 @@ fn turn_activity_updates_tab_survives_completion_and_clears_on_next_turn() {
         model: "openai::gpt-5".to_string(),
     });
     assert_eq!(app.tab().live_turn_activity, None);
+}
+
+#[test]
+fn a_new_turn_keeps_the_last_request_usage_until_a_step_reports() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.handle_agent_event(AgentEvent::TurnStarted {
+        turn_id: TurnId::from_raw("turn-1"),
+        model: "openai::gpt-5".to_string(),
+    });
+    app.handle_agent_event(AgentEvent::UsageUpdated {
+        usage: Usage {
+            prompt_tokens: Some(200),
+            completion_tokens: Some(50),
+            total_tokens: Some(250),
+            cached_tokens: Some(150),
+            cache_creation_tokens: Some(20),
+        },
+        cumulative: Usage {
+            prompt_tokens: Some(200),
+            completion_tokens: Some(50),
+            total_tokens: Some(250),
+            cached_tokens: Some(150),
+            cache_creation_tokens: Some(20),
+        },
+        est_cost_usd: Some(0.0042),
+        tokens_per_sec: Some(42.5),
+    });
+    app.handle_agent_event(AgentEvent::TurnCompleted {
+        turn_id: TurnId::from_raw("turn-1"),
+        reason: TurnEndReason::Completed,
+    });
+
+    app.handle_agent_event(AgentEvent::TurnStarted {
+        turn_id: TurnId::from_raw("turn-2"),
+        model: "openai::gpt-5".to_string(),
+    });
+    assert_eq!(
+        app.tab().usage.prompt_tokens,
+        Some(200),
+        "the diagnose panel must keep the last request until a new step reports"
+    );
+    assert_eq!(app.tab().usage.cached_tokens, Some(150));
+    assert_eq!(app.tab().usage.est_cost_usd, Some(0.0042));
+    assert_eq!(app.tab().metrics.last_tokens_per_sec, Some(42.5));
+}
+
+#[test]
+fn usage_speed_comes_from_the_agent_not_from_turn_elapsed_time() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.handle_agent_event(AgentEvent::TurnStarted {
+        turn_id: TurnId::from_raw("turn-1"),
+        model: "openai::gpt-5".to_string(),
+    });
+    app.handle_agent_event(AgentEvent::UsageUpdated {
+        usage: Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            total_tokens: Some(125),
+            cached_tokens: None,
+            cache_creation_tokens: None,
+        },
+        cumulative: Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            total_tokens: Some(125),
+            cached_tokens: None,
+            cache_creation_tokens: None,
+        },
+        est_cost_usd: None,
+        tokens_per_sec: Some(42.5),
+    });
+    assert_eq!(app.tab().metrics.last_tokens_per_sec, Some(42.5));
+
+    app.handle_agent_event(AgentEvent::UsageUpdated {
+        usage: Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(25),
+            total_tokens: Some(125),
+            cached_tokens: None,
+            cache_creation_tokens: None,
+        },
+        cumulative: Usage {
+            prompt_tokens: Some(200),
+            completion_tokens: Some(50),
+            total_tokens: Some(250),
+            cached_tokens: None,
+            cache_creation_tokens: None,
+        },
+        est_cost_usd: None,
+        tokens_per_sec: None,
+    });
+    assert_eq!(
+        app.tab().metrics.last_tokens_per_sec,
+        Some(42.5),
+        "a step without a measured speed must not overwrite the last measured speed"
+    );
 }

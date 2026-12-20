@@ -1458,6 +1458,7 @@ impl SessionHost {
                         input_per_mtok: info.input_cost_per_mtok?,
                         output_per_mtok: info.output_cost_per_mtok?,
                         cache_read_per_mtok: info.cache_read_cost_per_mtok,
+                        cache_write_per_mtok: info.cache_write_cost_per_mtok,
                     })
                 });
             let mut subagent_tool = SubagentToolset::from_agent(&agent, subagent_factory.clone())
@@ -1519,6 +1520,7 @@ impl SessionHost {
                     input_per_mtok: input,
                     output_per_mtok: output,
                     cache_read_per_mtok: info.cache_read_cost_per_mtok,
+                    cache_write_per_mtok: info.cache_write_cost_per_mtok,
                 });
             }
         }

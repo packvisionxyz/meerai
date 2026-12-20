@@ -14,16 +14,22 @@ pub struct TokenPricing {
     pub input_per_mtok: f64,
     pub output_per_mtok: f64,
     pub cache_read_per_mtok: Option<f64>,
+    pub cache_write_per_mtok: Option<f64>,
 }
 
 impl TokenPricing {
     pub fn cost_usd(&self, usage: meerai_session::Usage) -> f64 {
         let prompt = usage.prompt_tokens.unwrap_or(0).max(0) as f64;
         let cached = usage.cached_tokens.unwrap_or(0).max(0) as f64;
-        let uncached = (prompt - cached).max(0.0);
+        let written = usage.cache_creation_tokens.unwrap_or(0).max(0) as f64;
+        let uncached = (prompt - cached - written).max(0.0);
         let completion = usage.completion_tokens.unwrap_or(0).max(0) as f64;
         let cache_read = self.cache_read_per_mtok.unwrap_or(self.input_per_mtok);
-        (uncached * self.input_per_mtok + cached * cache_read + completion * self.output_per_mtok)
+        let cache_write = self.cache_write_per_mtok.unwrap_or(self.input_per_mtok);
+        (uncached * self.input_per_mtok
+            + cached * cache_read
+            + written * cache_write
+            + completion * self.output_per_mtok)
             / 1_000_000.0
     }
 }
@@ -231,6 +237,7 @@ mod tests {
             input_per_mtok: 0.15,
             output_per_mtok: 0.6,
             cache_read_per_mtok: Some(0.003),
+            cache_write_per_mtok: None,
         };
         let cost = pricing.cost_usd(usage(1_000_000, 900_000, 0));
         let expected = 100_000.0 / 1_000_000.0 * 0.15 + 900_000.0 / 1_000_000.0 * 0.003;
@@ -250,6 +257,7 @@ mod tests {
             input_per_mtok: 3.0,
             output_per_mtok: 15.0,
             cache_read_per_mtok: None,
+            cache_write_per_mtok: None,
         };
         let cost = pricing.cost_usd(usage(1_000_000, 500_000, 0));
         assert!((cost - 3.0).abs() < 1e-12, "got {cost}");
@@ -261,6 +269,7 @@ mod tests {
             input_per_mtok: 0.15,
             output_per_mtok: 0.6,
             cache_read_per_mtok: Some(0.003),
+            cache_write_per_mtok: None,
         };
         let cost = pricing.cost_usd(usage(0, 0, 1_000_000));
         assert!((cost - 0.6).abs() < 1e-12, "got {cost}");
@@ -272,6 +281,7 @@ mod tests {
             input_per_mtok: 0.15,
             output_per_mtok: 0.6,
             cache_read_per_mtok: Some(0.003),
+            cache_write_per_mtok: None,
         };
         let cost = pricing.cost_usd(usage(100, 500, 0));
         assert!(cost >= 0.0, "got {cost}");
@@ -279,6 +289,50 @@ mod tests {
             (cost - 500.0 / 1_000_000.0 * 0.003).abs() < 1e-12,
             "got {cost}"
         );
+    }
+
+    #[test]
+    fn cache_write_tokens_are_billed_at_the_cache_write_price() {
+        let pricing = TokenPricing {
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+            cache_read_per_mtok: Some(0.3),
+            cache_write_per_mtok: Some(3.75),
+        };
+        let usage = meerai_session::Usage {
+            prompt_tokens: Some(1_000_000),
+            completion_tokens: Some(0),
+            total_tokens: Some(1_000_000),
+            cached_tokens: Some(400_000),
+            cache_creation_tokens: Some(200_000),
+        };
+        let cost = pricing.cost_usd(usage);
+        let expected = 400_000.0 / 1_000_000.0 * 3.0
+            + 400_000.0 / 1_000_000.0 * 0.3
+            + 200_000.0 / 1_000_000.0 * 3.75;
+        assert!(
+            (cost - expected).abs() < 1e-12,
+            "cache writes must use the cache write price, got {cost} want {expected}"
+        );
+    }
+
+    #[test]
+    fn a_missing_cache_write_price_falls_back_to_the_input_price() {
+        let pricing = TokenPricing {
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+            cache_read_per_mtok: Some(0.3),
+            cache_write_per_mtok: None,
+        };
+        let usage = meerai_session::Usage {
+            prompt_tokens: Some(1_000_000),
+            completion_tokens: Some(0),
+            total_tokens: Some(1_000_000),
+            cached_tokens: Some(0),
+            cache_creation_tokens: Some(1_000_000),
+        };
+        let cost = pricing.cost_usd(usage);
+        assert!((cost - 3.0).abs() < 1e-12, "got {cost}");
     }
 
     #[test]

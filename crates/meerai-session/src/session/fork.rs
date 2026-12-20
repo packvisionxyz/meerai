@@ -223,9 +223,14 @@ pub(super) fn reset_inherited_usage(event: &mut SessionEvent) {
         SessionEvent::AssistantAttempt { usage, .. } => {
             *usage = Usage::default();
         }
-        SessionEvent::UsageUpdated { usage, cumulative } => {
+        SessionEvent::UsageUpdated {
+            usage,
+            cumulative,
+            tokens_per_sec,
+        } => {
             *usage = Usage::default();
             *cumulative = Usage::default();
+            *tokens_per_sec = None;
         }
         _ => {}
     }

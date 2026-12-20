@@ -12,7 +12,8 @@ use meerai_core::EffectClass;
 use meerai_core::env::now_millis;
 use meerai_policy::ApprovalMode;
 use meerai_session::replay::{
-    ReplayEntry, ToolCallStatus, replay_from_events, session_usage_from_events,
+    ReplayEntry, ToolCallStatus, replay_from_events, session_timing_from_events,
+    session_usage_from_events,
 };
 use meerai_session::{
     ApprovalDecision, GrantScope, InputSource, LoggedEvent, RequestId, SessionEvent, SessionId,
@@ -683,8 +684,8 @@ async fn run_pump(
                     *est_cost_usd = match (*est_cost_usd, record.last_est_cost_usd) {
                         (Some(cur), Some(prev)) => {
                             let cur = cur.max(0.0);
-                            record.last_est_cost_usd = Some(cur.max(prev));
-                            Some((cur - prev).max(0.0))
+                            record.last_est_cost_usd = Some(cur);
+                            Some(cur - prev)
                         }
                         (Some(cur), None) => {
                             let cur = cur.max(0.0);
@@ -801,6 +802,7 @@ fn lifecycle_from_agent_event(
             usage,
             cumulative,
             est_cost_usd,
+            ..
         } => Some(SessionLifecycleEvent::UsageUpdated {
             session_id: session_id.clone(),
             usage: *usage,
@@ -1048,9 +1050,17 @@ fn collect_user_turn_ids(events: &[LoggedEvent]) -> Vec<Option<TurnId>> {
     }
     turns
 }
-fn cumulative_metrics_from_usage(usage: Option<&Usage>) -> TurnMetricsSnapshot {
+fn cumulative_metrics_from_usage(
+    usage: Option<&Usage>,
+    last_turn_ms: Option<u64>,
+    tokens_per_sec: Option<f64>,
+) -> TurnMetricsSnapshot {
     let Some(u) = usage else {
-        return TurnMetricsSnapshot::default();
+        return TurnMetricsSnapshot {
+            last_turn_ms,
+            tokens_per_sec,
+            ..TurnMetricsSnapshot::default()
+        };
     };
     let prompt = u.prompt_tokens.unwrap_or(0).max(0) as u64;
     let completion = u.completion_tokens.unwrap_or(0).max(0) as u64;
@@ -1067,8 +1077,8 @@ fn cumulative_metrics_from_usage(usage: Option<&Usage>) -> TurnMetricsSnapshot {
         session_total_tokens: total,
         session_cached_tokens: cached,
         session_cache_creation_tokens: u.cache_creation_tokens.unwrap_or(0).max(0) as u64,
-        last_turn_ms: None,
-        tokens_per_sec: None,
+        last_turn_ms,
+        tokens_per_sec,
     }
 }
 pub fn replay_entry_to_live(
@@ -1256,7 +1266,7 @@ mod tests {
             cached_tokens: Some(150),
             cache_creation_tokens: Some(40),
         };
-        let metrics = cumulative_metrics_from_usage(Some(&usage));
+        let metrics = cumulative_metrics_from_usage(Some(&usage), None, None);
         assert_eq!(metrics.session_prompt_tokens, 200);
         assert_eq!(metrics.session_cached_tokens, 150);
         assert_eq!(metrics.session_cache_creation_tokens, 40);
@@ -2126,6 +2136,7 @@ mod tests {
                 usage: Usage::default(),
                 cumulative: Usage::default(),
                 est_cost_usd: Some(cumulative),
+                tokens_per_sec: None,
             });
         }
         let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
@@ -2192,6 +2203,7 @@ mod tests {
             usage: Usage::default(),
             cumulative: Usage::default(),
             est_cost_usd: Some(0.30),
+            tokens_per_sec: None,
         });
         let _ = worker.event_tx.send(AgentEvent::RewindCompleted {
             turn_id: turn_id.clone(),
@@ -2203,6 +2215,7 @@ mod tests {
             usage: Usage::default(),
             cumulative: Usage::default(),
             est_cost_usd: Some(0.35),
+            tokens_per_sec: None,
         });
         let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
             turn_id,
@@ -2227,6 +2240,59 @@ mod tests {
         assert!(
             (total - 0.35).abs() < 1e-9,
             "a rewind must not rebill the cumulative cost; the deltas must sum to 0.35, got {total}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lower_cumulative_cost_reports_the_new_total_not_zero() {
+        let registry = SessionRegistry::new();
+        let mut lifecycle_rx = registry.subscribe_lifecycle();
+        let worker = open_test_session(&registry, "ses-cost-drop", Some("Cost"), Vec::new());
+
+        let turn_id = TurnId::from_raw("t-cost-drop");
+        let _ = worker.event_tx.send(AgentEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            model: "openrouter::deepseek/deepseek-v4.1-flash-1017".to_string(),
+        });
+        for cumulative in [0.30_f64, 0.10, 0.25] {
+            let _ = worker.event_tx.send(AgentEvent::UsageUpdated {
+                usage: Usage::default(),
+                cumulative: Usage::default(),
+                est_cost_usd: Some(cumulative),
+                tokens_per_sec: None,
+            });
+        }
+        let _ = worker.event_tx.send(AgentEvent::TurnCompleted {
+            turn_id,
+            reason: TurnEndReason::Completed,
+        });
+
+        let mut deltas = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv()).await
+        {
+            match ev {
+                SessionLifecycleEvent::UsageUpdated { est_cost_usd, .. } => {
+                    deltas.push(est_cost_usd);
+                }
+                SessionLifecycleEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+
+        assert_eq!(deltas.len(), 3, "one lifecycle cost per usage event");
+        let expected = [0.30_f64, -0.20, 0.15];
+        for (got, want) in deltas.iter().zip(expected) {
+            let got = got.expect("a priced step reports a cost");
+            assert!(
+                (got - want).abs() < 1e-9,
+                "a lower cumulative cost must report the signed delta {want}, got {got}"
+            );
+        }
+        let total: f64 = deltas.iter().flatten().sum();
+        assert!(
+            (total - 0.25).abs() < 1e-9,
+            "the deltas must sum to the final cumulative cost 0.25, got {total}"
         );
     }
 
