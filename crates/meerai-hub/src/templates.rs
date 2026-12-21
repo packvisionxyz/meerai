@@ -20,7 +20,6 @@ pub struct WorkerTemplate {
     pub approval_mode: &'static str,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
-    pub seed_on_create: bool,
     pub instructions: &'static str,
 }
 
@@ -47,10 +46,9 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         title: "Explorer",
         summary: "Read-only workspace investigation, search, and evidence gathering",
         tool_profile: HubToolProfile::Readonly,
-        approval_mode: "plan",
+        approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
-        seed_on_create: true,
         instructions: EXPLORER_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -58,10 +56,9 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         title: "Planner",
         summary: "Read-only scoping, architecture, task breakdown, and verification planning",
         tool_profile: HubToolProfile::Readonly,
-        approval_mode: "plan",
+        approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
-        seed_on_create: true,
         instructions: PLANNER_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -72,7 +69,6 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
-        seed_on_create: true,
         instructions: IMPLEMENTER_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -80,10 +76,9 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         title: "Reviewer",
         summary: "Read-only quality, correctness, security, and contract review",
         tool_profile: HubToolProfile::Readonly,
-        approval_mode: "plan",
+        approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
-        seed_on_create: true,
         instructions: REVIEWER_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -94,7 +89,6 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
-        seed_on_create: true,
         instructions: INTEGRATOR_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -105,7 +99,6 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
-        seed_on_create: false,
         instructions: SUPPORT_INSTRUCTIONS,
     },
     WorkerTemplate {
@@ -116,13 +109,145 @@ pub const DEFAULT_WORKER_TEMPLATES: [WorkerTemplate; 7] = [
         approval_mode: "ask",
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::OnException,
-        seed_on_create: false,
         instructions: CONTENT_INSTRUCTIONS,
     },
 ];
 
 pub fn default_worker_templates() -> &'static [WorkerTemplate] {
     &DEFAULT_WORKER_TEMPLATES
+}
+
+pub const CUSTOM_AGENTS_DIR: &str = ".meerai/agents";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerTypeSpec {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub tool_profile: HubToolProfile,
+    pub approval_mode: String,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub instructions: String,
+    pub builtin: bool,
+}
+
+pub fn normalize_worker_type(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    let valid = trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if !valid || trimmed.starts_with('-') || trimmed.starts_with('_') {
+        return None;
+    }
+    Some(trimmed)
+}
+
+pub fn resolve_worker_type_spec(workspace: &Path, raw: &str) -> Option<WorkerTypeSpec> {
+    let id = normalize_worker_type(raw)?;
+    if let Some(tpl) = find_worker_template(&id) {
+        return Some(WorkerTypeSpec {
+            id: tpl.id.to_string(),
+            title: tpl.title.to_string(),
+            summary: tpl.summary.to_string(),
+            tool_profile: tpl.tool_profile,
+            approval_mode: tpl.approval_mode.to_string(),
+            workspace_isolation: tpl.workspace_isolation,
+            notify_manager: tpl.notify_manager,
+            instructions: compose_worker_instructions(workspace, tpl, None),
+            builtin: true,
+        });
+    }
+    let agent_file = workspace.join(CUSTOM_AGENTS_DIR).join(format!("{id}.md"));
+    let text = std::fs::read_to_string(&agent_file).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let body = if let Some(rest) = trimmed.strip_prefix("---") {
+        if let Some(end_idx) = rest.find("\n---") {
+            let after = &rest[end_idx + 4..];
+            after.trim_start_matches(['\r', '\n']).trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let fm_desc = trimmed.strip_prefix("---").and_then(|rest| {
+        let end_idx = rest.find("\n---")?;
+        rest[..end_idx].lines().find_map(|line| {
+            let value = line.trim().strip_prefix("description:")?.trim();
+            let cleaned = value.trim_matches(['"', '\'']).trim();
+            (!cleaned.is_empty()).then(|| cleaned.to_string())
+        })
+    });
+    let summary = fm_desc
+        .or_else(|| {
+            body.lines()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().trim_start_matches('#').trim().to_string())
+                .filter(|line| !line.is_empty())
+        })
+        .unwrap_or_else(|| "Custom workspace worker".to_string());
+    Some(WorkerTypeSpec {
+        id: id.clone(),
+        title: id,
+        summary,
+        tool_profile: HubToolProfile::Full,
+        approval_mode: "ask".to_string(),
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        instructions: if body.is_empty() {
+            trimmed.to_string()
+        } else {
+            body.to_string()
+        },
+        builtin: false,
+    })
+}
+
+pub fn list_worker_type_specs(workspace: &Path) -> Vec<WorkerTypeSpec> {
+    let mut specs: Vec<WorkerTypeSpec> = DEFAULT_WORKER_TEMPLATES
+        .iter()
+        .map(|tpl| WorkerTypeSpec {
+            id: tpl.id.to_string(),
+            title: tpl.title.to_string(),
+            summary: tpl.summary.to_string(),
+            tool_profile: tpl.tool_profile,
+            approval_mode: tpl.approval_mode.to_string(),
+            workspace_isolation: tpl.workspace_isolation,
+            notify_manager: tpl.notify_manager,
+            instructions: compose_worker_instructions(workspace, tpl, None),
+            builtin: true,
+        })
+        .collect();
+    let dir = workspace.join(CUSTOM_AGENTS_DIR);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut custom_ids = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && let Some(id) = normalize_worker_type(stem)
+                && !specs.iter().any(|s| s.id == id)
+            {
+                custom_ids.push(id);
+            }
+        }
+        custom_ids.sort();
+        for id in custom_ids {
+            if let Some(spec) = resolve_worker_type_spec(workspace, &id) {
+                specs.push(spec);
+            }
+        }
+    }
+    specs
 }
 
 pub fn find_worker_template(id: &str) -> Option<&'static WorkerTemplate> {
@@ -198,26 +323,11 @@ mod tests {
                 "content",
             ]
         );
-        let seeded: Vec<&str> = default_worker_templates()
-            .iter()
-            .filter(|t| t.seed_on_create)
-            .map(|t| t.id)
-            .collect();
-        assert_eq!(
-            seeded,
-            vec![
-                "explorer",
-                "planner",
-                "implementer",
-                "reviewer",
-                "integrator"
-            ]
-        );
         for template in default_worker_templates() {
             assert!(!template.instructions.trim().is_empty());
             assert_ne!(template.approval_mode, "auto");
             if template.tool_profile == HubToolProfile::Readonly {
-                assert_eq!(template.approval_mode, "plan");
+                assert_eq!(template.approval_mode, "ask");
             }
             if matches!(
                 template.id,

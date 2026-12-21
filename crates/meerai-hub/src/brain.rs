@@ -3,11 +3,13 @@ use std::fmt::Write;
 use std::path::Path;
 
 use meerai_core::text::floor_char_boundary;
+use meerai_host::SessionOpener;
 use meerai_session::SessionId;
 use meerai_session::replay::{ReplayEntry, ToolCallStatus, replay_from_events};
 use meerai_store::{
-    HubRunState, MemoryCompactionOutcome, NewProjectMemory, ProjectMemory, ProjectMemoryKind,
-    parse_compacted_memories_json, render_memories_for_compaction,
+    HubAgent, HubAgentRole, HubRunState, MemoryCompactionOutcome, MemoryScope, NewProjectMemory,
+    ProjectMemory, ProjectMemoryKind, Store, parse_compacted_memories_json,
+    render_memories_for_compaction,
 };
 
 use crate::audit::{ACTION_BRAIN_COMPACT, AuditEvent, TARGET_BRAIN};
@@ -24,6 +26,92 @@ const MAX_SUMMARY_BYTES: usize = 4 * 1024;
 const MAX_BRAIN_COMPACT_INPUT_BYTES: usize = 24 * 1024;
 const MAX_BRAIN_COMPACT_ENTRIES: usize = 12;
 const MAX_TITLE_CHARS: usize = 120;
+
+fn parse_memory_scope(raw: Option<&str>) -> Result<MemoryScope, HubError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(key) => {
+            MemoryScope::parse_db_key(key).map_err(|err| HubError::BadRequest(err.to_string()))
+        }
+        None => Ok(MemoryScope::Workspace),
+    }
+}
+
+pub(crate) async fn distill_worker_memory_on_termination(
+    store: &Store,
+    opener: &dyn SessionOpener,
+    agent: &HubAgent,
+) -> Result<Option<ProjectMemory>, HubError> {
+    if agent.role != HubAgentRole::Worker {
+        return Ok(None);
+    }
+    let Some(worker_type) = agent
+        .worker_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let hub = store.hub();
+    let runs = hub.list_runs(Some(&agent.workspace), Some(&agent.id), 20)?;
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let has_substantive = runs.iter().any(|r| {
+        matches!(
+            r.state,
+            HubRunState::Done
+                | HubRunState::Failed
+                | HubRunState::Cancelled
+                | HubRunState::Interrupted
+        )
+    });
+    if !has_substantive {
+        return Ok(None);
+    }
+    let latest_session = runs.first().map(|r| r.session_id.clone()).or_else(|| {
+        hub.list_agent_threads(&agent.id)
+            .ok()
+            .and_then(|threads| threads.into_iter().next().map(|t| t.session_id))
+    });
+    let replayed = match latest_session.as_deref() {
+        Some(sid) => opener
+            .read_session_events(&SessionId::from(sid))
+            .await
+            .map(|events| replay_from_events(&events))
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let summary = build_fallback_summary(&agent.name, None, &replayed, &runs, None);
+    let ended_with_error = runs.iter().any(|r| r.state == HubRunState::Failed)
+        || replayed.iter().any(|entry| match entry {
+            ReplayEntry::ToolCall(tc) => tc.status == ToolCallStatus::Failed,
+            ReplayEntry::Subagent(sub) => sub.status == ToolCallStatus::Failed,
+            _ => false,
+        });
+    let kind = if ended_with_error {
+        ProjectMemoryKind::Notice
+    } else {
+        ProjectMemoryKind::Progress
+    };
+    let title = normalize_line(
+        &format!("Worker summary ({}): {}", worker_type, agent.name),
+        MAX_TITLE_CHARS,
+    );
+    let saved = store
+        .memories()
+        .upsert_dedup(&NewProjectMemory {
+            project_root: agent.workspace.clone(),
+            scope: MemoryScope::worker_type(worker_type).unwrap_or(MemoryScope::Workspace),
+            kind,
+            title,
+            body: truncate_tail(&summary, MAX_SUMMARY_BYTES),
+            source_session_id: latest_session,
+            pinned: false,
+        })
+        .map_err(HubError::Internal)?;
+    Ok(Some(saved))
+}
 
 impl HubRunner {
     fn resolve_brain_workspace(&self, workspace: &str) -> Result<String, HubError> {
@@ -45,11 +133,25 @@ impl HubRunner {
         workspace: &str,
         query: Option<&str>,
     ) -> Result<Vec<ProjectMemory>, HubError> {
+        self.list_workspace_memories_in_scope(workspace, None, query)
+    }
+
+    pub fn list_workspace_memories_in_scope(
+        &self,
+        workspace: &str,
+        scope: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<ProjectMemory>, HubError> {
         let resolved = self.resolve_brain_workspace(workspace)?;
+        let scope = parse_memory_scope(scope)?;
         let repo = self.store.memories();
         match query.map(str::trim).filter(|q| !q.is_empty()) {
-            Some(q) => repo.search(&resolved, q).map_err(HubError::Internal),
-            None => repo.list(&resolved).map_err(HubError::Internal),
+            Some(q) => repo
+                .search_in_scope(&resolved, &scope, q)
+                .map_err(HubError::Internal),
+            None => repo
+                .list_in_scope(&resolved, &scope)
+                .map_err(HubError::Internal),
         }
     }
 
@@ -58,6 +160,7 @@ impl HubRunner {
         req: SaveHubMemoryRequest,
     ) -> Result<ProjectMemory, HubError> {
         let resolved = self.resolve_brain_workspace(&req.workspace)?;
+        let scope = parse_memory_scope(req.scope.as_deref())?;
         let kind = ProjectMemoryKind::parse(&req.kind)
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let title = normalize_line(&req.title, MAX_TITLE_CHARS);
@@ -75,14 +178,14 @@ impl HubRunner {
         let repo = self.store.memories();
         let saved = if let Some(id) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let Some(mut updated) = repo
-                .update(&resolved, id, Some(kind), Some(&title), Some(&body))
+                .update_in_scope(&resolved, &scope, id, Some(kind), Some(&title), Some(&body))
                 .map_err(HubError::Internal)?
             else {
                 return Err(HubError::NotFound(format!("memory {id} not found")));
             };
             if let Some(pinned) = req.pinned
                 && let Some(next) = repo
-                    .set_pinned(&resolved, id, pinned)
+                    .set_pinned_in_scope(&resolved, &scope, id, pinned)
                     .map_err(HubError::Internal)?
             {
                 updated = next;
@@ -91,6 +194,7 @@ impl HubRunner {
         } else {
             repo.insert(&NewProjectMemory {
                 project_root: resolved.clone(),
+                scope,
                 kind,
                 title,
                 body,
@@ -111,7 +215,18 @@ impl HubRunner {
         id: &str,
         pinned: bool,
     ) -> Result<ProjectMemory, HubError> {
+        self.set_workspace_memory_pinned_in_scope(workspace, None, id, pinned)
+    }
+
+    pub fn set_workspace_memory_pinned_in_scope(
+        &self,
+        workspace: &str,
+        scope: Option<&str>,
+        id: &str,
+        pinned: bool,
+    ) -> Result<ProjectMemory, HubError> {
         let resolved = self.resolve_brain_workspace(workspace)?;
+        let scope = parse_memory_scope(scope)?;
         let id = id.trim();
         if id.is_empty() {
             return Err(HubError::BadRequest("memory id is empty".to_string()));
@@ -119,7 +234,7 @@ impl HubRunner {
         let updated = self
             .store
             .memories()
-            .set_pinned(&resolved, id, pinned)
+            .set_pinned_in_scope(&resolved, &scope, id, pinned)
             .map_err(HubError::Internal)?
             .ok_or_else(|| HubError::NotFound(format!("memory {id} not found")))?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
@@ -129,7 +244,17 @@ impl HubRunner {
     }
 
     pub fn delete_workspace_memory(&self, workspace: &str, id: &str) -> Result<(), HubError> {
+        self.delete_workspace_memory_in_scope(workspace, None, id)
+    }
+
+    pub fn delete_workspace_memory_in_scope(
+        &self,
+        workspace: &str,
+        scope: Option<&str>,
+        id: &str,
+    ) -> Result<(), HubError> {
         let resolved = self.resolve_brain_workspace(workspace)?;
+        let scope = parse_memory_scope(scope)?;
         let id = id.trim();
         if id.is_empty() {
             return Err(HubError::BadRequest("memory id is empty".to_string()));
@@ -137,7 +262,7 @@ impl HubRunner {
         let removed = self
             .store
             .memories()
-            .delete(&resolved, id)
+            .delete_in_scope(&resolved, &scope, id)
             .map_err(HubError::Internal)?;
         if !removed {
             return Err(HubError::NotFound(format!("memory {id} not found")));
@@ -244,6 +369,17 @@ impl HubRunner {
         summary: Option<String>,
         used_model: bool,
     ) -> Result<SummarizeAndDeleteSessionOutcome, HubError> {
+        self.commit_session_summary_and_delete_in_scope(input, summary, used_model, None)
+            .await
+    }
+
+    pub async fn commit_session_summary_and_delete_in_scope(
+        &self,
+        input: &SessionSummaryInput,
+        summary: Option<String>,
+        used_model: bool,
+        scope_override: Option<&str>,
+    ) -> Result<SummarizeAndDeleteSessionOutcome, HubError> {
         let hub = self.store.hub();
         if hub
             .list_active_run_session_ids(&input.workspace)?
@@ -253,6 +389,11 @@ impl HubRunner {
                 "session has an active run; stop it first".to_string(),
             ));
         }
+
+        let explicit_scope = match scope_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(parse_memory_scope(Some(raw))?),
+            None => None,
+        };
 
         let chosen_summary = summary
             .as_deref()
@@ -276,11 +417,25 @@ impl HubRunner {
             } else {
                 ProjectMemoryKind::Progress
             };
+            let memory_scope = match explicit_scope {
+                Some(scope) => scope,
+                None => hub
+                    .get_agent(&input.agent_id)?
+                    .and_then(|agent| {
+                        (agent.role == HubAgentRole::Worker)
+                            .then_some(agent.worker_type)
+                            .flatten()
+                    })
+                    .filter(|wt| !wt.trim().is_empty())
+                    .and_then(|wt| MemoryScope::worker_type(&wt).ok())
+                    .unwrap_or(MemoryScope::Workspace),
+            };
             let saved = self
                 .store
                 .memories()
                 .insert(&NewProjectMemory {
                     project_root: input.workspace.clone(),
+                    scope: memory_scope,
                     kind,
                     title,
                     body: truncate_tail(&final_summary, MAX_SUMMARY_BYTES),
@@ -302,6 +457,19 @@ impl HubRunner {
         })
     }
 
+    pub async fn summarize_and_delete_thread_in_scope(
+        &self,
+        session_id: &str,
+        focus: Option<&str>,
+        scope_override: Option<&str>,
+    ) -> Result<SummarizeAndDeleteSessionOutcome, HubError> {
+        let input = self
+            .prepare_session_summary_input(session_id, focus)
+            .await?;
+        self.commit_session_summary_and_delete_in_scope(&input, None, false, scope_override)
+            .await
+    }
+
     pub async fn summarize_and_delete_thread(
         &self,
         session_id: &str,
@@ -320,11 +488,23 @@ impl HubRunner {
         include_pinned: bool,
         focus: Option<&str>,
     ) -> Result<BrainCompactionInput, HubError> {
+        self.prepare_brain_compaction_in_scope(workspace, None, include_pinned, focus)
+    }
+
+    pub fn prepare_brain_compaction_in_scope(
+        &self,
+        workspace: &str,
+        scope: Option<&str>,
+        include_pinned: bool,
+        focus: Option<&str>,
+    ) -> Result<BrainCompactionInput, HubError> {
         let resolved = self.resolve_brain_workspace(workspace)?;
+        let parsed_scope = parse_memory_scope(scope)?;
+        let scope_key = (parsed_scope != MemoryScope::Workspace).then(|| parsed_scope.as_db_key());
         let memories = self
             .store
             .memories()
-            .list(&resolved)
+            .list_in_scope(&resolved, &parsed_scope)
             .map_err(HubError::Internal)?;
         let before_count = memories.len();
         let candidates: Vec<ProjectMemory> = memories
@@ -347,6 +527,7 @@ impl HubRunner {
 
         Ok(BrainCompactionInput {
             workspace: resolved,
+            scope: scope_key,
             include_pinned,
             focus: focus
                 .map(str::trim)
@@ -366,8 +547,11 @@ impl HubRunner {
         llm_output: Option<&str>,
     ) -> Result<MemoryCompactionOutcome, HubError> {
         let repo = self.store.memories();
+        let scope = parse_memory_scope(input.scope.as_deref())?;
         if input.candidate_ids.len() <= 1 {
-            let memories = repo.list(&input.workspace).map_err(HubError::Internal)?;
+            let memories = repo
+                .list_in_scope(&input.workspace, &scope)
+                .map_err(HubError::Internal)?;
             let count = memories.len();
             return Ok(MemoryCompactionOutcome {
                 before_count: count,
@@ -386,10 +570,16 @@ impl HubRunner {
             .filter(|drafts| drafts.len() < input.candidate_ids.len());
 
         let outcome = if let Some(drafts) = llm_drafts {
-            repo.replace_compacted(&input.workspace, &input.candidate_ids, &drafts, true)
-                .map_err(HubError::Internal)?
+            repo.replace_compacted_in_scope(
+                &input.workspace,
+                &scope,
+                &input.candidate_ids,
+                &drafts,
+                true,
+            )
+            .map_err(HubError::Internal)?
         } else {
-            repo.compact_deterministic(&input.workspace, input.include_pinned)
+            repo.compact_deterministic_in_scope(&input.workspace, &scope, input.include_pinned)
                 .map_err(HubError::Internal)?
         };
 
@@ -421,8 +611,9 @@ impl HubRunner {
         &self,
         req: CompactHubBrainRequest,
     ) -> Result<MemoryCompactionOutcome, HubError> {
-        let input = self.prepare_brain_compaction(
+        let input = self.prepare_brain_compaction_in_scope(
             &req.workspace,
+            req.scope.as_deref(),
             req.include_pinned,
             req.focus.as_deref(),
         )?;

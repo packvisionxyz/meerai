@@ -5,7 +5,9 @@ use meerai_core::{
     Toolset, async_trait,
 };
 use meerai_session::SessionId;
-use meerai_store::{MemoryRepo, NewProjectMemory, ProjectMemory, ProjectMemoryKind, Store};
+use meerai_store::{
+    MemoryRepo, MemoryScope, NewProjectMemory, ProjectMemory, ProjectMemoryKind, Store,
+};
 use serde::Deserialize;
 
 pub const DEFAULT_MEMORY_PROMPT_BYTES: usize = meerai_store::DEFAULT_MEMORY_PROMPT_BYTES;
@@ -24,6 +26,7 @@ const MAX_TITLE_CHARS: usize = 120;
 pub struct MemoryToolset {
     repo: MemoryRepo,
     project_root: String,
+    scope: MemoryScope,
     source_session_id: Option<String>,
     read_only: bool,
 }
@@ -33,9 +36,15 @@ impl MemoryToolset {
         Self {
             repo: store.memories(),
             project_root: project_root.as_ref().display().to_string(),
+            scope: MemoryScope::Workspace,
             source_session_id: None,
             read_only: false,
         }
+    }
+
+    pub fn with_scope(mut self, scope: MemoryScope) -> Self {
+        self.scope = scope;
+        self
     }
 
     pub fn with_source_session(mut self, session_id: Option<SessionId>) -> Self {
@@ -48,7 +57,18 @@ impl MemoryToolset {
         self
     }
 
+    fn resolve_read_scope(&self, requested: Option<&str>) -> Result<MemoryScope, ToolError> {
+        let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(self.scope.clone());
+        };
+        if self.scope != MemoryScope::Workspace {
+            return Ok(self.scope.clone());
+        }
+        MemoryScope::parse_db_key(raw).map_err(ToolError::Unknown)
+    }
+
     fn search(&self, args: MemorySearchArgs) -> Result<ToolOutput, ToolError> {
+        let scope = self.resolve_read_scope(args.scope.as_deref())?;
         let kind_filter = match args
             .kind
             .as_deref()
@@ -64,11 +84,11 @@ impl MemoryToolset {
         let query = args.query.as_deref().map(str::trim).unwrap_or("");
         let mut memories = if query.is_empty() {
             self.repo
-                .list(&self.project_root)
+                .list_in_scope(&self.project_root, &scope)
                 .map_err(ToolError::Unknown)?
         } else {
             self.repo
-                .search(&self.project_root, query)
+                .search_in_scope(&self.project_root, &scope, query)
                 .map_err(ToolError::Unknown)?
         };
         if let Some(kind) = kind_filter {
@@ -91,6 +111,7 @@ impl MemoryToolset {
     }
 
     fn get(&self, args: MemoryGetArgs) -> Result<ToolOutput, ToolError> {
+        let scope = self.resolve_read_scope(args.scope.as_deref())?;
         let mut requested = Vec::new();
         for raw in args.id.into_iter().chain(args.ids) {
             let trimmed = raw.trim().to_string();
@@ -111,7 +132,7 @@ impl MemoryToolset {
         for id in requested {
             match self
                 .repo
-                .get(&self.project_root, &id)
+                .get_in_scope(&self.project_root, &scope, &id)
                 .map_err(ToolError::Unknown)?
             {
                 Some(memory) => found.push(memory),
@@ -154,8 +175,9 @@ impl MemoryToolset {
         {
             let updated = self
                 .repo
-                .update(
+                .update_in_scope(
                     &self.project_root,
+                    &self.scope,
                     id,
                     Some(kind),
                     Some(&title),
@@ -166,7 +188,12 @@ impl MemoryToolset {
                 return Ok(ToolOutput::Fail(format!("memory not found: {id}")));
             };
             if let Some(pinned) = args.pinned {
-                let _ = self.repo.set_pinned(&self.project_root, &memory.id, pinned);
+                let _ = self.repo.set_pinned_in_scope(
+                    &self.project_root,
+                    &self.scope,
+                    &memory.id,
+                    pinned,
+                );
             }
             return Ok(ToolOutput::Text(format!(
                 "Updated memory {} ({})",
@@ -177,6 +204,7 @@ impl MemoryToolset {
             .repo
             .insert(&NewProjectMemory {
                 project_root: self.project_root.clone(),
+                scope: self.scope.clone(),
                 kind,
                 title,
                 body,
@@ -197,7 +225,7 @@ impl MemoryToolset {
         }
         let removed = self
             .repo
-            .delete(&self.project_root, id)
+            .delete_in_scope(&self.project_root, &self.scope, id)
             .map_err(ToolError::Unknown)?;
         Ok(ToolOutput::Text(if removed {
             format!("Removed memory {id}")
@@ -228,7 +256,8 @@ impl Toolset for MemoryToolset {
                         "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"], "description": "Kind filter"},
                         "pinned_only": {"type": "boolean", "description": "Only pinned memories"},
                         "titles_only": {"type": "boolean", "description": "Return an id/kind/title index", "default": true},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results", "default": 10}
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results", "default": 10},
+                        "scope": {"type": "string", "description": "Optional scope (workspace or worker_type:<id>)"}
                     }
                 }),
             },
@@ -240,7 +269,8 @@ impl Toolset for MemoryToolset {
                     "type": "object",
                     "properties": {
                         "id": {"type": "string", "description": "Single memory id"},
-                        "ids": {"type": "array", "items": {"type": "string"}, "description": "Memory ids, up to 20", "maxItems": 20}
+                        "ids": {"type": "array", "items": {"type": "string"}, "description": "Memory ids, up to 20", "maxItems": 20},
+                        "scope": {"type": "string", "description": "Optional scope (workspace or worker_type:<id>)"}
                     }
                 }),
             },
@@ -357,6 +387,8 @@ struct MemorySearchArgs {
     titles_only: Option<bool>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -365,6 +397,8 @@ struct MemoryGetArgs {
     id: Option<String>,
     #[serde(default)]
     ids: Vec<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -387,6 +421,7 @@ struct MemoryDeleteArgs {
 pub struct MemoryCapture {
     repo: MemoryRepo,
     project_root: String,
+    scope: MemoryScope,
     source_session_id: Option<String>,
 }
 
@@ -399,8 +434,14 @@ impl MemoryCapture {
         Self {
             repo: store.memories(),
             project_root: project_root.as_ref().display().to_string(),
+            scope: MemoryScope::Workspace,
             source_session_id: session_id.map(|id| id.to_string()),
         }
+    }
+
+    pub fn with_scope(mut self, scope: MemoryScope) -> Self {
+        self.scope = scope;
+        self
     }
 
     pub fn capture_summary(&self, summary: &str) {
@@ -432,6 +473,7 @@ impl MemoryCapture {
             };
             let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
+                scope: self.scope.clone(),
                 kind: ProjectMemoryKind::Progress,
                 title,
                 body: truncate_bytes(body.trim(), MAX_BODY_BYTES),
@@ -446,6 +488,7 @@ impl MemoryCapture {
             }
             let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
+                scope: self.scope.clone(),
                 kind: ProjectMemoryKind::Decision,
                 title: normalize_title(&bullet),
                 body: truncate_bytes(&bullet, MAX_BODY_BYTES),
@@ -460,6 +503,7 @@ impl MemoryCapture {
             }
             let _ = self.repo.upsert_dedup(&NewProjectMemory {
                 project_root: self.project_root.clone(),
+                scope: self.scope.clone(),
                 kind: ProjectMemoryKind::Notice,
                 title: normalize_title(&bullet),
                 body: truncate_bytes(&bullet, MAX_BODY_BYTES),
@@ -471,12 +515,21 @@ impl MemoryCapture {
 }
 
 pub fn load_memory_prompt(store: &Store, project_root: &Path, max_bytes: usize) -> Option<String> {
+    load_memory_prompt_in_scope(store, project_root, &MemoryScope::Workspace, max_bytes)
+}
+
+pub fn load_memory_prompt_in_scope(
+    store: &Store,
+    project_root: &Path,
+    scope: &MemoryScope,
+    max_bytes: usize,
+) -> Option<String> {
     if max_bytes == 0 {
         return None;
     }
     store
         .memories()
-        .prompt_block(&project_root.display().to_string(), max_bytes)
+        .prompt_block_in_scope(&project_root.display().to_string(), scope, max_bytes)
         .ok()
         .flatten()
 }

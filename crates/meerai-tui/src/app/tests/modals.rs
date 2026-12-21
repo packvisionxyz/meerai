@@ -147,6 +147,230 @@ fn model_input_expands_a_k_suffix_for_max_context() {
 }
 
 #[test]
+fn opening_model_input_on_llama_cpp_queues_probe_and_status() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    submit(&mut app, "/model");
+
+    let actions = app.take_pending_session_actions();
+    assert!(
+        actions.contains(&PendingSessionAction::ProbeProviderModels {
+            provider_id: "llama-cpp".to_string(),
+        })
+    );
+    assert!(actions.contains(&PendingSessionAction::LoadLlamaServerStatus));
+    assert_eq!(app.model_probe, crate::app::ModelProbeState::Probing);
+}
+
+#[test]
+fn ctrl_s_starts_stopped_server_and_confirms_stop_when_running_managed() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    submit(&mut app, "/model");
+    let _ = app.take_pending_session_actions();
+
+    app.llama_server_status = Some(meerai_common::llama_cpp::LlamaServerStatus {
+        state: meerai_common::llama_cpp::LlamaServerRunState::Stopped,
+        base_url: "http://127.0.0.1:9931/v1/".to_string(),
+        binary_found: true,
+        ..Default::default()
+    });
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::StartLlamaServer)
+    );
+
+    app.llama_server_busy = false;
+    app.llama_server_status = Some(meerai_common::llama_cpp::LlamaServerStatus {
+        state: meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
+        base_url: "http://127.0.0.1:9931/v1/".to_string(),
+        binary_found: true,
+        pid: Some(4242),
+        ..Default::default()
+    });
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    assert_eq!(app.modal, Some(ActiveModal::LlamaServerStopConfirm));
+
+    app.handle_key_event(key(KeyCode::Char('y')));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::StopLlamaServer)
+    );
+}
+
+#[test]
+fn ctrl_l_opens_llama_server_logs_modal_and_refreshes() {
+    let (mut app, _rx, _secrets) = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    submit(&mut app, "/model");
+    let _ = app.take_pending_session_actions();
+
+    app.llama_server_status = Some(meerai_common::llama_cpp::LlamaServerStatus {
+        state: meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
+        base_url: "http://127.0.0.1:9931/v1/".to_string(),
+        binary_found: true,
+        pid: Some(4242),
+        recent_logs: vec!["line 1".to_string(), "line 2".to_string()],
+        ..Default::default()
+    });
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+    assert_eq!(
+        app.modal,
+        Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX })
+    );
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::LoadLlamaServerStatus)
+    );
+
+    app.handle_key_event(key(KeyCode::Char('r')));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::LoadLlamaServerStatus)
+    );
+
+    app.handle_key_event(key(KeyCode::Char('c')));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::LlamaServerCacheInput { .. })
+    ));
+    for ch in "/tmp/custom-llama-cache".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Enter));
+    assert!(app.take_pending_session_actions().contains(
+        &PendingSessionAction::SetLlamaServerCacheDir {
+            cache_dir: Some("/tmp/custom-llama-cache".to_string()),
+        }
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::LlamaServerLogs { .. })
+    ));
+
+    app.handle_key_event(key(KeyCode::Char('x')));
+    assert_eq!(app.modal, Some(ActiveModal::LlamaServerCacheCleanConfirm));
+    app.handle_key_event(key(KeyCode::Char('y')));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::CleanLlamaServerCache)
+    );
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::LlamaServerLogs { .. })
+    ));
+
+    app.handle_key_event(key(KeyCode::Char('d')));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::HfModels {
+            tab: HfModalTab::Library,
+            return_to: HfModalReturn::LlamaServerLogs,
+            ..
+        })
+    ));
+    let actions = app.take_pending_session_actions();
+    assert!(actions.contains(&PendingSessionAction::LoadHfDownloadStatus));
+    assert!(actions.contains(&PendingSessionAction::LoadHfModels));
+
+    app.handle_key_event(key(KeyCode::Char('d')));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::HfModels {
+            tab: HfModalTab::Download,
+            ..
+        })
+    ));
+    for ch in "org/Sample-GGUF".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Tab));
+    for ch in "*Q4_K_M*.gguf, ngram/*BF16*".chars() {
+        app.handle_key_event(key(KeyCode::Char(ch)));
+    }
+    app.handle_key_event(key(KeyCode::Enter));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::StartHfDownload {
+                request: meerai_common::hf::HfDownloadRequest {
+                    repo_id: "org/Sample-GGUF".to_string(),
+                    include: vec!["*Q4_K_M*.gguf".to_string(), "ngram/*BF16*".to_string()],
+                    revision: None,
+                    target_dir: None,
+                },
+            })
+    );
+
+    app.hf_download_status = Some(meerai_common::hf::HfDownloadStatus {
+        state: meerai_common::hf::HfDownloadState::Running,
+        binary_found: true,
+        binary_name: Some("hf".to_string()),
+        ..Default::default()
+    });
+    app.handle_key_event(key(KeyCode::Char('x')));
+    assert!(
+        app.take_pending_session_actions()
+            .contains(&PendingSessionAction::CancelHfDownload)
+    );
+    app.handle_key_event(key(KeyCode::Esc));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::LlamaServerLogs { .. })
+    ));
+
+    app.handle_key_event(key(KeyCode::Esc));
+    assert!(matches!(app.modal, Some(ActiveModal::ModelInput { .. })));
+}
+
+#[test]
+fn selecting_probed_llama_cpp_model_with_blank_context_preserves_probed_window() {
+    let (mut app, mut rx, _secrets) = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.settings
+        .record_provider_model("llama-cpp", "muse-30b:IQ3_S");
+    app.probed_models.insert(
+        "llama-cpp".to_string(),
+        vec![meerai_common::providers::ProbedModelInfo {
+            id: "muse-30b:IQ3_S".to_string(),
+            load_state: meerai_common::providers::ModelLoadState::Loaded,
+            context_window: Some(131_072),
+            n_ctx_train: Some(262_144),
+            effort_levels: Some(vec![EffortLevel::Low, EffortLevel::High]),
+            supports_vision: Some(true),
+            supports_tools: Some(true),
+            ..Default::default()
+        }],
+    );
+    {
+        let mut rt = app.runtime.write().unwrap();
+        let probed = app.probed_models.get("llama-cpp").unwrap().clone();
+        rt.catalog
+            .apply_probed_models("llama-cpp", &probed, &app.settings);
+    }
+
+    submit(&mut app, "/model");
+    app.handle_key_event(key(KeyCode::Down));
+    app.handle_key_event(key(KeyCode::Enter));
+
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.settings
+            .model_context_window("llama-cpp", "muse-30b:IQ3_S"),
+        None
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        AgentCommand::SetModel {
+            model: "openai::muse-30b:IQ3_S".to_string(),
+            provider: Some("llama-cpp".to_string()),
+            context_window_tokens: Some(131_072),
+            effort_levels: Some(vec![EffortLevel::Low, EffortLevel::High]),
+        }
+    );
+}
+
+#[test]
 fn model_input_rejects_a_zero_max_context() {
     let (mut app, _rx, _secrets) = test_app();
 
@@ -1688,6 +1912,7 @@ fn memory_modal_pins_and_deletes_the_selection() {
     let memory = meerai_host::ProjectMemory {
         id: "mem-1".to_string(),
         project_root: "/repo".to_string(),
+        scope: Default::default(),
         kind: meerai_host::ProjectMemoryKind::Decision,
         title: "Use SQLite".to_string(),
         body: "All state lives in meerai.db".to_string(),
@@ -1710,6 +1935,7 @@ fn memory_modal_pins_and_deletes_the_selection() {
         entries: vec![meerai_host::ProjectMemory {
             id: "mem-1".to_string(),
             project_root: "/repo".to_string(),
+            scope: Default::default(),
             kind: meerai_host::ProjectMemoryKind::Decision,
             title: "Use SQLite".to_string(),
             body: "All state lives in meerai.db".to_string(),
@@ -1750,6 +1976,7 @@ fn memory_modal_confirms_and_cancels_compaction() {
         meerai_host::ProjectMemory {
             id: "mem-1".to_string(),
             project_root: "/repo".to_string(),
+            scope: Default::default(),
             kind: meerai_host::ProjectMemoryKind::Fact,
             title: "One".to_string(),
             body: "Body 1".to_string(),
@@ -1761,6 +1988,7 @@ fn memory_modal_confirms_and_cancels_compaction() {
         meerai_host::ProjectMemory {
             id: "mem-2".to_string(),
             project_root: "/repo".to_string(),
+            scope: Default::default(),
             kind: meerai_host::ProjectMemoryKind::Fact,
             title: "Two".to_string(),
             body: "Body 2".to_string(),
@@ -2308,10 +2536,8 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
         secrets.get_key("acme").unwrap().as_deref(),
         Some("sk-acme-secret")
     );
-    assert_eq!(
-        app.settings.recent_models_for("acme"),
-        &["acme-1".to_string()]
-    );
+    assert_eq!(app.settings.provider_model("acme"), Some("acme-1"));
+    assert!(app.settings.recent_models_for("acme").is_empty());
 
     let mut commands = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -2343,10 +2569,8 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
 
     submit(&mut app, "/model acme-2");
     assert_eq!(app.tab().model, "acme-2");
-    assert_eq!(
-        app.settings.recent_models_for("acme"),
-        &["acme-2".to_string(), "acme-1".to_string()]
-    );
+    assert_eq!(app.settings.provider_model("acme"), Some("acme-2"));
+    assert!(app.settings.recent_models_for("acme").is_empty());
     submit(&mut app, "/model gemini/gemini-4-neon");
     assert_eq!(app.tab().active_provider, "gemini");
     submit(&mut app, "/model acme/acme-1");
@@ -2419,4 +2643,47 @@ fn custom_provider_modal_saves_custom_provider_and_preserves_history() {
             .is_none()
     );
     assert_ne!(app.tab().active_provider, "acme");
+}
+
+#[test]
+fn llama_cpp_loads_multiple_models_from_models_ini_without_history() {
+    let dir = std::env::temp_dir().join(format!(
+        "meerai-llama-ini-tui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let llama_dir = dir.join("llama-cpp");
+    std::fs::create_dir_all(&llama_dir).unwrap();
+    std::fs::write(
+        llama_dir.join("models.ini"),
+        "[*]\nngl = 99\n\n[model-alpha:Q4_K_M]\nctx-size = 32768\n\n[model-beta:IQ3_S]\nctx-size = 65536\n",
+    )
+    .unwrap();
+
+    let (mut app, _rx, _secrets) = test_app();
+    app.config_dir = Some(dir.clone());
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.settings
+        .record_provider_model("llama-cpp", "model-alpha:Q4_K_M");
+    app.settings
+        .record_provider_model("llama-cpp", "model-beta:IQ3_S");
+
+    assert!(app.settings.recent_models_for("llama-cpp").is_empty());
+    assert_eq!(
+        app.settings.provider_model("llama-cpp"),
+        Some("model-beta:IQ3_S")
+    );
+
+    let candidates = app.recent_models_for_active_provider();
+    assert_eq!(
+        candidates,
+        vec![
+            "model-alpha:Q4_K_M".to_string(),
+            "model-beta:IQ3_S".to_string(),
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

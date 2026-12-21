@@ -37,7 +37,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 smoltcp = { workspace = true, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }
-futures = { workspace = true }
 rcgen = { workspace = true, features = ["ring"] }
 tempfile = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }

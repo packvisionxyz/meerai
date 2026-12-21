@@ -813,7 +813,9 @@ fn lifecycle_from_agent_event(
             session_id: session_id.clone(),
             message: message.clone(),
         }),
-        AgentEvent::ItemDelta { .. } | AgentEvent::TurnActivityUpdated { .. } => None,
+        AgentEvent::ItemDelta { .. }
+        | AgentEvent::TurnActivityUpdated { .. }
+        | AgentEvent::TitleUpdated { .. } => None,
         AgentEvent::RecoveryStarted { .. }
         | AgentEvent::ItemStarted { .. }
         | AgentEvent::ItemCompleted { .. }
@@ -862,6 +864,7 @@ fn apply_agent_event(
         | AgentEvent::LoopUpdated { .. }
         | AgentEvent::LoopContinued { .. }
         | AgentEvent::TurnActivityUpdated { .. }
+        | AgentEvent::TitleUpdated { .. }
         | AgentEvent::HookCompleted { .. }
         | AgentEvent::AutoApproved { .. }
         | AgentEvent::UsageUpdated { .. }
@@ -2696,5 +2699,37 @@ mod tests {
 
         let snap_after = registry.snapshot();
         assert_eq!(snap_after.active_session.unwrap().turn_activity, None);
+    }
+
+    #[tokio::test]
+    async fn title_updated_updates_summary_and_broadcasts_session_updated() {
+        let registry = SessionRegistry::new();
+        let worker = open_test_session(&registry, "ses-title", None, Vec::new());
+        let mut sub = match registry.subscribe(None) {
+            SubscribeResult::Replay { rx, .. } => rx,
+            _ => panic!("expected replay"),
+        };
+
+        let _ = worker.event_tx.send(AgentEvent::TitleUpdated {
+            title: "  Fix auth refresh  ".to_string(),
+        });
+
+        let mut saw_updated = false;
+        for _ in 0..8 {
+            if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), sub.recv()).await
+                && let RegistryEventKind::SessionUpdated { session } = ev.kind
+                && session.session_id == worker.session_id
+                && session.title.as_deref() == Some("Fix auth refresh")
+            {
+                saw_updated = true;
+                break;
+            }
+        }
+        assert!(saw_updated);
+        let snap = registry.snapshot();
+        assert_eq!(
+            snap.active_session.unwrap().summary.title.as_deref(),
+            Some("Fix auth refresh")
+        );
     }
 }

@@ -112,6 +112,23 @@ pub(super) fn render_statusline(frame: &mut Frame<'_>, app: &mut AppState, area:
         }
     }
 
+    if let Some(hf) = app
+        .hf_download_status
+        .as_ref()
+        .filter(|s| s.state.is_running())
+    {
+        let label = match hf.progress.as_ref() {
+            Some(p) => match (p.percent, p.speed.as_deref()) {
+                (Some(pct), Some(speed)) => format!(" · ↓ hf {pct}% ({speed})"),
+                (Some(pct), None) => format!(" · ↓ hf {pct}%"),
+                (None, Some(speed)) => format!(" · ↓ hf {speed}"),
+                (None, None) => " · ↓ hf downloading…".to_string(),
+            },
+            None => " · ↓ hf downloading…".to_string(),
+        };
+        spans.push(Span::styled(label, Style::default().fg(theme::p().info)));
+    }
+
     if let Some(speed) = tab.metrics.last_tokens_per_sec {
         spans.push(Span::styled(
             format!(" {speed:.1} tok/s"),

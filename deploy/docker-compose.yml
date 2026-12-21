@@ -1,0 +1,22 @@
+services:
+  meerai:
+    image: ghcr.io/packvisionxyz/meerai:latest
+    container_name: meerai
+    restart: unless-stopped
+    environment:
+      MEERAI_SERVE_EXPOSURE: remote_server
+      MEERAI_SERVE_BIND: 127.0.0.1
+      MEERAI_SERVE_PORT: "28860"
+      MEERAI_PUBLIC_ORIGINS: https://hub.example.com
+      MEERAI_SERVE_SECRET: ${MEERAI_SERVE_SECRET:?set a strong operator password}
+      MEERAI_VAULT_PASSPHRASE: ${MEERAI_VAULT_PASSPHRASE:?set the Agent vault passphrase}
+      MEERAI_HUB_VAULT_PASSPHRASE: ${MEERAI_HUB_VAULT_PASSPHRASE:?set the Hub vault passphrase}
+    volumes:
+      - meerai-data:/var/lib/meerai
+      - meerai-config:/etc/meerai
+    ports:
+      - "127.0.0.1:28860:28860"
+
+volumes:
+  meerai-data:
+  meerai-config:

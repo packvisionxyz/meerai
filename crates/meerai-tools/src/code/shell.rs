@@ -97,11 +97,9 @@ impl CodeTools {
             injected_env: self.resolve_injected_env(),
         };
 
-        let mut writable_roots = Vec::with_capacity(self.writable_roots().len() + 1);
-        for root in self.writable_roots() {
-            writable_roots.push(canonicalize_or_keep(root).await);
-        }
-        for root in self.extra_write_roots() {
+        let effective_writable = self.effective_writable_roots();
+        let mut writable_roots = Vec::with_capacity(effective_writable.len() + 1);
+        for root in effective_writable {
             writable_roots.push(canonicalize_or_keep(&root).await);
         }
         let effective_network = self.resolve_network_policy();

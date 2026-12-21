@@ -223,7 +223,27 @@ pub struct HostModelItem {
     pub supports_reasoning: bool,
     pub supports_vision: bool,
     pub supports_tools: bool,
+    #[serde(default)]
+    pub effort_levels: Option<Vec<meerai_common::settings::EffortLevel>>,
+    #[serde(default)]
+    pub load_state: meerai_common::providers::ModelLoadState,
     pub is_custom: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostProviderProbe {
+    pub provider_id: String,
+    pub reachable: bool,
+    pub models: Vec<meerai_common::providers::ProbedModelInfo>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostLlamaServerConfig {
+    pub path: String,
+    pub exists: bool,
+    pub content: String,
+    pub models: Vec<meerai_common::llama_cpp::LlamaCppModelPreset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +273,8 @@ pub struct HostCustomProviderOutcome {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostProvidersSnapshot {
     pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     pub providers: Vec<HostProviderItem>,
     pub models: Vec<HostModelItem>,
     pub recent_models: HashMap<String, Vec<String>>,
@@ -535,6 +557,87 @@ pub trait SessionOpener: Send + Sync {
 
     async fn delete_custom_provider(&self, _provider_id: &str) -> Result<String> {
         anyhow::bail!("custom providers are not supported by this client")
+    }
+
+    async fn probe_provider_models(&self, _provider_id: &str) -> Result<HostProviderProbe> {
+        anyhow::bail!("probing provider models is not supported by this client")
+    }
+
+    async fn llama_server_status(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        anyhow::bail!("llama-server status is not supported by this client")
+    }
+
+    async fn llama_server_config(&self) -> Result<HostLlamaServerConfig> {
+        anyhow::bail!("llama-server config is not supported by this client")
+    }
+
+    async fn save_llama_server_config(&self, _content: String) -> Result<HostLlamaServerConfig> {
+        anyhow::bail!("saving llama-server config is not supported by this client")
+    }
+
+    async fn upsert_llama_server_model(
+        &self,
+        _preset: meerai_common::llama_cpp::LlamaCppModelPreset,
+    ) -> Result<HostLlamaServerConfig> {
+        anyhow::bail!("updating llama-server presets is not supported by this client")
+    }
+
+    async fn remove_llama_server_model(&self, _model_id: &str) -> Result<HostLlamaServerConfig> {
+        anyhow::bail!("removing llama-server presets is not supported by this client")
+    }
+
+    async fn start_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        anyhow::bail!("starting llama-server is not supported by this client")
+    }
+
+    async fn stop_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        anyhow::bail!("stopping llama-server is not supported by this client")
+    }
+
+    async fn set_llama_server_cache_dir(
+        &self,
+        _cache_dir: Option<String>,
+    ) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        anyhow::bail!("setting llama-server cache directory is not supported by this client")
+    }
+
+    async fn clean_llama_server_cache(
+        &self,
+    ) -> Result<meerai_common::llama_cpp::LlamaCacheCleanupResult> {
+        anyhow::bail!("cleaning llama-server cache is not supported by this client")
+    }
+
+    async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
+        anyhow::bail!("Hugging Face downloads are not supported by this client")
+    }
+
+    async fn start_hf_download(
+        &self,
+        _request: meerai_common::hf::HfDownloadRequest,
+    ) -> Result<meerai_common::hf::HfDownloadStatus> {
+        anyhow::bail!("Hugging Face downloads are not supported by this client")
+    }
+
+    async fn cancel_hf_download(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
+        anyhow::bail!("cancelling Hugging Face downloads is not supported by this client")
+    }
+
+    async fn list_hf_models(&self) -> Result<meerai_common::hf::HfLibrarySnapshot> {
+        Ok(meerai_common::hf::HfLibrarySnapshot::default())
+    }
+
+    async fn set_hf_download_dir(
+        &self,
+        _download_dir: Option<String>,
+    ) -> Result<meerai_common::hf::HfDownloadStatus> {
+        anyhow::bail!("setting Hugging Face download directory is not supported by this client")
+    }
+
+    async fn delete_hf_model(
+        &self,
+        _repo_id: &str,
+    ) -> Result<meerai_common::hf::HfLibrarySnapshot> {
+        anyhow::bail!("deleting Hugging Face models is not supported by this client")
     }
 
     fn resolve_model_selection(

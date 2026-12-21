@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::app::AppDeps;
+use crate::app::{HfModalReturn, HfModalTab};
 
 fn test_app() -> AppState {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -2093,6 +2094,165 @@ fn renders_the_ollama_context_environment_hint() {
     let screen = render_to_string(&mut app);
     assert!(screen.contains("OLLAMA_CONTEXT_LENGTH=16384 ollama serve"));
     assert!(screen.contains("ollama run qwen3:8b"));
+}
+
+#[test]
+fn renders_probed_capabilities_and_managed_llama_server_status() {
+    let mut app = test_app();
+    app.tab_mut().active_provider = "llama-cpp".to_string();
+    app.settings
+        .record_provider_model("llama-cpp", "muse-30b:IQ3_S");
+    app.model_probe = crate::app::ModelProbeState::Ready {
+        reachable: true,
+        probed_count: 1,
+        error: None,
+    };
+    app.probed_models.insert(
+        "llama-cpp".to_string(),
+        vec![meerai_common::providers::ProbedModelInfo {
+            id: "muse-30b:IQ3_S".to_string(),
+            load_state: meerai_common::providers::ModelLoadState::Loaded,
+            context_window: Some(131_072),
+            supports_vision: Some(true),
+            supports_tools: Some(true),
+            effort_levels: Some(vec![
+                meerai_common::settings::EffortLevel::Low,
+                meerai_common::settings::EffortLevel::High,
+            ]),
+            ..Default::default()
+        }],
+    );
+    app.llama_server_status = Some(meerai_common::llama_cpp::LlamaServerStatus {
+        state: meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
+        base_url: "http://127.0.0.1:9931/v1/".to_string(),
+        config_path: Some("/tmp/meerai/llama-cpp/models.ini".to_string()),
+        config_exists: true,
+        binary_found: true,
+        pid: Some(1234),
+        last_error: None,
+        recent_logs: vec!["[meerai] model cache: /tmp/llama-cache (LLAMA_CACHE)".to_string()],
+        cache_dir: Some("/tmp/llama-cache".to_string()),
+        cache_source: Some(meerai_common::llama_cpp::LlamaCacheSource::LlamaCache),
+        cache_dir_override: None,
+    });
+    app.modal = Some(ActiveModal::ModelInput {
+        input: TextInput::default(),
+        selected: Some(0),
+        error: None,
+        context_window: TextInput::default(),
+        editing_context: false,
+    });
+    let screen = render_to_string(&mut app);
+    assert!(screen.contains("131k"));
+    assert!(screen.contains("vision"));
+    assert!(screen.contains("tools"));
+    assert!(screen.contains("effort"));
+    assert!(screen.contains("loaded"));
+    assert!(screen.contains("probed: 131072"));
+    assert!(screen.contains("running (managed, pid 1234)"));
+    assert!(screen.contains("models.ini"));
+    assert!(screen.contains("/tmp/llama-cache (LLAMA_CACHE)"));
+    assert!(screen.contains("ctrl+r"));
+    assert!(screen.contains("ctrl+s"));
+    assert!(screen.contains("ctrl+l"));
+
+    app.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+    let log_screen = render_to_string(&mut app);
+    assert!(log_screen.contains("llama-server logs"));
+    assert!(log_screen.contains("/tmp/llama-cache (LLAMA_CACHE)"));
+    assert!(log_screen.contains("[meerai] model cache:"));
+    assert!(log_screen.contains("open cache"));
+    assert!(log_screen.contains("override"));
+    assert!(log_screen.contains("clean"));
+
+    app.modal = Some(ActiveModal::LlamaServerCacheInput {
+        input: TextInput::new("/tmp/llama-cache".to_string()),
+        error: None,
+    });
+    let cache_screen = render_to_string(&mut app);
+    assert!(cache_screen.contains("Override LLAMA_CACHE"));
+    assert!(cache_screen.contains("/tmp/llama-cache"));
+
+    app.modal = Some(ActiveModal::LlamaServerCacheCleanConfirm);
+    let clean_screen = render_to_string(&mut app);
+    assert!(clean_screen.contains("Clean cached llama.cpp models?"));
+
+    app.hf_download_status = Some(meerai_common::hf::HfDownloadStatus {
+        state: meerai_common::hf::HfDownloadState::Idle,
+        binary_found: true,
+        binary_name: Some("hf".to_string()),
+        download_root: Some("/tmp/hf-cache".to_string()),
+        download_root_source: Some(meerai_common::hf::HfDownloadDirSource::HfHome),
+        ..Default::default()
+    });
+    app.hf_library = Some(meerai_common::hf::HfLibrarySnapshot {
+        download_root: Some("/tmp/hf-cache".to_string()),
+        download_root_source: Some(meerai_common::hf::HfDownloadDirSource::HfHome),
+        download_dir_override: None,
+        models: vec![meerai_common::hf::HfLocalModel {
+            id: "org/Sample-GGUF:Q4_K_M".to_string(),
+            repo_id: "org/Sample-GGUF".to_string(),
+            quant: Some("Q4_K_M".to_string()),
+            ollama_ref: "hf.co/org/Sample-GGUF:Q4_K_M".to_string(),
+            source: meerai_common::hf::HfModelSource::LocalDir,
+            local_dir: "/tmp/hf-cache/local-models/org--Sample-GGUF".to_string(),
+            model_path: "/tmp/hf-cache/local-models/org--Sample-GGUF/model-Q4_K_M.gguf".to_string(),
+            shards: Vec::new(),
+            mmproj_path: None,
+            size_bytes: 2048,
+        }],
+    });
+    app.modal = Some(ActiveModal::HfModels {
+        tab: HfModalTab::Library,
+        selected: 0,
+        repo: TextInput::default(),
+        include: TextInput::default(),
+        target_dir: TextInput::default(),
+        field: 0,
+        error: None,
+        scroll: usize::MAX,
+        return_to: HfModalReturn::None,
+    });
+    let hf_lib_screen = render_to_string(&mut app);
+    assert!(hf_lib_screen.contains("Hugging Face Models (/hf)"));
+    assert!(hf_lib_screen.contains("/tmp/hf-cache (HF_HOME)"));
+    assert!(hf_lib_screen.contains("hf.co/org/Sample-GGUF:Q4_K_M"));
+
+    app.hf_download_status = Some(meerai_common::hf::HfDownloadStatus {
+        state: meerai_common::hf::HfDownloadState::Running,
+        binary_found: true,
+        binary_name: Some("hf".to_string()),
+        repo_id: Some("org/Sample-GGUF".to_string()),
+        progress: Some(meerai_common::hf::HfDownloadProgress {
+            percent: Some(42),
+            transferred: Some("5.12G".to_string()),
+            total: Some("12.2G".to_string()),
+            speed: Some("164MB/s".to_string()),
+            eta: Some("00:43".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    app.modal = Some(ActiveModal::HfModels {
+        tab: HfModalTab::Download,
+        selected: 0,
+        repo: TextInput::default(),
+        include: TextInput::default(),
+        target_dir: TextInput::default(),
+        field: 0,
+        error: None,
+        scroll: usize::MAX,
+        return_to: HfModalReturn::None,
+    });
+    let hf_running_screen = render_to_string(&mut app);
+    assert!(hf_running_screen.contains("42%"));
+    assert!(hf_running_screen.contains("5.12G/12.2G"));
+    assert!(hf_running_screen.contains("164MB/s"));
+    assert!(hf_running_screen.contains("background"));
+
+    app.modal = None;
+    let status_screen = render_to_string(&mut app);
+    assert!(status_screen.contains("↓ hf 42% (164MB/s)"));
 }
 
 #[test]

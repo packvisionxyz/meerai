@@ -234,13 +234,15 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         None => SessionConfig::new(host_workspace_root.clone()),
     };
 
+    let mut host_settings = settings.clone();
+    host_settings.external_dirs.clear();
     let host = Arc::new(SessionHost {
         paths: paths.clone(),
         workspace_root: host_workspace_root,
         session_config,
         runtime: runtime.clone(),
         secrets: secrets.clone(),
-        settings: settings.clone(),
+        settings: host_settings,
         user_settings: Mutex::new(user_settings.clone()),
         streamer: Arc::new(ProviderStreamer::new(
             runtime.clone(),
@@ -266,6 +268,9 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         hub_env_resolver_factory: cfg.hub_env_resolver_factory,
         hub_network_resolver_factory: cfg.hub_network_resolver_factory,
         hub_secret_values_factory: cfg.hub_secret_values_factory,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: Mutex::new(std::collections::HashMap::new()),
     });
 
     Ok(ProfileRuntime {

@@ -3,10 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 class OperatorCredentials {
-  const OperatorCredentials({
-    required this.username,
-    required this.secret,
-  });
+  const OperatorCredentials({required this.username, required this.secret});
 
   final String username;
   final String secret;
@@ -103,19 +100,37 @@ class DaemonStatusInfo {
   }
 }
 
+enum DaemonHealthFetchKind { ok, unauthorized, unreachable }
+
+class DaemonHealthFetchResult {
+  const DaemonHealthFetchResult._({required this.kind, this.health});
+
+  const DaemonHealthFetchResult.ok(HealthInfo health)
+    : this._(kind: DaemonHealthFetchKind.ok, health: health);
+
+  const DaemonHealthFetchResult.unauthorized()
+    : this._(kind: DaemonHealthFetchKind.unauthorized);
+
+  const DaemonHealthFetchResult.unreachable()
+    : this._(kind: DaemonHealthFetchKind.unreachable);
+
+  final DaemonHealthFetchKind kind;
+  final HealthInfo? health;
+}
+
 enum DaemonStatusFetchKind { ok, unauthorized, unreachable }
 
 class DaemonStatusFetchResult {
   const DaemonStatusFetchResult._({required this.kind, this.status});
 
   const DaemonStatusFetchResult.ok(DaemonStatusInfo status)
-      : this._(kind: DaemonStatusFetchKind.ok, status: status);
+    : this._(kind: DaemonStatusFetchKind.ok, status: status);
 
   const DaemonStatusFetchResult.unauthorized()
-      : this._(kind: DaemonStatusFetchKind.unauthorized);
+    : this._(kind: DaemonStatusFetchKind.unauthorized);
 
   const DaemonStatusFetchResult.unreachable()
-      : this._(kind: DaemonStatusFetchKind.unreachable);
+    : this._(kind: DaemonStatusFetchKind.unreachable);
 
   final DaemonStatusFetchKind kind;
   final DaemonStatusInfo? status;
@@ -148,11 +163,6 @@ abstract class DaemonApiClient {
     OperatorCredentials? credentials,
   });
 
-  Future<String?> issueBootstrapToken(
-    int port, {
-    required OperatorCredentials credentials,
-  });
-
   Stream<String> subscribeHubEvents(
     int port, {
     OperatorCredentials? credentials,
@@ -165,7 +175,7 @@ abstract class DaemonApiClient {
 
 class HttpDaemonApiClient implements DaemonApiClient {
   HttpDaemonApiClient({HttpClient? httpClient})
-      : _client = httpClient ?? _buildClient();
+    : _client = httpClient ?? _buildClient();
 
   final HttpClient _client;
 
@@ -175,34 +185,99 @@ class HttpDaemonApiClient implements DaemonApiClient {
     return client;
   }
 
-  @override
-  Future<HealthInfo?> fetchHealth(int port) async {
+  static String _effectiveConnectHost(String? connectHost) {
+    final trimmed = connectHost?.trim();
+    if (trimmed == null || trimmed.isEmpty) return '127.0.0.1';
+    if (trimmed == '0.0.0.0' || trimmed == '::' || trimmed == '[::]') {
+      return '127.0.0.1';
+    }
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      return trimmed.substring(1, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  static String _formatUrlHost(String host) {
+    if (host.contains(':') && !host.startsWith('[')) {
+      return '[$host]';
+    }
+    return host;
+  }
+
+  static String _effectiveHostHeader(int port, String? hostHeader) {
+    final trimmed = hostHeader?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    return '127.0.0.1:$port';
+  }
+
+  static Uri _buildUri(int port, String path, {String? connectHost}) {
+    final host = _formatUrlHost(_effectiveConnectHost(connectHost));
+    return Uri.parse('http://$host:$port$path');
+  }
+
+  Future<DaemonHealthFetchResult> fetchHealthResult(
+    int port, {
+    String? hostHeader,
+    String? connectHost,
+  }) async {
     try {
       final req = await _client
-          .getUrl(Uri.parse('http://127.0.0.1:$port/api/health'))
+          .getUrl(_buildUri(port, '/api/health', connectHost: connectHost))
           .timeout(const Duration(seconds: 2));
-      req.headers.set(HttpHeaders.hostHeader, '127.0.0.1:$port');
+      req.headers.set(
+        HttpHeaders.hostHeader,
+        _effectiveHostHeader(port, hostHeader),
+      );
       final resp = await req.close().timeout(const Duration(seconds: 2));
       final body = await utf8.decodeStream(resp);
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode == HttpStatus.unauthorized ||
+          resp.statusCode == HttpStatus.forbidden) {
+        return const DaemonHealthFetchResult.unauthorized();
+      }
+      if (resp.statusCode != HttpStatus.ok) {
+        return const DaemonHealthFetchResult.unreachable();
+      }
       final json = jsonDecode(body);
-      if (json is! Map<String, dynamic>) return null;
-      return HealthInfo.fromJson(json);
+      if (json is! Map<String, dynamic>) {
+        return const DaemonHealthFetchResult.unreachable();
+      }
+      return DaemonHealthFetchResult.ok(HealthInfo.fromJson(json));
     } catch (_) {
-      return null;
+      return const DaemonHealthFetchResult.unreachable();
     }
+  }
+
+  @override
+  Future<HealthInfo?> fetchHealth(
+    int port, {
+    String? hostHeader,
+    String? connectHost,
+  }) async {
+    final result = await fetchHealthResult(
+      port,
+      hostHeader: hostHeader,
+      connectHost: connectHost,
+    );
+    return result.health;
   }
 
   @override
   Future<DaemonStatusFetchResult> fetchStatus(
     int port, {
     OperatorCredentials? credentials,
+    String? hostHeader,
+    String? connectHost,
   }) async {
     try {
       final req = await _client
-          .getUrl(Uri.parse('http://127.0.0.1:$port/api/daemon/status'))
+          .getUrl(
+            _buildUri(port, '/api/daemon/status', connectHost: connectHost),
+          )
           .timeout(const Duration(seconds: 3));
-      req.headers.set(HttpHeaders.hostHeader, '127.0.0.1:$port');
+      req.headers.set(
+        HttpHeaders.hostHeader,
+        _effectiveHostHeader(port, hostHeader),
+      );
       if (credentials != null) {
         req.headers.set(
           HttpHeaders.authorizationHeader,
@@ -211,10 +286,11 @@ class HttpDaemonApiClient implements DaemonApiClient {
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
       final body = await utf8.decodeStream(resp);
-      if (resp.statusCode == 401 || resp.statusCode == 403) {
+      if (resp.statusCode == HttpStatus.unauthorized ||
+          resp.statusCode == HttpStatus.forbidden) {
         return const DaemonStatusFetchResult.unauthorized();
       }
-      if (resp.statusCode != 200) {
+      if (resp.statusCode != HttpStatus.ok) {
         return const DaemonStatusFetchResult.unreachable();
       }
       final json = jsonDecode(body);
@@ -231,12 +307,32 @@ class HttpDaemonApiClient implements DaemonApiClient {
   Future<int?> fetchHubPendingCount(
     int port, {
     OperatorCredentials? credentials,
+    String? hostHeader,
+    String? connectHost,
   }) async {
     try {
       final results = await Future.wait([
-        _getJsonList(port, '/api/hub/inbox', credentials),
-        _getJsonList(port, '/api/hub/permission-requests', credentials),
-        _getJsonList(port, '/api/hub/env-requests', credentials),
+        _getJsonList(
+          port,
+          '/api/hub/inbox',
+          credentials,
+          hostHeader: hostHeader,
+          connectHost: connectHost,
+        ),
+        _getJsonList(
+          port,
+          '/api/hub/permission-requests',
+          credentials,
+          hostHeader: hostHeader,
+          connectHost: connectHost,
+        ),
+        _getJsonList(
+          port,
+          '/api/hub/env-requests',
+          credentials,
+          hostHeader: hostHeader,
+          connectHost: connectHost,
+        ),
       ]);
       final inbox = results[0];
       final permReqs = results[1];
@@ -271,13 +367,18 @@ class HttpDaemonApiClient implements DaemonApiClient {
   Future<List<dynamic>?> _getJsonList(
     int port,
     String path,
-    OperatorCredentials? credentials,
-  ) async {
+    OperatorCredentials? credentials, {
+    String? hostHeader,
+    String? connectHost,
+  }) async {
     try {
       final req = await _client
-          .getUrl(Uri.parse('http://127.0.0.1:$port$path'))
+          .getUrl(_buildUri(port, path, connectHost: connectHost))
           .timeout(const Duration(seconds: 3));
-      req.headers.set(HttpHeaders.hostHeader, '127.0.0.1:$port');
+      req.headers.set(
+        HttpHeaders.hostHeader,
+        _effectiveHostHeader(port, hostHeader),
+      );
       if (credentials != null) {
         req.headers.set(
           HttpHeaders.authorizationHeader,
@@ -286,43 +387,9 @@ class HttpDaemonApiClient implements DaemonApiClient {
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
       final body = await utf8.decodeStream(resp);
-      if (resp.statusCode != 200) return null;
+      if (resp.statusCode != HttpStatus.ok) return null;
       final decoded = jsonDecode(body);
       return decoded is List<dynamic> ? decoded : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
-  Future<String?> issueBootstrapToken(
-    int port, {
-    required OperatorCredentials credentials,
-  }) async {
-    try {
-      final req = await _client
-          .postUrl(Uri.parse('http://127.0.0.1:$port/api/auth/bootstrap'))
-          .timeout(const Duration(seconds: 3));
-      req.headers.set(HttpHeaders.hostHeader, '127.0.0.1:$port');
-      req.headers.set('Origin', 'http://127.0.0.1:$port');
-      req.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'application/json',
-      );
-      req.headers.set(
-        HttpHeaders.authorizationHeader,
-        credentials.basicAuthHeader,
-      );
-      req.write('{}');
-      final resp = await req.close().timeout(const Duration(seconds: 3));
-      final body = await utf8.decodeStream(resp);
-      if (resp.statusCode != 200) return null;
-      final decoded = jsonDecode(body);
-      if (decoded is Map<String, dynamic>) {
-        final token = decoded['token']?.toString();
-        return (token != null && token.isNotEmpty) ? token : null;
-      }
-      return null;
     } catch (_) {
       return null;
     }
@@ -332,6 +399,8 @@ class HttpDaemonApiClient implements DaemonApiClient {
   Stream<String> subscribeHubEvents(
     int port, {
     OperatorCredentials? credentials,
+    String? hostHeader,
+    String? connectHost,
   }) {
     late StreamController<String> controller;
     HttpClientRequest? activeRequest;
@@ -341,10 +410,13 @@ class HttpDaemonApiClient implements DaemonApiClient {
     Future<void> connect() async {
       try {
         final req = await _client
-            .getUrl(Uri.parse('http://127.0.0.1:$port/api/hub/events'))
+            .getUrl(_buildUri(port, '/api/hub/events', connectHost: connectHost))
             .timeout(const Duration(seconds: 5));
         activeRequest = req;
-        req.headers.set(HttpHeaders.hostHeader, '127.0.0.1:$port');
+        req.headers.set(
+          HttpHeaders.hostHeader,
+          _effectiveHostHeader(port, hostHeader),
+        );
         req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
         if (credentials != null) {
           req.headers.set(
@@ -353,7 +425,7 @@ class HttpDaemonApiClient implements DaemonApiClient {
           );
         }
         final resp = await req.close().timeout(const Duration(seconds: 5));
-        if (resp.statusCode != 200 || cancelled) {
+        if (resp.statusCode != HttpStatus.ok || cancelled) {
           await resp.drain<void>();
           if (!controller.isClosed) {
             await controller.close();
@@ -364,22 +436,22 @@ class HttpDaemonApiClient implements DaemonApiClient {
             .transform(utf8.decoder)
             .transform(const LineSplitter())
             .listen(
-          (line) {
-            if (line.startsWith('data:')) {
-              final data = line.substring(5).trim();
-              if (data.isNotEmpty && !controller.isClosed) {
-                controller.add(data);
-              }
-            }
-          },
-          onError: (_) {
-            if (!controller.isClosed) controller.close();
-          },
-          onDone: () {
-            if (!controller.isClosed) controller.close();
-          },
-          cancelOnError: true,
-        );
+              (line) {
+                if (line.startsWith('data:')) {
+                  final data = line.substring(5).trim();
+                  if (data.isNotEmpty && !controller.isClosed) {
+                    controller.add(data);
+                  }
+                }
+              },
+              onError: (_) {
+                if (!controller.isClosed) controller.close();
+              },
+              onDone: () {
+                if (!controller.isClosed) controller.close();
+              },
+              cancelOnError: true,
+            );
       } catch (_) {
         if (!controller.isClosed) {
           await controller.close();

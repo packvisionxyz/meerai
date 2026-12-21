@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 18),
+            ("user_version", 20),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "18");
+        assert_eq!(version, "20");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -109,6 +109,8 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     conn.execute("ALTER TABLE sessions DROP COLUMN provider", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 1)?;
     conn.execute(
         "UPDATE meta SET value = '1' WHERE key = 'schema_version'",
@@ -118,7 +120,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -160,6 +162,8 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     conn.execute("ALTER TABLE sessions DROP COLUMN agent_id", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN effort", [])?;
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 2)?;
     conn.execute(
         "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
@@ -169,7 +173,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -205,6 +209,8 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     conn.execute("ALTER TABLE hub_agents DROP COLUMN capabilities_json", [])?;
     conn.execute("ALTER TABLE hub_agents DROP COLUMN cost_window", [])?;
     conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 3)?;
     conn.execute(
         "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
@@ -214,7 +220,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -415,8 +421,8 @@ fn simultaneous_first_opens_initialize_once() -> Result<()> {
 #[test]
 fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomically() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
     };
 
     let dir = TempDir::new()?;
@@ -427,7 +433,10 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         name: name.into(),
         workspace: workspace.into(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: Some("Manage this business".into()),
@@ -470,7 +479,10 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
         name: "fb-support".into(),
         workspace: "/tmp/biz-a".into(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: Some(orch_a2.id.clone()),
         agent_definition: Some("fb-support".into()),
         instructions: None,
@@ -533,8 +545,9 @@ fn hub_repo_enforces_one_active_orchestrator_per_workspace_and_deletes_atomicall
 #[test]
 fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason, HubRunOrigin, HubRunState,
-        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, UsageEntry,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubParkedReason,
+        HubRunOrigin, HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+        UsageEntry,
     };
 
     let dir = TempDir::new()?;
@@ -545,7 +558,10 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
         name: "orch".into(),
         workspace: "/tmp/biz-c".into(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -670,8 +686,8 @@ fn hub_reconciles_interrupted_runs_and_lists_agent_sessions() -> Result<()> {
 #[test]
 fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubTriggerKind,
-        HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile,
+        HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
     };
 
     let dir = TempDir::new()?;
@@ -683,7 +699,10 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
             name: "cron-bot".into(),
             workspace: "/tmp/biz-s".into(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -705,6 +724,8 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         })?;
         hub.create_trigger(&NewHubTrigger {
             agent_id: agent.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             auth_mode: HubWebhookAuthMode::Bearer,
@@ -715,6 +736,8 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         })?;
         let hook = hub.create_trigger(&NewHubTrigger {
             agent_id: agent.id,
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             auth_mode: HubWebhookAuthMode::Bearer,
@@ -741,6 +764,8 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
             );
             INSERT INTO hub_notifications (id, workspace) VALUES ('old-n', '/tmp/biz-s');",
         )?;
+        conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+        conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
         conn.pragma_update(None, "user_version", 8)?;
         conn.execute(
             "UPDATE meta SET value = '8' WHERE key = 'schema_version'",
@@ -768,8 +793,8 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
 #[test]
 fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile, HubTriggerKind,
-        HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile,
+        HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent, NewHubTrigger,
     };
 
     let dir = TempDir::new()?;
@@ -780,7 +805,10 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         name: "orch-main".into(),
         workspace: "/tmp/biz-w".into(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -804,7 +832,10 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
         name: "fb-support".into(),
         workspace: "/tmp/biz-w".into(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: Some(orch.id.clone()),
         agent_definition: None,
         instructions: None,
@@ -859,6 +890,8 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
 
     let webhook = hub.create_trigger(&NewHubTrigger {
         agent_id: worker.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Webhook,
         spec: "should-never-keep-secret".into(),
         auth_mode: HubWebhookAuthMode::HmacSha256,
@@ -875,8 +908,8 @@ fn hub_tracks_keyed_threads_active_orchestrator_and_webhook_spec_id() -> Result<
 #[test]
 fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
     use meerai_store::{
-        HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubTaskPatch, HubTaskStatus,
-        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubTask,
+        HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubTaskPatch,
+        HubTaskStatus, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubTask,
     };
 
     let dir = TempDir::new()?;
@@ -887,7 +920,10 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
         name: "orch-main".into(),
         workspace: "/tmp/biz-a".into(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -961,8 +997,8 @@ fn hub_updates_agents_tasks_and_workspace_links() -> Result<()> {
 #[test]
 fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
     use meerai_store::{
-        HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent,
+        HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState, HubNotifyMode,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent,
     };
 
     let dir = TempDir::new()?;
@@ -972,7 +1008,10 @@ fn hub_agent_sampling_round_trips_and_patches_independently() -> Result<()> {
         name: "orch".to_string(),
         workspace: "/w".to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1067,6 +1106,8 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
          VALUES ('ws_legacy', 'legacy', '/work/legacy', '/work/legacy/.meerai', 'active', 1, 1)",
         [],
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 4)?;
     conn.execute(
         "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
@@ -1081,7 +1122,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1178,8 +1219,8 @@ fn workspace_round_trips_with_dirs_and_permissions() -> Result<()> {
 #[test]
 fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
     };
 
     let dir = TempDir::new()?;
@@ -1189,7 +1230,10 @@ fn delete_thread_cascades_runs_and_cleanup_deletes_only_finished_runs() -> Resul
         name: "orch".to_string(),
         workspace: "/tmp/ws-clean".to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1305,6 +1349,8 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
          VALUES ('ws_v7', 'v7biz', '/work/v7', 'active', 1, 1)",
         [],
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 7)?;
     conn.execute(
         "UPDATE meta SET value = '7' WHERE key = 'schema_version'",
@@ -1325,8 +1371,8 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
 #[test]
 fn v8_rolling_cost_notifications_and_dedup_round_trip() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent, NewHubWorkspace, UsageEntry,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubWorkspace, UsageEntry,
     };
 
     let dir = TempDir::new()?;
@@ -1352,7 +1398,10 @@ fn v8_rolling_cost_notifications_and_dedup_round_trip() -> Result<()> {
         name: "support".to_string(),
         workspace: "/tmp/biz-v8".to_string(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1485,8 +1534,8 @@ fn v8_rolling_cost_notifications_and_dedup_round_trip() -> Result<()> {
 #[test]
 fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile,
-        HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubWorkspace,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubWorkspace,
     };
 
     let dir = TempDir::new()?;
@@ -1509,7 +1558,10 @@ fn v9_hub_runs_accepts_external_cron_trigger_ids() -> Result<()> {
         name: "orch".to_string(),
         workspace: "/tmp/biz-v9".to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1567,6 +1619,8 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
          DROP TABLE IF EXISTS hub_connector_items;
          DROP TABLE IF EXISTS hub_connector_state;",
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 14)?;
     conn.execute(
         "UPDATE meta SET value = '14' WHERE key = 'schema_version'",
@@ -1577,7 +1631,7 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         conn.execute("SELECT id FROM hub_audit LIMIT 0", [])?;
         Ok(())
     })?;
@@ -1587,8 +1641,8 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
 #[test]
 fn prune_finished_runs_keeps_runs_with_ingress_receipts() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunState,
-        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubIngress, NewHubRun,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin,
+        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubIngress, NewHubRun,
     };
 
     let dir = TempDir::new()?;
@@ -1598,7 +1652,10 @@ fn prune_finished_runs_keeps_runs_with_ingress_receipts() -> Result<()> {
         name: "prune-worker".to_string(),
         workspace: "/tmp/biz-prune".to_string(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1672,8 +1729,8 @@ fn prune_finished_runs_keeps_runs_with_ingress_receipts() -> Result<()> {
 #[test]
 fn run_summary_counts_every_matching_run() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunQuery,
-        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin,
+        HubRunQuery, HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
     };
 
     let dir = TempDir::new()?;
@@ -1683,7 +1740,10 @@ fn run_summary_counts_every_matching_run() -> Result<()> {
         name: "summary-worker".to_string(),
         workspace: "/tmp/biz-summary".to_string(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1737,8 +1797,8 @@ fn run_summary_counts_every_matching_run() -> Result<()> {
 #[test]
 fn run_search_includes_dismissed_runs_by_default() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunQuery,
-        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin,
+        HubRunQuery, HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
     };
 
     let dir = TempDir::new()?;
@@ -1748,7 +1808,10 @@ fn run_search_includes_dismissed_runs_by_default() -> Result<()> {
         name: "dismiss-worker".to_string(),
         workspace: "/tmp/biz-dismiss".to_string(),
         role: HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Ephemeral,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1802,8 +1865,9 @@ fn run_search_includes_dismissed_runs_by_default() -> Result<()> {
 #[test]
 fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState, HubTaskStatus,
-        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubTask, NewHubWorkspace,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubNotifyMode, HubRunOrigin, HubRunState,
+        HubTaskStatus, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun, NewHubTask,
+        NewHubWorkspace,
     };
 
     let dir = TempDir::new()?;
@@ -1826,7 +1890,10 @@ fn delete_finished_run_and_task_keep_sibling_runs_and_session() -> Result<()> {
         name: "orch".to_string(),
         workspace: "/tmp/ws".to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -1937,6 +2004,8 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
          DROP TABLE IF EXISTS hub_connector_items;
          DROP TABLE IF EXISTS hub_connector_state;",
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 9)?;
     conn.execute(
         "UPDATE meta SET value = '9' WHERE key = 'schema_version'",
@@ -2006,6 +2075,8 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
          DROP TABLE IF EXISTS hub_connector_items;
          DROP TABLE IF EXISTS hub_connector_state;",
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 10)?;
     conn.execute(
         "UPDATE meta SET value = '10' WHERE key = 'schema_version'",
@@ -2068,6 +2139,8 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
          DROP TABLE IF EXISTS hub_connector_items;
          DROP TABLE IF EXISTS hub_connector_state;",
     )?;
+    conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
+    conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
     conn.pragma_update(None, "user_version", 11)?;
     conn.execute(
         "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
@@ -2112,7 +2185,10 @@ fn ingress_acceptance_is_atomic_and_rejects_key_reuse() -> Result<()> {
         name: "ingress-worker".to_string(),
         workspace: "/tmp/biz-ingress".to_string(),
         role: meerai_store::HubAgentRole::Worker,
+        worker_type: None,
+        lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
         state: meerai_store::HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -2192,9 +2268,9 @@ fn ingress_acceptance_is_atomic_and_rejects_key_reuse() -> Result<()> {
 #[test]
 fn dismiss_failed_run_marks_dismissed_without_deleting_run_or_dedup() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin, HubRunState,
-        HubToolProfile, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation, NewHubAgent,
-        NewHubRun, NewHubTrigger,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin,
+        HubRunState, HubToolProfile, HubTriggerKind, HubWebhookAuthMode, HubWorkspaceIsolation,
+        NewHubAgent, NewHubRun, NewHubTrigger,
     };
 
     let dir = TempDir::new()?;
@@ -2204,7 +2280,10 @@ fn dismiss_failed_run_marks_dismissed_without_deleting_run_or_dedup() -> Result<
         name: "orch".to_string(),
         workspace: "/tmp/ws-dismiss".to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -2226,6 +2305,8 @@ fn dismiss_failed_run_marks_dismissed_without_deleting_run_or_dedup() -> Result<
     })?;
     let trigger = hub.create_trigger(&NewHubTrigger {
         agent_id: agent.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Webhook,
         spec: "secret".to_string(),
         auth_mode: HubWebhookAuthMode::Bearer,
@@ -2367,9 +2448,9 @@ fn workspace_dispatch_hold_round_trips() -> Result<()> {
 #[test]
 fn connector_config_merge_delivery_and_pending_run_queries() -> Result<()> {
     use meerai_store::{
-        HubAgentRole, HubAgentState, HubConnectorItemKind, HubConnectorItemStatus, HubCostWindow,
-        HubNotifyMode, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubConnectorItem,
-        NewHubWorkspace,
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubConnectorItemKind,
+        HubConnectorItemStatus, HubCostWindow, HubNotifyMode, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubConnectorItem, NewHubWorkspace,
     };
     use std::collections::BTreeMap;
 
@@ -2394,7 +2475,10 @@ fn connector_config_merge_delivery_and_pending_run_queries() -> Result<()> {
         name: "orch".to_string(),
         workspace: ws.to_string(),
         role: HubAgentRole::Orchestrator,
+        worker_type: None,
+        lifecycle: HubAgentLifecycle::Orchestrator,
         state: HubAgentState::Active,
+        idle_ttl_secs: None,
         managed_by: None,
         agent_definition: None,
         instructions: None,
@@ -2472,5 +2556,334 @@ fn connector_config_merge_delivery_and_pending_run_queries() -> Result<()> {
     assert_eq!(pending_runs[0].short_id, item.short_id);
     assert!(hub.resolve_connector_item(&item.short_id, HubConnectorItemStatus::Resolved)?);
     assert!(hub.list_pending_connector_items_by_run("run-1")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn v18_to_v19_migration_preserves_rows_and_foreign_keys() -> Result<()> {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join("v18.db");
+    let conn = rusqlite::Connection::open(&db_path)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    for sql in [
+        include_str!("../src/v1.sql"),
+        include_str!("../src/v2.sql"),
+        include_str!("../src/v3.sql"),
+        include_str!("../src/v4.sql"),
+        include_str!("../src/v5.sql"),
+        include_str!("../src/v6.sql"),
+        include_str!("../src/v7.sql"),
+        include_str!("../src/v8.sql"),
+        include_str!("../src/v9.sql"),
+        include_str!("../src/v10.sql"),
+        include_str!("../src/v11.sql"),
+        include_str!("../src/v12.sql"),
+        include_str!("../src/v13.sql"),
+        include_str!("../src/v14.sql"),
+        include_str!("../src/v15.sql"),
+        include_str!("../src/v16.sql"),
+        include_str!("../src/v17.sql"),
+        include_str!("../src/v18.sql"),
+    ] {
+        conn.execute_batch(sql)?;
+    }
+    conn.execute_batch(
+        "PRAGMA user_version = 18;
+         INSERT INTO hub_agents (
+             id, name, workspace, agent_definition, instructions, provider, model,
+             approval_mode, tool_profile, allowed_tools_json, permissions_yaml, capabilities_json,
+             workspace_isolation, run_deadline_secs, max_cost_usd, cost_window, max_concurrency,
+             role, managed_by, notify_manager, state, effort, temperature, created_at_ms, updated_at_ms
+         ) VALUES
+         ('orch-1', 'ws-orch', '/tmp/mig-ws', NULL, NULL, NULL, NULL, 'auto', 'full', NULL, NULL, NULL,
+          'shared_lock', 1800, NULL, 'lifetime', NULL, 'orchestrator', NULL, 'always', 'active', NULL, NULL, 1, 1),
+         ('wrk-1', 'ws-worker', '/tmp/mig-ws', 'explorer', NULL, NULL, NULL, 'ask', 'readonly', NULL, NULL, NULL,
+          'shared_lock', 600, NULL, 'lifetime', NULL, 'worker', 'orch-1', 'always', 'active', NULL, NULL, 1, 1);
+         INSERT INTO sessions (id, project_root, cwd, title, created_at_ms, updated_at_ms)
+         VALUES ('sess-1', '/tmp/mig-ws', '/tmp/mig-ws', 'Legacy session', 1, 1);
+         INSERT INTO hub_runs (
+             id, agent_id, trigger_id, task_id, parent_run_id, chain_depth, session_id, prompt,
+             origin, state, parked_reason, started_at_ms, ended_at_ms, last_event_at_ms, est_cost_usd, error, dismissed_at_ms
+         ) VALUES (
+             'run-1', 'wrk-1', NULL, NULL, NULL, 0, 'sess-1', 'hello', 'manual', 'done', NULL, 10, 20, 20, 0.01, NULL, NULL
+         );
+         INSERT INTO hub_triggers (
+             id, agent_id, kind, spec, auth_mode, prompt, enabled, next_fire_ms, timezone, created_at_ms, updated_at_ms
+         ) VALUES (
+             'trig-1', 'wrk-1', 'webhook', '', 'bearer', 'ping', 1, NULL, NULL, 1, 1
+         );
+         INSERT INTO project_memories (
+             id, project_root, kind, title, body, source_session_id, pinned, created_at_ms, updated_at_ms
+         ) VALUES (
+             'mem-1', '/tmp/mig-ws', 'fact', 'Legacy fact', 'Stored in v18', NULL, 0, 1, 1
+         );",
+    )?;
+    drop(conn);
+
+    let store = Store::open(&db_path)?;
+    let verify_conn = rusqlite::Connection::open(&db_path)?;
+    let mut fk_stmt = verify_conn.prepare("PRAGMA foreign_key_check")?;
+    let fk_rows: Vec<String> = fk_stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    assert!(fk_rows.is_empty(), "foreign_key_check failed: {fk_rows:?}");
+    let version: i64 = verify_conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!(version, 20);
+
+    let hub = store.hub();
+    let orch = hub.get_agent("orch-1")?.unwrap();
+    assert_eq!(
+        orch.lifecycle,
+        meerai_store::HubAgentLifecycle::Orchestrator
+    );
+    assert_eq!(orch.worker_type, None);
+    let wrk = hub.get_agent("wrk-1")?.unwrap();
+    assert_eq!(wrk.lifecycle, meerai_store::HubAgentLifecycle::Ephemeral);
+    assert_eq!(wrk.worker_type.as_deref(), Some("explorer"));
+    assert_eq!(wrk.idle_ttl_secs, Some(300));
+    let runs = hub.list_runs(Some("/tmp/mig-ws"), Some("wrk-1"), 10)?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, "run-1");
+    let trig = hub.get_trigger("trig-1")?.unwrap();
+    assert_eq!(trig.workspace.as_deref(), Some("/tmp/mig-ws"));
+    let mems = store
+        .memories()
+        .list_in_scope("/tmp/mig-ws", &meerai_store::MemoryScope::Workspace)?;
+    assert_eq!(mems.len(), 1);
+    assert_eq!(mems[0].scope, meerai_store::MemoryScope::Workspace);
+    Ok(())
+}
+
+#[test]
+fn soft_termination_preserves_runs_and_allows_name_reuse() -> Result<()> {
+    use meerai_store::{
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode, HubRunOrigin,
+        HubRunState, HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubRun,
+    };
+
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join("soft-term.db");
+    let store = Store::open(&db_path)?;
+    let hub = store.hub();
+    let make_worker = |name: &str| NewHubAgent {
+        name: name.to_string(),
+        workspace: "/tmp/ws-term".to_string(),
+        role: HubAgentRole::Worker,
+        worker_type: Some("explorer".to_string()),
+        lifecycle: HubAgentLifecycle::Ephemeral,
+        state: HubAgentState::Active,
+        idle_ttl_secs: Some(60),
+        managed_by: None,
+        agent_definition: Some("explorer".to_string()),
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "ask".to_string(),
+        tool_profile: HubToolProfile::Readonly,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 600,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    };
+    let w1 = hub.create_agent(&make_worker("exp-reuse"))?;
+    let conn = Connection::open(&db_path)?;
+    conn.execute(
+        "INSERT INTO sessions (id, project_root, cwd, title, agent_id, created_at_ms, updated_at_ms)
+         VALUES ('s-term-1', '/tmp/ws-term', '/tmp/ws-term', 'Explore auth', ?1, 1, 1)",
+        [&w1.id],
+    )?;
+    drop(conn);
+    let _run = hub.create_run(&NewHubRun {
+        agent_id: w1.id.clone(),
+        trigger_id: None,
+        task_id: None,
+        parent_run_id: None,
+        chain_depth: 0,
+        session_id: "s-term-1".to_string(),
+        prompt: "inspect auth".to_string(),
+        origin: HubRunOrigin::Manual,
+        state: HubRunState::Done,
+    })?;
+
+    let terminated = hub.terminate_agent(&w1.id, 123_456)?.unwrap();
+    assert_eq!(terminated.state, HubAgentState::Terminated);
+    assert_eq!(terminated.terminated_at_ms, Some(123_456));
+    assert!(hub.list_agents(Some("/tmp/ws-term"))?.is_empty());
+    let all = hub.list_agents_including_terminated(Some("/tmp/ws-term"))?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].state, HubAgentState::Terminated);
+    assert_eq!(
+        hub.list_runs(Some("/tmp/ws-term"), Some(&w1.id), 10)?.len(),
+        1
+    );
+
+    let w2 = hub.create_agent(&make_worker("exp-reuse"))?;
+    assert_ne!(w1.id, w2.id);
+    assert_eq!(hub.list_agents(Some("/tmp/ws-term"))?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn memory_scopes_isolate_list_search_prompt_and_compaction() -> Result<()> {
+    use meerai_store::{MemoryScope, NewProjectMemory, ProjectMemoryKind};
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("mem-scope.db"))?;
+    let repo = store.memories();
+    let ws = "/tmp/ws-mem";
+    let exp_scope = MemoryScope::WorkerType("explorer".to_string());
+    let imp_scope = MemoryScope::WorkerType("implementer".to_string());
+
+    repo.insert(&NewProjectMemory {
+        project_root: ws.to_string(),
+        scope: MemoryScope::Workspace,
+        kind: ProjectMemoryKind::Decision,
+        title: "Workspace auth".to_string(),
+        body: "Global token policy".to_string(),
+        source_session_id: None,
+        pinned: true,
+    })?;
+    repo.insert(&NewProjectMemory {
+        project_root: ws.to_string(),
+        scope: exp_scope.clone(),
+        kind: ProjectMemoryKind::Fact,
+        title: "Auth file".to_string(),
+        body: "Auth lives in auth.rs".to_string(),
+        source_session_id: None,
+        pinned: true,
+    })?;
+    repo.insert(&NewProjectMemory {
+        project_root: ws.to_string(),
+        scope: exp_scope.clone(),
+        kind: ProjectMemoryKind::Fact,
+        title: "Auth file".to_string(),
+        body: "Auth lives in auth.rs and oauth.rs".to_string(),
+        source_session_id: None,
+        pinned: false,
+    })?;
+    repo.insert(&NewProjectMemory {
+        project_root: ws.to_string(),
+        scope: imp_scope.clone(),
+        kind: ProjectMemoryKind::Progress,
+        title: "Build".to_string(),
+        body: "Tests passed".to_string(),
+        source_session_id: None,
+        pinned: true,
+    })?;
+
+    assert_eq!(repo.list_in_scope(ws, &MemoryScope::Workspace)?.len(), 1);
+    assert_eq!(repo.list_in_scope(ws, &exp_scope)?.len(), 2);
+    assert_eq!(repo.list_in_scope(ws, &imp_scope)?.len(), 1);
+    assert_eq!(repo.search_in_scope(ws, &exp_scope, "auth.rs")?.len(), 2);
+    assert!(repo.search_in_scope(ws, &imp_scope, "auth.rs")?.is_empty());
+
+    let exp_prompt = repo.prompt_block_in_scope(ws, &exp_scope, 2048)?.unwrap();
+    assert!(exp_prompt.contains("Auth lives in auth.rs"));
+    assert!(!exp_prompt.contains("Tests passed"));
+    let imp_prompt = repo.prompt_block_in_scope(ws, &imp_scope, 2048)?.unwrap();
+    assert!(imp_prompt.contains("Tests passed"));
+    assert!(!imp_prompt.contains("Auth lives in auth.rs"));
+
+    let outcome = repo.compact_deterministic_in_scope(ws, &exp_scope, true)?;
+    assert_eq!(outcome.before_count, 2);
+    assert_eq!(outcome.after_count, 1);
+    assert_eq!(repo.list_in_scope(ws, &MemoryScope::Workspace)?.len(), 1);
+    assert_eq!(repo.list_in_scope(ws, &imp_scope)?.len(), 1);
+
+    let counts = repo.count_by_scope(ws)?;
+    assert_eq!(counts.get("workspace").copied(), Some(1));
+    assert_eq!(counts.get("worker_type:explorer").copied(), Some(1));
+    assert_eq!(counts.get("worker_type:implementer").copied(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn v20_prune_terminated_agents_excludes_escalated_and_pending_env_requests() -> Result<()> {
+    use meerai_store::{
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubEnvRequestKind,
+        HubEnvRequestStatus, HubNotifyMode, HubPermissionRequestKind, HubPermissionRequestStatus,
+        HubToolProfile, HubWorkspaceIsolation, NewHubAgent, NewHubEnvRequest,
+        NewHubPermissionRequest,
+    };
+
+    let dir = TempDir::new()?;
+    let store = Store::open(dir.path().join("store.db"))?;
+    let hub = store.hub();
+    let ws = "/tmp/ws-prune";
+    hub.register_workspace(ws)?;
+
+    let mk_agent = |name: &str| {
+        hub.create_agent(&NewHubAgent {
+            name: name.into(),
+            workspace: ws.into(),
+            role: HubAgentRole::Worker,
+            worker_type: Some("implementer".into()),
+            lifecycle: HubAgentLifecycle::Ephemeral,
+            state: HubAgentState::Terminated,
+            idle_ttl_secs: Some(300),
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider: None,
+            model: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 600,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
+    };
+
+    let prunable = mk_agent("prunable")?;
+    let with_escalated = mk_agent("with-escalated")?;
+    let with_env = mk_agent("with-env")?;
+
+    let perm = hub.create_permission_request(&NewHubPermissionRequest {
+        workspace: ws.into(),
+        worker_id: with_escalated.id.clone(),
+        worker_name: with_escalated.name.clone(),
+        session_id: Some("s-esc".into()),
+        kind: HubPermissionRequestKind::Network,
+        target: "example.com".into(),
+        requested_level: "allow".into(),
+        reason: "need network".into(),
+        status: HubPermissionRequestStatus::Escalated,
+    })?;
+    assert_eq!(perm.status, HubPermissionRequestStatus::Escalated);
+
+    hub.create_env_request(&NewHubEnvRequest {
+        workspace: ws.into(),
+        worker_id: with_env.id.clone(),
+        worker_name: with_env.name.clone(),
+        session_id: None,
+        key: "SECRET_KEY".into(),
+        description: "needed".into(),
+        is_secret: true,
+        kind: HubEnvRequestKind::ProvideAndGrant,
+        reason: "need secret".into(),
+        status: HubEnvRequestStatus::PendingUser,
+        target_agent_id: Some(with_env.id.clone()),
+    })?;
+
+    let pruned = hub.prune_terminated_agents_without_runs(u64::MAX)?;
+    assert!(pruned >= 1);
+    assert!(hub.get_agent(&prunable.id)?.is_none());
+    assert!(hub.get_agent(&with_escalated.id)?.is_some());
+    assert!(hub.get_agent(&with_env.id)?.is_some());
     Ok(())
 }

@@ -179,31 +179,9 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Add the Wasm target
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: "12"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
-
-      - name: Build the browser bundle
+      - name: Build release binary with the daemon API feature
         shell: bash
-        run: |
-          set -euo pipefail
-          python_command="$(command -v python3 || command -v python)"
-          "$python_command" scripts/build-web.py
-
-      - name: Build release binary with the web feature
-        shell: bash
-        run: cargo build --release --locked -p meerai-cli --features web --target "${{ matrix.target }}"
+        run: cargo build --release --locked -p meerai-cli --features daemon --target "${{ matrix.target }}"
 
       - name: Sign macOS binary
         if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
@@ -393,5 +371,5 @@ jobs:
             echo ""
             echo "- Workspace version: \`$VERSION\`"
             echo "- Commits since ${{ needs.release-notes.outputs.previous_tag || 'the start of history' }}: $COMMITS"
-            echo "- Artifacts: web-enabled TUI + browser companion (\`--features web\`)"
+            echo "- Artifacts: TUI + headless Agent/Hub daemon (\`--features daemon\`)"
           } >> "$GITHUB_STEP_SUMMARY"

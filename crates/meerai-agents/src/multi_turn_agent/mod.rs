@@ -49,7 +49,8 @@ use crate::intercept::{
 };
 use crate::redact::{SecretValuesProvider, redact_run_with_secrets, redact_text_with_secrets};
 use crate::subagent::{
-    SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate, SubagentToolFactory, SubagentToolset,
+    ParentPolicySnapshot, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate, SubagentToolFactory,
+    SubagentToolset,
 };
 
 use meerai_core::prompt::{
@@ -473,6 +474,12 @@ pub(super) struct ProjectionOverrides {
     pub(super) pinned_turns: Option<Vec<TurnId>>,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct AutoTitlePlan {
+    pub(super) provisional_to_write: Option<String>,
+    pub(super) summarize_expected_title: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct MultiTurnAgentConfig {
     pub max_cycles: usize,
@@ -548,8 +555,7 @@ pub struct MultiTurnAgent {
     pub(in crate::multi_turn_agent) failure_tracker: FailureTracker,
     pub(in crate::multi_turn_agent) read_tracker: ReadTracker,
     pub(super) injected_instruction_dirs: HashSet<PathBuf>,
-    pub(super) outside_read_grants: HashMap<PathBuf, GrantScope>,
-    pub(super) outside_write_grants: HashMap<PathBuf, GrantScope>,
+    pub(in crate::multi_turn_agent) outside_grants: tools::OutsideGrants,
     pub(super) sandbox_escape_grants: HashMap<String, GrantScope>,
     pub(super) interceptors: Vec<SharedInterceptor>,
     pub(super) question_cancels: usize,
@@ -622,8 +628,7 @@ impl MultiTurnAgent {
             failure_tracker: FailureTracker::default(),
             read_tracker: ReadTracker::default(),
             injected_instruction_dirs: HashSet::new(),
-            outside_read_grants: HashMap::new(),
-            outside_write_grants: HashMap::new(),
+            outside_grants: tools::OutsideGrants::default(),
             sandbox_escape_grants: HashMap::new(),
             interceptors: vec![Arc::new(crate::checkpoint::CheckpointInterceptor)],
             question_cancels: 0,
@@ -947,6 +952,8 @@ impl MultiTurnAgent {
         let (grant_tx, mut grant_rx) = mpsc::unbounded_channel();
         let (budget_tx, mut budget_rx) = mpsc::unbounded_channel();
         let bridge = SubagentBridge {
+            parent_agent_id: harness.agent_id.clone(),
+            parent_session: Some(harness.session.clone()),
             event_tx: event_tx.clone(),
             approval_tx,
             usage_tx,
@@ -954,27 +961,11 @@ impl MultiTurnAgent {
             budget_tx,
             cancel: cancel.clone(),
             turn_deadline: None,
-            parent_session: Some(harness.session.clone()),
-            parent_policy_mode: harness.policy.mode(),
-            parent_policy_rules: harness.policy.rules().to_vec(),
-            parent_agent_rules: harness.policy.agent_rules().to_vec(),
-            parent_tool_rules: harness.policy.tool_rules().to_vec(),
-            parent_capability_allows: harness.policy.capability_allows().to_vec(),
-            parent_default_sensitive_rules: harness.policy.default_sensitive_rules_enabled(),
-            parent_policy_grants: harness.policy.grants(),
-            workspace_root: harness.policy.workspace_root().to_path_buf(),
-            parent_workspace_roots: harness
-                .policy
-                .workspace_roots()
-                .into_iter()
-                .map(std::path::Path::to_path_buf)
-                .collect(),
-            parent_dir_rules: harness.policy.dir_rules().to_vec(),
+            policy: ParentPolicySnapshot::from_policy(&harness.policy),
             parent_harness_config: harness.config.clone(),
+            routing: harness.routing.clone(),
             parent_used_tokens: self.cumulative_usage_tokens(),
             shared_used_tokens: Arc::clone(self.token_counter.used()),
-            routing: harness.routing.clone(),
-            parent_agent_id: harness.agent_id.clone(),
         };
 
         let mut toolset =
@@ -1524,11 +1515,10 @@ impl MultiTurnAgent {
             .unwrap_or(0)
     }
 
-    pub(super) fn new_session_title(&self, prompt: &str) -> Option<String> {
-        let harness = self.harness.as_ref()?;
-        if harness.session.meta().title.is_some() {
-            return None;
-        }
+    pub(super) fn auto_title_plan(&self, prompt: &str) -> AutoTitlePlan {
+        let Some(harness) = self.harness.as_ref() else {
+            return AutoTitlePlan::default();
+        };
         let has_user_message = harness.session.events().iter().any(|logged| {
             matches!(
                 &logged.event,
@@ -1539,9 +1529,29 @@ impl MultiTurnAgent {
             )
         });
         if has_user_message {
-            return None;
+            return AutoTitlePlan::default();
         }
-        instructions::session_title(prompt)
+        let existing = harness.session.meta().title;
+        let provisional_to_write = if existing.is_none() {
+            instructions::session_title(prompt)
+        } else {
+            None
+        };
+        let summarize_expected_title = if !harness.config.auto_title {
+            None
+        } else {
+            match existing {
+                None => Some(provisional_to_write.clone()),
+                Some(ref current) if instructions::is_provisional_prompt_title(current, prompt) => {
+                    Some(Some(current.clone()))
+                }
+                Some(_) => None,
+            }
+        };
+        AutoTitlePlan {
+            provisional_to_write,
+            summarize_expected_title,
+        }
     }
 
     pub(super) fn reload_config(
@@ -1554,19 +1564,24 @@ impl MultiTurnAgent {
         if let Some(harness) = self.harness.as_mut() {
             let mode = harness.policy.mode();
             let workspace = harness.policy.workspace_root().to_path_buf();
-            let extra_roots = harness.policy.extra_workspace_roots().to_vec();
+            let extra_roots = harness.policy.extra_roots().to_vec();
             let default_sensitive = harness.policy.default_sensitive_rules_enabled();
             let dir_rules = harness.policy.dir_rules().to_vec();
             let tool_rules = harness.policy.tool_rules().to_vec();
             let capability_allows = harness.policy.capability_allows().to_vec();
             let agent_rules = harness.policy.agent_rules().to_vec();
+            let session_artifact_owner =
+                harness.policy.session_artifact_owner().map(str::to_string);
             let mut policy = PolicyEngine::new(mode)
                 .with_workspace_root(workspace)
-                .with_extra_workspace_roots(extra_roots)
+                .with_extra_roots(extra_roots)
                 .with_default_sensitive_rules(default_sensitive)
                 .with_dir_rules(dir_rules)
                 .with_tool_rules(tool_rules)
                 .with_capability_allows(capability_allows);
+            if let Some(owner) = session_artifact_owner {
+                policy = policy.with_session_artifact_owner(owner);
+            }
             if let Some(rules) = rules {
                 policy = policy.with_rules(rules);
             }
@@ -1576,6 +1591,7 @@ impl MultiTurnAgent {
             harness.policy = policy;
             let token_pricing = harness.config.token_pricing;
             let plan_usage = harness.config.plan_usage;
+            let auto_title = harness.config.auto_title;
             let context_window = harness.config.context_window_tokens;
             let routing = harness.config.routing.clone();
             harness.config = HarnessConfig::from_context_settings(context.as_ref());
@@ -1584,6 +1600,7 @@ impl MultiTurnAgent {
             }
             harness.config.token_pricing = token_pricing;
             harness.config.plan_usage = plan_usage;
+            harness.config.auto_title = auto_title;
             harness.config.routing = routing;
             if context
                 .as_ref()
@@ -1668,8 +1685,8 @@ impl MultiTurnAgent {
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
-        self.outside_read_grants.clear();
-        self.outside_write_grants.clear();
+        self.outside_grants.clear();
+        self.outside_grants.sync_to(&self.tools, &[]);
         self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.auto_approved_notified = false;
@@ -1707,8 +1724,8 @@ impl MultiTurnAgent {
         self.failure_tracker = FailureTracker::default();
         self.read_tracker = ReadTracker::default();
         self.injected_instruction_dirs.clear();
-        self.outside_read_grants.clear();
-        self.outside_write_grants.clear();
+        self.outside_grants.clear();
+        self.outside_grants.sync_to(&self.tools, &[]);
         self.sandbox_escape_grants.clear();
         self.question_cancels = 0;
         self.last_prompt_tokens = None;

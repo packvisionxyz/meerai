@@ -58,7 +58,10 @@ pub struct WorkspaceBudgetConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceCronConfig {
     pub id: String,
+    #[serde(default)]
     pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_type: Option<String>,
     pub spec: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
@@ -154,7 +157,7 @@ pub fn render_workspace_config_jsonc(
     let crons_json = serde_json::to_string_pretty(&normalized.crons)?;
     let crons_indented = indent_tail(&crons_json, "  ");
     let example_block = if include_cron_example && normalized.crons.is_empty() {
-        "  // Example cron entry:\n  // {\n  //   \"id\": \"daily-digest\",\n  //   \"agent\": \"my-worker\",\n  //   \"spec\": \"0 9 * * *\",\n  //   \"timezone\": \"Asia/Ho_Chi_Minh\",\n  //   \"prompt\": \"Summarize today's open tasks.\",\n  //   \"enabled\": true\n  // }\n"
+        "  // Example cron entry:\n  // {\n  //   \"id\": \"daily-digest\",\n  //   \"worker_type\": \"explorer\",\n  //   \"spec\": \"0 9 * * *\",\n  //   \"timezone\": \"Asia/Ho_Chi_Minh\",\n  //   \"prompt\": \"Summarize today's open tasks.\",\n  //   \"enabled\": true\n  // }\n"
     } else {
         ""
     };

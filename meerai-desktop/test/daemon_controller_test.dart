@@ -8,11 +8,11 @@ import 'package:meerai_desktop/config/server_config.dart';
 import 'package:meerai_desktop/daemon/daemon_client.dart';
 import 'package:meerai_desktop/daemon/daemon_controller.dart';
 import 'package:meerai_desktop/daemon/secret_store.dart';
-import 'package:meerai_desktop/daemon/web_lock.dart';
+import 'package:meerai_desktop/daemon/daemon_lock.dart';
 
 class FakeSecretStore implements OperatorSecretStore {
   FakeSecretStore({this.keychainAvailable = true, String? initialSecret})
-      : _secret = initialSecret;
+    : _secret = initialSecret;
 
   bool keychainAvailable;
   String? _secret;
@@ -47,11 +47,11 @@ class FakeSecretStore implements OperatorSecretStore {
   }
 }
 
-class FakeWebLockReader implements WebLockReader {
-  WebLockInfo? nextLock;
+class FakeDaemonLockReader implements DaemonLockReader {
+  DaemonLockInfo? nextLock;
 
   @override
-  Future<WebLockInfo?> read(String path) async => nextLock;
+  Future<DaemonLockInfo?> read(String path) async => nextLock;
 }
 
 class FakeDaemonProcessHandle implements DaemonProcessHandle {
@@ -91,7 +91,7 @@ class FakeDaemonProcessHandle implements DaemonProcessHandle {
 
 class FakeProcessStarter implements DaemonProcessStarter {
   final List<({String exe, List<String> args, Map<String, String>? env})>
-      starts = [];
+  starts = [];
   final List<({String exe, List<String> args})> runs = [];
   FakeDaemonProcessHandle nextHandle = FakeDaemonProcessHandle();
   int nextRunExitCode = 0;
@@ -121,10 +121,13 @@ class FakeDaemonApiClient implements DaemonApiClient {
   DaemonStatusFetchResult statusResult =
       const DaemonStatusFetchResult.unreachable();
   int? pendingCount = 0;
-  String? nextBootstrapToken = 'bootstrap-tok-123';
   final hubEventsController = StreamController<String>.broadcast();
-  JwksTestResult jwksResult =
-      const JwksTestResult(ok: true, message: 'ok', keyCount: 2, elapsedMs: 12);
+  JwksTestResult jwksResult = const JwksTestResult(
+    ok: true,
+    message: 'ok',
+    keyCount: 2,
+    elapsedMs: 12,
+  );
 
   @override
   void close() {
@@ -138,29 +141,19 @@ class FakeDaemonApiClient implements DaemonApiClient {
   Future<int?> fetchHubPendingCount(
     int port, {
     OperatorCredentials? credentials,
-  }) async =>
-      pendingCount;
+  }) async => pendingCount;
 
   @override
   Future<DaemonStatusFetchResult> fetchStatus(
     int port, {
     OperatorCredentials? credentials,
-  }) async =>
-      statusResult;
-
-  @override
-  Future<String?> issueBootstrapToken(
-    int port, {
-    required OperatorCredentials credentials,
-  }) async =>
-      nextBootstrapToken;
+  }) async => statusResult;
 
   @override
   Stream<String> subscribeHubEvents(
     int port, {
     OperatorCredentials? credentials,
-  }) =>
-      hubEventsController.stream;
+  }) => hubEventsController.stream;
 
   @override
   Future<JwksTestResult> testCloudflareJwks(String teamDomain) async =>
@@ -185,13 +178,12 @@ void main() {
     }
   });
 
-  test('AC-6: startServer saves workspace/port, passes env secret, opens bootstrap Hub URL',
-      () async {
+  test('AC-6: startServer saves workspace/port, passes env secret, opens bootstrap Hub URL', () async {
     final workspaceDir = await Directory('${tempDir.path}/ws').create();
     final api = FakeDaemonApiClient();
     final secrets = FakeSecretStore();
     final starter = FakeProcessStarter();
-    final locks = FakeWebLockReader();
+    final locks = FakeDaemonLockReader();
     final launched = <Uri>[];
 
     starter.onStart = (_) {
@@ -237,10 +229,7 @@ void main() {
     expect(controller.status, DaemonStatus.stopped);
 
     final errors = await controller.saveConfig(
-      ServerConfig(
-        port: 29123,
-        defaultWorkspace: workspaceDir.path,
-      ),
+      ServerConfig(port: 29123, defaultWorkspace: workspaceDir.path),
     );
     expect(errors, isEmpty);
 
@@ -249,29 +238,28 @@ void main() {
     expect(controller.ownership, DaemonOwnership.managed);
     expect(secrets.generateCount, 1);
     expect(starter.starts, hasLength(1));
-    expect(
-      starter.starts.first.args,
-      ['daemon', 'start', '--workspace', workspaceDir.path],
-    );
+    expect(starter.starts.first.args, [
+      'daemon',
+      'start',
+      '--workspace',
+      workspaceDir.path,
+    ]);
     expect(
       starter.starts.first.env?['MEERAI_SERVE_SECRET'],
       'generated-strong-secret-1',
     );
 
-    final opened = await controller.openHub();
-    expect(opened, isTrue);
-    expect(launched, hasLength(1));
     expect(
-      launched.single.toString(),
-      'http://127.0.0.1:29123/api/auth/bootstrap?token=bootstrap-tok-123&next=%2F%23%2Fhub',
+      controller.serverTarget.baseUri.toString(),
+      'http://127.0.0.1:29123',
     );
+    expect(launched, isEmpty);
 
     await controller.stopServer();
     await starter.nextHandle.disposeControllers();
   });
 
-  test('AC-6 failure: daemon exiting early enters Error state with stderr log line',
-      () async {
+  test('AC-6 failure: daemon exiting early enters Error state with stderr log line', () async {
     final api = FakeDaemonApiClient();
     final secrets = FakeSecretStore(initialSecret: 'existing-secret-123');
     final starter = FakeProcessStarter();
@@ -279,7 +267,9 @@ void main() {
     starter.nextHandle = handle;
     starter.onStart = (h) {
       Future<void>.microtask(() {
-        h.stderrController.add('Error: address already in use (127.0.0.1:28860)');
+        h.stderrController.add(
+          'Error: address already in use (127.0.0.1:28860)',
+        );
         h.exitCompleter.complete(1);
       });
     };
@@ -288,7 +278,7 @@ void main() {
       paths: paths,
       apiClient: api,
       secretStore: secrets,
-      lockReader: FakeWebLockReader(),
+      lockReader: FakeDaemonLockReader(),
       processStarter: starter,
       binaryResolver: () async => '/usr/local/bin/meerai',
       healthPollInterval: const Duration(milliseconds: 5),
@@ -307,8 +297,7 @@ void main() {
     await handle.disposeControllers();
   });
 
-  test('AC-7: detects live external web.lock server and stops cleanly without spawning duplicate',
-      () async {
+  test('AC-7: detects live external daemon.lock server and stops cleanly without spawning duplicate', () async {
     final api = FakeDaemonApiClient()
       ..health = const HealthInfo(
         status: 'ok',
@@ -316,8 +305,8 @@ void main() {
         port: 28860,
         hubEnabled: true,
       );
-    final locks = FakeWebLockReader()
-      ..nextLock = const WebLockInfo(
+    final locks = FakeDaemonLockReader()
+      ..nextLock = const DaemonLockInfo(
         pid: 4444,
         port: 28860,
         startedAtMs: 12345,
@@ -353,8 +342,7 @@ void main() {
     expect(controller.ownership, DaemonOwnership.none);
   });
 
-  test('AC-8: pending Hub items trigger NeedsAttention and SSE update; quit respects quit_behavior',
-      () async {
+  test('AC-8: pending Hub items trigger NeedsAttention and SSE update; quit respects quit_behavior', () async {
     final api = FakeDaemonApiClient()..pendingCount = 0;
     final starter = FakeProcessStarter();
     final handle = FakeDaemonProcessHandle(pid: 5555);
@@ -373,7 +361,7 @@ void main() {
       paths: paths,
       apiClient: api,
       secretStore: FakeSecretStore(initialSecret: 'secret-value-1234'),
-      lockReader: FakeWebLockReader(),
+      lockReader: FakeDaemonLockReader(),
       processStarter: starter,
       binaryResolver: () async => '/usr/local/bin/meerai',
       urlLauncher: (uri) async {
@@ -396,11 +384,7 @@ void main() {
     expect(controller.status, DaemonStatus.runningNeedsAttention);
     expect(controller.pendingHubCount, 2);
 
-    await controller.openHubInbox();
-    expect(
-      launched.single.toString(),
-      'http://127.0.0.1:28860/api/auth/bootstrap?token=bootstrap-tok-123&next=%2F%23%2Fhub%2Fops',
-    );
+    expect(launched, isEmpty);
 
     await controller.saveConfig(
       controller.config.copyWith(quitBehavior: QuitBehavior.detachServer),
@@ -412,7 +396,7 @@ void main() {
       paths: paths,
       apiClient: api,
       secretStore: FakeSecretStore(initialSecret: 'secret-value-1234'),
-      lockReader: FakeWebLockReader(),
+      lockReader: FakeDaemonLockReader(),
       processStarter: starter,
       binaryResolver: () async => '/usr/local/bin/meerai',
       healthPollInterval: const Duration(milliseconds: 5),
@@ -430,5 +414,57 @@ void main() {
 
     await handle.disposeControllers();
     await handle2.disposeControllers();
+  });
+
+  test('initialize(autoStartLocal: true) starts local daemon even when autostartServer is false', () async {
+    final api = FakeDaemonApiClient();
+    final starter = FakeProcessStarter();
+    final handle = FakeDaemonProcessHandle(pid: 7777);
+    starter.nextHandle = handle;
+    starter.onStart = (_) {
+      api.health = const HealthInfo(
+        status: 'ok',
+        exposure: 'local_only',
+        port: 28860,
+        hubEnabled: true,
+      );
+      api.statusResult = DaemonStatusFetchResult.ok(
+        const DaemonStatusInfo(
+          pid: 7777,
+          version: '0.4.1',
+          exposure: 'local_only',
+          bindAddr: '127.0.0.1:28860',
+          port: 28860,
+          publicOrigins: [],
+          authMode: 'basic',
+          cloudflareAccessEnabled: false,
+          hubEnabled: true,
+          configDir: '/tmp/cfg',
+          agentVaultMode: 'keychain',
+          hubVaultMode: 'keychain',
+          startedAtMs: 1000,
+        ),
+      );
+    };
+
+    final controller = DaemonController(
+      paths: paths,
+      apiClient: api,
+      secretStore: FakeSecretStore(initialSecret: 'secret-value-1234'),
+      lockReader: FakeDaemonLockReader(),
+      processStarter: starter,
+      binaryResolver: () async => '/usr/local/bin/meerai',
+      healthPollInterval: const Duration(milliseconds: 5),
+      backgroundPollInterval: const Duration(minutes: 10),
+    );
+    addTearDown(controller.dispose);
+
+    expect(controller.config.autostartServer, isFalse);
+    await controller.initialize(autoStartLocal: true);
+
+    expect(starter.starts, hasLength(1));
+    expect(controller.isRunning, isTrue);
+
+    await handle.disposeControllers();
   });
 }

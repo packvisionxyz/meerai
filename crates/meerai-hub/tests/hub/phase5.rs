@@ -2256,6 +2256,8 @@ async fn update_trigger_preserves_webhook_token_and_enforces_same_workspace() {
     let created = runner
         .create_trigger(CreateTriggerRequest {
             agent_id: a1.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             prompt: "initial".into(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::HfModalTab;
 
 pub(super) fn render_provider_modal(
     app: &mut AppState,
@@ -123,6 +124,7 @@ pub(super) fn render_provider_modal(
             let footer = Paragraph::new(key_hints_line(&[
                 ("Enter", "configure"),
                 ("ctrl+n", "custom"),
+                ("ctrl+f", "hf"),
                 ("ctrl+e", "edit"),
                 ("ctrl+d", "delete"),
                 ("Esc", "close"),
@@ -328,6 +330,758 @@ pub(super) fn render_provider_modal(
                 ])),
                 rows[2],
             );
+        }
+        ActiveModal::LlamaServerStopConfirm => {
+            let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Stop managed llama-server?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            let pid_text = app
+                .llama_server_status
+                .as_ref()
+                .and_then(|status| status.pid)
+                .map(|pid| format!(" (pid {pid})"))
+                .unwrap_or_default();
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Stop the managed llama-server process{pid_text}? Active requests will fail."
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[("y/Enter", "stop"), ("n/Esc", "cancel")])),
+                rows[2],
+            );
+        }
+        ActiveModal::LlamaServerLogs { scroll } => {
+            let popup = centered_rect(area, 82, 76, 56, 14);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "llama-server logs", true);
+            let status = app.llama_server_status.as_ref();
+            let state_text = match status.map(|s| s.state) {
+                Some(meerai_common::llama_cpp::LlamaServerRunState::RunningManaged) => {
+                    match status.and_then(|s| s.pid) {
+                        Some(pid) => format!("running (managed, pid {pid})"),
+                        None => "running (managed)".to_string(),
+                    }
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::RunningExternal) => {
+                    "running (external)".to_string()
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::Starting) => {
+                    "starting...".to_string()
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::Failed) => "failed".to_string(),
+                Some(meerai_common::llama_cpp::LlamaServerRunState::Stopped) | None => {
+                    "stopped".to_string()
+                }
+            };
+            let cfg_line = status
+                .and_then(|s| s.config_path.as_deref())
+                .unwrap_or("models.ini (unavailable)");
+            let mut meta_lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        "Status: ",
+                        Style::default()
+                            .fg(theme::p().muted)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(state_text, Style::default().fg(theme::p().text)),
+                ]),
+                Line::from(Span::styled(
+                    format!("Config: {cfg_line}"),
+                    Style::default().fg(theme::p().faint),
+                )),
+            ];
+            if let Some(cache_dir) = status.and_then(|s| s.cache_dir.as_deref()) {
+                let label = status
+                    .and_then(|s| s.cache_source)
+                    .map(meerai_common::llama_cpp::LlamaCacheSource::display_label)
+                    .unwrap_or("default");
+                meta_lines.push(Line::from(Span::styled(
+                    format!("Cache: {cache_dir} ({label})"),
+                    Style::default().fg(theme::p().faint),
+                )));
+            }
+            let meta_len = meta_lines.len() as u16;
+            let rows = Layout::vertical([
+                Constraint::Length(meta_len),
+                Constraint::Length(1),
+                Constraint::Min(3),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(Paragraph::new(meta_lines), rows[0]);
+
+            let logs: Vec<Line<'_>> = status
+                .map(|s| s.recent_logs.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|line| {
+                    Line::from(Span::styled(
+                        line.clone(),
+                        Style::default().fg(theme::p().muted),
+                    ))
+                })
+                .collect();
+            if logs.is_empty() {
+                let empty_msg = match status.map(|s| s.state) {
+                    Some(meerai_common::llama_cpp::LlamaServerRunState::RunningExternal) => {
+                        "Server is running externally; logs are in its own terminal."
+                    }
+                    _ => "No logs captured yet.",
+                };
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        empty_msg,
+                        Style::default().fg(theme::p().faint),
+                    )),
+                    rows[2],
+                );
+            } else {
+                let visible = rows[2].height as usize;
+                let max_scroll = logs.len().saturating_sub(visible);
+                let effective_scroll = scroll.min(max_scroll);
+                app.modal = Some(ActiveModal::LlamaServerLogs {
+                    scroll: effective_scroll,
+                });
+                let shown: Vec<Line<'_>> = logs
+                    .into_iter()
+                    .skip(effective_scroll)
+                    .take(visible)
+                    .collect();
+                frame.render_widget(Paragraph::new(shown), rows[2]);
+            }
+
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("↑↓", "scroll"),
+                    ("r", "refresh"),
+                    ("o", "open cache"),
+                    ("c", "override"),
+                    ("x", "clean"),
+                    ("d", "hf models"),
+                    ("Esc", "back"),
+                ])),
+                rows[3],
+            );
+        }
+        ActiveModal::LlamaServerCacheInput { input, error } => {
+            let popup = cap_width(centered_rect_fixed(area, 72, 11), 72);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Override LLAMA_CACHE", true);
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+            let active = app
+                .llama_server_status
+                .as_ref()
+                .and_then(|s| {
+                    s.cache_dir.as_deref().map(|dir| {
+                        let label = s
+                            .cache_source
+                            .map(meerai_common::llama_cpp::LlamaCacheSource::display_label)
+                            .unwrap_or("default");
+                        format!("Active: {dir} ({label})")
+                    })
+                })
+                .unwrap_or_else(|| "Active: (unknown)".to_string());
+            frame.render_widget(
+                Paragraph::new(Span::styled(active, Style::default().fg(theme::p().faint))),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "LLAMA_CACHE override (blank = inherit env/default)",
+                    Style::default().fg(theme::p().muted),
+                )),
+                rows[2],
+            );
+            let band = input_band(frame, rows[3], true);
+            let shown = if input.is_empty() {
+                Span::styled(
+                    "(e.g. /path/to/llama-cache)",
+                    Style::default().fg(theme::p().faint),
+                )
+            } else {
+                Span::styled(input.text.clone(), Style::default().fg(theme::p().text))
+            };
+            frame.render_widget(Paragraph::new(shown), band);
+            place_input_cursor(frame, band, input.cursor_col());
+            if let Some(err) = error {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("Error: {err}"),
+                        Style::default().fg(theme::p().error),
+                    )),
+                    rows[5],
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        "Restart a running managed llama-server to apply changes.",
+                        Style::default().fg(theme::p().faint),
+                    )),
+                    rows[5],
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[("Enter", "save"), ("Esc", "back")])),
+                rows[6],
+            );
+        }
+        ActiveModal::LlamaServerCacheCleanConfirm => {
+            let popup = cap_width(centered_rect_fixed(area, 68, 10), 68);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Clean cached llama.cpp models?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            let path = app
+                .llama_server_status
+                .as_ref()
+                .and_then(|s| s.cache_dir.as_deref())
+                .unwrap_or("(unresolved)");
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Delete cached model files, partial downloads, and lock folders in:\n{path}\nUnrelated files are kept."
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[("y/Enter", "clean"), ("n/Esc", "cancel")])),
+                rows[2],
+            );
+        }
+        ActiveModal::LlamaPresetDeleteConfirm { model_id } => {
+            let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Remove models.ini preset?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Remove [{model_id}] from llama-cpp models.ini? Downloaded model files are kept."
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("y/Enter", "remove"),
+                    ("n/Esc", "cancel"),
+                ])),
+                rows[2],
+            );
+        }
+        ActiveModal::HfDirInput {
+            input,
+            error,
+            return_to: _,
+        } => {
+            let popup = cap_width(centered_rect_fixed(area, 72, 11), 72);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Override Hugging Face directory", true);
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+            let active = app
+                .hf_library
+                .as_ref()
+                .and_then(|s| {
+                    s.download_root.as_deref().map(|dir| {
+                        let label = s
+                            .download_root_source
+                            .map(meerai_common::hf::HfDownloadDirSource::display_label)
+                            .unwrap_or("default");
+                        format!("Active: {dir} ({label})")
+                    })
+                })
+                .unwrap_or_else(|| "Active: (HF_HOME -> HF_HUB_CACHE -> default)".to_string());
+            frame.render_widget(
+                Paragraph::new(Span::styled(active, Style::default().fg(theme::p().faint))),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "Download root override (blank = inherit env/default)",
+                    Style::default().fg(theme::p().muted),
+                )),
+                rows[2],
+            );
+            let band = input_band(frame, rows[3], true);
+            let shown = if input.is_empty() {
+                Span::styled(
+                    "(e.g. /path/to/hf-models)",
+                    Style::default().fg(theme::p().faint),
+                )
+            } else {
+                Span::styled(input.text.clone(), Style::default().fg(theme::p().text))
+            };
+            frame.render_widget(Paragraph::new(shown), band);
+            place_input_cursor(frame, band, input.cursor_col());
+            if let Some(err) = error {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("Error: {err}"),
+                        Style::default().fg(theme::p().error),
+                    )),
+                    rows[5],
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        "Shared across llama-cpp, Ollama, and custom providers.",
+                        Style::default().fg(theme::p().faint),
+                    )),
+                    rows[5],
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[("Enter", "save"), ("Esc", "back")])),
+                rows[6],
+            );
+        }
+        ActiveModal::HfModelDeleteConfirm {
+            repo_id,
+            model_id,
+            return_to: _,
+        } => {
+            let popup = cap_width(centered_rect_fixed(area, 68, 10), 68);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Delete local Hugging Face repo?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Delete downloaded files for '{repo_id}' (selected: {model_id}) from local-models?"
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("y/Enter", "delete"),
+                    ("n/Esc", "cancel"),
+                ])),
+                rows[2],
+            );
+        }
+        ActiveModal::HfModels {
+            tab,
+            selected,
+            repo,
+            include,
+            target_dir,
+            field,
+            error,
+            scroll,
+            return_to,
+        } => {
+            let popup = centered_rect(area, 84, 80, 62, 18);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Hugging Face Models (/hf)", true);
+            let status = app.hf_download_status.as_ref();
+            let library = app.hf_library.as_ref();
+            let running = status.is_some_and(|s| s.state.is_running());
+            let cli_text = match status {
+                Some(s) if s.binary_found => s.binary_name.as_deref().unwrap_or("hf").to_string(),
+                Some(_) => "not found".to_string(),
+                None => "checking...".to_string(),
+            };
+            let root_text = library
+                .and_then(|l| {
+                    l.download_root.as_deref().map(|root| {
+                        let label = l
+                            .download_root_source
+                            .map(meerai_common::hf::HfDownloadDirSource::display_label)
+                            .unwrap_or("default");
+                        format!("{root} ({label})")
+                    })
+                })
+                .or_else(|| {
+                    status.and_then(|s| {
+                        s.download_root.as_deref().map(|root| {
+                            let label = s
+                                .download_root_source
+                                .map(meerai_common::hf::HfDownloadDirSource::display_label)
+                                .unwrap_or("default");
+                            format!("{root} ({label})")
+                        })
+                    })
+                })
+                .unwrap_or_else(|| "(HF_HOME -> HF_HUB_CACHE -> default)".to_string());
+            let lib_style = if tab == HfModalTab::Library {
+                Style::default()
+                    .fg(theme::p().accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::p().muted)
+            };
+            let dl_style = if tab == HfModalTab::Download {
+                Style::default()
+                    .fg(theme::p().accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::p().muted)
+            };
+            let model_count = library.map(|l| l.models.len()).unwrap_or(0);
+            let header = vec![
+                Line::from(vec![
+                    Span::styled(format!("[Library ({model_count})]"), lib_style),
+                    Span::raw("   "),
+                    Span::styled(
+                        if running {
+                            "[Download · running]"
+                        } else {
+                            "[Download]"
+                        },
+                        dl_style,
+                    ),
+                    Span::styled(
+                        format!("   cli: {cli_text}"),
+                        Style::default().fg(theme::p().faint),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!("Root: {root_text}"),
+                    Style::default().fg(theme::p().faint),
+                )),
+            ];
+
+            if tab == HfModalTab::Library {
+                let mut constraints = vec![Constraint::Length(2), Constraint::Length(1)];
+                if error.is_some() {
+                    constraints.push(Constraint::Length(1));
+                }
+                constraints.push(Constraint::Min(4));
+                constraints.push(Constraint::Length(1));
+                let rows = Layout::vertical(constraints).split(inner);
+                frame.render_widget(Paragraph::new(header), rows[0]);
+                let mut idx = 2usize;
+                if let Some(err) = error.as_deref() {
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            format!("Error: {err}"),
+                            Style::default().fg(theme::p().error),
+                        )),
+                        rows[idx],
+                    );
+                    idx += 1;
+                }
+                let list_area = rows[idx];
+                let models = library.map(|l| l.models.as_slice()).unwrap_or(&[]);
+                if models.is_empty() {
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            "No local GGUF models discovered. Press 'd' to download from Hugging Face.",
+                            Style::default().fg(theme::p().faint),
+                        )),
+                        list_area,
+                    );
+                } else {
+                    let clamped = selected.min(models.len() - 1);
+                    let items: Vec<ListItem<'_>> = models
+                        .iter()
+                        .map(|m| {
+                            let mut tags = vec![m.source.as_str().to_string()];
+                            if m.mmproj_path.is_some() {
+                                tags.push("vision".to_string());
+                            }
+                            if !m.shards.is_empty() {
+                                tags.push(format!("{} shard(s)", m.shards.len()));
+                            }
+                            ListItem::new(vec![
+                                Line::from(vec![
+                                    Span::styled(
+                                        format!(" {} ", m.id),
+                                        Style::default()
+                                            .fg(theme::p().text)
+                                            .add_modifier(Modifier::BOLD),
+                                    ),
+                                    Span::styled(
+                                        format!("[{}]", tags.join(" · ")),
+                                        Style::default().fg(theme::p().muted),
+                                    ),
+                                ]),
+                                Line::from(Span::styled(
+                                    format!("   ollama: {}", m.ollama_ref),
+                                    Style::default().fg(theme::p().faint),
+                                )),
+                            ])
+                        })
+                        .collect();
+                    let mut state = ListState::default();
+                    state.select(Some(clamped));
+                    frame.render_stateful_widget(
+                        List::new(items).highlight_style(selection_style()),
+                        list_area,
+                        &mut state,
+                    );
+                }
+                frame.render_widget(
+                    Paragraph::new(key_hints_line(&[
+                        ("a", "llama.cpp"),
+                        ("o", "ollama"),
+                        ("u", "use"),
+                        ("d", "download"),
+                        ("c", "dir"),
+                        ("x", "delete"),
+                        ("r", "refresh"),
+                        ("Esc", "close"),
+                    ])),
+                    rows[idx + 1],
+                );
+                return;
+            }
+
+            let state_text = status
+                .map(|s| s.state.as_str().to_string())
+                .unwrap_or_else(|| "idle".to_string());
+
+            let mut constraints = vec![Constraint::Length(2), Constraint::Length(1)];
+            if !running {
+                constraints.extend([
+                    Constraint::Length(2),
+                    Constraint::Length(2),
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                ]);
+            }
+            if error.is_some() {
+                constraints.push(Constraint::Length(1));
+            }
+            let show_progress =
+                running || status.is_some_and(|s| s.progress.is_some() && !s.state.is_running());
+            if show_progress {
+                constraints.push(Constraint::Length(1));
+            }
+            if status
+                .and_then(|s| s.detected.as_ref())
+                .is_some_and(|d| d.model.is_some())
+            {
+                constraints.push(Constraint::Length(2));
+            }
+            constraints.push(Constraint::Min(3));
+            constraints.push(Constraint::Length(1));
+
+            let rows = Layout::vertical(constraints).split(inner);
+            frame.render_widget(Paragraph::new(header), rows[0]);
+
+            let mut idx = 2usize;
+            if !running {
+                let fields: [(&str, &TextInput, &str); 3] = [
+                    ("Repo ID / URL", &repo, "org/model-GGUF"),
+                    (
+                        "Include globs (comma/space separated)",
+                        &include,
+                        "*Q4_K_M*.gguf, mmproj-*",
+                    ),
+                    (
+                        "Target dir override (blank = settings / HF_HOME)",
+                        &target_dir,
+                        "(inherit HF root)",
+                    ),
+                ];
+                for (i, (label, input, hint)) in fields.iter().enumerate() {
+                    let focused = field as usize == i;
+                    let r = Layout::vertical([Constraint::Length(1), Constraint::Length(1)])
+                        .split(rows[idx]);
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            *label,
+                            Style::default().fg(if focused {
+                                theme::p().text
+                            } else {
+                                theme::p().muted
+                            }),
+                        )),
+                        r[0],
+                    );
+                    let band = input_band(frame, r[1], focused);
+                    let shown = if input.is_empty() {
+                        Span::styled(*hint, Style::default().fg(theme::p().faint))
+                    } else {
+                        Span::styled(input.text.clone(), Style::default().fg(theme::p().text))
+                    };
+                    frame.render_widget(Paragraph::new(shown), band);
+                    if focused {
+                        place_input_cursor(frame, band, input.cursor_col());
+                    }
+                    idx += 1;
+                }
+                idx += 1;
+            }
+
+            if let Some(err) = error.as_deref() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("Error: {err}"),
+                        Style::default().fg(theme::p().error),
+                    )),
+                    rows[idx],
+                );
+                idx += 1;
+            }
+
+            if show_progress {
+                let progress_line = match status.and_then(|s| s.progress.as_ref()) {
+                    Some(p) => {
+                        let bar = if let Some(pct) = p.percent {
+                            let filled = ((pct as usize) * 16) / 100;
+                            let empty = 16usize.saturating_sub(filled);
+                            format!("[{}{}] {pct}%", "█".repeat(filled), "░".repeat(empty))
+                        } else {
+                            format!("[{state_text}]")
+                        };
+                        let mut parts = vec![bar];
+                        match (p.transferred.as_deref(), p.total.as_deref()) {
+                            (Some(tx), Some(tot)) => parts.push(format!("{tx}/{tot}")),
+                            (Some(tx), None) => parts.push(tx.to_string()),
+                            _ => {}
+                        }
+                        if let Some(speed) = p.speed.as_deref() {
+                            parts.push(speed.to_string());
+                        }
+                        if let Some(eta) = p.eta.as_deref() {
+                            parts.push(format!("ETA {eta}"));
+                        }
+                        parts.join(" · ")
+                    }
+                    None => format!("Status: {state_text}"),
+                };
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        progress_line,
+                        Style::default().fg(theme::p().info),
+                    )),
+                    rows[idx],
+                );
+                idx += 1;
+            }
+
+            if let Some(detected) = status.and_then(|s| s.detected.as_ref())
+                && detected.model.is_some()
+            {
+                let mut lines = Vec::new();
+                if let Some(ref model) = detected.model {
+                    lines.push(Line::from(Span::styled(
+                        format!("Model: {model}"),
+                        Style::default().fg(theme::p().text),
+                    )));
+                }
+                let mut extras = Vec::new();
+                if !detected.shards.is_empty() {
+                    extras.push(format!("shard: {}", detected.shards.join(",")));
+                }
+                if let Some(ref mm) = detected.mmproj {
+                    extras.push(format!("mmproj: {mm}"));
+                }
+                if !extras.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        extras.join("  |  "),
+                        Style::default().fg(theme::p().muted),
+                    )));
+                }
+                frame.render_widget(Paragraph::new(lines), rows[idx]);
+                idx += 1;
+            }
+
+            let log_area = rows[idx];
+            let logs: Vec<Line<'_>> = status
+                .map(|s| s.recent_logs.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|line| {
+                    Line::from(Span::styled(
+                        line.clone(),
+                        Style::default().fg(theme::p().muted),
+                    ))
+                })
+                .collect();
+            if logs.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        "No download logs yet.",
+                        Style::default().fg(theme::p().faint),
+                    )),
+                    log_area,
+                );
+            } else {
+                let visible = log_area.height as usize;
+                let max_scroll = logs.len().saturating_sub(visible);
+                let effective_scroll = scroll.min(max_scroll);
+                app.modal = Some(ActiveModal::HfModels {
+                    tab,
+                    selected,
+                    repo,
+                    include,
+                    target_dir,
+                    field,
+                    error,
+                    scroll: effective_scroll,
+                    return_to,
+                });
+                let shown: Vec<Line<'_>> = logs
+                    .into_iter()
+                    .skip(effective_scroll)
+                    .take(visible)
+                    .collect();
+                frame.render_widget(Paragraph::new(shown), log_area);
+            }
+
+            let hints: &[(&str, &str)] = if running {
+                &[
+                    ("↑↓", "scroll"),
+                    ("1", "library"),
+                    ("r", "refresh"),
+                    ("x", "cancel"),
+                    ("Esc", "background"),
+                ]
+            } else {
+                &[
+                    ("Tab", "field"),
+                    ("Enter", "download"),
+                    ("ctrl+l", "library"),
+                    ("Esc", "back"),
+                ]
+            };
+            frame.render_widget(Paragraph::new(key_hints_line(hints)), rows[idx + 1]);
         }
         ActiveModal::AuthMethodSelect {
             provider_id,
@@ -815,6 +1569,13 @@ pub(super) fn render_provider_modal(
         } => {
             let active_provider = app.tab().active_provider.clone();
             let active_model = app.tab().model.clone();
+            let can_probe = app
+                .runtime
+                .read()
+                .ok()
+                .is_some_and(|rt| rt.can_probe_provider(&active_provider));
+            let is_llama_cpp = active_provider == "llama-cpp";
+            let llama_status = app.llama_server_status.clone();
             let local_hint = app.local_server_hint(
                 input.trim(),
                 meerai_common::providers::parse_context_window_tokens(context_window.trim())
@@ -822,15 +1583,40 @@ pub(super) fn render_provider_modal(
                     .flatten(),
             );
             let matches = app.model_candidates(&input);
-            let hint_rows: u16 = local_hint
-                .as_ref()
-                .map_or(0, |hint| if hint.command.is_some() { 3 } else { 2 });
+            let probed_for_provider = app.probed_models.get(&active_provider).cloned();
+            let highlighted_model = selected
+                .and_then(|idx| matches.get(idx))
+                .map(String::as_str)
+                .or_else(|| {
+                    let typed = input.trim();
+                    (!typed.is_empty()).then_some(typed)
+                });
+            let probed_ctx = highlighted_model.and_then(|model_id| {
+                probed_for_provider
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|m| m.id == model_id))
+                    .and_then(|m| m.context_window.or(m.n_ctx_train))
+                    .or_else(|| {
+                        app.runtime.read().ok().and_then(|rt| {
+                            rt.catalog
+                                .model_info(&active_provider, model_id)
+                                .and_then(|info| info.context_window)
+                        })
+                    })
+            });
+            let hint_rows: u16 = if is_llama_cpp && let Some(status) = &llama_status {
+                if status.cache_dir.is_some() { 4 } else { 3 }
+            } else {
+                local_hint
+                    .as_ref()
+                    .map_or(0, |hint| if hint.command.is_some() { 3 } else { 2 })
+            };
             let height = if matches.is_empty() {
                 12 + hint_rows
             } else {
                 12 + (matches.len().min(8) as u16) + hint_rows
             };
-            let popup = centered_rect_fixed(area, 64, height);
+            let popup = centered_rect_fixed(area, 76, height);
             dim_backdrop(frame, area, popup);
             let title = format!("Set model [{active_provider}] (/model)");
             let inner = dialog_frame(frame, app, popup, &title, true);
@@ -880,12 +1666,12 @@ pub(super) fn render_provider_modal(
                 place_input_cursor(frame, input_area, 7 + input.cursor_col());
             }
 
-            let window_placeholder = "(blank = catalog default, e.g. 256K)";
+            let window_placeholder = match probed_ctx {
+                Some(tokens) => format!("(probed: {tokens} — blank uses probed, or override)"),
+                None => "(blank = catalog default, e.g. 256K)".to_string(),
+            };
             let window_display = if context_window.is_empty() {
-                Span::styled(
-                    window_placeholder.to_string(),
-                    Style::default().fg(theme::p().faint),
-                )
+                Span::styled(window_placeholder, Style::default().fg(theme::p().faint))
             } else {
                 Span::styled(
                     context_window.text.clone(),
@@ -937,10 +1723,20 @@ pub(super) fn render_provider_modal(
                     rows[4],
                 );
             } else {
+                let probe_badge = match &app.model_probe {
+                    ModelProbeState::Probing => " · probing...",
+                    ModelProbeState::Ready {
+                        reachable: true, ..
+                    } => " · live",
+                    ModelProbeState::Ready {
+                        reachable: false, ..
+                    } => " · offline",
+                    ModelProbeState::Idle => "",
+                };
                 let heading = if input.trim().is_empty() {
-                    "MODELS".to_string()
+                    format!("MODELS{probe_badge}")
                 } else {
-                    format!("MODELS · {} match", matches.len())
+                    format!("MODELS · {} match{probe_badge}", matches.len())
                 };
                 frame.render_widget(
                     Paragraph::new(Span::styled(
@@ -959,7 +1755,56 @@ pub(super) fn render_provider_modal(
                         let is_selected = selected == Some(idx);
                         let is_hovered = app.hovered_modal_hit == Some(ModalHitKind::ListItem(idx));
                         let active_mark = if is_active { "● " } else { "  " };
-                        let row = ListItem::new(Line::from(vec![
+                        let mut tags: Vec<String> = Vec::new();
+                        if let Some(probed) = probed_for_provider
+                            .as_ref()
+                            .and_then(|list| list.iter().find(|p| p.id == *m))
+                        {
+                            if let Some(ctx) = probed.context_window.or(probed.n_ctx_train) {
+                                tags.push(format!("{}k", (ctx / 1000).max(1)));
+                            }
+                            if probed.supports_vision == Some(true) {
+                                tags.push("vision".to_string());
+                            }
+                            if probed.supports_tools == Some(true) {
+                                tags.push("tools".to_string());
+                            }
+                            if probed
+                                .effort_levels
+                                .as_ref()
+                                .is_some_and(|levels| !levels.is_empty())
+                            {
+                                tags.push("effort".to_string());
+                            }
+                            match probed.load_state {
+                                meerai_common::providers::ModelLoadState::Loaded => {
+                                    tags.push("loaded".to_string());
+                                }
+                                meerai_common::providers::ModelLoadState::Loading => {
+                                    tags.push("loading".to_string());
+                                }
+                                meerai_common::providers::ModelLoadState::Unloaded => {
+                                    tags.push("unloaded".to_string());
+                                }
+                                meerai_common::providers::ModelLoadState::Unknown => {}
+                            }
+                        } else if let Some(info) = app
+                            .runtime
+                            .read()
+                            .ok()
+                            .and_then(|rt| rt.catalog.model_info(&active_provider, m).cloned())
+                        {
+                            if let Some(ctx) = info.context_window {
+                                tags.push(format!("{}k", (ctx / 1000).max(1)));
+                            }
+                            if info.supports_vision() {
+                                tags.push("vision".to_string());
+                            }
+                        }
+                        if m.starts_with("hf.co/") && !tags.iter().any(|t| t == "hf") {
+                            tags.push("hf".to_string());
+                        }
+                        let mut spans = vec![
                             Span::raw(" "),
                             Span::styled(
                                 active_mark,
@@ -975,7 +1820,14 @@ pub(super) fn render_provider_modal(
                                     .fg(theme::p().text)
                                     .add_modifier(Modifier::BOLD),
                             ),
-                        ]));
+                        ];
+                        if !tags.is_empty() {
+                            spans.push(Span::styled(
+                                format!("  [{}]", tags.join(" · ")),
+                                Style::default().fg(theme::p().muted),
+                            ));
+                        }
+                        let row = ListItem::new(Line::from(spans));
                         if is_hovered && !is_selected {
                             row.style(hover_row_style())
                         } else {
@@ -997,6 +1849,16 @@ pub(super) fn render_provider_modal(
                     format!("Error: {err}"),
                     Style::default().fg(theme::p().error),
                 ))
+            } else if let ModelProbeState::Ready {
+                reachable: false,
+                error: Some(err),
+                ..
+            } = &app.model_probe
+            {
+                Line::from(Span::styled(
+                    format!("Probe: {err}"),
+                    Style::default().fg(theme::p().warning),
+                ))
             } else {
                 Line::from(Span::styled(
                     "Any model name is accepted; validation runs on request.",
@@ -1004,7 +1866,78 @@ pub(super) fn render_provider_modal(
                 ))
             };
             frame.render_widget(Paragraph::new(status_line), rows[5]);
-            if let Some(hint) = &local_hint {
+            if is_llama_cpp && let Some(status) = &llama_status {
+                let state_text = match status.state {
+                    meerai_common::llama_cpp::LlamaServerRunState::RunningManaged => {
+                        match status.pid {
+                            Some(pid) => format!("running (managed, pid {pid})"),
+                            None => "running (managed)".to_string(),
+                        }
+                    }
+                    meerai_common::llama_cpp::LlamaServerRunState::RunningExternal => {
+                        "running (external)".to_string()
+                    }
+                    meerai_common::llama_cpp::LlamaServerRunState::Starting => {
+                        "starting...".to_string()
+                    }
+                    meerai_common::llama_cpp::LlamaServerRunState::Failed => "failed".to_string(),
+                    meerai_common::llama_cpp::LlamaServerRunState::Stopped => {
+                        if status.binary_found {
+                            "stopped".to_string()
+                        } else {
+                            "stopped (llama-server not found in PATH)".to_string()
+                        }
+                    }
+                };
+                let state_color = if status.state.is_running() {
+                    theme::p().success
+                } else if status.state == meerai_common::llama_cpp::LlamaServerRunState::Failed {
+                    theme::p().error
+                } else {
+                    theme::p().muted
+                };
+                let cfg_line = status
+                    .config_path
+                    .as_deref()
+                    .unwrap_or("models.ini (unavailable)");
+                let mut lines = vec![
+                    Line::from(vec![
+                        Span::styled(
+                            "llama-server: ",
+                            Style::default()
+                                .fg(theme::p().muted)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(state_text, Style::default().fg(state_color)),
+                    ]),
+                    Line::from(Span::styled(
+                        format!("Config: {cfg_line}"),
+                        Style::default().fg(theme::p().faint),
+                    )),
+                ];
+                if let Some(cache_dir) = status.cache_dir.as_deref() {
+                    let label = status
+                        .cache_source
+                        .map(meerai_common::llama_cpp::LlamaCacheSource::display_label)
+                        .unwrap_or("default");
+                    lines.push(Line::from(Span::styled(
+                        format!("Cache: {cache_dir} ({label})"),
+                        Style::default().fg(theme::p().faint),
+                    )));
+                }
+                if let Some(err) = &status.last_error {
+                    lines.push(Line::from(Span::styled(
+                        err.clone(),
+                        Style::default().fg(theme::p().error),
+                    )));
+                } else if let Some(cmd) = local_hint.as_ref().and_then(|h| h.command.as_ref()) {
+                    lines.push(Line::from(Span::styled(
+                        cmd.clone(),
+                        Style::default().fg(theme::p().interactive),
+                    )));
+                }
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[7]);
+            } else if let Some(hint) = &local_hint {
                 let label = match hint.kind {
                     LocalServerKind::LlamaCpp => "Start llama-server",
                     LocalServerKind::Ollama => "Start Ollama",
@@ -1030,17 +1963,37 @@ pub(super) fn render_provider_modal(
                     rows[7],
                 );
             }
-            frame.render_widget(
-                Paragraph::new(key_hints_line(&[
+            let hints: Vec<(&str, &str)> = if is_llama_cpp && llama_status.is_some() {
+                let label = match llama_status.as_ref().map(|s| s.state) {
+                    Some(meerai_common::llama_cpp::LlamaServerRunState::RunningManaged) => "stop",
+                    _ => "start",
+                };
+                vec![
+                    ("Enter", "apply"),
+                    ("s+Tab", "ctx"),
+                    ("ctrl+r", "probe"),
+                    ("ctrl+s", label),
+                    ("ctrl+l", "logs"),
+                    ("ctrl+a", "ini"),
+                    ("ctrl+f", "hf"),
+                    ("ctrl+d", "del"),
+                    ("Esc", "close"),
+                ]
+            } else {
+                let mut h = vec![
                     ("Enter", "apply"),
                     ("Tab", "complete"),
-                    ("shift+Tab", "max context"),
-                    ("↑↓", "browse"),
-                    ("ctrl+d", "forget"),
-                    ("esc", "close"),
-                ])),
-                rows[6],
-            );
+                    ("shift+Tab", "ctx"),
+                    ("ctrl+f", "hf"),
+                ];
+                if can_probe {
+                    h.push(("ctrl+r", "probe"));
+                }
+                h.push(("ctrl+d", "forget"));
+                h.push(("esc", "close"));
+                h
+            };
+            frame.render_widget(Paragraph::new(key_hints_line(&hints)), rows[6]);
         }
         _ => {}
     }

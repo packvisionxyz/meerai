@@ -439,6 +439,18 @@ impl meerai_core::Toolset for LiveMcpToolset {
             toolset.grant_write_path_root(root);
         }
     }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        for toolset in self.active_toolsets() {
+            toolset.replace_extra_path_roots(read_roots, write_roots);
+        }
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        for toolset in self.active_toolsets() {
+            toolset.replace_policy_path_roots(read_roots, write_roots);
+        }
+    }
 }
 
 #[derive(Clone)]

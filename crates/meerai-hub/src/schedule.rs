@@ -270,14 +270,24 @@ impl CronSchedule {
                             0,
                         )
                         .ok()?;
-                        let ms = tz
-                            .to_ambiguous_zoned_datetime(dt)
-                            .compatible()
-                            .ok()?
-                            .timestamp()
-                            .as_millisecond();
-                        let ms_u64 = u64::try_from(ms).ok()?;
-                        if ms_u64 >= next_whole_min_ms {
+                        let ambiguous = tz.to_ambiguous_zoned_datetime(dt);
+                        let earlier_ms = ambiguous
+                            .clone()
+                            .earlier()
+                            .ok()
+                            .and_then(|z| u64::try_from(z.timestamp().as_millisecond()).ok());
+                        if let Some(ms_u64) = earlier_ms
+                            && ms_u64 >= next_whole_min_ms
+                        {
+                            return Some(ms_u64);
+                        }
+                        let later_ms = ambiguous
+                            .later()
+                            .ok()
+                            .and_then(|z| u64::try_from(z.timestamp().as_millisecond()).ok());
+                        if let Some(ms_u64) = later_ms
+                            && ms_u64 >= next_whole_min_ms
+                        {
                             return Some(ms_u64);
                         }
                     }

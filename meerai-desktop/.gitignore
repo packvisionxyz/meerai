@@ -29,6 +29,7 @@ migrate_working_dir/
 /build/
 build/
 /coverage/
+.tmp/
 
 # Ephemeral platform build files
 macos/Flutter/ephemeral/

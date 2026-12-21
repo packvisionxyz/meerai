@@ -14,9 +14,10 @@ use meerai_session::{
     SessionEvent, SessionId,
 };
 use meerai_store::{
-    HubAgent, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess, HubDirPermission,
-    HubNotifyMode, HubParkedReason, HubPermissionLevel, HubRun, HubRunOrigin, HubRunState,
-    HubSignalKind, HubTaskPatch, HubWorkspaceIsolation, NewHubRun, NewHubSignal, Store,
+    HubAgent, HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubDirAccess,
+    HubDirPermission, HubEnvRequestStatus, HubNotifyMode, HubParkedReason, HubPermissionLevel,
+    HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunState, HubSignalKind, HubTaskPatch,
+    HubWorkspaceIsolation, NewHubRun, NewHubSignal, Store,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -81,37 +82,124 @@ impl ParkedInput {
     }
 }
 
+struct CostBudget {
+    max_cost_usd: Option<f64>,
+    window: HubCostWindow,
+    window_start_ms: Option<u64>,
+    baseline_cost_usd: f64,
+    live_cost_usd: f64,
+}
+
+impl CostBudget {
+    fn new(
+        max_cost_usd: Option<f64>,
+        window: HubCostWindow,
+        window_start_ms: Option<u64>,
+        baseline_cost_usd: f64,
+    ) -> Self {
+        Self {
+            max_cost_usd,
+            window,
+            window_start_ms,
+            baseline_cost_usd,
+            live_cost_usd: 0.0,
+        }
+    }
+
+    fn reset(
+        &mut self,
+        max_cost_usd: Option<f64>,
+        window: HubCostWindow,
+        window_start_ms: Option<u64>,
+        baseline_cost_usd: f64,
+    ) {
+        self.max_cost_usd = max_cost_usd;
+        self.window = window;
+        self.window_start_ms = window_start_ms;
+        self.baseline_cost_usd = baseline_cost_usd;
+        self.live_cost_usd = 0.0;
+    }
+
+    fn roll_over(&mut self, new_start: Option<u64>, step_cost: f64) {
+        self.window_start_ms = new_start;
+        self.baseline_cost_usd = 0.0;
+        self.live_cost_usd = step_cost;
+    }
+
+    fn snapshot(&self) -> Option<(f64, HubCostWindow, Option<u64>, f64, f64)> {
+        self.max_cost_usd.map(|cap| {
+            (
+                cap,
+                self.window,
+                self.window_start_ms,
+                self.baseline_cost_usd,
+                self.live_cost_usd,
+            )
+        })
+    }
+}
+
+struct RunDeadline {
+    limit: Duration,
+    active_elapsed: Duration,
+    active_since: Option<Instant>,
+    task: Option<JoinHandle<()>>,
+    exceeded: bool,
+}
+
+impl RunDeadline {
+    fn new(limit: Duration, task: Option<JoinHandle<()>>) -> Self {
+        Self {
+            limit,
+            active_elapsed: Duration::ZERO,
+            active_since: Some(Instant::now()),
+            task,
+            exceeded: false,
+        }
+    }
+
+    fn abort_task(&mut self) {
+        if let Some(handle) = self.task.take() {
+            handle.abort();
+        }
+    }
+
+    fn pause(&mut self) {
+        self.abort_task();
+        if let Some(since) = self.active_since.take() {
+            self.active_elapsed += since.elapsed();
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        self.limit.saturating_sub(self.active_elapsed)
+    }
+}
+
+#[derive(Default)]
+struct ParkState {
+    parked: bool,
+    notified_reason: Option<HubParkedReason>,
+    pending_inputs: VecDeque<ParkedInput>,
+    wait_requests: HashSet<String>,
+}
+
 struct ActiveRunState {
     run_id: String,
     agent_id: String,
     workspace: String,
     origin: HubRunOrigin,
     chain_depth: u32,
-    max_cost_usd: Option<f64>,
-    cost_window: HubCostWindow,
-    window_start_ms: Option<u64>,
-    baseline_cost_usd: f64,
-    agent_live_cost_usd: f64,
-    workspace_max_cost_usd: Option<f64>,
-    workspace_cost_window: HubCostWindow,
-    workspace_window_start_ms: Option<u64>,
-    baseline_workspace_cost_usd: f64,
-    workspace_live_cost_usd: f64,
+    agent_budget: CostBudget,
+    workspace_budget: CostBudget,
     live_cost_usd: f64,
-    latest_prompt_tokens: Option<u64>,
-    last_event_at_ms: u64,
-    run_deadline: Duration,
-    active_elapsed: Duration,
-    active_since: Option<Instant>,
-    deadline_task: Option<JoinHandle<()>>,
+    deadline: RunDeadline,
+    park: ParkState,
     active_permit: Option<OwnedSemaphorePermit>,
     write_guard: Option<WriteLockGuard>,
-    parked: bool,
-    notified_parked_reason: Option<HubParkedReason>,
-    pending_inputs: VecDeque<ParkedInput>,
-    wait_requests: std::collections::HashSet<String>,
     budget_exceeded: Option<String>,
-    deadline_exceeded: bool,
+    latest_prompt_tokens: Option<u64>,
+    last_event_at_ms: u64,
 }
 
 #[derive(Default)]
@@ -158,19 +246,22 @@ fn try_acquire_write_lock(
     })
 }
 
+const SPAWN_GRACE_MS: u64 = 30_000;
+
 #[derive(Default)]
 struct SupervisorState {
     queue: VecDeque<QueuedRun>,
-    starting: HashSet<String>,
+    starting: HashMap<String, String>,
     active: HashMap<SessionId, ActiveRunState>,
     policy_dirty_sessions: HashSet<SessionId>,
+    last_terminal_at_ms: HashMap<String, u64>,
 }
 
 impl SupervisorState {
     fn active_for_agent(&self, agent_id: &str) -> usize {
         self.active
             .values()
-            .filter(|run| run.agent_id == agent_id && !run.parked)
+            .filter(|run| run.agent_id == agent_id && !run.park.parked)
             .count()
     }
 }
@@ -254,9 +345,7 @@ impl HubSupervisor {
         }
         if let Ok(mut state) = self.state.lock() {
             for (_, mut active) in state.active.drain() {
-                if let Some(handle) = active.deadline_task.take() {
-                    handle.abort();
-                }
+                active.deadline.abort_task();
             }
             state.queue.clear();
         }
@@ -297,7 +386,357 @@ impl HubSupervisor {
                 chain_depth: 1,
             });
         }
+        let now = now_millis();
+        if let Ok(agents) = self.store.hub().list_agents(None)
+            && let Ok(mut state) = self.state.lock()
+        {
+            for agent in agents {
+                if agent.role == HubAgentRole::Worker {
+                    state.last_terminal_at_ms.entry(agent.id).or_insert(now);
+                }
+            }
+        }
         Ok(reconciled)
+    }
+
+    pub fn clear_agent_runtime_state(&self, agent_id: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.queue.retain(|q| q.agent_id != agent_id);
+            state.starting.retain(|_, aid| aid != agent_id);
+            let active_sids: Vec<SessionId> = state
+                .active
+                .iter()
+                .filter(|(_, run)| run.agent_id == agent_id)
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in active_sids {
+                if let Some(mut active) = state.active.remove(&sid) {
+                    active.deadline.abort_task();
+                }
+            }
+            state.last_terminal_at_ms.remove(agent_id);
+        }
+        if let Ok(mut activity) = self.latest_activity.lock() {
+            activity.remove(agent_id);
+        }
+    }
+
+    pub fn has_inflight_or_queued_runs(&self, agent_id: &str) -> bool {
+        if let Ok(state) = self.state.lock() {
+            if state.active.values().any(|run| run.agent_id == agent_id) {
+                return true;
+            }
+            if state.queue.iter().any(|run| run.agent_id == agent_id) {
+                return true;
+            }
+            if state.starting.values().any(|aid| aid == agent_id) {
+                return true;
+            }
+        }
+        let Ok(Some(agent)) = self.store.hub().get_agent(agent_id) else {
+            return false;
+        };
+        self.store
+            .hub()
+            .list_runs(Some(&agent.workspace), Some(agent_id), 100)
+            .map(|runs| {
+                runs.iter().any(|run| {
+                    matches!(
+                        run.state,
+                        HubRunState::Queued | HubRunState::Running | HubRunState::Parked
+                    )
+                })
+            })
+            .unwrap_or(true)
+    }
+
+    fn has_pending_requests(&self, workspace: &str, agent_id: &str) -> bool {
+        let perm_pending = self
+            .store
+            .hub()
+            .list_permission_requests(Some(workspace), None)
+            .map(|reqs| {
+                reqs.iter().any(|req| {
+                    req.worker_id == agent_id
+                        && matches!(
+                            req.status,
+                            HubPermissionRequestStatus::PendingOrchestrator
+                                | HubPermissionRequestStatus::Escalated
+                        )
+                })
+            })
+            .unwrap_or(false);
+        if perm_pending {
+            return true;
+        }
+        self.store
+            .hub()
+            .list_env_requests(Some(workspace), None)
+            .map(|reqs| {
+                reqs.iter().any(|req| {
+                    req.worker_id == agent_id
+                        && matches!(
+                            req.status,
+                            HubEnvRequestStatus::PendingOrchestrator
+                                | HubEnvRequestStatus::PendingUser
+                                | HubEnvRequestStatus::Escalated
+                        )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub async fn terminate_worker(
+        self: &Arc<Self>,
+        agent_id: &str,
+        reason: &str,
+    ) -> Result<HubAgent, HubError> {
+        let hub = self.store.hub();
+        let agent = hub
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        if agent.role == HubAgentRole::Orchestrator {
+            return Err(HubError::BadRequest(
+                "orchestrator agents cannot be terminated".to_string(),
+            ));
+        }
+        if agent.state == HubAgentState::Terminated {
+            return Ok(agent);
+        }
+
+        let runs_to_cancel: Vec<String> = {
+            let mut active_sids = Vec::new();
+            let mut active_run_ids = Vec::new();
+            if let Ok(mut state) = self.state.lock() {
+                state.queue.retain(|q| q.agent_id != agent.id);
+                state.starting.retain(|run_id, aid| {
+                    if aid == &agent.id {
+                        active_run_ids.push(run_id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let sids: Vec<SessionId> = state
+                    .active
+                    .iter()
+                    .filter(|(_, run)| run.agent_id == agent.id)
+                    .map(|(sid, _)| sid.clone())
+                    .collect();
+                for sid in sids {
+                    if let Some(mut active) = state.active.remove(&sid) {
+                        active.deadline.abort_task();
+                        active_run_ids.push(active.run_id);
+                        drop(active.write_guard.take());
+                        drop(active.active_permit.take());
+                        active_sids.push(sid);
+                    }
+                }
+                state.last_terminal_at_ms.remove(&agent.id);
+            }
+            for sid in &active_sids {
+                self.registry.clear_pending_inputs(sid);
+                let _ = self.registry.cancel_turn(sid);
+            }
+            let mut ids = hub
+                .list_runs(Some(&agent.workspace), Some(&agent.id), 100)?
+                .into_iter()
+                .filter(|run| {
+                    matches!(
+                        run.state,
+                        HubRunState::Queued | HubRunState::Running | HubRunState::Parked
+                    )
+                })
+                .map(|run| run.id)
+                .collect::<Vec<_>>();
+            for rid in active_run_ids {
+                if !ids.contains(&rid) {
+                    ids.push(rid);
+                }
+            }
+            ids
+        };
+        for run_id in runs_to_cancel {
+            self.clear_task_active_run(&run_id);
+            if let Ok(Some(updated)) =
+                hub.update_run_state(&run_id, HubRunState::Cancelled, None, None, Some(reason))
+            {
+                self.emit_sse(HubSseEvent::RunUpdated { run: updated });
+            }
+        }
+
+        if let Err(err) = crate::brain::distill_worker_memory_on_termination(
+            &self.store,
+            self.opener.as_ref(),
+            &agent,
+        )
+        .await
+        {
+            eprintln!(
+                "meerai-hub: failed to distill worker memory for {}: {err}",
+                agent.id
+            );
+        }
+
+        let threads = hub.list_agent_threads(&agent.id).unwrap_or_default();
+        for thread in threads {
+            let sid = SessionId::from(thread.session_id.as_str());
+            let _ = self.registry.close_and_wait_session(&sid).await;
+        }
+
+        let mut worktree_detail = String::new();
+        let mut recorded_dirty_signal = false;
+        if agent.workspace_isolation == HubWorkspaceIsolation::GitWorktree {
+            let base_dir =
+                crate::threads::thread_base_dir(self.data_dir.as_deref(), &agent.workspace);
+            if crate::worktree::is_worktree_dirty(&base_dir, &agent.id) {
+                let wt_path = crate::worktree::worktree_path(&base_dir, &agent.id);
+                worktree_detail = format!("; kept dirty worktree at {}", wt_path.display());
+                let _ = self.store.hub_signals().record(&NewHubSignal {
+                    workspace: agent.workspace.clone(),
+                    agent_id: Some(agent.id.clone()),
+                    run_id: None,
+                    kind: HubSignalKind::WorkerTransition,
+                    payload: format!(
+                        "worker '{}' ({}) terminated ({reason}) with uncommitted changes; worktree preserved at {}",
+                        agent.name,
+                        agent.id,
+                        wt_path.display()
+                    ),
+                    chain_depth: 1,
+                });
+                recorded_dirty_signal = true;
+            } else {
+                crate::worktree::remove_agent_worktree(
+                    &base_dir,
+                    Path::new(&agent.workspace),
+                    &agent.id,
+                );
+            }
+        }
+
+        let terminated = hub
+            .terminate_agent(&agent.id, now_millis())?
+            .ok_or_else(|| HubError::NotFound(format!("agent {} not found", agent.id)))?;
+        if let Ok(mut state) = self.state.lock() {
+            state.last_terminal_at_ms.remove(&agent.id);
+        }
+        if let Ok(mut activity) = self.latest_activity.lock() {
+            activity.remove(&agent.id);
+        }
+        self.emit_sse(HubSseEvent::AgentUpdated {
+            agent: Box::new(terminated.clone()),
+        });
+        if recorded_dirty_signal {
+            let sup = Arc::clone(self);
+            let ws = terminated.workspace.clone();
+            tokio::spawn(async move {
+                sup.deliver_pending_signals(&ws, None, 1).await;
+            });
+        }
+        let _ = self
+            .store
+            .hub_audit()
+            .append(meerai_store::NewHubAuditEntry {
+                workspace: Some(terminated.workspace.clone()),
+                actor_kind: meerai_store::HubAuditActorKind::System,
+                actor_id: None,
+                action: crate::audit::ACTION_WORKER_TERMINATE.to_string(),
+                target_kind: Some(crate::audit::TARGET_AGENT.to_string()),
+                target_id: Some(terminated.id.clone()),
+                outcome: meerai_store::HubAuditOutcome::Allowed,
+                detail: Some(format!("{reason}{worktree_detail}")),
+                source_ip: None,
+            });
+        Ok(terminated)
+    }
+
+    pub async fn reap_idle_workers(self: &Arc<Self>, now_ms: u64) -> Result<Vec<String>, HubError> {
+        let agents = self.store.hub().list_agents(None)?;
+        let mut candidates = Vec::new();
+        for agent in agents {
+            if agent.role != HubAgentRole::Worker || agent.state == HubAgentState::Terminated {
+                continue;
+            }
+            if self.has_inflight_or_queued_runs(&agent.id) {
+                continue;
+            }
+            if self.has_pending_requests(&agent.workspace, &agent.id) {
+                continue;
+            }
+            let last_mem_terminal = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.last_terminal_at_ms.get(&agent.id).copied());
+            let db_last_run = self
+                .store
+                .hub()
+                .list_runs(Some(&agent.workspace), Some(&agent.id), 1)
+                .ok()
+                .and_then(|runs| runs.into_iter().next());
+            if last_mem_terminal.is_none()
+                && db_last_run.is_none()
+                && now_ms.saturating_sub(agent.created_at_ms) < SPAWN_GRACE_MS
+            {
+                continue;
+            }
+            let idle_since = last_mem_terminal
+                .or_else(|| db_last_run.and_then(|r| r.ended_at_ms))
+                .unwrap_or(agent.updated_at_ms);
+            let ttl_secs = match agent.lifecycle {
+                HubAgentLifecycle::Scheduled => 0,
+                HubAgentLifecycle::Ephemeral => agent
+                    .idle_ttl_secs
+                    .unwrap_or(self.runtime.default_worker_idle_ttl_secs),
+                HubAgentLifecycle::Orchestrator => continue,
+            };
+            let should_reap = ttl_secs == 0
+                || now_ms.saturating_sub(idle_since) >= ttl_secs.saturating_mul(1_000);
+            if should_reap {
+                candidates.push((agent.id, agent.lifecycle));
+            }
+        }
+        let mut reaped = Vec::new();
+        for (agent_id, lifecycle) in candidates {
+            let reason = if lifecycle == HubAgentLifecycle::Scheduled {
+                "scheduled_complete"
+            } else {
+                "idle_ttl_expired"
+            };
+            if self.terminate_worker(&agent_id, reason).await.is_ok() {
+                reaped.push(agent_id);
+            }
+        }
+        Ok(reaped)
+    }
+
+    fn handle_worker_after_terminal_run(self: &Arc<Self>, agent_id: &str) {
+        let Ok(Some(agent)) = self.store.hub().get_agent(agent_id) else {
+            return;
+        };
+        if agent.role != HubAgentRole::Worker || agent.state == HubAgentState::Terminated {
+            return;
+        }
+        if self.has_inflight_or_queued_runs(agent_id)
+            || self.has_pending_requests(&agent.workspace, agent_id)
+        {
+            return;
+        }
+        if agent.lifecycle == HubAgentLifecycle::Scheduled || agent.idle_ttl_secs == Some(0) {
+            let sup = Arc::clone(self);
+            let id = agent.id;
+            let reason = if agent.lifecycle == HubAgentLifecycle::Scheduled {
+                "scheduled_complete"
+            } else {
+                "idle_ttl_expired"
+            };
+            tokio::spawn(async move {
+                let _ = sup.terminate_worker(&id, reason).await;
+            });
+        } else if let Ok(mut state) = self.state.lock() {
+            state.last_terminal_at_ms.insert(agent.id, now_millis());
+        }
     }
 
     fn is_broken_run_state(state: HubRunState) -> bool {
@@ -442,10 +881,17 @@ impl HubSupervisor {
             }
             return Ok(run);
         };
-        if agent.state != HubAgentState::Active {
-            self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
-            self.push_queued(&run, agent.id, run.chain_depth, Vec::new())?;
-            self.dispatch_notify.notify_one();
+        if agent.state == HubAgentState::Terminated {
+            let err_msg = format!("agent '{}' is terminated", agent.name);
+            if let Ok(Some(failed)) =
+                hub.update_run_state(&run.id, HubRunState::Failed, None, None, Some(&err_msg))
+            {
+                self.clear_task_active_run(&run.id);
+                self.emit_sse(HubSseEvent::RunUpdated {
+                    run: failed.clone(),
+                });
+                return Ok(failed);
+            }
             return Ok(run);
         }
         self.emit_sse(HubSseEvent::RunUpdated { run: run.clone() });
@@ -498,7 +944,7 @@ impl HubSupervisor {
                 .lock()
                 .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
             if state.queue.iter().any(|queued| queued.run_id == run.id)
-                || state.starting.contains(&run.id)
+                || state.starting.contains_key(&run.id)
             {
                 return Ok(());
             }
@@ -516,7 +962,7 @@ impl HubSupervisor {
             .lock()
             .map_err(|_| HubError::Internal(anyhow::anyhow!("supervisor state poisoned")))?;
         if state.queue.iter().any(|queued| queued.run_id == run.id)
-            || state.starting.contains(&run.id)
+            || state.starting.contains_key(&run.id)
         {
             return Ok(());
         }
@@ -596,8 +1042,9 @@ impl HubSupervisor {
     ) -> Result<HubRun, HubError> {
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
             )));
         }
         check_agent_and_workspace_budget(&self.store, agent, now_millis())?;
@@ -630,8 +1077,9 @@ impl HubSupervisor {
     ) -> Result<HubRun, HubError> {
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
             )));
         }
         check_agent_and_workspace_budget(&self.store, agent, now_millis())?;
@@ -765,7 +1213,7 @@ impl HubSupervisor {
         {
             return None;
         }
-        let pending: Vec<_> = self
+        let all_pending: Vec<_> = self
             .store
             .hub_signals()
             .list_pending(workspace)
@@ -773,6 +1221,22 @@ impl HubSupervisor {
             .into_iter()
             .filter(|signal| signal.kind != HubSignalKind::HubRestarted)
             .collect();
+        if all_pending.is_empty() {
+            return None;
+        }
+        let mut pending = Vec::new();
+        let mut dropped_ids = Vec::new();
+        for signal in all_pending {
+            let depth = signal.chain_depth.max(chain_depth);
+            if depth > self.runtime.max_chain_depth {
+                dropped_ids.push(signal.id);
+            } else {
+                pending.push(signal);
+            }
+        }
+        if !dropped_ids.is_empty() {
+            let _ = self.store.hub_signals().mark_delivered(&dropped_ids);
+        }
         if pending.is_empty() {
             return None;
         }
@@ -787,9 +1251,6 @@ impl HubSupervisor {
             .max()
             .unwrap_or(chain_depth)
             .max(chain_depth);
-        if effective_depth > self.runtime.max_chain_depth {
-            return None;
-        }
 
         // Coalesce into an already-queued chain run on this orchestrator if present.
         let coalesced_id = {
@@ -866,10 +1327,8 @@ impl HubSupervisor {
     pub fn remove_session_queue(&self, session_id: &SessionId) {
         if let Ok(mut state) = self.state.lock() {
             state.queue.retain(|q| &q.session_id != session_id);
-            if let Some(mut active) = state.active.remove(session_id)
-                && let Some(handle) = active.deadline_task.take()
-            {
-                handle.abort();
+            if let Some(mut active) = state.active.remove(session_id) {
+                active.deadline.abort_task();
             }
         }
         self.dispatch_notify.notify_one();
@@ -973,6 +1432,11 @@ impl HubSupervisor {
                         continue;
                     }
                 };
+                if agent.state == HubAgentState::Terminated {
+                    drop_failed
+                        .push((item.run_id, format!("agent '{}' is terminated", agent.name)));
+                    continue;
+                }
                 if agent.state != HubAgentState::Active {
                     continue;
                 }
@@ -1025,13 +1489,17 @@ impl HubSupervisor {
             }
 
             for (run_id, reason) in drop_failed {
-                let Ok(mut state) = self.state.lock() else {
-                    break;
+                let agent_id_opt = {
+                    let Ok(mut state) = self.state.lock() else {
+                        break;
+                    };
+                    let Some(pos) = state.queue.iter().position(|item| item.run_id == run_id)
+                    else {
+                        continue;
+                    };
+                    state.queue.remove(pos).map(|q| q.agent_id)
                 };
-                let Some(pos) = state.queue.iter().position(|item| item.run_id == run_id) else {
-                    continue;
-                };
-                state.queue.remove(pos);
+                self.clear_task_active_run(&run_id);
                 if let Ok(Some(failed)) = self.store.hub().update_run_state(
                     &run_id,
                     HubRunState::Failed,
@@ -1040,6 +1508,9 @@ impl HubSupervisor {
                     Some(&reason),
                 ) {
                     self.emit_sse(HubSseEvent::RunUpdated { run: failed });
+                }
+                if let Some(aid) = agent_id_opt {
+                    self.handle_worker_after_terminal_run(&aid);
                 }
             }
 
@@ -1055,7 +1526,9 @@ impl HubSupervisor {
                 let pos = state.queue.iter().position(|q| q.run_id == queued.run_id);
                 let removed = pos.and_then(|idx| state.queue.remove(idx));
                 if let Some(run) = &removed {
-                    state.starting.insert(run.run_id.clone());
+                    state
+                        .starting
+                        .insert(run.run_id.clone(), run.agent_id.clone());
                 }
                 removed
             };
@@ -1111,12 +1584,16 @@ impl HubSupervisor {
                 Err(err) => {
                     drop(write_guard);
                     drop(permit);
-                    let Ok(mut state) = self.state.lock() else {
-                        return;
+                    let removed_starting = {
+                        let Ok(mut state) = self.state.lock() else {
+                            return;
+                        };
+                        state.starting.remove(&queued.run_id).is_some()
                     };
-                    if !state.starting.remove(&queued.run_id) {
+                    if !removed_starting {
                         return;
                     }
+                    self.clear_task_active_run(&queued.run_id);
                     if let Ok(Some(failed)) = self.store.hub().update_run_state(
                         &queued.run_id,
                         HubRunState::Failed,
@@ -1126,6 +1603,7 @@ impl HubSupervisor {
                     ) {
                         self.emit_sse(HubSseEvent::RunUpdated { run: failed });
                     }
+                    self.handle_worker_after_terminal_run(&queued.agent_id);
                     self.dispatch_notify.notify_one();
                     return;
                 }
@@ -1214,7 +1692,7 @@ impl HubSupervisor {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if !state.starting.remove(&queued.run_id) {
+        if state.starting.remove(&queued.run_id).is_none() {
             drop(state);
             drop(write_guard);
             drop(permit);
@@ -1241,31 +1719,26 @@ impl HubSupervisor {
                 workspace: agent.workspace.clone(),
                 origin: queued.origin,
                 chain_depth: queued.chain_depth,
-                max_cost_usd: agent.max_cost_usd,
-                cost_window: agent.cost_window,
-                window_start_ms,
-                baseline_cost_usd,
-                agent_live_cost_usd: 0.0,
-                workspace_max_cost_usd,
-                workspace_cost_window,
-                workspace_window_start_ms,
-                baseline_workspace_cost_usd,
-                workspace_live_cost_usd: 0.0,
+                agent_budget: CostBudget::new(
+                    agent.max_cost_usd,
+                    agent.cost_window,
+                    window_start_ms,
+                    baseline_cost_usd,
+                ),
+                workspace_budget: CostBudget::new(
+                    workspace_max_cost_usd,
+                    workspace_cost_window,
+                    workspace_window_start_ms,
+                    baseline_workspace_cost_usd,
+                ),
                 live_cost_usd: 0.0,
-                latest_prompt_tokens: None,
-                last_event_at_ms: now,
-                run_deadline,
-                active_elapsed: Duration::ZERO,
-                active_since: Some(Instant::now()),
-                deadline_task,
+                deadline: RunDeadline::new(run_deadline, deadline_task),
+                park: ParkState::default(),
                 active_permit: Some(permit),
                 write_guard,
-                parked: false,
-                notified_parked_reason: None,
-                pending_inputs: VecDeque::new(),
-                wait_requests: std::collections::HashSet::new(),
                 budget_exceeded: None,
-                deadline_exceeded: false,
+                latest_prompt_tokens: None,
+                last_event_at_ms: now,
             },
         );
 
@@ -1301,11 +1774,11 @@ impl HubSupervisor {
             )
         };
         if let Err(err) = submit {
-            if let Some(mut active) = state.active.remove(&queued.session_id)
-                && let Some(handle) = active.deadline_task.take()
-            {
-                handle.abort();
+            if let Some(mut active) = state.active.remove(&queued.session_id) {
+                active.deadline.abort_task();
             }
+            drop(state);
+            self.clear_task_active_run(&queued.run_id);
             if let Ok(Some(failed)) = self.store.hub().update_run_state(
                 &queued.run_id,
                 HubRunState::Failed,
@@ -1315,6 +1788,7 @@ impl HubSupervisor {
             ) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: failed });
             }
+            self.handle_worker_after_terminal_run(&queued.agent_id);
             self.dispatch_notify.notify_one();
         }
     }
@@ -1334,9 +1808,9 @@ impl HubSupervisor {
                 };
                 if let Some(active) = state.active.get_mut(&session_id)
                     && active.run_id == run_id
-                    && !active.parked
+                    && !active.park.parked
                 {
-                    active.deadline_exceeded = true;
+                    active.deadline.exceeded = true;
                     true
                 } else {
                     false
@@ -1468,19 +1942,14 @@ impl HubSupervisor {
             if matches!(
                 reason,
                 HubParkedReason::Env | HubParkedReason::Permission | HubParkedReason::Worker
-            ) && active.wait_requests.is_empty()
+            ) && active.park.wait_requests.is_empty()
             {
                 return;
             }
-            if let Some(handle) = active.deadline_task.take() {
-                handle.abort();
-            }
-            if let Some(since) = active.active_since.take() {
-                active.active_elapsed += since.elapsed();
-            }
+            active.deadline.pause();
             active.active_permit.take();
             active.write_guard.take();
-            active.parked = true;
+            active.park.parked = true;
             if let Ok(Some(updated)) = self.store.hub().update_run_state(
                 &active.run_id,
                 HubRunState::Parked,
@@ -1491,7 +1960,7 @@ impl HubSupervisor {
                 self.emit_sse(HubSseEvent::RunUpdated { run: updated });
             }
             if reason == HubParkedReason::Question {
-                active.notified_parked_reason = Some(reason);
+                active.park.notified_reason = Some(reason);
                 Some((
                     Some((
                         active.run_id.clone(),
@@ -1501,8 +1970,8 @@ impl HubSupervisor {
                     active.agent_id.clone(),
                     active.workspace.clone(),
                 ))
-            } else if active.notified_parked_reason != Some(reason) {
-                active.notified_parked_reason = Some(reason);
+            } else if active.park.notified_reason != Some(reason) {
+                active.park.notified_reason = Some(reason);
                 Some((None, active.agent_id.clone(), active.workspace.clone()))
             } else {
                 None
@@ -1550,7 +2019,7 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.wait_requests.insert(wait_key.to_owned());
+            active.park.wait_requests.insert(wait_key.to_owned());
         }
         self.park_active_run(session_id, reason, Some(detail));
     }
@@ -1562,12 +2031,12 @@ impl HubSupervisor {
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let mut state = self.state.lock().ok()?;
         let active = state.active.get_mut(session_id)?;
-        active.wait_requests.remove(wait_key);
-        if !active.wait_requests.is_empty() || !active.parked {
+        active.park.wait_requests.remove(wait_key);
+        if !active.park.wait_requests.is_empty() || !active.park.parked {
             return None;
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        active.pending_inputs.push_back(ParkedInput::WaitResume(tx));
+        active.park.pending_inputs.push_back(ParkedInput::WaitResume(tx));
         self.dispatch_notify.notify_one();
         Some(rx)
     }
@@ -1576,10 +2045,10 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.wait_requests.remove(wait_key);
-            if active.wait_requests.is_empty() && active.parked {
+            active.park.wait_requests.remove(wait_key);
+            if active.park.wait_requests.is_empty() && active.park.parked {
                 let (tx, _rx) = tokio::sync::oneshot::channel();
-                active.pending_inputs.push_back(ParkedInput::WaitResume(tx));
+                active.park.pending_inputs.push_back(ParkedInput::WaitResume(tx));
                 self.dispatch_notify.notify_one();
             }
         }
@@ -1593,6 +2062,7 @@ impl HubSupervisor {
         self.state.lock().ok().is_some_and(|state| {
             state.active.get(session_id).is_some_and(|active| {
                 active
+                    .park
                     .pending_inputs
                     .iter()
                     .any(|item| matches!(item, ParkedInput::Approval(id, _, _) if id == request_id))
@@ -1608,6 +2078,7 @@ impl HubSupervisor {
         self.state.lock().ok().is_some_and(|state| {
             state.active.get(session_id).is_some_and(|active| {
                 active
+                    .park
                     .pending_inputs
                     .iter()
                     .any(|item| matches!(item, ParkedInput::Question(id, _) if id == request_id))
@@ -1627,7 +2098,7 @@ impl HubSupervisor {
             .active
             .get_mut(session_id)
             .ok_or_else(|| HubError::Conflict("the run is no longer active".into()))?;
-        if !active.parked {
+        if !active.park.parked {
             drop(state);
             let res = match input {
                 ParkedInput::Approval(id, decision, scope) => self
@@ -1655,22 +2126,23 @@ impl HubSupervisor {
             };
         }
         if let Some(existing) = active
+            .park
             .pending_inputs
             .iter_mut()
             .find(|existing| existing.matches_request(&input))
         {
             *existing = input;
         } else {
-            active.pending_inputs.push_back(input);
+            active.park.pending_inputs.push_back(input);
         }
-        let ready_to_resume = if active.wait_requests.is_empty() {
+        let ready_to_resume = if active.park.wait_requests.is_empty() {
             let uncovered = self.registry.session_detail(session_id).is_some_and(|detail| {
                 detail.pending_approvals.iter().any(|req| {
-                    !active.pending_inputs.iter().any(
+                    !active.park.pending_inputs.iter().any(
                         |item| matches!(item, ParkedInput::Approval(id, _, _) if id == &req.request_id),
                     )
                 }) || detail.pending_questions.iter().any(|req| {
-                    !active.pending_inputs.iter().any(
+                    !active.park.pending_inputs.iter().any(
                         |item| matches!(item, ParkedInput::Question(id, _) if id == &req.request_id),
                     )
                 })
@@ -1714,7 +2186,7 @@ impl HubSupervisor {
             let ready: Vec<_> = state
                 .active
                 .iter()
-                .filter(|(_, run)| run.parked && !run.pending_inputs.is_empty())
+                .filter(|(_, run)| run.park.parked && !run.park.pending_inputs.is_empty())
                 .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
                 .collect();
             for (sid, agent_id) in ready {
@@ -1740,15 +2212,13 @@ impl HubSupervisor {
                     )
                 {
                     if let Some(active) = state.active.get_mut(&sid) {
-                        active.pending_inputs.clear();
+                        active.park.pending_inputs.clear();
                         active.budget_exceeded = Some(msg.clone());
                     }
                     if self.registry.cancel_turn(&sid).is_err()
                         && let Some(mut failed) = state.active.remove(&sid)
                     {
-                        if let Some(handle) = failed.deadline_task.take() {
-                            handle.abort();
-                        }
+                        failed.deadline.abort_task();
                         failed.write_guard.take();
                         failed.active_permit.take();
                         failed_runs.push((sid, failed, msg));
@@ -1768,15 +2238,15 @@ impl HubSupervisor {
                     drop(write_guard);
                     continue;
                 };
-                let remaining = active.run_deadline.saturating_sub(active.active_elapsed);
-                if !active.run_deadline.is_zero() && remaining.is_zero() {
-                    active.pending_inputs.clear();
-                    active.deadline_exceeded = true;
+                let remaining = active.deadline.remaining();
+                if !active.deadline.limit.is_zero() && remaining.is_zero() {
+                    active.park.pending_inputs.clear();
+                    active.deadline.exceeded = true;
                     drop(write_guard);
                     let _ = self.registry.cancel_turn(&sid);
                     continue;
                 }
-                let queued_inputs: Vec<_> = active.pending_inputs.drain(..).collect();
+                let queued_inputs: Vec<_> = active.park.pending_inputs.drain(..).collect();
                 if queued_inputs.is_empty() {
                     drop(write_guard);
                     continue;
@@ -1803,9 +2273,7 @@ impl HubSupervisor {
                 if worker_failed {
                     drop(write_guard);
                     if let Some(mut failed) = state.active.remove(&sid) {
-                        if let Some(handle) = failed.deadline_task.take() {
-                            handle.abort();
-                        }
+                        failed.deadline.abort_task();
                         failed.write_guard.take();
                         failed.active_permit.take();
                         failed_runs.push((
@@ -1816,10 +2284,9 @@ impl HubSupervisor {
                     }
                     continue;
                 }
-                let still_waiting = state
-                    .active
-                    .get(&sid)
-                    .is_some_and(|active| self.has_pending_live_input(&sid, &active.wait_requests));
+                let still_waiting = state.active.get(&sid).is_some_and(|active| {
+                    self.has_pending_live_input(&sid, &active.park.wait_requests)
+                });
                 if still_waiting {
                     drop(write_guard);
                     self.emit_sse(HubSseEvent::InboxUpdated);
@@ -1831,12 +2298,12 @@ impl HubSupervisor {
                 };
                 active.active_permit = remaining_permit.take();
                 active.write_guard = write_guard;
-                active.parked = false;
-                active.notified_parked_reason = None;
+                active.park.parked = false;
+                active.park.notified_reason = None;
                 active.last_event_at_ms = now;
-                active.active_since = Some(Instant::now());
-                if !active.run_deadline.is_zero() {
-                    active.deadline_task =
+                active.deadline.active_since = Some(Instant::now());
+                if !active.deadline.limit.is_zero() {
+                    active.deadline.task =
                         Some(self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
                 }
                 if let Ok(Some(run)) = self.store.hub().update_run_state(
@@ -1864,9 +2331,7 @@ impl HubSupervisor {
         mut active: ActiveRunState,
         error: String,
     ) {
-        if let Some(handle) = active.deadline_task.take() {
-            handle.abort();
-        }
+        active.deadline.abort_task();
         if let Ok(mut set) = self.stalled_notified.lock() {
             set.remove(&active.run_id);
         }
@@ -1889,13 +2354,15 @@ impl HubSupervisor {
             });
             self.record_notification(&updated);
         }
+        self.clear_task_active_run(&active.run_id);
         self.maybe_notify_manager(
-            active.agent_id,
+            active.agent_id.clone(),
             active.run_id,
             active.chain_depth.saturating_add(1),
             WorkerTransition::Failed,
             error,
         );
+        self.handle_worker_after_terminal_run(&active.agent_id);
         self.emit_sse(HubSseEvent::InboxUpdated);
         self.dispatch_notify.notify_one();
     }
@@ -1921,34 +2388,33 @@ impl HubSupervisor {
             }
             if let Some(step) = est_cost_usd {
                 active.live_cost_usd += step;
-                active.agent_live_cost_usd += step;
-                active.workspace_live_cost_usd += step;
+                active.agent_budget.live_cost_usd += step;
+                active.workspace_budget.live_cost_usd += step;
             }
             let agent_check = if active.budget_exceeded.is_none() {
-                active.max_cost_usd.map(|cap| {
-                    (
-                        active.agent_id.clone(),
-                        cap,
-                        active.cost_window,
-                        active.window_start_ms,
-                        active.baseline_cost_usd,
-                        active.agent_live_cost_usd,
-                    )
-                })
+                active
+                    .agent_budget
+                    .snapshot()
+                    .map(|(cap, window, start, baseline, live)| {
+                        (active.agent_id.clone(), cap, window, start, baseline, live)
+                    })
             } else {
                 None
             };
             let ws_check = if active.budget_exceeded.is_none() {
-                active.workspace_max_cost_usd.map(|cap| {
-                    (
-                        active.workspace.clone(),
-                        cap,
-                        active.workspace_cost_window,
-                        active.workspace_window_start_ms,
-                        active.baseline_workspace_cost_usd,
-                        active.workspace_live_cost_usd,
-                    )
-                })
+                active
+                    .workspace_budget
+                    .snapshot()
+                    .map(|(cap, window, start, baseline, live)| {
+                        (
+                            active.workspace.clone(),
+                            cap,
+                            window,
+                            start,
+                            baseline,
+                            live,
+                        )
+                    })
             } else {
                 None
             };
@@ -2015,14 +2481,10 @@ impl HubSupervisor {
             && let Some(active) = state.active.get_mut(session_id)
         {
             if let Some(new_start) = agent_rollover {
-                active.window_start_ms = new_start;
-                active.baseline_cost_usd = 0.0;
-                active.agent_live_cost_usd = step_cost;
+                active.agent_budget.roll_over(new_start, step_cost);
             }
             if let Some(new_start) = ws_rollover {
-                active.workspace_window_start_ms = new_start;
-                active.baseline_workspace_cost_usd = 0.0;
-                active.workspace_live_cost_usd = step_cost;
+                active.workspace_budget.roll_over(new_start, step_cost);
             }
             if let Some(reason) = breach_reason
                 && active.budget_exceeded.is_none()
@@ -2048,9 +2510,7 @@ impl HubSupervisor {
         let Some(mut active) = removed else {
             return;
         };
-        if let Some(handle) = active.deadline_task.take() {
-            handle.abort();
-        }
+        active.deadline.abort_task();
         if let Ok(mut set) = self.stalled_notified.lock() {
             set.remove(&active.run_id);
         }
@@ -2063,12 +2523,12 @@ impl HubSupervisor {
 
         let (final_state, error) = if let Some(msg) = active.budget_exceeded {
             (HubRunState::Failed, Some(msg))
-        } else if active.deadline_exceeded {
+        } else if active.deadline.exceeded {
             (
                 HubRunState::Failed,
                 Some(format!(
                     "run exceeded {}s active deadline",
-                    active.run_deadline.as_secs()
+                    active.deadline.limit.as_secs()
                 )),
             )
         } else {
@@ -2115,12 +2575,24 @@ impl HubSupervisor {
             );
         }
         self.clear_task_active_run(&active.run_id);
+        self.clear_task_active_run(&active.run_id);
         if final_state == HubRunState::Done {
-            self.maybe_auto_compact(
-                active.agent_id,
-                session_id.clone(),
-                active.latest_prompt_tokens,
-            );
+            let should_compact = self
+                .store
+                .hub()
+                .get_agent(&active.agent_id)
+                .ok()
+                .flatten()
+                .is_none_or(|a| {
+                    a.lifecycle != HubAgentLifecycle::Scheduled && a.idle_ttl_secs != Some(0)
+                });
+            if should_compact {
+                self.maybe_auto_compact(
+                    active.agent_id.clone(),
+                    session_id.clone(),
+                    active.latest_prompt_tokens,
+                );
+            }
         }
         if active.origin == HubRunOrigin::Chain {
             let sup = Arc::clone(self);
@@ -2130,6 +2602,7 @@ impl HubSupervisor {
                 sup.deliver_pending_signals(&workspace, None, depth).await;
             });
         }
+        self.handle_worker_after_terminal_run(&active.agent_id);
         self.emit_sse(HubSseEvent::InboxUpdated);
         self.dispatch_notify.notify_one();
     }
@@ -2158,9 +2631,7 @@ impl HubSupervisor {
             state.active.remove(session_id)
         };
         if let Some(mut active) = removed {
-            if let Some(handle) = active.deadline_task.take() {
-                handle.abort();
-            }
+            active.deadline.abort_task();
             if let Ok(mut set) = self.stalled_notified.lock() {
                 set.remove(&active.run_id);
             }
@@ -2183,13 +2654,15 @@ impl HubSupervisor {
                 });
                 self.record_notification(&updated);
             }
+            self.clear_task_active_run(&active.run_id);
             self.maybe_notify_manager(
-                active.agent_id,
+                active.agent_id.clone(),
                 active.run_id,
                 active.chain_depth.saturating_add(1),
                 WorkerTransition::Crashed,
                 "worker exited unexpectedly".to_string(),
             );
+            self.handle_worker_after_terminal_run(&active.agent_id);
             self.emit_sse(HubSseEvent::InboxUpdated);
         }
 
@@ -2332,9 +2805,6 @@ impl HubSupervisor {
     }
 
     fn spawn_stall_watchdog_loop(self: &Arc<Self>) -> Option<JoinHandle<()>> {
-        if self.runtime.stall_warn_secs == 0 && self.runtime.progress_check_secs == 0 {
-            return None;
-        }
         let sup = Arc::clone(self);
         Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(STALL_TICK_SECS));
@@ -2343,8 +2813,11 @@ impl HubSupervisor {
             loop {
                 interval.tick().await;
                 let now = now_millis();
-                sup.check_stalled_runs(now);
-                sup.check_progress_runs(now);
+                if sup.runtime.stall_warn_secs > 0 || sup.runtime.progress_check_secs > 0 {
+                    sup.check_stalled_runs(now);
+                    sup.check_progress_runs(now);
+                }
+                let _ = sup.reap_idle_workers(now).await;
             }
         }))
     }
@@ -2362,7 +2835,7 @@ impl HubSupervisor {
                 .active
                 .values()
                 .filter(|run| {
-                    !run.parked
+                    !run.park.parked
                         && run.origin != HubRunOrigin::Chain
                         && now_ms.saturating_sub(run.last_event_at_ms) >= progress_ms
                 })
@@ -2388,6 +2861,9 @@ impl HubSupervisor {
             }
             newly_warned.push(run_id.clone());
             if let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) {
+                if agent.role == HubAgentRole::Orchestrator {
+                    continue;
+                }
                 let silent_secs = now_ms.saturating_sub(last_event_at_ms) / 1_000;
                 let line = format!(
                     "progress_check: agent '{}' ({agent_id}) run {run_id} has not settled after {silent_secs}s; inspect with hub-follow, steer with hub-amend, or stop it",
@@ -2422,7 +2898,7 @@ impl HubSupervisor {
                 .active
                 .values()
                 .filter(|run| {
-                    !run.parked && now_ms.saturating_sub(run.last_event_at_ms) >= stall_ms
+                    !run.park.parked && now_ms.saturating_sub(run.last_event_at_ms) >= stall_ms
                 })
                 .map(|run| (run.run_id.clone(), run.agent_id.clone(), run.chain_depth))
                 .collect()
@@ -2439,6 +2915,9 @@ impl HubSupervisor {
             }
             newly_warned.push(run_id.clone());
             if let Ok(Some(agent)) = self.store.hub().get_agent(&agent_id) {
+                if agent.role == HubAgentRole::Orchestrator {
+                    continue;
+                }
                 let line = format!(
                     "stalled: agent '{}' ({agent_id}) run {run_id} has been silent for >= {}s",
                     agent.name, self.runtime.stall_warn_secs
@@ -2524,7 +3003,7 @@ impl HubSupervisor {
             && let Some(active) = state.active.get_mut(&sid)
             && active.run_id == run.id
         {
-            active.max_cost_usd = Some(cap);
+            active.agent_budget.max_cost_usd = Some(cap);
         }
         Ok(())
     }
@@ -2559,11 +3038,9 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock() {
             for active in state.active.values_mut() {
                 if active.agent_id == agent_id {
-                    active.max_cost_usd = max_cost_usd;
-                    active.cost_window = cost_window;
-                    active.window_start_ms = window_start;
-                    active.baseline_cost_usd = baseline;
-                    active.agent_live_cost_usd = 0.0;
+                    active
+                        .agent_budget
+                        .reset(max_cost_usd, cost_window, window_start, baseline);
                 }
             }
         }
@@ -2585,11 +3062,9 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock() {
             for active in state.active.values_mut() {
                 if active.workspace == workspace {
-                    active.workspace_max_cost_usd = max_cost_usd;
-                    active.workspace_cost_window = cost_window;
-                    active.workspace_window_start_ms = window_start;
-                    active.baseline_workspace_cost_usd = baseline;
-                    active.workspace_live_cost_usd = 0.0;
+                    active
+                        .workspace_budget
+                        .reset(max_cost_usd, cost_window, window_start, baseline);
                 }
             }
         }
@@ -2665,7 +3140,7 @@ impl HubSupervisor {
         Ok(updated)
     }
 
-    pub fn cancel_run(&self, run_id: &str) -> Result<HubRun, HubError> {
+    pub fn cancel_run(self: &Arc<Self>, run_id: &str) -> Result<HubRun, HubError> {
         let (live_sid, removed_local) = {
             let mut state = self
                 .state
@@ -2678,7 +3153,7 @@ impl HubSupervisor {
             {
                 (Some(sid.clone()), false)
             } else {
-                let removed_starting = state.starting.remove(run_id);
+                let removed_starting = state.starting.remove(run_id).is_some();
                 let before = state.queue.len();
                 state.queue.retain(|queued| queued.run_id != run_id);
                 (None, removed_starting || state.queue.len() < before)
@@ -2706,6 +3181,7 @@ impl HubSupervisor {
                 HubRunState::Queued | HubRunState::Running | HubRunState::Parked
             )
         {
+            self.clear_task_active_run(run_id);
             let updated = self
                 .store
                 .hub()
@@ -2720,6 +3196,7 @@ impl HubSupervisor {
             self.emit_sse(HubSseEvent::RunUpdated {
                 run: updated.clone(),
             });
+            self.handle_worker_after_terminal_run(&updated.agent_id);
             self.dispatch_notify.notify_one();
             return Ok(updated);
         }
@@ -3128,16 +3605,16 @@ fn inflight_budget_totals(state: &SupervisorState, agent: &HubAgent, now_ms: u64
     let mut ws_baseline = 0.0f64;
     let mut ws_live = 0.0f64;
     for active in state.active.values() {
-        if active.agent_id == agent.id && active.window_start_ms == agent_window_start {
-            agent_baseline = agent_baseline.max(active.baseline_cost_usd);
-            agent_live += active.agent_live_cost_usd;
+        if active.agent_id == agent.id && active.agent_budget.window_start_ms == agent_window_start {
+            agent_baseline = agent_baseline.max(active.agent_budget.baseline_cost_usd);
+            agent_live += active.agent_budget.live_cost_usd;
         }
         if active.workspace == agent.workspace
-            && active.workspace_window_start_ms
-                == active.workspace_cost_window.window_start_ms(now_ms)
+            && active.workspace_budget.window_start_ms
+                == active.workspace_budget.window.window_start_ms(now_ms)
         {
-            ws_baseline = ws_baseline.max(active.baseline_workspace_cost_usd);
-            ws_live += active.workspace_live_cost_usd;
+            ws_baseline = ws_baseline.max(active.workspace_budget.baseline_cost_usd);
+            ws_live += active.workspace_budget.live_cost_usd;
         }
     }
     (agent_baseline + agent_live, ws_baseline + ws_live)

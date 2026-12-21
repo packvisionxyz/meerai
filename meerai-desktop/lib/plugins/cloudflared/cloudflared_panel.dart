@@ -4,12 +4,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../config/desktop_config.dart';
 import '../../daemon/daemon_controller.dart';
-import '../../theme/meerai_theme.dart';
-import '../../ui/widgets/meerai_banner.dart';
-import '../../ui/widgets/meerai_code_box.dart';
-import '../../ui/widgets/meerai_field.dart';
-import '../../ui/widgets/meerai_segmented_control.dart';
-import '../../ui/widgets/meerai_switch_row.dart';
+import '../../theme/app_theme.dart';
+import '../../ui/widgets/app_banner.dart';
+import '../../ui/widgets/code_box.dart';
+import '../../ui/widgets/field.dart';
+import '../../ui/widgets/form_dialog.dart';
+import '../../ui/widgets/segmented_control.dart';
+import '../../ui/widgets/switch_row.dart';
 import '../desktop_plugin.dart';
 import '../plugin_manager.dart';
 import 'cloudflared_plugin.dart';
@@ -113,55 +114,16 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
   }
 
   Future<void> _showSetTokenDialog() async {
-    final textController = TextEditingController();
-    String? errorText;
-    final submitted = await showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              title: const Text('Set Cloudflare Tunnel Token'),
-              contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-              content: SizedBox(
-                width: 360,
-                child: MeeraiField(
-                  label: 'Tunnel token (stored in OS keychain)',
-                  child: TextField(
-                    controller: textController,
-                    obscureText: true,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      hintText: 'Paste token',
-                      errorText: errorText,
-                    ),
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final err = validateCloudflaredToken(textController.text);
-                    if (err != null) {
-                      setDialogState(() => errorText = err);
-                      return;
-                    }
-                    Navigator.of(ctx).pop(textController.text);
-                  },
-                  child: const Text('Save'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+    final submitted = await showTextPromptDialog(
+      context,
+      title: 'Set Cloudflare Tunnel Token',
+      icon: Icons.vpn_key_outlined,
+      label: 'Tunnel token (stored in OS keychain)',
+      hintText: 'Paste token',
+      confirmLabel: 'Save',
+      obscureText: true,
+      validator: validateCloudflaredToken,
     );
-    textController.dispose();
     if (submitted == null) return;
     await widget.plugin.setToken(submitted);
     if (!mounted) return;
@@ -182,7 +144,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
     final plugin = widget.plugin;
     final pluginCfg = plugin.pluginConfig;
     final serverCfg = widget.daemon.config;
@@ -199,8 +161,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (warnings.isNotEmpty) ...[
-          MeeraiBanner(
-            tone: MeeraiTone.warning,
+          AppBanner(
+            tone: AppTone.warning,
             title: 'Access configuration required for Cloudflare Tunnel',
             message: '',
             bullets: warnings,
@@ -209,17 +171,17 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               child: const Text('Open Access'),
             ),
           ),
-          const SizedBox(height: MeeraiSpacing.lg),
+          const SizedBox(height: AppSpacing.lg),
         ],
         if (binary != null)
-          MeeraiBanner(
-            tone: MeeraiTone.success,
+          AppBanner(
+            tone: AppTone.success,
             title: 'Detected: ${binary.path}',
             message: binary.version ?? '',
           )
         else
-          const MeeraiBanner(
-            tone: MeeraiTone.destructive,
+          const AppBanner(
+            tone: AppTone.destructive,
             title: 'cloudflared not found on PATH.',
             message: 'Install cloudflared yourself (never bundled by Meerai):',
             bullets: [
@@ -228,20 +190,20 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               'Linux: install cloudflared from Cloudflare package repository',
             ],
           ),
-        const SizedBox(height: MeeraiSpacing.lg),
-        MeeraiField(
+        const SizedBox(height: AppSpacing.lg),
+        Field(
           label: 'Custom cloudflared binary path (optional)',
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               OutlinedButton(
-                style: MeeraiButtonStyles.fieldOutlined(context),
+                style: AppButtonStyles.fieldOutlined(context),
                 onPressed: _browseBinary,
                 child: const Text('Browse…'),
               ),
-              const SizedBox(width: MeeraiSpacing.sm),
+              const SizedBox(width: AppSpacing.sm),
               OutlinedButton(
-                style: MeeraiButtonStyles.fieldOutlined(context),
+                style: AppButtonStyles.fieldOutlined(context),
                 onPressed: plugin.detectBinary,
                 child: const Text('Re-check'),
               ),
@@ -249,7 +211,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           ),
           child: TextField(
             controller: _binaryController,
-            style: MeeraiTypography.monoStyle(12.5, color: colors.foreground),
+            style: AppTypography.monoStyle(12.5, color: colors.foreground),
             decoration: const InputDecoration(hintText: 'Auto-detect from PATH'),
             onSubmitted: (raw) {
               final trimmed = raw.trim();
@@ -261,38 +223,37 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             },
           ),
         ),
-        const SizedBox(height: MeeraiSpacing.lg),
+        const SizedBox(height: AppSpacing.lg),
         Text(
           'Tunnel run mode',
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13,
             fontWeight: FontWeight.w500,
             color: colors.foreground,
           ),
         ),
         const SizedBox(height: 6),
-        MeeraiSegmentedControl<CloudflaredRunMode>(
+        SegmentedControl<CloudflaredRunMode>(
           value: pluginCfg.runMode,
           onChanged: (mode) {
             _savePluginConfig(pluginCfg.copyWith(runMode: mode));
           },
           options: CloudflaredRunMode.values
               .map(
-                (m) => MeeraiSegmentOption<CloudflaredRunMode>(
+                (m) => SegmentOption<CloudflaredRunMode>(
                   value: m,
                   label: m.label,
                 ),
               )
               .toList(growable: false),
         ),
-        const SizedBox(height: MeeraiSpacing.md),
+        const SizedBox(height: AppSpacing.md),
         if (pluginCfg.runMode == CloudflaredRunMode.managedToken)
           Container(
-            padding: const EdgeInsets.all(MeeraiSpacing.md),
+            padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
-              color: colors.background,
-              borderRadius: MeeraiRadii.radiusLg,
-              border: Border.all(color: colors.border),
+              color: colors.surfaceElevated,
+              borderRadius: AppRadii.radiusLg,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,7 +263,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                     Text(
                       'Tunnel token',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: colors.foreground,
                       ),
@@ -315,16 +276,16 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                               : 'Stored in session memory')
                           : 'Not configured',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         color: colors.mutedForeground,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: MeeraiSpacing.sm),
+                const SizedBox(height: AppSpacing.sm),
                 Wrap(
-                  spacing: MeeraiSpacing.sm,
-                  runSpacing: MeeraiSpacing.sm,
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
                   children: [
                     OutlinedButton(
                       onPressed: _showSetTokenDialog,
@@ -348,16 +309,16 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             ),
           )
         else ...[
-          MeeraiField(
+          Field(
             label: 'cloudflared config.yml path',
             trailing: OutlinedButton(
-              style: MeeraiButtonStyles.fieldOutlined(context),
+              style: AppButtonStyles.fieldOutlined(context),
               onPressed: _browseConfigFile,
               child: const Text('Browse…'),
             ),
             child: TextField(
               controller: _configFileController,
-              style: MeeraiTypography.monoStyle(12.5, color: colors.foreground),
+              style: AppTypography.monoStyle(12.5, color: colors.foreground),
               decoration:
                   const InputDecoration(hintText: '~/.cloudflared/config.yml'),
               onSubmitted: (raw) {
@@ -370,8 +331,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               },
             ),
           ),
-          const SizedBox(height: MeeraiSpacing.md),
-          MeeraiField(
+          const SizedBox(height: AppSpacing.md),
+          Field(
             label: 'Tunnel name or UUID (optional)',
             child: TextField(
               controller: _tunnelNameController,
@@ -387,8 +348,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             ),
           ),
         ],
-        const SizedBox(height: MeeraiSpacing.sm),
-        MeeraiSwitchRow(
+        const SizedBox(height: AppSpacing.sm),
+        SwitchRow(
           title: 'Auto-start tunnel when server starts',
           subtitle:
               'Stops the supervised cloudflared process when Meerai stops or quits.',
@@ -397,10 +358,10 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             _savePluginConfig(pluginCfg.copyWith(autoStartWithDaemon: value));
           },
         ),
-        const SizedBox(height: MeeraiSpacing.sm),
+        const SizedBox(height: AppSpacing.sm),
         Wrap(
-          spacing: MeeraiSpacing.sm,
-          runSpacing: MeeraiSpacing.sm,
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (plugin.isRunning || plugin.isStarting)
@@ -424,7 +385,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               Text(
                 _notice!,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: FontWeight.w500,
                   color: colors.info,
                 ),
@@ -432,47 +393,47 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           ],
         ),
         if (plugin.lastError != null) ...[
-          const SizedBox(height: MeeraiSpacing.md),
-          MeeraiBanner(
-            tone: MeeraiTone.destructive,
+          const SizedBox(height: AppSpacing.md),
+          AppBanner(
+            tone: AppTone.destructive,
             message: plugin.lastError!,
             selectable: true,
           ),
         ],
         if (plugin.logs.isNotEmpty) ...[
-          const SizedBox(height: MeeraiSpacing.md),
-          MeeraiLogBox(
+          const SizedBox(height: AppSpacing.md),
+          LogBox(
             lines: plugin.logs,
             maxHeight: 140,
-            padding: const EdgeInsets.all(MeeraiSpacing.md),
+            padding: const EdgeInsets.all(AppSpacing.md),
           ),
         ],
-        const SizedBox(height: MeeraiSpacing.lg),
+        const SizedBox(height: AppSpacing.lg),
         Text(
           'Setup snippets',
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13,
             fontWeight: FontWeight.w600,
             color: colors.foreground,
           ),
         ),
-        const SizedBox(height: MeeraiSpacing.sm),
-        MeeraiSnippetCard(
+        const SizedBox(height: AppSpacing.sm),
+        SnippetCard(
           title: 'config.yml ingress snippet',
           code: ingressYaml,
           onCopy: () => _copySnippet('Ingress YAML', ingressYaml),
         ),
-        const SizedBox(height: MeeraiSpacing.sm),
-        MeeraiSnippetCard(
+        const SizedBox(height: AppSpacing.sm),
+        SnippetCard(
           title: 'Manual CLI command',
           code: cliSnippet,
           onCopy: () => _copySnippet('CLI command', cliSnippet),
         ),
-        const SizedBox(height: MeeraiSpacing.sm),
+        const SizedBox(height: AppSpacing.sm),
         Text(
           bypassNote,
           style: TextStyle(
-            fontSize: 11.5,
+            fontSize: 12.5,
             height: 1.4,
             color: colors.mutedForeground,
           ),

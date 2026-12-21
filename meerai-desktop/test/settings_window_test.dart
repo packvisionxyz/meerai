@@ -10,6 +10,7 @@ import 'package:meerai_desktop/plugins/cloudflared/cloudflared_plugin.dart';
 import 'package:meerai_desktop/plugins/cloudflared/cloudflared_token_store.dart';
 import 'package:meerai_desktop/plugins/plugin_manager.dart';
 import 'package:meerai_desktop/daemon/secret_store.dart';
+import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/settings_window.dart';
 
 import 'daemon_controller_test.dart';
@@ -62,7 +63,7 @@ void main() {
         paths: paths,
         apiClient: api,
         secretStore: FakeSecretStore(),
-        lockReader: FakeWebLockReader(),
+        lockReader: FakeDaemonLockReader(),
         processStarter: starter,
         binaryResolver: () async => '/usr/local/bin/meerai',
         healthPollInterval: const Duration(milliseconds: 5),
@@ -102,11 +103,15 @@ void main() {
     });
 
     await tester.pumpWidget(
-      MeeraiDesktopApp(
-        controller: controller,
-        requestedTabIndex: requestedTab,
-        pluginManager: pluginManager,
-        pickDirectory: ({initialDirectory}) async => '/Users/alice/workspace-a',
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: SettingsWindow(
+          controller: controller,
+          requestedTabIndex: requestedTab,
+          pluginManager: pluginManager,
+          pickDirectory: ({initialDirectory}) async =>
+              '/Users/alice/workspace-a',
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -166,5 +171,63 @@ void main() {
       findsAtLeastNWidgets(1),
     );
     expect(find.text('Retry Start'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Status & Logs toolbar controls are fully visible without clipping at 760 and 600 height',
+      (tester) async {
+    late Directory tempDir;
+    late DaemonController controller;
+
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('meerai_logs_clip_test_');
+      final paths = MeeraiPaths(
+        configDir: '${tempDir.path}/config/meerai',
+        dataDir: '${tempDir.path}/data/meerai',
+      );
+      controller = DaemonController(
+        paths: paths,
+        apiClient: FakeDaemonApiClient(),
+        secretStore: FakeSecretStore(),
+        lockReader: FakeDaemonLockReader(),
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await controller.initialize();
+    });
+
+    final requestedTab = ValueNotifier<int>(3);
+    addTearDown(() async {
+      requestedTab.dispose();
+      await tester.runAsync(() async {
+        controller.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+    });
+
+    for (final height in [760.0, 600.0]) {
+      await tester.binding.setSurfaceSize(Size(1024, height));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: SettingsWindow(
+            controller: controller,
+            requestedTabIndex: requestedTab,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final openLogsBtn = find.text('Open Logs Folder');
+      final filterField = find.byKey(const Key('status-logs-filter-input'));
+      expect(openLogsBtn, findsOneWidget);
+      expect(filterField, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    addTearDown(() => tester.binding.setSurfaceSize(null));
   });
 }

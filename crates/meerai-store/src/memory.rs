@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Result, ensure};
 use meerai_core::env::now_millis;
@@ -54,10 +54,63 @@ impl ProjectMemoryKind {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum MemoryScope {
+    #[default]
+    Workspace,
+    WorkerType(String),
+}
+
+impl MemoryScope {
+    pub const WORKSPACE_KEY: &'static str = "workspace";
+    pub const WORKER_TYPE_PREFIX: &'static str = "worker_type:";
+
+    pub fn worker_type(raw: &str) -> Result<Self> {
+        let normalized = normalize_worker_type_id(raw)?;
+        Ok(Self::WorkerType(normalized))
+    }
+
+    pub fn as_db_key(&self) -> String {
+        match self {
+            Self::Workspace => Self::WORKSPACE_KEY.to_string(),
+            Self::WorkerType(kind) => format!("{}{kind}", Self::WORKER_TYPE_PREFIX),
+        }
+    }
+
+    pub fn parse_db_key(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(Self::WORKSPACE_KEY) {
+            return Ok(Self::Workspace);
+        }
+        if let Some(rest) = trimmed.strip_prefix(Self::WORKER_TYPE_PREFIX) {
+            return Self::worker_type(rest);
+        }
+        anyhow::bail!("invalid memory scope: {trimmed}")
+    }
+}
+
+fn normalize_worker_type_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    ensure!(
+        !trimmed.is_empty() && trimmed.len() <= 64,
+        "worker_type must be 1..=64 characters"
+    );
+    ensure!(
+        trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'),
+        "worker_type contains invalid characters: {trimmed}"
+    );
+    Ok(trimmed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectMemory {
     pub id: String,
     pub project_root: String,
+    #[serde(default)]
+    pub scope: MemoryScope,
     pub kind: ProjectMemoryKind,
     pub title: String,
     pub body: String,
@@ -70,6 +123,7 @@ pub struct ProjectMemory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewProjectMemory {
     pub project_root: String,
+    pub scope: MemoryScope,
     pub kind: ProjectMemoryKind,
     pub title: String,
     pub body: String,
@@ -113,10 +167,12 @@ impl MemoryRepo {
         let project = normalize_project(&draft.project_root)?;
         let title = normalized_title(&draft.title)?;
         ensure!(!draft.body.trim().is_empty(), "memory body is empty");
+        let scope_key = draft.scope.as_db_key();
         let now = now_millis();
         let memory = ProjectMemory {
             id: new_id()?,
             project_root: project,
+            scope: draft.scope.clone(),
             kind: draft.kind,
             title,
             body: draft.body.trim().to_string(),
@@ -129,12 +185,13 @@ impl MemoryRepo {
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO project_memories
-                 (id, project_root, kind, title, body, source_session_id, pinned,
+                 (id, project_root, scope, kind, title, body, source_session_id, pinned,
                   created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     stored.id,
                     stored.project_root,
+                    scope_key,
                     stored.kind.as_str(),
                     stored.title,
                     stored.body,
@@ -150,15 +207,25 @@ impl MemoryRepo {
     }
 
     pub fn get(&self, project_root: &str, id: &str) -> Result<Option<ProjectMemory>> {
+        self.get_in_scope(project_root, &MemoryScope::Workspace, id)
+    }
+
+    pub fn get_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        id: &str,
+    ) -> Result<Option<ProjectMemory>> {
         let project = normalize_project(project_root)?;
+        let scope_key = scope.as_db_key();
         self.store.read(|conn| {
             Ok(conn
                 .query_row(
                     &format!(
-                        "SELECT {} FROM project_memories WHERE id = ?1 AND project_root = ?2",
+                        "SELECT {} FROM project_memories WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
                         COLUMNS
                     ),
-                    params![id, project],
+                    params![id, project, scope_key],
                     memory_row,
                 )
                 .optional()?)
@@ -166,33 +233,74 @@ impl MemoryRepo {
     }
 
     pub fn list(&self, project_root: &str) -> Result<Vec<ProjectMemory>> {
+        self.list_in_scope(project_root, &MemoryScope::Workspace)
+    }
+
+    pub fn list_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+    ) -> Result<Vec<ProjectMemory>> {
         let project = normalize_project(project_root)?;
+        let scope_key = scope.as_db_key();
         self.store.read(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM project_memories WHERE project_root = ?1
+                "SELECT {COLUMNS} FROM project_memories WHERE project_root = ?1 AND scope = ?2
                  ORDER BY pinned DESC, updated_at_ms DESC, id"
             ))?;
-            let rows = stmt.query_map([project], memory_row)?;
+            let rows = stmt.query_map(params![project, scope_key], memory_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 
-    pub fn search(&self, project_root: &str, query: &str) -> Result<Vec<ProjectMemory>> {
+    pub fn count_by_scope(&self, project_root: &str) -> Result<BTreeMap<String, usize>> {
         let project = normalize_project(project_root)?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT scope, COUNT(*) FROM project_memories
+                 WHERE project_root = ?1
+                 GROUP BY scope",
+            )?;
+            let rows = stmt.query_map([project], |row| {
+                let scope: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                Ok((scope, usize::try_from(count).unwrap_or(0)))
+            })?;
+            let mut map = BTreeMap::new();
+            for row in rows {
+                let (scope, count) = row?;
+                map.insert(scope, count);
+            }
+            Ok(map)
+        })
+    }
+
+    pub fn search(&self, project_root: &str, query: &str) -> Result<Vec<ProjectMemory>> {
+        self.search_in_scope(project_root, &MemoryScope::Workspace, query)
+    }
+
+    pub fn search_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        query: &str,
+    ) -> Result<Vec<ProjectMemory>> {
+        let project = normalize_project(project_root)?;
+        let scope_key = scope.as_db_key();
         let Some(match_query) = fts_match_query(query) else {
             return Ok(Vec::new());
         };
         self.store.read(|conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT {} FROM project_memories
-                 WHERE project_root = ?1 AND id IN (
+                 WHERE project_root = ?1 AND scope = ?2 AND id IN (
                     SELECT id FROM project_memories_fts
-                    WHERE project_memories_fts MATCH ?2 AND project_root = ?1
+                    WHERE project_memories_fts MATCH ?3 AND project_root = ?1
                  )
                  ORDER BY pinned DESC, updated_at_ms DESC, id",
                 prefixed_columns()
             ))?;
-            let rows = stmt.query_map(params![project, match_query], memory_row)?;
+            let rows = stmt.query_map(params![project, scope_key, match_query], memory_row)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(anyhow::Error::from)
         })
@@ -206,9 +314,22 @@ impl MemoryRepo {
         title: Option<&str>,
         body: Option<&str>,
     ) -> Result<Option<ProjectMemory>> {
-        let Some(current) = self.get(project_root, id)? else {
+        self.update_in_scope(project_root, &MemoryScope::Workspace, id, kind, title, body)
+    }
+
+    pub fn update_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        id: &str,
+        kind: Option<ProjectMemoryKind>,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Option<ProjectMemory>> {
+        let Some(current) = self.get_in_scope(project_root, scope, id)? else {
             return Ok(None);
         };
+        let scope_key = scope.as_db_key();
         let title = match title {
             Some(title) => normalized_title(title)?,
             None => current.title.clone(),
@@ -225,11 +346,12 @@ impl MemoryRepo {
         self.store.immediate(|tx| {
             tx.execute(
                 "UPDATE project_memories
-                 SET kind = ?3, title = ?4, body = ?5, updated_at_ms = ?6
-                 WHERE id = ?1 AND project_root = ?2",
+                 SET kind = ?4, title = ?5, body = ?6, updated_at_ms = ?7
+                 WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
                 params![
                     id,
                     current.project_root,
+                    scope_key,
                     kind.as_str(),
                     title,
                     body,
@@ -238,7 +360,7 @@ impl MemoryRepo {
             )?;
             Ok(())
         })?;
-        self.get(project_root, id)
+        self.get_in_scope(project_root, scope, id)
     }
 
     pub fn set_pinned(
@@ -247,25 +369,47 @@ impl MemoryRepo {
         id: &str,
         pinned: bool,
     ) -> Result<Option<ProjectMemory>> {
-        let Some(current) = self.get(project_root, id)? else {
+        self.set_pinned_in_scope(project_root, &MemoryScope::Workspace, id, pinned)
+    }
+
+    pub fn set_pinned_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        id: &str,
+        pinned: bool,
+    ) -> Result<Option<ProjectMemory>> {
+        let Some(current) = self.get_in_scope(project_root, scope, id)? else {
             return Ok(None);
         };
+        let scope_key = scope.as_db_key();
         self.store.immediate(|tx| {
             tx.execute(
-                "UPDATE project_memories SET pinned = ?3 WHERE id = ?1 AND project_root = ?2",
-                params![id, current.project_root, pinned],
+                "UPDATE project_memories SET pinned = ?4
+                 WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
+                params![id, current.project_root, scope_key, pinned],
             )?;
             Ok(())
         })?;
-        self.get(project_root, id)
+        self.get_in_scope(project_root, scope, id)
     }
 
     pub fn delete(&self, project_root: &str, id: &str) -> Result<bool> {
+        self.delete_in_scope(project_root, &MemoryScope::Workspace, id)
+    }
+
+    pub fn delete_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        id: &str,
+    ) -> Result<bool> {
         let project = normalize_project(project_root)?;
+        let scope_key = scope.as_db_key();
         self.store.immediate(|tx| {
             let removed = tx.execute(
-                "DELETE FROM project_memories WHERE id = ?1 AND project_root = ?2",
-                params![id, project],
+                "DELETE FROM project_memories WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
+                params![id, project, scope_key],
             )?;
             Ok(removed == 1)
         })
@@ -273,6 +417,7 @@ impl MemoryRepo {
 
     pub fn upsert_dedup(&self, draft: &NewProjectMemory) -> Result<ProjectMemory> {
         let project = normalize_project(&draft.project_root)?;
+        let scope_key = draft.scope.as_db_key();
         let title = normalized_title(&draft.title)?;
         let body = draft.body.trim().to_string();
         ensure!(!body.is_empty(), "memory body is empty");
@@ -281,11 +426,15 @@ impl MemoryRepo {
 
         let result_id = self.store.immediate(|tx| {
             let mut stmt = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM project_memories WHERE project_root = ?1 AND kind = ?2
+                "SELECT {COLUMNS} FROM project_memories
+                 WHERE project_root = ?1 AND scope = ?2 AND kind = ?3
                  ORDER BY updated_at_ms DESC, id"
             ))?;
             let existing = stmt
-                .query_map(params![&project, draft.kind.as_str()], memory_row)?
+                .query_map(
+                    params![&project, &scope_key, draft.kind.as_str()],
+                    memory_row,
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?
                 .into_iter()
                 .find(|row| normalize_dedup_key(&row.title) == target_key);
@@ -300,12 +449,13 @@ impl MemoryRepo {
                     .or(current.source_session_id.as_deref());
                 tx.execute(
                     "UPDATE project_memories
-                     SET title = ?3, body = ?4, source_session_id = ?5, pinned = ?6,
-                         updated_at_ms = ?7
-                     WHERE id = ?1 AND project_root = ?2",
+                     SET title = ?4, body = ?5, source_session_id = ?6, pinned = ?7,
+                         updated_at_ms = ?8
+                     WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
                     params![
                         &current.id,
                         &project,
+                        &scope_key,
                         &title,
                         &body,
                         next_session,
@@ -318,12 +468,13 @@ impl MemoryRepo {
                 let id = new_id()?;
                 tx.execute(
                     "INSERT INTO project_memories
-                     (id, project_root, kind, title, body, source_session_id, pinned,
+                     (id, project_root, scope, kind, title, body, source_session_id, pinned,
                       created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         &id,
                         &project,
+                        &scope_key,
                         draft.kind.as_str(),
                         &title,
                         &body,
@@ -337,7 +488,7 @@ impl MemoryRepo {
             }
         })?;
 
-        self.get(&project, &result_id)?
+        self.get_in_scope(&project, &draft.scope, &result_id)?
             .ok_or_else(|| anyhow::anyhow!("upserted memory {result_id} missing"))
     }
 
@@ -348,7 +499,25 @@ impl MemoryRepo {
         replacements: &[MemoryCompactionDraft],
         used_model: bool,
     ) -> Result<MemoryCompactionOutcome> {
+        self.replace_compacted_in_scope(
+            project_root,
+            &MemoryScope::Workspace,
+            remove_ids,
+            replacements,
+            used_model,
+        )
+    }
+
+    pub fn replace_compacted_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        remove_ids: &[String],
+        replacements: &[MemoryCompactionDraft],
+        used_model: bool,
+    ) -> Result<MemoryCompactionOutcome> {
         let project = normalize_project(project_root)?;
+        let scope_key = scope.as_db_key();
         let sanitized: Vec<MemoryCompactionDraft> = replacements
             .iter()
             .filter_map(|draft| {
@@ -370,16 +539,17 @@ impl MemoryRepo {
         let now = now_millis();
         let (before_count, merged_count) = self.store.immediate(|tx| {
             let before_count = tx.query_row(
-                "SELECT COUNT(*) FROM project_memories WHERE project_root = ?1",
-                [&project],
+                "SELECT COUNT(*) FROM project_memories WHERE project_root = ?1 AND scope = ?2",
+                params![&project, &scope_key],
                 |row| row.get::<_, i64>(0),
             )?;
             let before_count = usize::try_from(before_count).unwrap_or(0);
             let mut deleted = 0usize;
             for id in remove_ids {
                 deleted += tx.execute(
-                    "DELETE FROM project_memories WHERE id = ?1 AND project_root = ?2",
-                    params![id, &project],
+                    "DELETE FROM project_memories
+                     WHERE id = ?1 AND project_root = ?2 AND scope = ?3",
+                    params![id, &project, &scope_key],
                 )?;
             }
             for (idx, draft) in sanitized.iter().enumerate() {
@@ -387,12 +557,13 @@ impl MemoryRepo {
                 let ts = now.saturating_add(u64::try_from(sanitized.len() - idx).unwrap_or(0));
                 tx.execute(
                     "INSERT INTO project_memories
-                     (id, project_root, kind, title, body, source_session_id, pinned,
+                     (id, project_root, scope, kind, title, body, source_session_id, pinned,
                       created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
                     params![
                         id,
                         &project,
+                        &scope_key,
                         draft.kind.as_str(),
                         draft.title,
                         draft.body,
@@ -405,7 +576,7 @@ impl MemoryRepo {
             Ok((before_count, deleted))
         })?;
 
-        let memories = self.list(&project)?;
+        let memories = self.list_in_scope(&project, scope)?;
         let after_count = memories.len();
         Ok(MemoryCompactionOutcome {
             before_count,
@@ -422,8 +593,17 @@ impl MemoryRepo {
         project_root: &str,
         include_pinned: bool,
     ) -> Result<MemoryCompactionOutcome> {
+        self.compact_deterministic_in_scope(project_root, &MemoryScope::Workspace, include_pinned)
+    }
+
+    pub fn compact_deterministic_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        include_pinned: bool,
+    ) -> Result<MemoryCompactionOutcome> {
         let project = normalize_project(project_root)?;
-        let memories = self.list(&project)?;
+        let memories = self.list_in_scope(&project, scope)?;
         let candidates: Vec<&ProjectMemory> = memories
             .iter()
             .filter(|m| include_pinned || !m.pinned)
@@ -510,14 +690,23 @@ impl MemoryRepo {
             });
         }
 
-        self.replace_compacted(&project, &remove_ids, &replacements, false)
+        self.replace_compacted_in_scope(&project, scope, &remove_ids, &replacements, false)
     }
 
     pub fn prompt_block(&self, project_root: &str, max_bytes: usize) -> Result<Option<String>> {
+        self.prompt_block_in_scope(project_root, &MemoryScope::Workspace, max_bytes)
+    }
+
+    pub fn prompt_block_in_scope(
+        &self,
+        project_root: &str,
+        scope: &MemoryScope,
+        max_bytes: usize,
+    ) -> Result<Option<String>> {
         if max_bytes == 0 {
             return Ok(None);
         }
-        let memories = self.list(project_root)?;
+        let memories = self.list_in_scope(project_root, scope)?;
         if memories.is_empty() {
             return Ok(None);
         }
@@ -566,7 +755,7 @@ impl MemoryRepo {
     }
 }
 
-const COLUMNS: &str = "id, project_root, kind, title, body, source_session_id, pinned, \
+const COLUMNS: &str = "id, project_root, scope, kind, title, body, source_session_id, pinned, \
                        created_at_ms, updated_at_ms";
 
 fn prefixed_columns() -> String {
@@ -578,10 +767,21 @@ fn prefixed_columns() -> String {
 }
 
 fn memory_row(row: &Row<'_>) -> rusqlite::Result<ProjectMemory> {
-    let raw_kind: String = row.get(2)?;
-    let kind = ProjectMemoryKind::parse(&raw_kind).map_err(|_| {
+    let raw_scope: String = row.get(2)?;
+    let scope = MemoryScope::parse_db_key(&raw_scope).map_err(|_| {
         rusqlite::Error::FromSqlConversionFailure(
             2,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unknown memory scope: {raw_scope}"),
+            )),
+        )
+    })?;
+    let raw_kind: String = row.get(3)?;
+    let kind = ProjectMemoryKind::parse(&raw_kind).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
             rusqlite::types::Type::Text,
             Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -592,13 +792,14 @@ fn memory_row(row: &Row<'_>) -> rusqlite::Result<ProjectMemory> {
     Ok(ProjectMemory {
         id: row.get(0)?,
         project_root: row.get(1)?,
+        scope,
         kind,
-        title: row.get(3)?,
-        body: row.get(4)?,
-        source_session_id: row.get(5)?,
-        pinned: row.get(6)?,
-        created_at_ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+        title: row.get(4)?,
+        body: row.get(5)?,
+        source_session_id: row.get(6)?,
+        pinned: row.get(7)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
     })
 }
 
@@ -777,6 +978,7 @@ mod tests {
     fn draft(project: &str, kind: ProjectMemoryKind, title: &str, body: &str) -> NewProjectMemory {
         NewProjectMemory {
             project_root: project.to_string(),
+            scope: MemoryScope::Workspace,
             kind,
             title: title.to_string(),
             body: body.to_string(),
@@ -976,6 +1178,7 @@ mod tests {
         let second = repo
             .upsert_dedup(&NewProjectMemory {
                 project_root: "/work/repo".to_string(),
+                scope: MemoryScope::Workspace,
                 kind: ProjectMemoryKind::Progress,
                 title: "ship brain compaction".to_string(),
                 body: "Step 1 and Step 2 done".to_string(),

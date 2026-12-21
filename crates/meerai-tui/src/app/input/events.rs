@@ -189,7 +189,40 @@ impl AppState {
                             filter.insert_str(&clean);
                             *selected = 0;
                         }
-                        ActiveModal::UserMessageActions { .. } => {}
+                        ActiveModal::LlamaServerCacheInput { input, error } => {
+                            input.insert_str(&clean);
+                            *error = None;
+                        }
+                        ActiveModal::HfDirInput { input, error, .. } => {
+                            input.insert_str(&clean);
+                            *error = None;
+                        }
+                        ActiveModal::HfModels {
+                            tab: crate::app::HfModalTab::Download,
+                            repo,
+                            include,
+                            target_dir,
+                            field,
+                            error,
+                            ..
+                        } => {
+                            match *field {
+                                0 => repo.insert_str(&clean),
+                                1 => include.insert_str(&clean),
+                                _ => target_dir.insert_str(&clean),
+                            }
+                            *error = None;
+                        }
+                        ActiveModal::HfModels {
+                            tab: crate::app::HfModalTab::Library,
+                            ..
+                        }
+                        | ActiveModal::HfModelDeleteConfirm { .. }
+                        | ActiveModal::LlamaPresetDeleteConfirm { .. }
+                        | ActiveModal::UserMessageActions { .. }
+                        | ActiveModal::LlamaServerStopConfirm
+                        | ActiveModal::LlamaServerLogs { .. }
+                        | ActiveModal::LlamaServerCacheCleanConfirm => {}
                     }
                     return true;
                 }

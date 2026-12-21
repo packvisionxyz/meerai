@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use meerai_core::{EffectClass, Toolset};
 use meerai_hub::{
-    CheckpointDiff, CheckpointRestoreReport, CheckpointSummary, HubCreateWorkspaceRequest,
-    HubEngine, HubManagerToolset, HubRuntimeConfig,
+    CheckpointDiff, CheckpointRestoreReport, CheckpointSummary, CreateAgentRequest,
+    HubCreateWorkspaceRequest, HubEngine, HubManagerToolset, HubRuntimeConfig,
 };
-use meerai_store::{HubAgentRole, HubRunOrigin, HubRunState, NewHubRun, Store};
+use meerai_store::{
+    HubAgentRole, HubNotifyMode, HubRunOrigin, HubRunState, HubToolProfile, HubWorkspaceIsolation,
+    NewHubRun, Store,
+};
 use tempfile::TempDir;
 
 use super::common::{FakeOpener, start_engine, tool_json as parse_tool_json};
@@ -54,10 +57,28 @@ async fn orchestrator_checkpoint_tools_enforce_role_and_running_worker_guard() {
         .unwrap()
         .clone();
     let worker = runner
-        .seed_starter_workers(&created.workspace, None, None)
-        .unwrap()
-        .into_iter()
-        .next()
+        .create_agent(CreateAgentRequest {
+            name: "checkpoint-worker".into(),
+            workspace: created.workspace.clone(),
+            role: HubAgentRole::Worker,
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            agent_definition: None,
+            instructions: None,
+            approval_mode: "ask".into(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: 1800,
+            max_cost_usd: None,
+            cost_window: None,
+            max_concurrency: None,
+            effort: None,
+            temperature: None,
+        })
         .unwrap();
 
     let orch_tools = HubManagerToolset::new(Arc::clone(runner), orch.id.clone());

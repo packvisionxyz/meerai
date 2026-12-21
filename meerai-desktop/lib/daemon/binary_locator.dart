@@ -36,6 +36,7 @@ class MeeraiBinaryLocator {
 
     final home = envMap['HOME'] ?? envMap['USERPROFILE'];
     if (home != null && home.isNotEmpty) {
+      candidates.add(p.join(home, '.cargo', 'bin', binaryName));
       candidates.add(p.join(home, '.local', 'bin', binaryName));
     }
 
@@ -51,6 +52,15 @@ class MeeraiBinaryLocator {
       for (final dir in pathEnv.split(sep)) {
         if (dir.trim().isEmpty) continue;
         final candidate = p.join(dir.trim(), binaryName);
+        if (await File(candidate).exists()) {
+          return candidate;
+        }
+      }
+    }
+
+    if (!Platform.isWindows) {
+      for (final dir in const ['/opt/homebrew/bin', '/usr/local/bin']) {
+        final candidate = p.join(dir, binaryName);
         if (await File(candidate).exists()) {
           return candidate;
         }

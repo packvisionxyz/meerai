@@ -39,15 +39,15 @@ pub use search::{
 pub use session::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel, HostAgentInfo,
     HostAuthKind, HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
-    HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent, HostMcpAuthKind,
-    HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus, HostModelItem,
-    HostProviderItem, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
-    HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
-    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
-    definition_token_estimate,
+    HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
+    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
+    HostModelItem, HostProviderItem, HostProviderProbe, HostProvidersSnapshot, HostReloadOutcome,
+    HostReloadPayload, HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo,
+    OpenedSession, ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication,
+    SessionOpener, definition_token_estimate,
 };
 pub use theme::{HostColor, HostPalette, NamedColor, ResolvedThemeHex};
 pub use workspace::{
     LocalWorkspace, WorkspaceMatch, WorkspaceQuery, local_workspace, open_external_url,
-    reveal_in_file_manager,
+    open_local_directory, reveal_in_file_manager,
 };

@@ -6,14 +6,14 @@ use meerai_core::env::now_millis;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_session::SessionId;
 use meerai_store::{
-    HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger, HubTriggerKind,
-    HubWebhookAuthMode, IngressOutcome, NewHubIngress, NewHubRun, Store,
+    HubAgentLifecycle, HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger,
+    HubTriggerKind, HubWebhookAuthMode, IngressOutcome, NewHubIngress, NewHubRun, Store,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::discovery::TrustState;
-use crate::dto::HubSseEvent;
+use crate::dto::{HubRuntimeConfig, HubSseEvent};
 use crate::error::HubError;
 use crate::schedule::ScheduleSpec;
 use crate::supervisor::HubSupervisor;
@@ -45,6 +45,7 @@ pub struct HubScheduler {
     supervisor: Arc<HubSupervisor>,
     sse_tx: broadcast::Sender<HubSseEvent>,
     data_dir: Option<PathBuf>,
+    runtime: HubRuntimeConfig,
     task: Mutex<Option<JoinHandle<()>>>,
     last_ingress_prune_ms: Mutex<u64>,
     last_retention_prune_ms: Mutex<u64>,
@@ -61,6 +62,29 @@ impl HubScheduler {
         data_dir: Option<PathBuf>,
         retention: RetentionPolicy,
     ) -> Arc<Self> {
+        Self::with_runtime(
+            store,
+            registry,
+            opener,
+            supervisor,
+            sse_tx,
+            data_dir,
+            retention,
+            HubRuntimeConfig::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime(
+        store: Store,
+        registry: Arc<SessionRegistry>,
+        opener: Arc<dyn SessionOpener>,
+        supervisor: Arc<HubSupervisor>,
+        sse_tx: broadcast::Sender<HubSseEvent>,
+        data_dir: Option<PathBuf>,
+        retention: RetentionPolicy,
+        runtime: HubRuntimeConfig,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             registry,
@@ -68,6 +92,7 @@ impl HubScheduler {
             supervisor,
             sse_tx,
             data_dir,
+            runtime,
             task: Mutex::new(None),
             last_ingress_prune_ms: Mutex::new(0),
             last_retention_prune_ms: Mutex::new(0),
@@ -155,42 +180,117 @@ impl HubScheduler {
                     continue;
                 };
 
-                let agent = agents
-                    .iter()
-                    .find(|a| a.id == cron.agent || a.name == cron.agent)
-                    .cloned();
-                let Some(agent) = agent else {
-                    continue;
+                let target_worker_type = cron
+                    .worker_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let legacy_agent = if !cron.agent.trim().is_empty() {
+                    agents
+                        .iter()
+                        .find(|a| a.id == cron.agent || a.name == cron.agent)
+                        .cloned()
+                } else {
+                    None
                 };
-                if !cron.enabled || agent.state != HubAgentState::Active {
-                    runtime_map.insert(
-                        rt_key,
-                        CronRuntimeState {
-                            next_fire_ms: Some(new_next_ms),
-                        },
+                let advance_cron =
+                    |runtime_map: &mut std::collections::BTreeMap<String, CronRuntimeState>,
+                     runtime_dirty: &mut bool,
+                     agent_id: String| {
+                        runtime_map.insert(
+                            rt_key.clone(),
+                            CronRuntimeState {
+                                next_fire_ms: Some(new_next_ms),
+                            },
+                        );
+                        *runtime_dirty = true;
+                        let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
+                            trigger: HubTrigger {
+                                id: cron.id.clone(),
+                                agent_id,
+                                workspace: Some(workspace.clone()),
+                                target_worker_type: target_worker_type.clone(),
+                                kind: HubTriggerKind::Schedule,
+                                spec: cron.spec.clone(),
+                                timezone: cron.timezone.clone(),
+                                auth_mode: HubWebhookAuthMode::Bearer,
+                                prompt: cron.prompt.clone(),
+                                enabled: cron.enabled,
+                                next_fire_ms: Some(new_next_ms),
+                                created_at_ms: 0,
+                                updated_at_ms: now_ms,
+                            },
+                        });
+                    };
+                if !cron.enabled {
+                    advance_cron(
+                        &mut runtime_map,
+                        &mut runtime_dirty,
+                        legacy_agent.map(|a| a.id).unwrap_or_default(),
                     );
-                    runtime_dirty = true;
-                    let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
-                        trigger: HubTrigger {
-                            id: cron.id,
-                            agent_id: agent.id,
-                            kind: HubTriggerKind::Schedule,
-                            spec: cron.spec,
-                            timezone: cron.timezone,
-                            auth_mode: HubWebhookAuthMode::Bearer,
-                            prompt: cron.prompt,
-                            enabled: cron.enabled,
-                            next_fire_ms: Some(new_next_ms),
-                            created_at_ms: 0,
-                            updated_at_ms: now_ms,
-                        },
-                    });
                     continue;
                 }
+                let effective_target = target_worker_type.clone().or_else(|| {
+                    (legacy_agent.is_none() && !cron.agent.trim().is_empty())
+                        .then(|| cron.agent.trim().to_string())
+                });
+                let agent = if let Some(target) = effective_target.as_deref() {
+                    if target.eq_ignore_ascii_case("orchestrator") {
+                        let Some(orch) = hub.active_orchestrator_for_workspace(&workspace)? else {
+                            advance_cron(&mut runtime_map, &mut runtime_dirty, String::new());
+                            continue;
+                        };
+                        orch
+                    } else {
+                        match crate::runner::spawn_worker_for_type(
+                            &self.store,
+                            &self.sse_tx,
+                            &self.runtime,
+                            crate::runner::SpawnWorkerRequest {
+                                workspace: workspace.clone(),
+                                worker_type: target.to_string(),
+                                lifecycle: HubAgentLifecycle::Scheduled,
+                                idle_ttl_secs: Some(0),
+                                instructions_extra: None,
+                                provider: None,
+                                model: None,
+                                max_cost_usd: None,
+                                workspace_isolation: None,
+                            },
+                        ) {
+                            Ok(spawned) => spawned,
+                            Err(err) => {
+                                advance_cron(&mut runtime_map, &mut runtime_dirty, String::new());
+                                if first_error.is_none() {
+                                    first_error = Some(err);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                } else {
+                    let Some(existing) = legacy_agent else {
+                        advance_cron(&mut runtime_map, &mut runtime_dirty, String::new());
+                        continue;
+                    };
+                    if existing.state != HubAgentState::Active {
+                        advance_cron(&mut runtime_map, &mut runtime_dirty, existing.id);
+                        continue;
+                    }
+                    existing
+                };
 
                 if let Err(err) =
                     crate::supervisor::check_agent_and_workspace_budget(&self.store, &agent, now_ms)
                 {
+                    if agent.lifecycle == HubAgentLifecycle::Scheduled {
+                        let _ = self
+                            .supervisor
+                            .terminate_worker(&agent.id, "budget_exceeded")
+                            .await;
+                    }
+                    advance_cron(&mut runtime_map, &mut runtime_dirty, agent.id.clone());
                     if first_error.is_none() {
                         first_error = Some(err);
                     }
@@ -199,6 +299,13 @@ impl HubScheduler {
                 let session_id = match self.open_thread(&agent).await {
                     Ok(session_id) => session_id,
                     Err(err) => {
+                        if agent.lifecycle == HubAgentLifecycle::Scheduled {
+                            let _ = self
+                                .supervisor
+                                .terminate_worker(&agent.id, "session_open_failed")
+                                .await;
+                        }
+                        advance_cron(&mut runtime_map, &mut runtime_dirty, agent.id.clone());
                         if first_error.is_none() {
                             first_error = Some(err);
                         }
@@ -237,7 +344,9 @@ impl HubScheduler {
                 let _ = self.sse_tx.send(HubSseEvent::TriggerUpdated {
                     trigger: HubTrigger {
                         id: cron_id,
-                        agent_id: agent.id,
+                        agent_id: agent.id.clone(),
+                        workspace: Some(workspace.clone()),
+                        target_worker_type,
                         kind: HubTriggerKind::Schedule,
                         spec: cron.spec,
                         timezone: cron.timezone,
@@ -260,8 +369,21 @@ impl HubScheduler {
                         let _ = hub.mark_ingress_dispatched(&ingress_id);
                         dispatched.push(adopted);
                     }
-                    IngressOutcome::Duplicate { .. } => {}
+                    IngressOutcome::Duplicate { .. } => {
+                        if agent.lifecycle == HubAgentLifecycle::Scheduled {
+                            let _ = self
+                                .supervisor
+                                .terminate_worker(&agent.id, "duplicate_schedule")
+                                .await;
+                        }
+                    }
                     IngressOutcome::KeyReused { .. } => {
+                        if agent.lifecycle == HubAgentLifecycle::Scheduled {
+                            let _ = self
+                                .supervisor
+                                .terminate_worker(&agent.id, "schedule_key_reused")
+                                .await;
+                        }
                         if first_error.is_none() {
                             first_error = Some(HubError::Conflict(format!(
                                 "schedule {} occurrence {} was already accepted with a different prompt",
@@ -302,6 +424,12 @@ impl HubScheduler {
             let cutoff = now_ms.saturating_sub(u64::from(self.retention.run_days) * MS_PER_DAY);
             if let Err(err) = self.store.hub().prune_finished_runs_before(cutoff) {
                 eprintln!("meerai-hub: failed to prune finished runs: {err}");
+            } else if let Err(err) = self
+                .store
+                .hub()
+                .prune_terminated_agents_without_runs(cutoff)
+            {
+                eprintln!("meerai-hub: failed to prune terminated agents: {err}");
             }
         }
         if self.retention.audit_days > 0 {

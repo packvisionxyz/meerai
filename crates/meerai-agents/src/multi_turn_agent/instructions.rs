@@ -42,6 +42,82 @@ pub(super) fn session_title(prompt: &str) -> Option<String> {
     Some(title)
 }
 
+fn hub_provisional_title(prompt: &str) -> Option<String> {
+    let mut words = 0usize;
+    let mut title = String::new();
+    for word in prompt.split_whitespace() {
+        if words == 8 || title.chars().count() + word.chars().count() > 60 {
+            title.push('…');
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+        words += 1;
+    }
+    let trimmed = title.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(super) fn is_provisional_prompt_title(existing: &str, prompt: &str) -> bool {
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    session_title(prompt).as_deref() == Some(trimmed)
+        || hub_provisional_title(prompt).as_deref() == Some(trimmed)
+}
+
+pub(super) fn sanitize_llm_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut cleaned = line
+        .trim_start_matches(['#', '-', '*', '•'])
+        .trim()
+        .to_string();
+    let strip_quotes = |s: &str| {
+        for quote in ['"', '\'', '`'] {
+            if let Some(inner) = s
+                .strip_prefix(quote)
+                .and_then(|rest| rest.strip_suffix(quote))
+            {
+                return inner.trim().to_string();
+            }
+        }
+        s.to_string()
+    };
+    cleaned = strip_quotes(&cleaned);
+    let lower = cleaned.to_ascii_lowercase();
+    for prefix in ["session title:", "title:", "summary:"] {
+        if lower.starts_with(prefix) {
+            cleaned = cleaned[prefix.len()..].trim().to_string();
+            break;
+        }
+    }
+    cleaned = strip_quotes(&cleaned);
+    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    while let Some(last) = cleaned.chars().last() {
+        if matches!(last, '.' | '!' | ':' | ';') {
+            cleaned.pop();
+        } else {
+            break;
+        }
+    }
+    let mut cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().count() > MAX_TITLE_CHARS {
+        let end = cleaned
+            .char_indices()
+            .nth(MAX_TITLE_CHARS)
+            .map_or(cleaned.len(), |(index, _)| index);
+        cleaned.truncate(end);
+        cleaned = cleaned.trim_end().to_string();
+    }
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 fn capped_instructions(text: String) -> String {
     if text.len() <= MAX_SCOPED_INSTRUCTION_BYTES {
         return text;

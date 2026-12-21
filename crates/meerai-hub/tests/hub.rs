@@ -13,6 +13,8 @@ mod connectors;
 mod delegation;
 #[path = "hub/engine.rs"]
 mod engine;
+#[path = "hub/ephemeral_workers.rs"]
+mod ephemeral_workers;
 #[path = "hub/permissions.rs"]
 mod permissions;
 #[path = "hub/phase1.rs"]

@@ -13,7 +13,8 @@ use meerai_common::hooks::load_hooks_for_run;
 use meerai_common::profile::RuntimeProfile;
 use meerai_common::providers::{
     CustomProviderSpec, ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
-    is_bundled_provider, normalize_custom_provider_id, validate_custom_provider_spec,
+    is_bundled_provider, normalize_custom_provider_id, tracks_model_history,
+    validate_custom_provider_spec,
 };
 use meerai_common::secrets::Credential;
 use meerai_common::settings::{EffortLevel, find_project_root};
@@ -21,12 +22,12 @@ use meerai_core::Toolset;
 use meerai_host::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, HostAgentInfo, HostAuthKind,
     HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
-    HostDefinitionsDiagnostics, HostInfoSnapshot, HostMcpAuthEvent, HostMcpAuthKind,
-    HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus, HostModelItem,
-    HostPalette, HostProviderItem, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
-    HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
-    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
-    current_branch,
+    HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
+    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
+    HostModelItem, HostPalette, HostProviderItem, HostProviderProbe, HostProvidersSnapshot,
+    HostReloadOutcome, HostReloadPayload, HostSettingsUpdate, HostSettingsView,
+    HostShadowedDefinition, HostSkillInfo, OpenedSession, ResolvedAgentApplication,
+    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, current_branch,
 };
 use meerai_policy::{ApprovalMode, parse_approval_mode, rules_from_yaml};
 use meerai_providers::secrets::open_vault_for_store_with_env;
@@ -92,7 +93,124 @@ where
         .map_err(|err| anyhow::anyhow!("session task failed: {err}"))?
 }
 
+fn llama_preset_to_probed(
+    preset: &meerai_common::llama_cpp::LlamaCppModelPreset,
+    load_state: meerai_common::providers::ModelLoadState,
+) -> meerai_common::providers::ProbedModelInfo {
+    meerai_common::providers::ProbedModelInfo {
+        id: preset.id.clone(),
+        load_state,
+        context_window: preset.ctx_size,
+        supports_vision: (preset.mmproj.is_some() || preset.image_max_tokens.is_some())
+            .then_some(true),
+        default_temperature: preset.temp,
+        default_top_p: preset.top_p,
+        default_top_k: preset.top_k,
+        ..meerai_common::providers::ProbedModelInfo::default()
+    }
+}
+
 impl SessionHost {
+    fn llama_cpp_base_url(&self) -> String {
+        self.runtime
+            .read()
+            .ok()
+            .and_then(|rt| {
+                rt.catalog
+                    .provider("llama-cpp")
+                    .and_then(|provider| rt.effective_base_url(provider))
+            })
+            .unwrap_or_else(|| meerai_common::llama_cpp::DEFAULT_LLAMA_CPP_BASE_URL.to_string())
+    }
+
+    fn llama_cpp_cache_dir_override(&self) -> Option<String> {
+        self.user_settings_snapshot()
+            .provider_cache_dir("llama-cpp")
+            .map(str::to_string)
+    }
+
+    fn hf_download_dir_override(&self) -> Option<String> {
+        self.user_settings_snapshot()
+            .hf_download_dir()
+            .map(str::to_string)
+    }
+
+    fn apply_llama_presets_to_catalog(
+        &self,
+        presets: &[meerai_common::llama_cpp::LlamaCppModelPreset],
+    ) {
+        let user_settings = self.user_settings_snapshot();
+        let existing_states = self
+            .probed_load_states
+            .lock()
+            .ok()
+            .map(|states| states.clone())
+            .unwrap_or_default();
+        let mut probed: Vec<meerai_common::providers::ProbedModelInfo> = presets
+            .iter()
+            .map(|preset| {
+                let state = existing_states
+                    .get(&("llama-cpp".to_string(), preset.id.clone()))
+                    .copied()
+                    .unwrap_or(meerai_common::providers::ModelLoadState::Unloaded);
+                llama_preset_to_probed(preset, state)
+            })
+            .collect();
+        if let Ok(mut rt) = self.runtime.write() {
+            let live_extras: Vec<meerai_common::providers::ProbedModelInfo> = rt
+                .catalog
+                .models_for_provider("llama-cpp")
+                .into_iter()
+                .filter_map(|info| {
+                    if probed.iter().any(|p| p.id == info.id) {
+                        return None;
+                    }
+                    let state = existing_states
+                        .get(&("llama-cpp".to_string(), info.id.clone()))
+                        .copied()
+                        .unwrap_or(meerai_common::providers::ModelLoadState::Unknown);
+                    matches!(
+                        state,
+                        meerai_common::providers::ModelLoadState::Loaded
+                            | meerai_common::providers::ModelLoadState::Loading
+                    )
+                    .then(|| meerai_common::providers::ProbedModelInfo {
+                        id: info.id.clone(),
+                        load_state: state,
+                        context_window: info.context_window,
+                        effort_levels: info.effort_levels.clone(),
+                        supports_vision: info.supports_vision,
+                        supports_tools: info.supports_tools,
+                        ..meerai_common::providers::ProbedModelInfo::default()
+                    })
+                })
+                .collect();
+            probed.extend(live_extras);
+            rt.catalog
+                .sync_provider_models("llama-cpp", &probed, &user_settings);
+        }
+        let keep_ids: std::collections::HashSet<&str> =
+            probed.iter().map(|p| p.id.as_str()).collect();
+        if let Ok(mut states) = self.probed_load_states.lock() {
+            states.retain(|(p, id), _| p != "llama-cpp" || keep_ids.contains(id.as_str()));
+        }
+    }
+
+    fn sync_llama_presets_from_disk(&self) {
+        if let Some(ini_path) = meerai_common::llama_cpp::models_ini_path(&self.paths)
+            && ini_path.is_file()
+            && let Ok(raw) = std::fs::read_to_string(&ini_path)
+        {
+            let parsed = meerai_common::llama_cpp::parse_models_ini(&raw);
+            let effective: Vec<_> = parsed
+                .models
+                .iter()
+                .map(|preset| parsed.effective_preset(preset))
+                .collect();
+            self.apply_llama_presets_to_catalog(&effective);
+        }
+    }
+
     pub async fn build_opened_session(
         &self,
         session: Session,
@@ -150,9 +268,15 @@ impl SessionHost {
                 let ws_settings = self.settings_for(ws_root);
                 let mem_root =
                     (agent.role != meerai_store::HubAgentRole::Orchestrator).then_some(ws_root);
-                self.compose_session_system(
+                let mem_scope = agent
+                    .worker_type
+                    .as_deref()
+                    .and_then(|wt| meerai_store::MemoryScope::worker_type(wt).ok())
+                    .unwrap_or(meerai_store::MemoryScope::Workspace);
+                self.compose_session_system_in_scope(
                     &meta.cwd,
                     mem_root,
+                    &mem_scope,
                     ws_settings.context.as_ref(),
                     false,
                 )
@@ -452,16 +576,7 @@ impl SessionHost {
                 raw_theme,
                 context: merged.context.clone().unwrap_or_default(),
                 effort_levels: {
-                    let provider = self
-                        .runtime
-                        .read()
-                        .map(|runtime| runtime.active_provider.clone())
-                        .unwrap_or_else(|_| self.default_provider.clone());
-                    let model = self
-                        .lock_user_settings()
-                        .active_model
-                        .clone()
-                        .unwrap_or_else(|| self.default_model.clone());
+                    let (provider, model) = self.resolve_session_provider_model(None, None);
                     self.runtime
                         .read()
                         .ok()
@@ -647,6 +762,12 @@ impl SessionOpener for SessionHost {
             meta.provider.as_deref(),
             meta.model.as_deref(),
         );
+        if meta.provider.as_deref() != Some(provider.as_str()) {
+            session.set_provider(&provider).await?;
+        }
+        if !model.trim().is_empty() && meta.model.as_deref() != Some(model.as_str()) {
+            session.set_model(&model).await?;
+        }
         let (ws_effort, ws_temperature) = self.resolve_hub_agent_sampling(agent_id);
         let fill_effort = meta.effort.is_none().then_some(ws_effort).flatten();
         let fill_temperature = meta
@@ -854,6 +975,7 @@ impl SessionOpener for SessionHost {
     }
 
     async fn providers_snapshot(&self) -> Result<HostProvidersSnapshot> {
+        self.sync_llama_presets_from_disk();
         let bundled = ProviderCatalog::load_with_user_dir(None);
         let user_settings = self.lock_user_settings().clone();
         let rt = self
@@ -886,6 +1008,11 @@ impl SessionOpener for SessionHost {
                 }
             })
             .collect();
+        let load_states = self
+            .probed_load_states
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
         let mut models: Vec<HostModelItem> = rt
             .catalog
             .models()
@@ -897,8 +1024,13 @@ impl SessionOpener for SessionHost {
                 context_window_tokens: model.context_window,
                 max_output_tokens: model.max_output_tokens,
                 supports_reasoning: model.supports_reasoning(),
-                supports_vision: false,
-                supports_tools: true,
+                supports_vision: model.supports_vision(),
+                supports_tools: model.supports_tools(),
+                effort_levels: model.effort_levels.clone(),
+                load_state: load_states
+                    .get(&(model.provider.clone(), model.id.clone()))
+                    .copied()
+                    .unwrap_or_default(),
                 is_custom: bundled.model_info(&model.provider, &model.id).is_none(),
             })
             .collect();
@@ -907,16 +1039,20 @@ impl SessionOpener for SessionHost {
             .map(|model| (model.provider.clone(), model.id.clone()))
             .collect();
         for provider in rt.catalog.providers() {
+            if provider.id == "llama-cpp" {
+                continue;
+            }
             let saved = user_settings.providers.get(&provider.id);
+            let keep_history = tracks_model_history(&provider.id);
             let candidates = saved
                 .into_iter()
                 .flat_map(|entry| {
                     entry
                         .model
                         .iter()
-                        .chain(entry.recent_models.iter())
-                        .cloned()
+                        .chain(entry.recent_models.iter().filter(move |_| keep_history))
                 })
+                .cloned()
                 .chain(provider.default_model.iter().cloned());
             for model_id in candidates {
                 let clean = model_id.trim().to_string();
@@ -927,12 +1063,17 @@ impl SessionOpener for SessionHost {
                 models.push(HostModelItem {
                     id: clean.clone(),
                     provider: provider.id.clone(),
-                    display_name: clean,
+                    display_name: clean.clone(),
                     context_window_tokens: info.and_then(|info| info.context_window),
                     max_output_tokens: info.and_then(|info| info.max_output_tokens),
                     supports_reasoning: info.is_none_or(|info| info.supports_reasoning()),
-                    supports_vision: false,
-                    supports_tools: true,
+                    supports_vision: info.is_some_and(|info| info.supports_vision()),
+                    supports_tools: info.is_none_or(|info| info.supports_tools()),
+                    effort_levels: info.and_then(|info| info.effort_levels.clone()),
+                    load_state: load_states
+                        .get(&(provider.id.clone(), clean))
+                        .copied()
+                        .unwrap_or_default(),
                     is_custom: true,
                 });
             }
@@ -941,13 +1082,17 @@ impl SessionOpener for SessionHost {
             .catalog
             .providers()
             .iter()
+            .filter(|provider| tracks_model_history(&provider.id))
             .filter_map(|provider| {
                 let recent = user_settings.recent_models_for(&provider.id);
                 (!recent.is_empty()).then(|| (provider.id.clone(), recent.to_vec()))
             })
             .collect();
+        drop(rt);
+        let (default_provider, default_model) = self.resolve_session_provider_model(None, None);
         Ok(HostProvidersSnapshot {
-            default_provider: Some(rt.active_provider.clone()),
+            default_provider: (!default_provider.is_empty()).then_some(default_provider),
+            default_model: (!default_model.is_empty()).then_some(default_model),
             providers,
             models,
             recent_models,
@@ -1167,7 +1312,339 @@ impl SessionOpener for SessionHost {
                 .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
             rt.remove_custom_provider(&canonical);
         }
+        if let Ok(mut states) = self.probed_load_states.lock() {
+            states.retain(|(p, _), _| p != &canonical);
+        }
         Ok(canonical)
+    }
+
+    async fn probe_provider_models(&self, provider_id: &str) -> Result<HostProviderProbe> {
+        let canonical = canonical_provider_id(provider_id);
+        let (base_url, is_ollama) = {
+            let rt = self
+                .runtime
+                .read()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            if !rt.can_probe_provider(&canonical) {
+                return Ok(HostProviderProbe {
+                    provider_id: canonical,
+                    reachable: false,
+                    models: Vec::new(),
+                    error: Some("Provider does not support live probing.".to_string()),
+                });
+            }
+            let Some(provider) = rt.catalog.provider(&canonical) else {
+                bail!("unknown provider '{canonical}'");
+            };
+            let is_ollama = canonical == "ollama" || provider.adapter == "ollama";
+            let url = rt.effective_base_url(provider).or_else(|| {
+                is_ollama.then(|| meerai_providers::probe::DEFAULT_OLLAMA_BASE_URL.to_string())
+            });
+            let Some(url) = url else {
+                return Ok(HostProviderProbe {
+                    provider_id: canonical,
+                    reachable: false,
+                    models: Vec::new(),
+                    error: Some("Provider has no base URL configured.".to_string()),
+                });
+            };
+            (url, is_ollama)
+        };
+
+        let result = if is_ollama {
+            meerai_providers::probe::probe_ollama_server(
+                &self.runtime,
+                &self.secrets,
+                &canonical,
+                &base_url,
+            )
+            .await?
+        } else {
+            meerai_providers::probe::probe_openai_server(
+                &self.runtime,
+                &self.secrets,
+                &canonical,
+                &base_url,
+            )
+            .await?
+        };
+        let mut models = result.models;
+
+        if canonical == "llama-cpp"
+            && let Some(ini_path) = meerai_common::llama_cpp::models_ini_path(&self.paths)
+            && let Ok(raw) = std::fs::read_to_string(&ini_path)
+        {
+            let parsed = meerai_common::llama_cpp::parse_models_ini(&raw);
+            for preset in &parsed.models {
+                if !models.iter().any(|model| model.id == preset.id) {
+                    let eff = parsed.effective_preset(preset);
+                    models.push(llama_preset_to_probed(
+                        &eff,
+                        meerai_common::providers::ModelLoadState::Unloaded,
+                    ));
+                }
+            }
+        }
+
+        let user_settings = self.user_settings_snapshot();
+        {
+            let mut rt = self
+                .runtime
+                .write()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            if canonical == "llama-cpp" {
+                rt.catalog
+                    .sync_provider_models(&canonical, &models, &user_settings);
+            } else {
+                rt.catalog
+                    .apply_probed_models(&canonical, &models, &user_settings);
+            }
+        }
+        if let Ok(mut states) = self.probed_load_states.lock() {
+            states.retain(|(p, _), _| p != &canonical);
+            for model in &models {
+                states.insert((canonical.clone(), model.id.clone()), model.load_state);
+            }
+        }
+
+        Ok(HostProviderProbe {
+            provider_id: canonical,
+            reachable: result.reachable,
+            models,
+            error: result.error,
+        })
+    }
+
+    async fn llama_server_status(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        let base_url = self.llama_cpp_base_url();
+        let ini_path = meerai_common::llama_cpp::models_ini_path(&self.paths);
+        let cache_override = self.llama_cpp_cache_dir_override();
+        Ok(self
+            .llama_server
+            .status(&base_url, ini_path.as_deref(), cache_override.as_deref())
+            .await)
+    }
+
+    async fn llama_server_config(&self) -> Result<HostLlamaServerConfig> {
+        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+            bail!("no config directory available for llama-cpp models.ini");
+        };
+        let exists = path.is_file();
+        let content = if exists {
+            std::fs::read_to_string(&path)
+                .map_err(|err| anyhow::anyhow!("failed to read {}: {err}", path.display()))?
+        } else {
+            meerai_common::llama_cpp::default_models_ini()
+        };
+        let models = meerai_common::llama_cpp::parse_models_ini(&content).models;
+        Ok(HostLlamaServerConfig {
+            path: path.display().to_string(),
+            exists,
+            content,
+            models,
+        })
+    }
+
+    async fn save_llama_server_config(&self, content: String) -> Result<HostLlamaServerConfig> {
+        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+            bail!("no config directory available for llama-cpp models.ini");
+        };
+        let parsed = meerai_common::llama_cpp::validate_models_ini(&content)?;
+        meerai_providers::llama_server::write_models_ini_private(&path, &content)?;
+        let effective: Vec<_> = parsed
+            .models
+            .iter()
+            .map(|preset| parsed.effective_preset(preset))
+            .collect();
+        self.apply_llama_presets_to_catalog(&effective);
+        Ok(HostLlamaServerConfig {
+            path: path.display().to_string(),
+            exists: true,
+            content,
+            models: parsed.models,
+        })
+    }
+
+    async fn upsert_llama_server_model(
+        &self,
+        preset: meerai_common::llama_cpp::LlamaCppModelPreset,
+    ) -> Result<HostLlamaServerConfig> {
+        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+            bail!("no config directory available for llama-cpp models.ini");
+        };
+        let existing = if path.is_file() {
+            std::fs::read_to_string(&path)
+                .map_err(|err| anyhow::anyhow!("failed to read {}: {err}", path.display()))?
+        } else {
+            meerai_common::llama_cpp::default_models_ini()
+        };
+        let updated = meerai_common::llama_cpp::upsert_model_section(&existing, &preset)?;
+        let parsed = meerai_common::llama_cpp::validate_models_ini(&updated)?;
+        meerai_providers::llama_server::write_models_ini_private(&path, &updated)?;
+        let effective: Vec<_> = parsed
+            .models
+            .iter()
+            .map(|preset| parsed.effective_preset(preset))
+            .collect();
+        self.apply_llama_presets_to_catalog(&effective);
+        Ok(HostLlamaServerConfig {
+            path: path.display().to_string(),
+            exists: true,
+            content: updated,
+            models: parsed.models,
+        })
+    }
+
+    async fn remove_llama_server_model(&self, model_id: &str) -> Result<HostLlamaServerConfig> {
+        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+            bail!("no config directory available for llama-cpp models.ini");
+        };
+        let existing = if path.is_file() {
+            std::fs::read_to_string(&path)
+                .map_err(|err| anyhow::anyhow!("failed to read {}: {err}", path.display()))?
+        } else {
+            meerai_common::llama_cpp::default_models_ini()
+        };
+        let updated = meerai_common::llama_cpp::remove_model_section(&existing, model_id)?;
+        let parsed = meerai_common::llama_cpp::validate_models_ini(&updated)?;
+        meerai_providers::llama_server::write_models_ini_private(&path, &updated)?;
+        let effective: Vec<_> = parsed
+            .models
+            .iter()
+            .map(|preset| parsed.effective_preset(preset))
+            .collect();
+        self.apply_llama_presets_to_catalog(&effective);
+        Ok(HostLlamaServerConfig {
+            path: path.display().to_string(),
+            exists: true,
+            content: updated,
+            models: parsed.models,
+        })
+    }
+
+    async fn start_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+            bail!("no config directory available for llama-cpp models.ini");
+        };
+        let base_url = self.llama_cpp_base_url();
+        let cache_override = self.llama_cpp_cache_dir_override();
+        let status = self
+            .llama_server
+            .start(&base_url, &path, cache_override.as_deref())
+            .await?;
+        if status.state.is_running() {
+            let _ = self.probe_provider_models("llama-cpp").await;
+        }
+        Ok(status)
+    }
+
+    async fn stop_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        let base_url = self.llama_cpp_base_url();
+        let ini_path = meerai_common::llama_cpp::models_ini_path(&self.paths);
+        let cache_override = self.llama_cpp_cache_dir_override();
+        self.llama_server
+            .stop(&base_url, ini_path.as_deref(), cache_override.as_deref())
+            .await
+    }
+
+    async fn set_llama_server_cache_dir(
+        &self,
+        cache_dir: Option<String>,
+    ) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
+        let normalized =
+            meerai_common::llama_cpp::validate_cache_dir_override(cache_dir.as_deref())?;
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.set_provider_cache_dir("llama-cpp", normalized);
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        self.llama_server_status().await
+    }
+
+    async fn clean_llama_server_cache(
+        &self,
+    ) -> Result<meerai_common::llama_cpp::LlamaCacheCleanupResult> {
+        let cache_override = self.llama_cpp_cache_dir_override();
+        let (dir, _) = meerai_common::llama_cpp::resolve_llama_cache_dir_with_override(
+            cache_override.as_deref(),
+        );
+        let Some(dir) = dir else {
+            bail!("could not resolve llama-server cache directory");
+        };
+        run_blocking(move || meerai_providers::llama_server::clean_llama_cache_dir(&dir)).await
+    }
+
+    async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
+        let dir_override = self.hf_download_dir_override();
+        Ok(self.hf_download.status(dir_override.as_deref()).await)
+    }
+
+    async fn start_hf_download(
+        &self,
+        request: meerai_common::hf::HfDownloadRequest,
+    ) -> Result<meerai_common::hf::HfDownloadStatus> {
+        let dir_override = self.hf_download_dir_override();
+        self.hf_download
+            .start(request, dir_override.as_deref())
+            .await
+    }
+
+    async fn cancel_hf_download(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
+        let dir_override = self.hf_download_dir_override();
+        self.hf_download.cancel(dir_override.as_deref()).await
+    }
+
+    async fn list_hf_models(&self) -> Result<meerai_common::hf::HfLibrarySnapshot> {
+        let dir_override = self.hf_download_dir_override();
+        let (root_opt, source) =
+            meerai_common::hf::resolve_hf_download_root(None, dir_override.as_deref());
+        let models = match root_opt.clone() {
+            Some(root) => {
+                run_blocking(move || Ok(meerai_common::hf::discover_local_hf_models(&root))).await?
+            }
+            None => Vec::new(),
+        };
+        Ok(meerai_common::hf::HfLibrarySnapshot {
+            download_root: root_opt.map(|p| p.display().to_string()),
+            download_root_source: Some(source),
+            download_dir_override: dir_override,
+            models,
+        })
+    }
+
+    async fn set_hf_download_dir(
+        &self,
+        download_dir: Option<String>,
+    ) -> Result<meerai_common::hf::HfDownloadStatus> {
+        let normalized = meerai_common::hf::validate_dir_override(download_dir.as_deref())?;
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.set_hf_download_dir(normalized);
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        self.hf_download_status().await
+    }
+
+    async fn delete_hf_model(&self, repo_id: &str) -> Result<meerai_common::hf::HfLibrarySnapshot> {
+        let dir_override = self.hf_download_dir_override();
+        let (root_opt, _) =
+            meerai_common::hf::resolve_hf_download_root(None, dir_override.as_deref());
+        let Some(root) = root_opt else {
+            bail!("could not resolve Hugging Face download directory");
+        };
+        let repo = repo_id.to_string();
+        run_blocking(move || {
+            meerai_common::hf::delete_local_hf_repo(&root, &repo)?;
+            Ok(())
+        })
+        .await?;
+        self.list_hf_models().await
     }
 
     async fn select_model(
@@ -1179,6 +1656,55 @@ impl SessionOpener for SessionHost {
         let clean_model = model_id.trim().to_string();
         if clean_model.is_empty() {
             bail!("model id cannot be empty");
+        }
+        let maybe_probe_url = {
+            let rt = self
+                .runtime
+                .read()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            if !rt.can_probe_provider(&canonical) {
+                None
+            } else {
+                let needs_ctx = rt
+                    .catalog
+                    .model_info(&canonical, &clean_model)
+                    .and_then(|info| info.context_window)
+                    .is_none();
+                let is_unloaded = self.probed_load_states.lock().ok().and_then(|states| {
+                    states
+                        .get(&(canonical.clone(), clean_model.clone()))
+                        .copied()
+                }) == Some(meerai_common::providers::ModelLoadState::Unloaded);
+                if needs_ctx || is_unloaded {
+                    rt.catalog
+                        .provider(&canonical)
+                        .and_then(|p| rt.effective_base_url(p))
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(base_url) = maybe_probe_url
+            && let Ok(Some(probed)) = meerai_providers::probe::probe_model_props(
+                &self.runtime,
+                &self.secrets,
+                &canonical,
+                &base_url,
+                &clean_model,
+            )
+            .await
+        {
+            let user_settings = self.user_settings_snapshot();
+            if let Ok(mut rt) = self.runtime.write() {
+                rt.catalog.apply_probed_models(
+                    &canonical,
+                    std::slice::from_ref(&probed),
+                    &user_settings,
+                );
+            }
+            if let Ok(mut states) = self.probed_load_states.lock() {
+                states.insert((canonical.clone(), clean_model.clone()), probed.load_state);
+            }
         }
         let (command_model, context_window_tokens, effort_levels) = {
             let mut rt = self
@@ -1470,12 +1996,13 @@ impl SessionOpener for SessionHost {
             .into_iter()
             .filter(|memory| include_pinned || !memory.pinned)
             .collect();
+        let (provider, model) = self.resolve_session_provider_model(None, None);
         if candidates.len() > 1
-            && !self.default_model.trim().is_empty()
+            && !model.trim().is_empty()
             && let Ok(client) = meerai_providers::providers::build_genai_client_for(
                 std::sync::Arc::clone(&self.runtime),
                 std::sync::Arc::clone(&self.secrets),
-                self.default_provider.clone(),
+                provider,
             )
         {
             let rendered = meerai_store::render_memories_for_compaction(&candidates, 24 * 1024);
@@ -1489,7 +2016,7 @@ impl SessionOpener for SessionHost {
             ]);
             if let Ok(Ok(response)) = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                client.exec_chat(&self.default_model, request, None),
+                client.exec_chat(&model, request, None),
             )
             .await
                 && let Some(raw) = response.first_text()

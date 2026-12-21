@@ -74,7 +74,7 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
     };
     let explorer: HubAgent = serde_json::from_str(&explorer_json).unwrap();
     assert_eq!(explorer.tool_profile, HubToolProfile::Readonly);
-    assert_eq!(explorer.approval_mode, "plan");
+    assert_eq!(explorer.approval_mode, "ask");
     let sse = sse_rx.try_recv().expect("AgentUpdated SSE emitted");
     assert!(matches!(sse, HubSseEvent::AgentUpdated { agent } if agent.id == explorer.id));
 
@@ -206,7 +206,7 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
     let assigned = store.hub().get_agent(assigned_id).unwrap().unwrap();
     assert_eq!(assigned.name, "security-reviewer");
     assert_eq!(assigned.tool_profile, HubToolProfile::Readonly);
-    assert_eq!(assigned.approval_mode, "plan");
+    assert_eq!(assigned.approval_mode, "ask");
 
     let mut saw_activity_sse = false;
     while let Ok(ev) = sse_rx.try_recv() {

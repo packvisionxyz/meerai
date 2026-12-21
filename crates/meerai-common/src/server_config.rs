@@ -269,6 +269,8 @@ pub struct ServerConfig {
     pub bind_addr: Option<IpAddr>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_origins: Vec<PublicOrigin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cors_allowed_origins: Vec<PublicOrigin>,
     #[serde(default)]
     pub auth: ServerAuthConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,6 +290,7 @@ impl Default for ServerConfig {
             exposure: ExposureMode::LocalOnly,
             bind_addr: None,
             public_origins: Vec::new(),
+            cors_allowed_origins: Vec::new(),
             auth: ServerAuthConfig::default(),
             default_workspace: None,
             autostart_server: false,
@@ -318,6 +321,11 @@ impl ServerConfig {
                         "public_origins requires exposure mode `local_tunnel` or `remote_server`"
                     );
                 }
+                if !self.cors_allowed_origins.is_empty() {
+                    bail!(
+                        "cors_allowed_origins requires exposure mode `local_tunnel` or `remote_server`"
+                    );
+                }
             }
             ExposureMode::LocalTunnel => {
                 if let Some(ip) = self.bind_addr
@@ -346,6 +354,17 @@ impl ServerConfig {
                     );
                 }
             }
+        }
+
+        if let Some(bad) = self
+            .cors_allowed_origins
+            .iter()
+            .find(|origin| !origin.is_https())
+        {
+            bail!(
+                "cors_allowed_origins entry `{}` must use https://",
+                bad.as_str()
+            );
         }
 
         if let Some(cf) = &self.auth.cloudflare_access {
@@ -463,6 +482,30 @@ mod tests {
             ..ServerConfig::default()
         };
         assert!(remote_cfg.validate().is_ok());
+
+        assert!(PublicOrigin::parse("*").is_err());
+
+        let local_cors = ServerConfig {
+            cors_allowed_origins: vec![PublicOrigin::parse("https://remote.example.com").unwrap()],
+            ..ServerConfig::default()
+        };
+        assert!(local_cors.validate().is_err());
+
+        let tunnel_http_cors = ServerConfig {
+            exposure: ExposureMode::LocalTunnel,
+            public_origins: vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
+            cors_allowed_origins: vec![PublicOrigin::parse("http://remote.example.com").unwrap()],
+            ..ServerConfig::default()
+        };
+        assert!(tunnel_http_cors.validate().is_err());
+
+        let tunnel_https_cors = ServerConfig {
+            exposure: ExposureMode::LocalTunnel,
+            public_origins: vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
+            cors_allowed_origins: vec![PublicOrigin::parse("https://remote.example.com").unwrap()],
+            ..ServerConfig::default()
+        };
+        assert!(tunnel_https_cors.validate().is_ok());
     }
 
     #[test]
@@ -517,6 +560,7 @@ mod tests {
             exposure: ExposureMode::LocalTunnel,
             bind_addr: None,
             public_origins: vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
+            cors_allowed_origins: vec![PublicOrigin::parse("https://remote.example.com").unwrap()],
             auth: ServerAuthConfig {
                 mode: ServerAuthMode::CloudflareAccessOrSecret,
                 username: Some("operator".to_string()),

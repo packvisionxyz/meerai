@@ -820,3 +820,123 @@ enum TokenBudgetDecision {
     Unlimited,
     Other(BudgetOutcome),
 }
+
+const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
+const AUTO_TITLE_PROMPT_MAX_CHARS: usize = 800;
+const AUTO_TITLE_REPLY_MAX_CHARS: usize = 500;
+const AUTO_TITLE_SYSTEM_PROMPT: &str = "Generate a concise 3 to 6 word title summarizing this conversation. Return only the title in plain text with no quotes, no markdown, no prefixes, and no trailing punctuation. Match the language of the user's request.";
+
+fn truncate_chars(text: &str, max_chars: usize) -> &str {
+    let trimmed = text.trim();
+    match trimmed.char_indices().nth(max_chars) {
+        Some((end, _)) => &trimmed[..end],
+        None => trimmed,
+    }
+}
+
+impl MultiTurnAgent {
+    pub(super) fn spawn_auto_title(
+        &self,
+        prompt: &str,
+        reply: &str,
+        expected_title: Option<String>,
+        event_tx: mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        let Some(harness) = self.harness.as_ref() else {
+            return;
+        };
+        if !harness.config.auto_title {
+            return;
+        }
+        let prompt_excerpt = truncate_chars(prompt, AUTO_TITLE_PROMPT_MAX_CHARS);
+        if prompt_excerpt.is_empty() {
+            return;
+        }
+        let reply_excerpt = truncate_chars(reply, AUTO_TITLE_REPLY_MAX_CHARS);
+        let user_content = if reply_excerpt.is_empty() {
+            prompt_excerpt.to_string()
+        } else {
+            format!("{prompt_excerpt}\n\nAssistant reply:\n{reply_excerpt}")
+        };
+        let request = ChatRequest::from_system(AUTO_TITLE_SYSTEM_PROMPT)
+            .append_message(ChatMessage::user(user_content));
+
+        let model = harness
+            .config
+            .summarizer_model
+            .clone()
+            .or_else(|| {
+                harness
+                    .config
+                    .routing
+                    .route(&meerai_common::settings::TaskType::Compact)
+                    .map(|route| route.model_spec())
+            })
+            .unwrap_or_else(|| self.model.clone());
+        let title_provider = (model == self.model)
+            .then_some(self.provider.as_deref())
+            .flatten()
+            .map(str::to_string);
+        let mut options = ChatOptions::default()
+            .with_capture_content(true)
+            .with_stream_header_timeout(AUTO_TITLE_TIMEOUT)
+            .with_stream_read_timeout(AUTO_TITLE_TIMEOUT)
+            .with_extra_headers(session_headers(
+                title_provider.as_deref(),
+                Some(&model),
+                &self.session_id,
+            ));
+        if !harness.config.plan_usage && harness.config.prompt_caching {
+            options = options.with_cache_control(CacheControl::Ephemeral);
+        }
+        let streamer = self.streamer.clone();
+        let session = harness.session.clone();
+        let routing = harness.routing.clone();
+
+        tokio::spawn(async move {
+            let task = async {
+                let _routing_permit = match routing {
+                    Some(coordinator) => {
+                        let provider = crate::routing::provider_of(&model);
+                        coordinator.acquire(&provider).await
+                    }
+                    None => None,
+                };
+                let mut stream = streamer
+                    .stream_chat(title_provider.as_deref(), &model, request, &options)
+                    .await?;
+                let mut text = String::new();
+                let mut end: Option<StreamEnd> = None;
+                while let Some(next_item) = stream.next().await {
+                    match next_item {
+                        Ok(ChatStreamEvent::Chunk(chunk)) => text.push_str(&chunk.content),
+                        Ok(ChatStreamEvent::End(stream_end)) => end = Some(stream_end),
+                        Ok(_) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                if text.trim().is_empty()
+                    && let Some(end) = end
+                {
+                    text = end.captured_first_text().unwrap_or_default().to_string();
+                }
+                Ok::<String, anyhow::Error>(text)
+            };
+
+            let Ok(Ok(raw_title)) = tokio::time::timeout(AUTO_TITLE_TIMEOUT, task).await else {
+                return;
+            };
+            let Some(summary_title) = instructions::sanitize_llm_title(&raw_title) else {
+                return;
+            };
+            if session.meta().title != expected_title {
+                return;
+            }
+            if session.set_title(&summary_title).await.is_ok() {
+                let _ = event_tx.send(AgentEvent::TitleUpdated {
+                    title: summary_title,
+                });
+            }
+        });
+    }
+}

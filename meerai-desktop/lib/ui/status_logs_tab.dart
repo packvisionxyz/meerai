@@ -1,16 +1,17 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../daemon/daemon_controller.dart';
 import '../plugins/plugin_manager.dart';
-import '../theme/meerai_theme.dart';
-import 'widgets/meerai_banner.dart';
-import 'widgets/meerai_card.dart';
-import 'widgets/meerai_code_box.dart';
-import 'widgets/meerai_key_value_row.dart';
-import 'widgets/meerai_page_body.dart';
-import 'widgets/meerai_section_header.dart';
-import 'widgets/meerai_stat_strip.dart';
+import '../theme/app_theme.dart';
+import 'widgets/app_banner.dart';
+import 'widgets/code_box.dart';
+import 'widgets/confirm_dialog.dart';
+import 'widgets/copy_button.dart';
+import 'widgets/key_value_row.dart';
+import 'widgets/page_body.dart';
+import 'widgets/search_field.dart';
+import 'widgets/settings_group.dart';
+import 'widgets/stat_strip.dart';
 
 class StatusLogsTab extends StatefulWidget {
   const StatusLogsTab({
@@ -28,223 +29,287 @@ class StatusLogsTab extends StatefulWidget {
 
 class _StatusLogsTabState extends State<StatusLogsTab> {
   final ScrollController _scrollController = ScrollController();
+  final TextEditingController _filterController = TextEditingController();
   bool _autoScroll = true;
-  int _lastLineCount = 0;
+  String _lastLogSignature = '';
 
   @override
   void dispose() {
+    _filterController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
-  MeeraiTone _statusTone(DaemonStatus status) {
+  String _formatDaemonStatus(DaemonStatus status) {
     return switch (status) {
-      DaemonStatus.stopped => MeeraiTone.neutral,
-      DaemonStatus.starting => MeeraiTone.info,
-      DaemonStatus.running => MeeraiTone.success,
-      DaemonStatus.runningNeedsAttention => MeeraiTone.warning,
-      DaemonStatus.error => MeeraiTone.destructive,
+      DaemonStatus.stopped => 'Stopped',
+      DaemonStatus.starting => 'Starting…',
+      DaemonStatus.running => 'Running',
+      DaemonStatus.runningNeedsAttention => 'Needs attention',
+      DaemonStatus.error => 'Error',
+    };
+  }
+
+  String _logSignature(List<String> logs) {
+    if (logs.isEmpty) return '0';
+    final tailStart = logs.length > 3 ? logs.length - 3 : 0;
+    return '${logs.length}|${logs.first}|${logs.sublist(tailStart).join('\u0000')}';
+  }
+
+  Future<void> _confirmStopExternal() async {
+    final controller = widget.controller;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Stop external server?',
+      message:
+          'Stop the external meerai server running on port ${controller.activePort} (PID ${controller.activePid ?? "?"}).',
+      confirmLabel: 'Stop External Server',
+    );
+    if (!confirmed || !mounted) return;
+    await controller.stopExternalServer();
+  }
+
+  AppTone _statusTone(DaemonStatus status) {
+    return switch (status) {
+      DaemonStatus.stopped => AppTone.neutral,
+      DaemonStatus.starting => AppTone.info,
+      DaemonStatus.running => AppTone.success,
+      DaemonStatus.runningNeedsAttention => AppTone.warning,
+      DaemonStatus.error => AppTone.destructive,
     };
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
     final info = controller.statusInfo;
-    final logs = controller.logs;
+    final allLogs = controller.logs;
+    final filterQuery = _filterController.text.trim().toLowerCase();
+    final logs = filterQuery.isEmpty
+        ? allLogs
+        : allLogs
+              .where((line) => line.toLowerCase().contains(filterQuery))
+              .toList(growable: false);
 
-    if (_autoScroll && logs.length != _lastLineCount) {
-      _lastLineCount = logs.length;
+    final signature = _logSignature(logs);
+    if (_autoScroll && signature != _lastLogSignature) {
+      _lastLogSignature = signature;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollController.hasClients) {
+        if (mounted && _scrollController.hasClients) {
           _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
         }
       });
+    } else if (logs.isEmpty) {
+      _lastLogSignature = '0';
     }
 
-    return MeeraiPageFrame(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const MeeraiSectionHeader(
-            title: 'Status & Logs',
-            description:
-                'Daemon runtime telemetry, vault status, and live server output.',
-            icon: Icons.article_outlined,
-          ),
-          const SizedBox(height: MeeraiSpacing.lg),
-          if (controller.status == DaemonStatus.error &&
-              controller.lastError != null) ...[
-            MeeraiBanner(
-              tone: MeeraiTone.destructive,
-              message: controller.lastError!,
-              selectable: true,
-              trailing: FilledButton(
-                onPressed: controller.startServer,
-                child: const Text('Retry Start'),
-              ),
-            ),
-            const SizedBox(height: MeeraiSpacing.md),
-          ],
-          if (controller.ownership == DaemonOwnership.external) ...[
-            MeeraiBanner(
-              tone: MeeraiTone.info,
-              icon: Icons.link,
-              message:
-                  'Attached to an external meerai server started outside the tray app (PID ${controller.activePid ?? "?"}, port ${controller.activePort}).',
-              trailing: OutlinedButton(
-                onPressed: controller.stopExternalServer,
-                child: const Text('Stop External Server'),
-              ),
-            ),
-            const SizedBox(height: MeeraiSpacing.md),
-          ],
-          MeeraiStatStrip(
-            items: [
-              MeeraiStatItem(
-                label: 'Status',
-                value: controller.status.name,
-                tone: _statusTone(controller.status),
-              ),
-              MeeraiStatItem(
-                label: 'Port',
-                value: ':${controller.activePort}',
-                tone: controller.isRunning
-                    ? MeeraiTone.success
-                    : MeeraiTone.neutral,
-              ),
-              MeeraiStatItem(
-                label: 'PID',
-                value: '${controller.activePid ?? "n/a"}',
-                tone: MeeraiTone.info,
-              ),
-              MeeraiStatItem(
-                label: 'Pending Hub',
-                value: controller.pendingHubCount.toString(),
-                tone: controller.pendingHubCount > 0
-                    ? MeeraiTone.warning
-                    : MeeraiTone.neutral,
-              ),
-            ],
-          ),
-          const SizedBox(height: MeeraiSpacing.md),
-          MeeraiCard(
-            padding: const EdgeInsets.symmetric(
-              horizontal: MeeraiSpacing.lg,
-              vertical: 6,
-            ),
-            child: Column(
-              children: [
-                MeeraiKeyValueRow(
-                  label: 'Version',
-                  value: info?.version ?? 'n/a',
-                  monospace: true,
-                  showDivider: true,
-                ),
-                MeeraiKeyValueRow(
-                  label: 'Workspace',
-                  value: info?.workspaceRoot ??
-                      controller.config.defaultWorkspace ??
-                      'n/a',
-                  monospace: true,
-                  showDivider: true,
-                ),
-                MeeraiKeyValueRow(
-                  label: 'Config directory',
-                  value: info?.configDir ?? controller.paths.configDir,
-                  monospace: true,
-                  showDivider: true,
-                ),
-                MeeraiKeyValueRow(
-                  label: 'Agent / Hub data',
-                  value:
-                      '${info?.agentDataDir ?? controller.paths.dataDir}  |  ${info?.hubDataDir ?? controller.paths.hubDataDir}',
-                  monospace: true,
-                  showDivider: true,
-                ),
-                MeeraiKeyValueRow(
-                  label: 'Vault state (Agent / Hub)',
-                  value:
-                      '${info?.agentVaultMode ?? "unknown"} / ${info?.hubVaultMode ?? "unknown"}',
-                ),
-              ],
+    return PageBody(
+      maxWidth: 920,
+      children: [
+        const SettingsPageHeader(
+          title: 'Status & Logs',
+          subtitle:
+              'Daemon runtime telemetry, vault status, and live server output.',
+        ),
+        const SizedBox(height: 18),
+        if (controller.status == DaemonStatus.error &&
+            controller.lastError != null) ...[
+          AppBanner(
+            tone: AppTone.destructive,
+            message: controller.lastError!,
+            selectable: true,
+            trailing: FilledButton(
+              onPressed: controller.startServer,
+              child: const Text('Retry Start'),
             ),
           ),
-          const SizedBox(height: MeeraiSpacing.md),
-          Wrap(
-            spacing: MeeraiSpacing.sm,
-            runSpacing: MeeraiSpacing.sm,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: controller.openLogsFolder,
-                icon: const Icon(Icons.folder_outlined, size: 14),
-                label: const Text('Open Logs Folder'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () {
-                  final base = controller.buildDiagnosticsText();
-                  final pluginLines =
-                      widget.pluginManager?.buildEnabledDiagnostics() ??
-                          const <String>[];
-                  final text = pluginLines.isEmpty
-                      ? base
-                      : '$base\n${pluginLines.join('\n')}';
-                  Clipboard.setData(ClipboardData(text: text));
-                },
-                icon: const Icon(Icons.copy_all_outlined, size: 14),
-                label: const Text('Copy Diagnostics'),
-              ),
-              TextButton(
-                onPressed: controller.clearLogsView,
-                child: const Text('Clear View'),
-              ),
-              InkWell(
-                onTap: () => setState(() => _autoScroll = !_autoScroll),
-                borderRadius: MeeraiRadii.radiusMd,
-                child: Container(
-                  height: MeeraiControlSize.toolbar,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: Checkbox(
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          visualDensity: VisualDensity.compact,
-                          value: _autoScroll,
-                          onChanged: (v) =>
-                              setState(() => _autoScroll = v ?? true),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Auto-scroll',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: MeeraiSpacing.sm),
-          Expanded(
-            child: MeeraiLogBox(
-              lines: logs,
-              scrollController: _scrollController,
-              emptyText: 'No daemon logs captured yet.',
-            ),
-          ),
+          const SizedBox(height: AppSpacing.sm),
         ],
-      ),
+        if (controller.ownership == DaemonOwnership.external) ...[
+          AppBanner(
+            tone: AppTone.info,
+            icon: Icons.link,
+            message:
+                'Attached to an external meerai server started outside the tray app (PID ${controller.activePid ?? "?"}, port ${controller.activePort}).',
+            trailing: OutlinedButton(
+              onPressed: _confirmStopExternal,
+              child: const Text('Stop External Server'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+        ],
+        StatStrip(
+          items: [
+            StatItem(
+              label: 'Status',
+              value: _formatDaemonStatus(controller.status),
+              tone: _statusTone(controller.status),
+            ),
+            StatItem(
+              label: 'Port',
+              value: ':${controller.activePort}',
+              tone: controller.isRunning ? AppTone.success : AppTone.neutral,
+            ),
+            StatItem(
+              label: 'PID',
+              value: '${controller.activePid ?? "n/a"}',
+              tone: AppTone.info,
+            ),
+            StatItem(
+              label: 'Pending Hub',
+              value: controller.pendingHubCount.toString(),
+              tone: controller.pendingHubCount > 0
+                  ? AppTone.warning
+                  : AppTone.neutral,
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        SettingsGroup(
+          title: 'Runtime Details',
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+                vertical: 2,
+              ),
+              child: Column(
+                children: [
+                  KeyValueRow(
+                    label: 'Version',
+                    value: info?.version ?? 'n/a',
+                    monospace: true,
+                    showDivider: true,
+                  ),
+                  KeyValueRow(
+                    label: 'Workspace',
+                    value:
+                        info?.workspaceRoot ??
+                        controller.config.defaultWorkspace ??
+                        'n/a',
+                    monospace: true,
+                    showDivider: true,
+                  ),
+                  KeyValueRow(
+                    label: 'Config directory',
+                    value: info?.configDir ?? controller.paths.configDir,
+                    monospace: true,
+                    showDivider: true,
+                  ),
+                  KeyValueRow(
+                    label: 'Agent / Hub data',
+                    value:
+                        '${info?.agentDataDir ?? controller.paths.dataDir}  |  ${info?.hubDataDir ?? controller.paths.hubDataDir}',
+                    monospace: true,
+                    showDivider: true,
+                  ),
+                  KeyValueRow(
+                    label: 'Vault state (Agent / Hub)',
+                    value:
+                        '${info?.agentVaultMode ?? "unknown"} / ${info?.hubVaultMode ?? "unknown"}',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        SettingsGroup(
+          title: 'Daemon Logs',
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: controller.openLogsFolder,
+                    icon: const Icon(Icons.folder_outlined, size: 14),
+                    label: const Text('Open Logs Folder'),
+                  ),
+                  CopyButton(
+                    text: (() {
+                      final base = controller.buildDiagnosticsText();
+                      final pluginLines =
+                          widget.pluginManager?.buildEnabledDiagnostics() ??
+                          const <String>[];
+                      return pluginLines.isEmpty
+                          ? base
+                          : '$base\n${pluginLines.join('\n')}';
+                    })(),
+                    compactLabel: 'Copy Diagnostics',
+                    iconSize: 14,
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      _lastLogSignature = '0';
+                      controller.clearLogsView();
+                    },
+                    child: const Text('Clear View'),
+                  ),
+                  SizedBox(
+                    width: 210,
+                    child: SearchField(
+                      fieldKey: const Key('status-logs-filter-input'),
+                      controller: _filterController,
+                      compact: true,
+                      hintText: 'Filter logs…',
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => setState(() => _autoScroll = !_autoScroll),
+                    borderRadius: AppRadii.radiusMd,
+                    child: Container(
+                      height: AppControlSize.toolbar,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: Checkbox(
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
+                              value: _autoScroll,
+                              onChanged: (v) =>
+                                  setState(() => _autoScroll = v ?? true),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Auto-scroll',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: SizedBox(
+                height: 320,
+                child: LogBox(
+                  lines: logs,
+                  scrollController: _scrollController,
+                  emptyText: 'No daemon logs captured yet.',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

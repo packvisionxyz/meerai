@@ -1,12 +1,14 @@
-# Local browser UI for meerai
+# Local browser UI for meerai (archived)
+
+> **Archived.** The React/Wasm browser SPA described below is archived under `archive/` and is no longer served by `meerai daemon` (non-API paths return JSON `404`). The supported desktop UI is the native Flutter app in `meerai-desktop/`; see [desktop-and-remote-access.md](desktop-and-remote-access.md). This document is retained as the historical record of the archived client.
 
 This document defines the loopback browser companion: the implemented host, protocol, server, `meerai-web-core` Wasm library, and the React + TypeScript browser UI (`meerai-web/app`), including Hub classic and Flow views ([hub-ui-revamp-plan.md](hub-ui-revamp-plan.md)).
 
 | | |
 | --- | --- |
-| **Status** | Host, protocol, server, `meerai-web-core`, and the React client (including Agent, Hub classic, and Flow board) are implemented; remaining automation/polish gates are in §3. |
+| **Status** | Archived. Host, protocol, and server remain implemented as the headless daemon API; the React client (including Agent, Hub classic, and Flow board) is archived under `archive/` and not served. |
 | **Audience** | Terminal developers, tech lead, security reviewers, contributors |
-| **Scope** | `meerai web` (Agent + Hub modes, single-instance `web.lock`); `meerai-engine`; `meerai-host`; `meerai-web-protocol`; `meerai-web` (`meerai-web/app` + `meerai-web/assets`); `meerai-web-core`; `scripts/build-web.py` |
+| **Scope** | `meerai web` / `meerai daemon` (Agent + Hub APIs, single-instance `web.lock`); `meerai-engine`; `meerai-host`; `meerai-web-protocol`; `meerai-web` (API server + `assets/` icons only); archived `archive/web-app`, `archive/web-core`, `archive/web-bindgen` |
 | **Related** | [Architecture](architecture.md) · [Design tokens](design-tokens.md) · [Harness spec](harness-spec.md) · [TUI design](tui-design.md) · [Threat model](threat-model.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview

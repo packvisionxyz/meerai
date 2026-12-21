@@ -17,6 +17,14 @@ impl AppState {
             | ActiveModal::ApiKeyInput { .. }
             | ActiveModal::CustomProvider(_)
             | ActiveModal::CustomProviderDeleteConfirm { .. }
+            | ActiveModal::LlamaServerStopConfirm
+            | ActiveModal::LlamaServerLogs { .. }
+            | ActiveModal::LlamaServerCacheInput { .. }
+            | ActiveModal::LlamaServerCacheCleanConfirm
+            | ActiveModal::LlamaPresetDeleteConfirm { .. }
+            | ActiveModal::HfModels { .. }
+            | ActiveModal::HfDirInput { .. }
+            | ActiveModal::HfModelDeleteConfirm { .. }
             | ActiveModal::ModelInput { .. } => self.keys_provider(modal, key, has_ctrl, has_alt),
             ActiveModal::Approval { .. }
             | ActiveModal::Question { .. }
@@ -570,12 +578,87 @@ impl AppState {
             .model_context_window(&provider, &model)
             .map(|tokens| tokens.to_string())
             .unwrap_or_default();
+        let can_probe = self
+            .runtime
+            .read()
+            .ok()
+            .is_some_and(|rt| rt.can_probe_provider(&provider));
+        if can_probe {
+            self.model_probe = ModelProbeState::Probing;
+            self.pending_session_actions
+                .push(PendingSessionAction::ProbeProviderModels {
+                    provider_id: provider.clone(),
+                });
+        } else {
+            self.model_probe = ModelProbeState::Idle;
+        }
+        let is_ollama = provider == "ollama"
+            || self
+                .runtime
+                .read()
+                .ok()
+                .and_then(|rt| {
+                    rt.catalog
+                        .provider(&provider)
+                        .map(|p| p.adapter == "ollama")
+                })
+                .unwrap_or(false);
+        if provider == "llama-cpp" {
+            self.pending_session_actions
+                .push(PendingSessionAction::LoadLlamaServerStatus);
+        }
+        if is_ollama {
+            self.pending_session_actions
+                .push(PendingSessionAction::LoadHfModels);
+        }
         self.modal = Some(ActiveModal::ModelInput {
             input: TextInput::default(),
             selected: None,
             error: None,
             context_window: TextInput::new(context_window),
             editing_context: false,
+        });
+    }
+
+    pub(crate) fn open_hf_models(
+        &mut self,
+        initial_repo: Option<String>,
+        return_to: HfModalReturn,
+    ) {
+        let running = self
+            .hf_download_status
+            .as_ref()
+            .is_some_and(|s| s.state.is_running());
+        let repo_str = initial_repo.clone().unwrap_or_else(|| {
+            self.hf_download_status
+                .as_ref()
+                .and_then(|s| s.repo_id.clone())
+                .unwrap_or_default()
+        });
+        let include = self
+            .hf_download_status
+            .as_ref()
+            .map(|s| s.include.join(", "))
+            .unwrap_or_default();
+        let tab = if running || initial_repo.is_some() {
+            HfModalTab::Download
+        } else {
+            HfModalTab::Library
+        };
+        self.pending_session_actions
+            .push(PendingSessionAction::LoadHfDownloadStatus);
+        self.pending_session_actions
+            .push(PendingSessionAction::LoadHfModels);
+        self.modal = Some(ActiveModal::HfModels {
+            tab,
+            selected: 0,
+            repo: TextInput::new(repo_str),
+            include: TextInput::new(include),
+            target_dir: TextInput::default(),
+            field: 0,
+            error: None,
+            scroll: usize::MAX,
+            return_to,
         });
     }
 }

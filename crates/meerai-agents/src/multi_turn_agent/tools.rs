@@ -1,7 +1,9 @@
 use super::*;
 use crate::harness::HarnessConfig;
 use crate::question::{QUESTION_TOOL, format_answers, parse_questions};
-use crate::subagent::{ForwardedApproval, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate};
+use crate::subagent::{
+    ForwardedApproval, ParentPolicySnapshot, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate,
+};
 use crate::workspace::WORKSPACE_CD_TOOL;
 use std::sync::atomic::AtomicU64;
 
@@ -318,9 +320,108 @@ pub(super) fn permission_check(
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum OutsideRoot {
+    Read(PathBuf),
+    Write(PathBuf),
+}
+
+impl OutsideRoot {
+    fn for_action(action: meerai_core::PermissionAction, path: PathBuf) -> Self {
+        if action == meerai_core::PermissionAction::Read {
+            Self::Read(path)
+        } else {
+            Self::Write(path)
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PathGrant {
+    read: Option<GrantScope>,
+    write: Option<GrantScope>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct OutsideGrants {
+    entries: HashMap<PathBuf, PathGrant>,
+}
+
+impl OutsideGrants {
+    pub(super) fn is_granted(
+        &self,
+        action: meerai_core::PermissionAction,
+        path: &std::path::Path,
+    ) -> bool {
+        self.entries.iter().any(|(root, grant)| {
+            (path == root || path.starts_with(root))
+                && match action {
+                    meerai_core::PermissionAction::Read => {
+                        grant.read.is_some() || grant.write.is_some()
+                    }
+                    _ => grant.write.is_some(),
+                }
+        })
+    }
+
+    pub(super) fn grant(
+        &mut self,
+        action: meerai_core::PermissionAction,
+        path: &std::path::Path,
+        scope: GrantScope,
+    ) {
+        let entry = self.entries.entry(path.to_path_buf()).or_default();
+        if action == meerai_core::PermissionAction::Read {
+            entry.read = Some(scope);
+        } else {
+            entry.write = Some(scope);
+        }
+    }
+
+    pub(super) fn retain_scope(&mut self, mut keep: impl FnMut(GrantScope) -> bool) {
+        self.entries.retain(|_, grant| {
+            grant.read = grant.read.filter(|scope| keep(*scope));
+            grant.write = grant.write.filter(|scope| keep(*scope));
+            grant.read.is_some() || grant.write.is_some()
+        });
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(super) fn sync_to(&self, tools: &[Box<dyn Toolset>], temp: &[OutsideRoot]) {
+        let mut read_roots = Vec::new();
+        let mut write_roots = Vec::new();
+        for (root, grant) in &self.entries {
+            if grant.read.is_some() && !read_roots.contains(root) {
+                read_roots.push(root.clone());
+            }
+            if grant.write.is_some() && !write_roots.contains(root) {
+                write_roots.push(root.clone());
+            }
+        }
+        for item in temp {
+            match item {
+                OutsideRoot::Read(root) if !read_roots.contains(root) => {
+                    read_roots.push(root.clone());
+                }
+                OutsideRoot::Write(root) if !write_roots.contains(root) => {
+                    write_roots.push(root.clone());
+                }
+                _ => {}
+            }
+        }
+        for tool in tools {
+            tool.replace_extra_path_roots(&read_roots, &write_roots);
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Authorization {
     Allowed,
+    AllowedOnce(OutsideRoot),
     Refused(String),
     Cancelled,
 }
@@ -667,7 +768,17 @@ struct CallPlan {
 
 impl CallPlan {
     fn authorized(&self) -> bool {
-        matches!(self.authorization, Authorization::Allowed)
+        matches!(
+            self.authorization,
+            Authorization::Allowed | Authorization::AllowedOnce(_)
+        )
+    }
+
+    fn oneshot_outside(&self) -> Option<&OutsideRoot> {
+        match &self.authorization {
+            Authorization::AllowedOnce(root) => Some(root),
+            _ => None,
+        }
     }
 }
 
@@ -764,7 +875,10 @@ impl MultiTurnAgent {
                 Authorization::Allowed
             };
 
-            if matches!(authorization, Authorization::Allowed) {
+            if matches!(
+                authorization,
+                Authorization::Allowed | Authorization::AllowedOnce(_)
+            ) {
                 let _ = event_tx.send(AgentEvent::ItemDelta {
                     item_id: item_id.clone(),
                     delta: ItemDelta::StatusChanged(ItemStatus::InProgress),
@@ -849,6 +963,7 @@ impl MultiTurnAgent {
         }
 
         let tools = &self.tools;
+        let outside_grants = &self.outside_grants;
         let timeout_ms = self
             .harness
             .as_ref()
@@ -897,6 +1012,10 @@ impl MultiTurnAgent {
                     });
                     if let Some(tracker) = ctx.turn_activity.as_mut() {
                         tracker.enter(TurnPhase::RunningTools, Some(fn_name.clone()), event_tx);
+                    }
+                    let temp_outside = plans[cursor].oneshot_outside().cloned();
+                    if let Some(ref root) = temp_outside {
+                        outside_grants.sync_to(tools, std::slice::from_ref(root));
                     }
                     let result = {
                         run_with_bridge(
@@ -949,6 +1068,9 @@ impl MultiTurnAgent {
                         }
                         other => other,
                     };
+                    if temp_outside.is_some() {
+                        outside_grants.sync_to(tools, &[]);
+                    }
                     halted =
                         matches!(&result, Ok(run) if matches!(run.output, ToolOutput::Stop(_)));
                     plans[cursor].outcome = Some(match result {
@@ -977,6 +1099,13 @@ impl MultiTurnAgent {
             };
             if let Some(tracker) = ctx.turn_activity.as_mut() {
                 tracker.enter(TurnPhase::RunningTools, Some(batch_detail), event_tx);
+            }
+            let temp_reads: Vec<OutsideRoot> = plans[cursor..end]
+                .iter()
+                .filter_map(|plan| plan.oneshot_outside().cloned())
+                .collect();
+            if !temp_reads.is_empty() {
+                outside_grants.sync_to(tools, &temp_reads);
             }
             let results = {
                 let reads = (cursor..end).map(|index| {
@@ -1009,6 +1138,9 @@ impl MultiTurnAgent {
                 )
                 .await
             };
+            if !temp_reads.is_empty() {
+                outside_grants.sync_to(tools, &[]);
+            }
             let results = match results {
                 Ok(results) => results,
                 Err(()) => {
@@ -1083,7 +1215,9 @@ impl MultiTurnAgent {
                         Some(text),
                     )
                 }
-                Authorization::Allowed if stop_reason.is_some() && plan.outcome.is_none() => {
+                Authorization::Allowed | Authorization::AllowedOnce(_)
+                    if stop_reason.is_some() && plan.outcome.is_none() =>
+                {
                     let observation = ToolObservation::error(NOT_EXECUTED_STOPPED);
                     let text = observation.render();
                     (
@@ -1095,7 +1229,7 @@ impl MultiTurnAgent {
                         None,
                     )
                 }
-                Authorization::Allowed => match plan.outcome.take() {
+                Authorization::Allowed | Authorization::AllowedOnce(_) => match plan.outcome.take() {
                     Some(CallOutcome::Run(mut run)) => {
                         let secrets = self.current_secret_values();
                         redact_run_with_secrets(&mut run, &secrets);
@@ -1709,38 +1843,51 @@ impl MultiTurnAgent {
             })
             .and(self.harness.as_ref())
             .and_then(|harness| {
-                outside_workspace(&harness.policy.workspace_roots(), &check.resource)
+                outside_workspace(
+                    &harness.policy.workspace_roots_for(check.action),
+                    &check.resource,
+                )
             });
         let outside = outside.as_deref();
 
-        let (mode, matched, mut decision) = {
+        let (mode, matched, mut decision, ext_effect) = {
             let Some(harness) = self.harness.as_ref() else {
                 return Authorization::Allowed;
             };
             let mode = harness.policy.mode();
             let matched = harness.policy.matched_effect(check);
-            (mode, matched, harness.policy.decide(check))
+            let ext_effect =
+                outside.and_then(|path| harness.policy.external_directory_effect(path));
+            (mode, matched, harness.policy.decide(check), ext_effect)
         };
         let plan_denies = self
             .harness
             .as_ref()
             .is_some_and(|harness| harness.policy.plan_denies(check));
-        // A matching deny outranks a grant, so accepting for this turn or this
-        // session would change nothing. Refuse with an explanation instead. When
-        // the plan gate is the cause, its reason is the one that matters.
-        let denied_by_rule = !plan_denies
+        let mut denied_by_rule = !plan_denies
             && matched == Some(meerai_policy::Effect::Deny)
             && matches!(decision, Decision::Deny { .. });
+        let mut denied_by_external_rule = false;
 
         if auto_approve_safe_shell(check, &decision, matched, mode) {
             decision = Decision::Allow;
         }
-        if let Some(path) = outside
-            && !matches!(decision, Decision::Deny { .. })
-            && !self.outside_granted(check.action, path)
-        {
-            decision = Decision::Ask;
+        if let Some(path) = outside {
+            if !plan_denies && ext_effect == Some(meerai_policy::Effect::Deny) {
+                decision = Decision::Deny {
+                    reason: "denied by permission rule".to_string(),
+                };
+                denied_by_rule = true;
+                denied_by_external_rule = true;
+            } else if !matches!(decision, Decision::Deny { .. })
+                && ext_effect != Some(meerai_policy::Effect::Allow)
+                && !self.outside_grants.is_granted(check.action, path)
+            {
+                decision = Decision::Ask;
+            }
         }
+        let outside_forced =
+            outside.is_some() && ext_effect != Some(meerai_policy::Effect::Allow);
 
         let report = self
             .run_hook(
@@ -1754,7 +1901,7 @@ impl MultiTurnAgent {
                 event_tx,
             )
             .await;
-        decision = apply_hook_decision(decision, matched, mode, outside.is_some(), &report);
+        decision = apply_hook_decision(decision, matched, mode, outside_forced, &report);
         if matches!(decision, Decision::Ask) {
             let report = self
                 .run_hook(
@@ -1768,7 +1915,7 @@ impl MultiTurnAgent {
                     event_tx,
                 )
                 .await;
-            decision = apply_hook_decision(decision, matched, mode, outside.is_some(), &report);
+            decision = apply_hook_decision(decision, matched, mode, outside_forced, &report);
         }
 
         if matches!(decision, Decision::Allow)
@@ -1785,9 +1932,16 @@ impl MultiTurnAgent {
         }
 
         match decision {
-            Decision::Allow => Authorization::Allowed,
+            Decision::Allow => match outside
+                .filter(|path| !self.outside_grants.is_granted(check.action, path))
+            {
+                Some(path) => {
+                    Authorization::AllowedOnce(OutsideRoot::for_action(check.action, path.to_path_buf()))
+                }
+                None => Authorization::Allowed,
+            },
             Decision::Deny { reason } => {
-                let message = if denied_by_rule && outside.is_none() {
+                let message = if (denied_by_rule && outside.is_none()) || denied_by_external_rule {
                     format!(
                         "{reason}: no approval can override a deny rule for this resource; change the policy rule to allow it"
                     )
@@ -1850,14 +2004,19 @@ impl MultiTurnAgent {
                             });
                         }
                         if let Some(path) = outside {
-                            self.grant_outside_path(
-                                &check.tool_name,
-                                check.action,
-                                path,
-                                outcome.scope,
-                            );
+                            if let Some(scope) = outcome.scope {
+                                self.outside_grants.grant(check.action, path, scope);
+                                self.outside_grants.sync_to(&self.tools, &[]);
+                                Authorization::Allowed
+                            } else {
+                                Authorization::AllowedOnce(OutsideRoot::for_action(
+                                    check.action,
+                                    path.to_path_buf(),
+                                ))
+                            }
+                        } else {
+                            Authorization::Allowed
                         }
-                        Authorization::Allowed
                     }
                     ApprovalDecision::Decline => {
                         let reason = if has_channel {
@@ -1874,49 +2033,6 @@ impl MultiTurnAgent {
                     }
                 }
             }
-        }
-    }
-
-    fn outside_granted(
-        &self,
-        action: meerai_core::PermissionAction,
-        path: &std::path::Path,
-    ) -> bool {
-        let matches = |map: &HashMap<PathBuf, GrantScope>| {
-            map.keys()
-                .any(|root| path == root || path.starts_with(root))
-        };
-        match action {
-            meerai_core::PermissionAction::Read => {
-                matches(&self.outside_read_grants) || matches(&self.outside_write_grants)
-            }
-            _ => matches(&self.outside_write_grants),
-        }
-    }
-
-    fn grant_outside_path(
-        &mut self,
-        tool_name: &str,
-        action: meerai_core::PermissionAction,
-        path: &std::path::Path,
-        scope: Option<GrantScope>,
-    ) {
-        let root = path.to_path_buf();
-        let is_read = action == meerai_core::PermissionAction::Read;
-        for tool in self.tools.iter().filter(|tool| tool.contain(tool_name)) {
-            if is_read {
-                tool.grant_read_path_root(&root);
-            } else {
-                tool.grant_write_path_root(&root);
-            }
-        }
-        if let Some(scope) = scope {
-            let target = if is_read {
-                &mut self.outside_read_grants
-            } else {
-                &mut self.outside_write_grants
-            };
-            target.insert(root, scope);
         }
     }
 
@@ -2260,24 +2376,46 @@ impl DecisionCtx<'_> {
                 capability_allows,
                 agent_rules,
             } => {
-                for root in &extra_workspace_roots {
-                    let writable = dir_rules.is_empty()
-                        || dir_rules.iter().any(|rule| {
-                            rule.level == meerai_policy::DirAccessLevel::ReadWrite
-                                && (root == &rule.path || root.starts_with(&rule.path))
-                        });
-                    if writable {
-                        for tool in self.tools {
-                            tool.grant_write_path_root(root);
+                let mut policy_read_roots = Vec::new();
+                let mut policy_write_roots = Vec::new();
+                if let Some(harness) = self.harness.as_ref() {
+                    if !dir_rules.is_empty() {
+                        if let Some(dir) = harness.session.dir() {
+                            policy_read_roots.push(dir.to_path_buf());
                         }
-                    } else if dir_rules.iter().any(|rule| {
-                        rule.level == meerai_policy::DirAccessLevel::Read
-                            && (root == &rule.path || root.starts_with(&rule.path))
-                    }) {
-                        for tool in self.tools {
-                            tool.grant_read_path_root(root);
+                        for rule in &dir_rules {
+                            if rule.level != meerai_policy::DirAccessLevel::None
+                                && !policy_read_roots.contains(&rule.path)
+                            {
+                                policy_read_roots.push(rule.path.clone());
+                            }
+                            if rule.level == meerai_policy::DirAccessLevel::ReadWrite
+                                && !policy_write_roots.contains(&rule.path)
+                            {
+                                policy_write_roots.push(rule.path.clone());
+                            }
+                        }
+                    } else {
+                        let ws = harness.policy.workspace_root().to_path_buf();
+                        policy_read_roots.push(ws.clone());
+                        policy_write_roots.push(ws);
+                        if let Some(dir) = harness.session.dir()
+                            && !policy_read_roots.contains(&dir.to_path_buf())
+                        {
+                            policy_read_roots.push(dir.to_path_buf());
+                        }
+                        for root in &extra_workspace_roots {
+                            if !policy_read_roots.contains(root) {
+                                policy_read_roots.push(root.clone());
+                            }
+                            if !policy_write_roots.contains(root) {
+                                policy_write_roots.push(root.clone());
+                            }
                         }
                     }
+                }
+                for tool in self.tools {
+                    tool.replace_policy_path_roots(&policy_read_roots, &policy_write_roots);
                 }
                 if let Some(harness) = self.harness.as_mut() {
                     harness.policy.update_live_policy(
@@ -2652,6 +2790,8 @@ where
     let remaining = clock.remaining();
     let turn_deadline = remaining.map(|left| Instant::now() + left);
     let bridge = SubagentBridge {
+        parent_agent_id: ctx.harness.as_ref().and_then(|h| h.agent_id.clone()),
+        parent_session: ctx.harness.as_ref().map(|h| h.session.clone()),
         event_tx: event_tx.clone(),
         approval_tx,
         usage_tx,
@@ -2659,65 +2799,21 @@ where
         budget_tx,
         cancel: bridge_cancel.clone(),
         turn_deadline,
-        parent_session: ctx.harness.as_ref().map(|h| h.session.clone()),
-        parent_policy_mode: ctx
-            .harness
-            .as_ref()
-            .map_or(ApprovalMode::Ask, |h| h.policy.mode()),
-        parent_policy_rules: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.rules().to_vec()),
-        parent_agent_rules: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.agent_rules().to_vec()),
-        parent_tool_rules: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.tool_rules().to_vec()),
-        parent_capability_allows: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.capability_allows().to_vec()),
-        parent_default_sensitive_rules: ctx
-            .harness
-            .as_ref()
-            .is_none_or(|h| h.policy.default_sensitive_rules_enabled()),
-        parent_policy_grants: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.grants()),
-        workspace_root: ctx.harness.as_ref().map_or_else(
-            || PathBuf::from("."),
-            |h| h.policy.workspace_root().to_path_buf(),
+        policy: ctx.harness.as_ref().map_or_else(
+            || ParentPolicySnapshot::empty(PathBuf::from(".")),
+            |h| ParentPolicySnapshot::from_policy(&h.policy),
         ),
-        parent_workspace_roots: ctx.harness.as_ref().map_or_else(
-            || vec![PathBuf::from(".")],
-            |h| {
-                h.policy
-                    .workspace_roots()
-                    .into_iter()
-                    .map(Path::to_path_buf)
-                    .collect()
-            },
-        ),
-        parent_dir_rules: ctx
-            .harness
-            .as_ref()
-            .map_or_else(Vec::new, |h| h.policy.dir_rules().to_vec()),
         parent_harness_config: ctx
             .harness
             .as_ref()
             .map_or_else(HarnessConfig::default, |h| h.config.clone()),
+        routing: ctx.harness.as_ref().and_then(|h| h.routing.clone()),
         parent_used_tokens: ctx
             .cumulative_usage
             .total_tokens
             .map(|tokens| tokens.max(0) as u64)
             .unwrap_or(0),
         shared_used_tokens: Arc::clone(&ctx.shared_used_tokens),
-        routing: ctx.harness.as_ref().and_then(|h| h.routing.clone()),
-        parent_agent_id: ctx.harness.as_ref().and_then(|h| h.agent_id.clone()),
     };
 
     let mut scoped = std::pin::pin!(SUBAGENT_BRIDGE.scope(bridge, fut));

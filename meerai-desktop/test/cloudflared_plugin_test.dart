@@ -76,7 +76,7 @@ Future<({
     paths: paths,
     apiClient: api,
     secretStore: FakeSecretStore(),
-    lockReader: FakeWebLockReader(),
+    lockReader: FakeDaemonLockReader(),
     processStarter: daemonStarter,
     binaryResolver: () async => '/usr/local/bin/meerai',
     healthPollInterval: const Duration(milliseconds: 5),

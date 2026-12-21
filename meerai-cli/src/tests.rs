@@ -936,15 +936,14 @@ fn parses_continue_and_resume_flags() {
         "hi".to_string(),
     ])
     .unwrap();
-    assert_eq!(resume.resume.as_deref(), Some("ses-abc"));
-    assert!(!resume.continue_session);
+    assert_eq!(resume.session, SessionSelection::Resume("ses-abc".to_string()));
 
     let equals = parse_args(vec![
         "--resume=ses-xyz".to_string(),
         "--prompt=hi".to_string(),
     ])
     .unwrap();
-    assert_eq!(equals.resume.as_deref(), Some("ses-xyz"));
+    assert_eq!(equals.session, SessionSelection::Resume("ses-xyz".to_string()));
 
     let continued = parse_args(vec![
         "--continue".to_string(),
@@ -952,15 +951,14 @@ fn parses_continue_and_resume_flags() {
         "hi".to_string(),
     ])
     .unwrap();
-    assert!(continued.continue_session);
-    assert_eq!(continued.resume, None);
+    assert_eq!(continued.session, SessionSelection::Continue);
 
     let tui_continue = parse_args(vec!["--continue".to_string()]).unwrap();
-    assert!(tui_continue.continue_session);
+    assert_eq!(tui_continue.session, SessionSelection::Continue);
     assert_eq!(tui_continue.prompt, None);
 
     let tui_resume = parse_args(vec!["--resume".to_string(), "ses-abc".to_string()]).unwrap();
-    assert_eq!(tui_resume.resume.as_deref(), Some("ses-abc"));
+    assert_eq!(tui_resume.session, SessionSelection::Resume("ses-abc".to_string()));
     assert_eq!(tui_resume.prompt, None);
 
     let conflict = parse_args(vec![
@@ -1312,12 +1310,10 @@ fn parses_sessions_fork_and_top_level_fork_flags() {
     assert!(parse_args(sessions(&["fork", "ses-123", "extra"])).is_err());
 
     let spaced = parse_args(vec!["--fork".to_string(), "ses-abc".to_string()]).unwrap();
-    assert_eq!(spaced.fork.as_deref(), Some("ses-abc"));
-    assert!(!spaced.continue_session);
-    assert_eq!(spaced.resume, None);
+    assert_eq!(spaced.session, SessionSelection::Fork("ses-abc".to_string()));
 
     let equals = parse_args(vec!["--fork=ses-xyz".to_string()]).unwrap();
-    assert_eq!(equals.fork.as_deref(), Some("ses-xyz"));
+    assert_eq!(equals.session, SessionSelection::Fork("ses-xyz".to_string()));
 
     assert!(parse_args(vec!["--fork".to_string()]).is_err());
 
@@ -1717,7 +1713,7 @@ async fn build_workspace_toolsets_blocks_sensitive_files_and_attaches_execution_
     std::fs::remove_dir_all(&root).ok();
 }
 
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 #[tokio::test]
 async fn cli_session_host_lists_creates_and_opens_sessions() {
     let root = std::env::temp_dir().join(format!("meerai-cli-host-{}", SessionId::new()));
@@ -1778,6 +1774,9 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     assert!(host.list_sessions().await.unwrap().is_empty());
@@ -1808,7 +1807,7 @@ async fn cli_session_host_lists_creates_and_opens_sessions() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 #[tokio::test]
 async fn reopened_session_keeps_its_own_workspace_root() {
     let root = std::env::temp_dir().join(format!("meerai-cli-cwd-{}", SessionId::new()));
@@ -1870,6 +1869,9 @@ async fn reopened_session_keeps_its_own_workspace_root() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -1898,7 +1900,7 @@ async fn reopened_session_keeps_its_own_workspace_root() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 #[tokio::test]
 async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
     let root = std::env::temp_dir().join(format!("meerai-cli-scope-{}", SessionId::new()));
@@ -1971,6 +1973,9 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), session_root.clone())
@@ -2014,7 +2019,7 @@ async fn a_reopened_session_uses_its_own_project_policy_and_mcp_scope() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 #[tokio::test]
 async fn switching_workspace_keeps_the_session_id_and_history() {
     use meerai_session::{ContentBlock, InputSource, SessionEvent};
@@ -2078,6 +2083,9 @@ async fn switching_workspace_keeps_the_session_id_and_history() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), launch_root.clone())
@@ -2174,6 +2182,9 @@ async fn btw_session_seeds_history_in_memory_and_stays_read_only() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let source = Session::open_or_create(&session_config, SessionId::new(), workspace_root)
@@ -2694,7 +2705,7 @@ fn session_model_specs_with_an_adapter_prefix_keep_the_current_provider() {
     );
 }
 
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 #[test]
 fn session_model_resolution_prefers_the_stored_provider() {
     let catalog = ProviderCatalog::new();
@@ -2748,10 +2759,10 @@ fn serve_and_hub_subcommands_are_removed() {
     }
 }
 
-#[cfg(feature = "web")]
+#[cfg(feature = "daemon")]
 #[test]
 fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
-    let default_creds = web_cmd::resolve_serve_auth_with(None, None, None, None, false, || {
+    let default_creds = daemon_cmd::resolve_serve_auth_with(None, None, None, None, false, || {
         panic!("prompt should not run unless requested")
     })
     .unwrap();
@@ -2759,13 +2770,13 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     assert_eq!(default_creds.default_secret.as_deref(), Some("12345678"));
     assert!(matches!(
         default_creds.auth,
-        meerai_web::ServeAuth::Basic {
+        meerai_daemon::ServeAuth::Basic {
             username: Some(ref u),
             secret: Some(_)
         } if u == "meerai"
     ));
 
-    let from_cli = web_cmd::resolve_serve_auth_with(
+    let from_cli = daemon_cmd::resolve_serve_auth_with(
         Some("bob".to_string()),
         Some("cli-secret-1".to_string()),
         None,
@@ -2777,13 +2788,13 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     assert!(from_cli.default_secret.is_none());
     assert!(matches!(
         from_cli.auth,
-        meerai_web::ServeAuth::Basic {
+        meerai_daemon::ServeAuth::Basic {
             username: Some(ref u),
             secret: Some(_)
         } if u == "bob"
     ));
 
-    let from_env = web_cmd::resolve_serve_auth_with(
+    let from_env = daemon_cmd::resolve_serve_auth_with(
         None,
         None,
         None,
@@ -2795,13 +2806,13 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     assert!(from_env.default_secret.is_none());
     assert!(matches!(
         from_env.auth,
-        meerai_web::ServeAuth::Basic {
+        meerai_daemon::ServeAuth::Basic {
             username: Some(ref u),
             secret: Some(_)
         } if u == "meerai"
     ));
 
-    let short_env = web_cmd::resolve_serve_auth_with(
+    let short_env = daemon_cmd::resolve_serve_auth_with(
         None,
         None,
         None,
@@ -2813,30 +2824,35 @@ fn resolve_serve_auth_defaults_local_credentials_and_allows_overrides() {
     assert!(format!("{short_env:#}").contains("8 characters"));
 
     let prompt_default =
-        web_cmd::resolve_serve_auth_with(None, None, None, Some(String::new()), true, || {
+        daemon_cmd::resolve_serve_auth_with(None, None, None, Some(String::new()), true, || {
             Ok(String::new())
         })
         .unwrap();
     assert!(prompt_default.auth.is_enabled());
     assert_eq!(prompt_default.default_secret.as_deref(), Some("12345678"));
 
-    let prompt_custom =
-        web_cmd::resolve_serve_auth_with(Some("alice".to_string()), None, None, None, true, || {
-            Ok("pass1234".to_string())
-        })
-        .unwrap();
+    let prompt_custom = daemon_cmd::resolve_serve_auth_with(
+        Some("alice".to_string()),
+        None,
+        None,
+        None,
+        true,
+        || Ok("pass1234".to_string()),
+    )
+    .unwrap();
     assert!(prompt_custom.default_secret.is_none());
     assert!(matches!(
         prompt_custom.auth,
-        meerai_web::ServeAuth::Basic {
+        meerai_daemon::ServeAuth::Basic {
             username: Some(ref u),
             secret: Some(_)
         } if u == "alice"
     ));
 
-    let prompt_short =
-        web_cmd::resolve_serve_auth_with(None, None, None, None, true, || Ok("short".to_string()))
-            .unwrap_err();
+    let prompt_short = daemon_cmd::resolve_serve_auth_with(None, None, None, None, true, || {
+        Ok("short".to_string())
+    })
+    .unwrap_err();
     assert!(format!("{prompt_short:#}").contains("8 characters"));
 }
 
@@ -2845,15 +2861,16 @@ fn parses_tui_and_web_subcommands_and_flags() {
     let tui = parse_args(["tui".to_string()]).unwrap();
     assert_eq!(tui.subcommand, Some(CliSubcommand::Tui));
 
-    let bare_web = parse_args(["web".to_string()]).unwrap();
+    let bare_daemon = parse_args(["daemon".to_string()]).unwrap();
     assert_eq!(
-        bare_web.subcommand,
-        Some(CliSubcommand::Web(WebStartCommand::default()))
+        bare_daemon.subcommand,
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::default())))
     );
 
     let full = parse_args(
         [
-            "web",
+            "daemon",
+            "start",
             "--port",
             "29000",
             "--exposure",
@@ -2871,18 +2888,20 @@ fn parses_tui_and_web_subcommands_and_flags() {
     .unwrap();
     assert_eq!(
         full.subcommand,
-        Some(CliSubcommand::Web(WebStartCommand {
-            port: Some(29000),
-            exposure: Some(meerai_common::server_config::ExposureMode::LocalTunnel),
-            public_origins: vec![
-                meerai_common::server_config::PublicOrigin::parse("https://hub.example.com")
-                    .unwrap()
-            ],
-            username: Some("admin".to_string()),
-            password: Some("secretpass".to_string()),
-            auth: true,
-            ..WebStartCommand::default()
-        }))
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::new(
+            DaemonStartCommand {
+                port: Some(29000),
+                exposure: Some(meerai_common::server_config::ExposureMode::LocalTunnel),
+                public_origins: vec![
+                    meerai_common::server_config::PublicOrigin::parse("https://hub.example.com")
+                        .unwrap()
+                ],
+                username: Some("admin".to_string()),
+                password: Some("secretpass".to_string()),
+                auth: true,
+                ..DaemonStartCommand::default()
+            }
+        ))))
     );
 
     let daemon_start = parse_args(
@@ -2904,17 +2923,16 @@ fn parses_tui_and_web_subcommands_and_flags() {
     .unwrap();
     assert_eq!(
         daemon_start.subcommand,
-        Some(CliSubcommand::Daemon(DaemonCommand::Start(
-            WebStartCommand {
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::new(
+            DaemonStartCommand {
                 port: Some(29100),
                 cf_team_domain: Some("team.cloudflareaccess.com".to_string()),
                 cf_audience: Some("aud-1".to_string()),
                 cf_allowed_emails: vec!["ops@example.com".to_string()],
                 workspace: Some(PathBuf::from("/tmp/ws")),
-                is_daemon: true,
-                ..WebStartCommand::default()
+                ..DaemonStartCommand::default()
             }
-        )))
+        ))))
     );
 
     assert_eq!(
@@ -3074,8 +3092,10 @@ fn parses_tui_and_web_subcommands_and_flags() {
             .is_err()
     );
 
-    assert!(parse_args(["web", "--bogus"].map(str::to_string)).is_err());
-    let prompt_conflict = parse_args(["web", "--prompt", "hi"].map(str::to_string)).unwrap_err();
+    assert!(parse_args(["web".to_string()]).is_err());
+    assert!(parse_args(["daemon", "--bogus"].map(str::to_string)).is_err());
+    let prompt_conflict =
+        parse_args(["daemon", "start", "--prompt", "hi"].map(str::to_string)).unwrap_err();
     assert!(prompt_conflict.to_string().contains("cannot be combined"));
 }
 
@@ -3277,6 +3297,9 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
             name: "fb-worker".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: Some("Answer polite questions only.".to_string()),
@@ -3351,6 +3374,9 @@ async fn hub_worker_builder_strips_delegation_and_workspace_cd_and_enforces_allo
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -3438,6 +3464,9 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
             name: "untrusted-worker".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -3509,6 +3538,9 @@ async fn hub_worker_never_runs_untrusted_project_hooks_or_mcp() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())

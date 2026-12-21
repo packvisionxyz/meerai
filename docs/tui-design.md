@@ -574,7 +574,27 @@ when it matches (`forget_provider_model`, `meerai-common/src/settings.rs`). The
 change is persisted immediately. A model change belongs to the active session:
 the tab sends `SetModel` with the provider, and both are stored in that
 session's row. Another tab keeps its own provider and model, and reopening a
-session restores them.
+session restores them. For `llama-cpp` and custom OpenAI-compatible providers,
+opening `/model` probes `/v1/models` and `/props` in the background, shows live
+capability badges (context size, `vision`, `tools`, `effort`, and router-mode
+`loaded`/`loading`/`unloaded` state), and uses the probed context window as the
+`Max context` placeholder so leaving the field blank preserves probed `n_ctx`
+without saving a manual override. `ctrl+r` re-probes the active provider. On
+`llama-cpp`, `/model` also shows managed `llama-server` status and
+`<config_dir>/llama-cpp/models.ini` (multiple `[model-id]` sections are loaded
+directly as selectable candidates, inheriting `[*]` defaults), with `ctrl+s` to
+start or stop (confirming before stopping a managed process), `ctrl+l` to view
+managed `llama-server` logs and the resolved model cache directory (`o` opens
+the folder, `c` sets or clears the `LLAMA_CACHE` override, `x` confirms cleanup
+of cached model artifacts without deleting `local-models/`), `ctrl+a` to upsert
+the selected/typed model preset into `models.ini`, and `ctrl+d` to remove a
+preset after confirmation. `/hf` (and `ctrl+f` from `/connect` or `/model`)
+opens the standalone Hugging Face modal with `Library` and `Download` tabs;
+running downloads continue in the background with auto-polling and live
+progress in the statusline and modal. Discovered local Hugging Face models can
+be added to `llama-cpp` presets or selected in Ollama (`hf.co/...` refs show
+an `[hf]` tag) and custom providers. `llama-cpp` and custom providers do not
+track `recent_models` history.
 
 ### 2.16 Notifications and exit summary
 

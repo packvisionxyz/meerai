@@ -110,7 +110,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
             "coding", "code", "acp", "agy", "claude", "codex", "opencode", "worker",
         ],
         source_url: None,
-        install_hint: "Delegate coding to an `implementer` worker (`hub-agent_create` / `hub-assign` with `template: \"implementer\"`). That implementer can edit directly or drive and manage ACP coding agents (`agy`, `claude`, `codex`) via `acp-run` (requiring `claude-agent-acp` / `codex-acp` or `npx` for Claude/Codex).",
+        install_hint: "Delegate coding to an `implementer` worker (`hub-assign` with `worker_type: \"implementer\"`). That implementer can edit directly or drive and manage ACP coding agents (`agy`, `claude`, `codex`) via `acp-run` (requiring `claude-agent-acp` / `codex-acp` or `npx` for Claude/Codex).",
         usage_note: "`acp-run` supports `agy`, `claude`, and `codex` presets; the `implementer` worker chooses and manages direct coding vs ACP delegation.",
     },
 ];

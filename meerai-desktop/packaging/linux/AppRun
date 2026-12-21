@@ -2,5 +2,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="${HERE}/usr/bin:${PATH}"
-export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/bin/lib:${LD_LIBRARY_PATH:-}"
+if [ -z "${MEERAI_ORIG_LD_LIBRARY_PATH+x}" ]; then
+  export MEERAI_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+fi
+export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/bin/lib${MEERAI_ORIG_LD_LIBRARY_PATH:+:${MEERAI_ORIG_LD_LIBRARY_PATH}}"
 exec "${HERE}/usr/bin/meerai_desktop" "$@"

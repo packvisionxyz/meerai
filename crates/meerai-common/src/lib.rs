@@ -1,6 +1,8 @@
 pub mod definitions;
+pub mod hf;
 pub mod hooks;
 pub mod jsonc;
+pub mod llama_cpp;
 pub mod llm_network;
 pub mod packs;
 pub mod profile;

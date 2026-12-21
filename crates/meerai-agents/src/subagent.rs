@@ -146,7 +146,55 @@ pub(crate) enum SubagentBudgetUpdate {
 }
 
 #[derive(Clone)]
+pub(crate) struct ParentPolicySnapshot {
+    pub(crate) mode: ApprovalMode,
+    pub(crate) workspace_root: PathBuf,
+    pub(crate) extra_roots: Vec<meerai_policy::DirPermissionRule>,
+    pub(crate) dir_rules: Vec<meerai_policy::DirPermissionRule>,
+    pub(crate) rules: Vec<PermissionRule>,
+    pub(crate) agent_rules: Vec<PermissionRule>,
+    pub(crate) tool_rules: Vec<ToolPermissionRule>,
+    pub(crate) capability_allows: Vec<PermissionRule>,
+    pub(crate) default_sensitive_rules: bool,
+    pub(crate) grants: Vec<Grant>,
+}
+
+impl ParentPolicySnapshot {
+    pub(crate) fn from_policy(policy: &PolicyEngine) -> Self {
+        Self {
+            mode: policy.mode(),
+            workspace_root: policy.workspace_root().to_path_buf(),
+            extra_roots: policy.extra_roots().to_vec(),
+            dir_rules: policy.dir_rules().to_vec(),
+            rules: policy.rules().to_vec(),
+            agent_rules: policy.agent_rules().to_vec(),
+            tool_rules: policy.tool_rules().to_vec(),
+            capability_allows: policy.capability_allows().to_vec(),
+            default_sensitive_rules: policy.default_sensitive_rules_enabled(),
+            grants: policy.grants(),
+        }
+    }
+
+    pub(crate) fn empty(workspace_root: PathBuf) -> Self {
+        Self {
+            mode: ApprovalMode::Ask,
+            workspace_root,
+            extra_roots: Vec::new(),
+            dir_rules: Vec::new(),
+            rules: Vec::new(),
+            agent_rules: Vec::new(),
+            tool_rules: Vec::new(),
+            capability_allows: Vec::new(),
+            default_sensitive_rules: true,
+            grants: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct SubagentBridge {
+    pub(crate) parent_agent_id: Option<String>,
+    pub(crate) parent_session: Option<Session>,
     pub(crate) event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) approval_tx: mpsc::UnboundedSender<ForwardedApproval>,
     pub(crate) usage_tx: mpsc::UnboundedSender<(Usage, Option<f64>)>,
@@ -154,22 +202,11 @@ pub(crate) struct SubagentBridge {
     pub(crate) budget_tx: mpsc::UnboundedSender<SubagentBudgetUpdate>,
     pub(crate) cancel: CancellationToken,
     pub(crate) turn_deadline: Option<Instant>,
-    pub(crate) parent_session: Option<Session>,
-    pub(crate) parent_policy_mode: ApprovalMode,
-    pub(crate) parent_policy_rules: Vec<PermissionRule>,
-    pub(crate) parent_agent_rules: Vec<PermissionRule>,
-    pub(crate) parent_tool_rules: Vec<ToolPermissionRule>,
-    pub(crate) parent_capability_allows: Vec<PermissionRule>,
-    pub(crate) parent_default_sensitive_rules: bool,
-    pub(crate) parent_policy_grants: Vec<Grant>,
-    pub(crate) workspace_root: PathBuf,
-    pub(crate) parent_workspace_roots: Vec<PathBuf>,
-    pub(crate) parent_dir_rules: Vec<meerai_policy::DirPermissionRule>,
+    pub(crate) policy: ParentPolicySnapshot,
     pub(crate) parent_harness_config: HarnessConfig,
+    pub(crate) routing: Option<Arc<crate::routing::RoutingCoordinator>>,
     pub(crate) parent_used_tokens: u64,
     pub(crate) shared_used_tokens: Arc<AtomicU64>,
-    pub(crate) routing: Option<Arc<crate::routing::RoutingCoordinator>>,
-    pub(crate) parent_agent_id: Option<String>,
 }
 
 tokio::task_local! {
@@ -500,6 +537,15 @@ impl Toolset for ChildToolsetFilter {
 
     fn grant_write_path_root(&self, root: &std::path::Path) {
         self.inner.grant_write_path_root(root);
+    }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner.replace_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner
+            .replace_policy_path_roots(read_roots, write_roots);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
@@ -882,7 +928,7 @@ impl Toolset for SubagentToolset {
                 tool_output: None,
                 prompt: Some(&parsed.task),
                 error: None,
-                cwd: &bridge.workspace_root,
+                cwd: &bridge.policy.workspace_root,
             };
             let report = hooks.run(HookEvent::SubagentStart, &context).await;
             for firing in &report.firings {
@@ -954,7 +1000,7 @@ impl Toolset for SubagentToolset {
         } else {
             bridge
                 .as_ref()
-                .map_or(ApprovalMode::Ask, |bridge| bridge.parent_policy_mode)
+                .map_or(ApprovalMode::Ask, |bridge| bridge.policy.mode)
         };
         let mut child_session_id: Option<String> = None;
         let mut child_initial_cap: Option<u64> = None;
@@ -974,32 +1020,26 @@ impl Toolset for SubagentToolset {
                     child_session_id = Some(session.id().to_string());
                     session
                 }
-                None => Session::memory(SessionId::new(), bridge.workspace_root.clone()),
+                None => Session::memory(SessionId::new(), bridge.policy.workspace_root.clone()),
             };
-            child_mode = clamp_mode(parsed.approval_mode, bridge.parent_policy_mode, read_only);
-            let mut child_agent_rules = bridge.parent_agent_rules.clone();
+            child_mode = clamp_mode(parsed.approval_mode, bridge.policy.mode, read_only);
+            let mut child_agent_rules = bridge.policy.agent_rules.clone();
             child_agent_rules.extend(
                 resolved
                     .agent_rules()
                     .into_iter()
                     .filter(|rule| rule.effect != Effect::Allow),
             );
-            let extra_roots: Vec<PathBuf> = bridge
-                .parent_workspace_roots
-                .iter()
-                .filter(|root| *root != &bridge.workspace_root)
-                .cloned()
-                .collect();
             let child_policy = PolicyEngine::new(child_mode)
-                .with_default_sensitive_rules(bridge.parent_default_sensitive_rules)
-                .with_workspace_root(bridge.workspace_root.clone())
-                .with_extra_workspace_roots(extra_roots)
-                .with_rules(bridge.parent_policy_rules.clone())
+                .with_default_sensitive_rules(bridge.policy.default_sensitive_rules)
+                .with_workspace_root(bridge.policy.workspace_root.clone())
+                .with_extra_roots(bridge.policy.extra_roots.clone())
+                .with_rules(bridge.policy.rules.clone())
                 .with_agent_rules(child_agent_rules)
-                .with_tool_rules(bridge.parent_tool_rules.clone())
-                .with_capability_allows(bridge.parent_capability_allows.clone())
-                .with_dir_rules(bridge.parent_dir_rules.clone());
-            for grant in &bridge.parent_policy_grants {
+                .with_tool_rules(bridge.policy.tool_rules.clone())
+                .with_capability_allows(bridge.policy.capability_allows.clone())
+                .with_dir_rules(bridge.policy.dir_rules.clone());
+            for grant in &bridge.policy.grants {
                 child_policy.record_grant(grant.clone());
             }
             let mut child_harness_config = monitor_config.clone();
@@ -1101,7 +1141,7 @@ impl Toolset for SubagentToolset {
         {
             for grant in child_harness.policy.grants() {
                 if grant.scope == GrantScope::Session
-                    && !bridge.parent_policy_grants.contains(&grant)
+                    && !bridge.policy.grants.contains(&grant)
                 {
                     let _ = bridge.grant_tx.send(grant);
                 }
@@ -1161,7 +1201,7 @@ impl Toolset for SubagentToolset {
                 tool_output: Some(&report),
                 prompt: Some(&parsed.task),
                 error: None,
-                cwd: &bridge.workspace_root,
+                cwd: &bridge.policy.workspace_root,
             };
             let stop_report = hooks.run(HookEvent::SubagentStop, &context).await;
             for firing in &stop_report.firings {

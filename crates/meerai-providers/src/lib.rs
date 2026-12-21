@@ -1,6 +1,10 @@
+pub mod hf_download;
+pub mod llama_server;
 pub mod models;
 mod network;
 pub mod oauth;
+pub mod probe;
+mod process_util;
 pub mod providers;
 pub mod secrets;
 pub mod wireguard;

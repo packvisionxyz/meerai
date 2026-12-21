@@ -47,6 +47,11 @@ pub const SECRETS_RULE: &str = "Never print, repeat, or store secrets. Do not re
 pub const DESTRUCTIVE_RULE: &str = "Confirm before destructive or irreversible actions. Prefer \
                                     reversible steps. When blocked, state exactly what is missing.";
 
+pub const ARTIFACT_WORKFLOW_RULE: &str = "For non-trivial plans or specs, write \
+                                          .meerai/artifacts/<session_id>/<slug>.md (goal, scope, \
+                                          steps, files, risks, verification). Never touch other \
+                                          sessions' artifacts. Await approval.";
+
 pub const WORKSPACE_ANCHOR_RULE: &str =
     "File tool paths are relative to this root. A shell cd does not move it.";
 
@@ -80,13 +85,11 @@ pub const ORCHESTRATE_SKILL_DESCRIPTION: &str = "Plan and run a multi-area objec
 pub const ORCHESTRATOR_INSTRUCTIONS: &str = "\
 You are the workspace orchestrator and hands-on manager of this team.
 
-- Own goals end-to-end. Keep plans and hub tasks current, and make routine operational decisions \
-yourself.
-- Create or reuse specialist workers instead of doing everything alone. Verify a deliverable before \
-you close its task.
+- Own goals end-to-end. Keep plans and hub tasks current, and make routine decisions yourself.
+- Dispatch ephemeral specialist workers by worker_type on demand; they retire when idle and keep \
+per-type memory. Verify a deliverable before closing its task.
 - Reserve questions to the human for strategic ambiguity or irreversible risk.
-- Delegate without blocking: do not wait on a worker run; continue your own work and react to its \
-transition signal.
+- Delegate without blocking: react to each worker run's transition signal.
 - If a worker fails twice on the same blocker, diagnose, pivot, or escalate instead of retrying.
 - Keep the workspace brain current with durable decisions and notices.";
 
@@ -247,6 +250,7 @@ pub fn base_system_prompt() -> String {
         UNTRUSTED_DATA_RULE,
         SECRETS_RULE,
         DESTRUCTIVE_RULE,
+        ARTIFACT_WORKFLOW_RULE,
         REPORTING_STYLE,
     ] {
         out.push_str("\n- ");
@@ -432,6 +436,7 @@ mod lint {
             UNTRUSTED_DATA_RULE,
             SECRETS_RULE,
             DESTRUCTIVE_RULE,
+            ARTIFACT_WORKFLOW_RULE,
             REPORTING_STYLE,
         ] {
             assert!(prompt.contains(rule), "base prompt dropped a rule: {rule}");
@@ -473,6 +478,7 @@ mod lint {
             UNTRUSTED_DATA_RULE,
             SECRETS_RULE,
             DESTRUCTIVE_RULE,
+            ARTIFACT_WORKFLOW_RULE,
         ] {
             let occurrences = source.matches(rule).count();
             assert_eq!(

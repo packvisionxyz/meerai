@@ -222,6 +222,15 @@ models:
     cache_write_cost_per_mtok: 4
     effort_levels: [low, high, max]
   - provider: opencode-go
+    id: 'kimi-k3.2-flash'
+    context_window: 1048576
+    max_output_tokens: 1048576
+    input_cost_per_mtok: 0.3
+    output_cost_per_mtok: 1.2
+    cache_read_cost_per_mtok: 0.006
+    cache_write_cost_per_mtok: 0.3
+    effort_levels: [low, high, max]
+  - provider: opencode-go
     id: 'longcat-2.0'
     context_window: 1000000
     max_output_tokens: 131072
@@ -418,12 +427,28 @@ models:
     cache_read_cost_per_mtok: 0
     effort_levels: [low, medium, high]
   - provider: opencode-go
+    id: 'subq-savant-1.4'
+    context_window: 4194304
+    max_output_tokens: 4194304
+    input_cost_per_mtok: 0.1
+    output_cost_per_mtok: 0.5
+    cache_read_cost_per_mtok: 0.01
+    effort_levels: [low, high, max]
+  - provider: opencode-go
     id: 'subq-savant-1.4-free'
     context_window: 4194304
     max_output_tokens: 4194304
     input_cost_per_mtok: 0
     output_cost_per_mtok: 0
     cache_read_cost_per_mtok: 0
+    effort_levels: [low, high, max]
+  - provider: opencode-go
+    id: 'subq-savant-1.5'
+    context_window: 4194304
+    max_output_tokens: 4194304
+    input_cost_per_mtok: 0.1
+    output_cost_per_mtok: 0.5
+    cache_read_cost_per_mtok: 0.01
     effort_levels: [low, high, max]
   - provider: opencode
     id: 'amazon-ergo-1.0'
@@ -574,6 +599,15 @@ models:
     cache_write_cost_per_mtok: 5
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: opencode
+    id: 'claude-opus-5-6'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 20
+    cache_read_cost_per_mtok: 0.2
+    cache_write_cost_per_mtok: 5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: opencode
     id: 'claude-sonnet-4'
     context_window: 1000000
     max_output_tokens: 64000
@@ -609,6 +643,15 @@ models:
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: opencode
     id: 'claude-sonnet-5-5'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 2
+    output_cost_per_mtok: 10
+    cache_read_cost_per_mtok: 0.1
+    cache_write_cost_per_mtok: 2.5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: opencode
+    id: 'claude-sonnet-5-6'
     context_window: 1000000
     max_output_tokens: 128000
     input_cost_per_mtok: 2
@@ -1760,9 +1803,9 @@ models:
     id: 'amazon/ergo-1.0'
     context_window: 1048576
     max_output_tokens: 131072
-    input_cost_per_mtok: 0.78
-    output_cost_per_mtok: 2.34
-    cache_read_cost_per_mtok: 0.02574
+    input_cost_per_mtok: 1
+    output_cost_per_mtok: 3
+    cache_read_cost_per_mtok: 0.03
   - provider: openrouter
     id: 'amazon/ergo-1.0:tee'
     context_window: 1048576
@@ -1903,6 +1946,15 @@ models:
     cache_write_cost_per_mtok: 5
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: openrouter
+    id: 'anthropic/claude-opus-5.6'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 20
+    cache_read_cost_per_mtok: 0.2
+    cache_write_cost_per_mtok: 5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: openrouter
     id: 'anthropic/claude-sonnet-4.5'
     context_window: 1000000
     max_output_tokens: 64000
@@ -1930,6 +1982,15 @@ models:
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: openrouter
     id: 'anthropic/claude-sonnet-5.5'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 2
+    output_cost_per_mtok: 10
+    cache_read_cost_per_mtok: 0.1
+    cache_write_cost_per_mtok: 2.5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: openrouter
+    id: 'anthropic/claude-sonnet-5.6'
     context_window: 1000000
     max_output_tokens: 128000
     input_cost_per_mtok: 2
@@ -1985,8 +2046,8 @@ models:
     id: 'cognitivecomputations/dolphin-mistral-24b-venice-edition'
     context_window: 128000
     max_output_tokens: 8192
-    input_cost_per_mtok: 0.2
-    output_cost_per_mtok: 0.9
+    input_cost_per_mtok: 0.1
+    output_cost_per_mtok: 0.45
     effort_levels: []
   - provider: openrouter
     id: 'cohere/command-a'
@@ -2092,14 +2153,14 @@ models:
     max_output_tokens: 262144
     input_cost_per_mtok: 0.2156
     output_cost_per_mtok: 0.6468
-    cache_read_cost_per_mtok: 0.00686
+    cache_read_cost_per_mtok: 0.0069
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'deepseek/deepseek-v4-pro'
     context_window: 1048576
     max_output_tokens: 393216
-    input_cost_per_mtok: 0.881228
-    output_cost_per_mtok: 1.5082
+    input_cost_per_mtok: 0.89
+    output_cost_per_mtok: 1.5016
     cache_read_cost_per_mtok: 0.2
     effort_levels: [high, extrahigh]
   - provider: openrouter
@@ -2114,9 +2175,9 @@ models:
     id: 'deepseek/deepseek-v4.1-flash'
     context_window: 1048576
     max_output_tokens: 384000
-    input_cost_per_mtok: 0.05
-    output_cost_per_mtok: 0.48
-    cache_read_cost_per_mtok: 0.018
+    input_cost_per_mtok: 0.13
+    output_cost_per_mtok: 0.59
+    cache_read_cost_per_mtok: 0.002
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'deepseek/deepseek-v4.1-flash-1017'
@@ -2124,31 +2185,31 @@ models:
     max_output_tokens: 393216
     input_cost_per_mtok: 0.098
     output_cost_per_mtok: 0.294
-    cache_read_cost_per_mtok: 0.00294
+    cache_read_cost_per_mtok: 0.0029
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'deepseek/deepseek-v4.1-flash-1017:tee'
     context_window: 1048576
-    max_output_tokens: 384000
-    input_cost_per_mtok: 0.3
-    output_cost_per_mtok: 1.2
-    cache_read_cost_per_mtok: 0.006
+    max_output_tokens: 65536
+    input_cost_per_mtok: 0.21
+    output_cost_per_mtok: 1.1
+    cache_read_cost_per_mtok: 0.0021
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'deepseek/deepseek-v4.1-flash-1214'
     context_window: 1048576
     max_output_tokens: 384000
-    input_cost_per_mtok: 0.034
-    output_cost_per_mtok: 0.6
-    cache_read_cost_per_mtok: 0.0165
+    input_cost_per_mtok: 0.02
+    output_cost_per_mtok: 0.1
+    cache_read_cost_per_mtok: 0.018
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'deepseek/deepseek-v4.1-flash-1214:tee'
     context_window: 1048576
-    max_output_tokens: 393216
-    input_cost_per_mtok: 0.55
-    output_cost_per_mtok: 1.4
-    cache_read_cost_per_mtok: 0.077
+    max_output_tokens: 65536
+    input_cost_per_mtok: 0.21
+    output_cost_per_mtok: 1.1
+    cache_read_cost_per_mtok: 0.0021
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'elorian/glimpse'
@@ -2356,10 +2417,9 @@ models:
   - provider: openrouter
     id: 'google/gemma-3-27b-it'
     context_window: 131072
-    max_output_tokens: 131072
+    max_output_tokens: 16384
     input_cost_per_mtok: 0.08
-    output_cost_per_mtok: 0.45
-    cache_read_cost_per_mtok: 0.04
+    output_cost_per_mtok: 0.16
     effort_levels: []
   - provider: openrouter
     id: 'google/gemma-3-4b-it'
@@ -2372,9 +2432,9 @@ models:
     id: 'google/gemma-4-26b-a4b-it'
     context_window: 262144
     max_output_tokens: 32768
-    input_cost_per_mtok: 0.05625
-    output_cost_per_mtok: 0.16875
-    cache_read_cost_per_mtok: 0.028125
+    input_cost_per_mtok: 0.075
+    output_cost_per_mtok: 0.225
+    cache_read_cost_per_mtok: 0.0375
   - provider: openrouter
     id: 'google/gemma-4-26b-a4b-it:free'
     context_window: 262144
@@ -2444,13 +2504,6 @@ models:
     cache_read_cost_per_mtok: 0.015
     effort_levels: [low, high]
   - provider: openrouter
-    id: 'inclusionai/ling-3.0-flash'
-    context_window: 262144
-    max_output_tokens: 32768
-    input_cost_per_mtok: 0.021
-    output_cost_per_mtok: 0.063
-    cache_read_cost_per_mtok: 0.0042
-  - provider: openrouter
     id: 'inclusionai/ling-3.1-flash'
     context_window: 1048576
     max_output_tokens: 262144
@@ -2498,8 +2551,8 @@ models:
     id: 'juice/juice-1'
     context_window: 32000
     max_output_tokens: 32000
-    input_cost_per_mtok: 3.2
-    output_cost_per_mtok: 17.6
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 22
     effort_levels: []
   - provider: openrouter
     id: 'kt/midm-k-3.0-pro'
@@ -2538,10 +2591,9 @@ models:
   - provider: openrouter
     id: 'meta-llama/llama-3.1-8b-instruct'
     context_window: 131072
-    max_output_tokens: 4096
-    input_cost_per_mtok: 0.05
-    output_cost_per_mtok: 0.08
-    cache_read_cost_per_mtok: 0.025
+    max_output_tokens: 16384
+    input_cost_per_mtok: 0.02
+    output_cost_per_mtok: 0.04
     effort_levels: []
   - provider: openrouter
     id: 'meta-llama/llama-3.2-3b-instruct'
@@ -2683,7 +2735,7 @@ models:
   - provider: openrouter
     id: 'minimax/minimax-m4'
     context_window: 1048576
-    max_output_tokens: 524288
+    max_output_tokens: 262144
     input_cost_per_mtok: 0.8
     output_cost_per_mtok: 3.1
     cache_read_cost_per_mtok: 0.05
@@ -2805,9 +2857,10 @@ models:
   - provider: openrouter
     id: 'moonshotai/kimi-k2.5'
     context_window: 262144
-    max_output_tokens: 131072
+    max_output_tokens: 262144
     input_cost_per_mtok: 0.6
     output_cost_per_mtok: 3
+    cache_read_cost_per_mtok: 0.1
   - provider: openrouter
     id: 'moonshotai/kimi-k2.6'
     context_window: 262144
@@ -2833,10 +2886,18 @@ models:
   - provider: openrouter
     id: 'moonshotai/kimi-k3.1-pro'
     context_window: 1048576
-    max_output_tokens: 770000
-    input_cost_per_mtok: 0.207
-    output_cost_per_mtok: 8.1
-    cache_read_cost_per_mtok: 0.155
+    max_output_tokens: 1048576
+    input_cost_per_mtok: 0.3
+    output_cost_per_mtok: 8
+    cache_read_cost_per_mtok: 0.15
+    effort_levels: [low, high, max]
+  - provider: openrouter
+    id: 'moonshotai/kimi-k3.1-pro:tee'
+    context_window: 1048576
+    max_output_tokens: 1048576
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 20
+    cache_read_cost_per_mtok: 0.4
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'moonshotai/kimi-k3:tee'
@@ -2875,20 +2936,6 @@ models:
     output_cost_per_mtok: 2.4
     cache_read_cost_per_mtok: 0.012
   - provider: openrouter
-    id: 'nousresearch/hermes-4-405b'
-    context_window: 131072
-    max_output_tokens: 117964
-    input_cost_per_mtok: 1
-    output_cost_per_mtok: 3
-    cache_read_cost_per_mtok: 0.2
-  - provider: openrouter
-    id: 'nvidia/nemotron-3-nano-30b-a3b'
-    context_window: 262144
-    max_output_tokens: 262144
-    input_cost_per_mtok: 0.06
-    output_cost_per_mtok: 0.24
-    cache_read_cost_per_mtok: 0.012
-  - provider: openrouter
     id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'
     context_window: 256000
     max_output_tokens: 65536
@@ -2919,10 +2966,10 @@ models:
   - provider: openrouter
     id: 'nvidia/nemotron-3.5-lightning'
     context_window: 262144
-    max_output_tokens: 65536
-    input_cost_per_mtok: 0.02
-    output_cost_per_mtok: 0.096
-    cache_read_cost_per_mtok: 0.01
+    max_output_tokens: 262144
+    input_cost_per_mtok: 0.025
+    output_cost_per_mtok: 0.1
+    cache_read_cost_per_mtok: 0.005
   - provider: openrouter
     id: 'nvidia/nemotron-3.5-lightning:free'
     context_window: 1000000
@@ -3347,9 +3394,8 @@ models:
     id: 'openai/gpt-oss-120b'
     context_window: 131072
     max_output_tokens: 131072
-    input_cost_per_mtok: 0.037
-    output_cost_per_mtok: 0.17
-    cache_read_cost_per_mtok: 0.0185
+    input_cost_per_mtok: 0.09
+    output_cost_per_mtok: 0.36
     effort_levels: [low, medium, high]
   - provider: openrouter
     id: 'openai/gpt-oss-20b'
@@ -3378,7 +3424,6 @@ models:
     id: 'openrouter/pareto-code'
     context_window: 2000000
     max_output_tokens: 200000
-    effort_levels: []
   - provider: openrouter
     id: 'particle-ai/particle-1'
     context_window: 1048576
@@ -3386,6 +3431,13 @@ models:
     input_cost_per_mtok: 0.07
     output_cost_per_mtok: 0.5
     cache_read_cost_per_mtok: 0.03
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: openrouter
+    id: 'particle-ai/particle-1:free'
+    context_window: 1048576
+    max_output_tokens: 131072
+    input_cost_per_mtok: 0
+    output_cost_per_mtok: 0
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: openrouter
     id: 'perceptron/perceptron-mk1'
@@ -3503,8 +3555,9 @@ models:
     id: 'qwen/qwen3-235b-a22b-2507'
     context_window: 262144
     max_output_tokens: 16384
-    input_cost_per_mtok: 0.09
-    output_cost_per_mtok: 0.55
+    input_cost_per_mtok: 0.14
+    output_cost_per_mtok: 0.8
+    cache_read_cost_per_mtok: 0.05
     effort_levels: []
   - provider: openrouter
     id: 'qwen/qwen3-30b-a3b'
@@ -3561,10 +3614,9 @@ models:
   - provider: openrouter
     id: 'qwen/qwen3-next-80b-a3b-instruct'
     context_window: 262144
-    max_output_tokens: 32768
-    input_cost_per_mtok: 0.1
+    max_output_tokens: 16384
+    input_cost_per_mtok: 0.09
     output_cost_per_mtok: 1.1
-    cache_read_cost_per_mtok: 0.07
     effort_levels: []
   - provider: openrouter
     id: 'qwen/qwen3-vl-235b-a22b-instruct'
@@ -3611,8 +3663,8 @@ models:
   - provider: openrouter
     id: 'qwen/qwen3.5-35b-a3b'
     context_window: 262144
-    max_output_tokens: 65536
-    input_cost_per_mtok: 0.15
+    max_output_tokens: 81920
+    input_cost_per_mtok: 0.14
     output_cost_per_mtok: 1
     cache_read_cost_per_mtok: 0.05
   - provider: openrouter
@@ -3626,9 +3678,9 @@ models:
     id: 'qwen/qwen3.5-9b'
     context_window: 262144
     max_output_tokens: 40960
-    input_cost_per_mtok: 0.06
-    output_cost_per_mtok: 0.088
-    cache_read_cost_per_mtok: 0.054
+    input_cost_per_mtok: 0.085
+    output_cost_per_mtok: 0.125
+    cache_read_cost_per_mtok: 0.0765
   - provider: openrouter
     id: 'qwen/qwen3.5-flash-02-23'
     context_window: 1000000
@@ -3666,9 +3718,9 @@ models:
     id: 'qwen/qwen3.6-35b-a3b'
     context_window: 262144
     max_output_tokens: 65536
-    input_cost_per_mtok: 0.117
-    output_cost_per_mtok: 0.878
-    cache_read_cost_per_mtok: 0.105
+    input_cost_per_mtok: 0.12
+    output_cost_per_mtok: 0.9
+    cache_read_cost_per_mtok: 0.108
   - provider: openrouter
     id: 'qwen/qwen3.6-flash'
     context_window: 1000000
@@ -3726,10 +3778,10 @@ models:
   - provider: openrouter
     id: 'qwen/qwen3.8-27b:tee'
     context_window: 262144
-    max_output_tokens: 65536
-    input_cost_per_mtok: 0.075
-    output_cost_per_mtok: 1.56
-    cache_read_cost_per_mtok: 0.0204
+    max_output_tokens: 131072
+    input_cost_per_mtok: 0.04
+    output_cost_per_mtok: 1.25
+    cache_read_cost_per_mtok: 0.01632
     effort_levels: [low, medium, extrahigh]
   - provider: openrouter
     id: 'qwen/qwen3.8-flash'
@@ -3897,10 +3949,10 @@ models:
     output_cost_per_mtok: 0
     effort_levels: []
   - provider: openrouter
-    id: 'scaledown/toolcall-fast:free'
+    id: 'scaledown/toolcall-fast'
     context_window: 100000
     max_output_tokens: 90000
-    input_cost_per_mtok: 0
+    input_cost_per_mtok: 0.04
     output_cost_per_mtok: 0
     effort_levels: []
   - provider: openrouter
@@ -3925,6 +3977,14 @@ models:
     input_cost_per_mtok: 1
     output_cost_per_mtok: 2.7
     cache_read_cost_per_mtok: 0.1
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: openrouter
+    id: 'subquadratic/subq-savant-1.5'
+    context_window: 4194304
+    max_output_tokens: 32768
+    input_cost_per_mtok: 0.05
+    output_cost_per_mtok: 0.25
+    cache_read_cost_per_mtok: 0.005
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: openrouter
     id: 'tencent/hy-mt2-1.8b'
@@ -3959,9 +4019,17 @@ models:
     id: 'tencent/hy4-flash'
     context_window: 1048576
     max_output_tokens: 65536
-    input_cost_per_mtok: 0.07
-    output_cost_per_mtok: 0.281
-    cache_read_cost_per_mtok: 0.003
+    input_cost_per_mtok: 0.035
+    output_cost_per_mtok: 0.1405
+    cache_read_cost_per_mtok: 0.0015
+  - provider: openrouter
+    id: 'tencent/hy4.1-flash'
+    context_window: 1048576
+    max_output_tokens: 65536
+    input_cost_per_mtok: 0.035
+    output_cost_per_mtok: 0.1405
+    cache_read_cost_per_mtok: 0.0015
+    effort_levels: [high]
   - provider: openrouter
     id: 'thedrummer/cydonia-24b-v4.1'
     context_window: 131072
@@ -4015,6 +4083,14 @@ models:
     max_output_tokens: 262144
     input_cost_per_mtok: 0.15
     output_cost_per_mtok: 0.5
+    cache_read_cost_per_mtok: 0.03
+    effort_levels: [low, medium, high, max]
+  - provider: openrouter
+    id: 'thinkingmachines/inkling-2-small:tee'
+    context_window: 524288
+    max_output_tokens: 262144
+    input_cost_per_mtok: 0.3
+    output_cost_per_mtok: 1
     cache_read_cost_per_mtok: 0.03
     effort_levels: [low, medium, high, max]
   - provider: openrouter
@@ -4182,17 +4258,17 @@ models:
   - provider: openrouter
     id: 'z-ai/glm-5.1'
     context_window: 204800
-    max_output_tokens: 65535
-    input_cost_per_mtok: 0.94
-    output_cost_per_mtok: 2.95
-    cache_read_cost_per_mtok: 0.17014
+    max_output_tokens: 128000
+    input_cost_per_mtok: 0.966
+    output_cost_per_mtok: 3.036
+    cache_read_cost_per_mtok: 0.1794
   - provider: openrouter
     id: 'z-ai/glm-5.1:tee'
     context_window: 202752
     max_output_tokens: 65535
-    input_cost_per_mtok: 0.94
-    output_cost_per_mtok: 2.95
-    cache_read_cost_per_mtok: 0.17014
+    input_cost_per_mtok: 1.25
+    output_cost_per_mtok: 4
+    cache_read_cost_per_mtok: 0.2
   - provider: openrouter
     id: 'z-ai/glm-5.2'
     context_window: 1048576
@@ -4205,17 +4281,17 @@ models:
     id: 'z-ai/glm-5.3'
     context_window: 1048576
     max_output_tokens: 131072
-    input_cost_per_mtok: 0.0697
-    output_cost_per_mtok: 1.4
-    cache_read_cost_per_mtok: 0.0689
+    input_cost_per_mtok: 0.0774
+    output_cost_per_mtok: 1.554
+    cache_read_cost_per_mtok: 0.0765
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'z-ai/glm-5.3-flash'
     context_window: 1048576
     max_output_tokens: 131072
-    input_cost_per_mtok: 0.042
-    output_cost_per_mtok: 0.184
-    cache_read_cost_per_mtok: 0.041
+    input_cost_per_mtok: 0.075
+    output_cost_per_mtok: 0.25
+    cache_read_cost_per_mtok: 0.015
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'z-ai/glm-5.3-flash:tee'
@@ -4255,6 +4331,14 @@ models:
     max_output_tokens: 131072
     input_cost_per_mtok: 0
     output_cost_per_mtok: 0
+    effort_levels: [low, high, max]
+  - provider: openrouter
+    id: 'z-ai/glm-5.3:tee'
+    context_window: 1048576
+    max_output_tokens: 131072
+    input_cost_per_mtok: 1.8
+    output_cost_per_mtok: 5.75
+    cache_read_cost_per_mtok: 0.45
     effort_levels: [low, high, max]
   - provider: openrouter
     id: 'z-ai/glm-5.4'
@@ -4311,17 +4395,17 @@ models:
     id: '~deepseek/deepseek-flash-latest'
     context_window: 1048576
     max_output_tokens: 943718
-    input_cost_per_mtok: 0.034
-    output_cost_per_mtok: 0.6
-    cache_read_cost_per_mtok: 0.0165
+    input_cost_per_mtok: 0.02
+    output_cost_per_mtok: 0.1
+    cache_read_cost_per_mtok: 0.018
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~deepseek/deepseek-flash-latest:tee'
     context_window: 1048576
-    max_output_tokens: 393216
-    input_cost_per_mtok: 0.55
-    output_cost_per_mtok: 1.4
-    cache_read_cost_per_mtok: 0.077
+    max_output_tokens: 65536
+    input_cost_per_mtok: 0.21
+    output_cost_per_mtok: 1.1
+    cache_read_cost_per_mtok: 0.0021
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~deepseek/deepseek-pro-latest'
@@ -4398,10 +4482,18 @@ models:
   - provider: openrouter
     id: '~moonshotai/kimi-pro-latest'
     context_window: 1048576
-    max_output_tokens: 693000
-    input_cost_per_mtok: 0.207
-    output_cost_per_mtok: 8.1
-    cache_read_cost_per_mtok: 0.155
+    max_output_tokens: 943718
+    input_cost_per_mtok: 0.3
+    output_cost_per_mtok: 8
+    cache_read_cost_per_mtok: 0.15
+    effort_levels: [low, high, max]
+  - provider: openrouter
+    id: '~moonshotai/kimi-pro-latest:tee'
+    context_window: 1048576
+    max_output_tokens: 943718
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 20
+    cache_read_cost_per_mtok: 0.4
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~openai/gpt-astra-latest'
@@ -4459,9 +4551,9 @@ models:
     id: '~z-ai/glm-flash-latest'
     context_window: 1048576
     max_output_tokens: 943718
-    input_cost_per_mtok: 0.042
-    output_cost_per_mtok: 0.184
-    cache_read_cost_per_mtok: 0.041
+    input_cost_per_mtok: 0.075
+    output_cost_per_mtok: 0.25
+    cache_read_cost_per_mtok: 0.015
     effort_levels: [low, high, max]
   - provider: openrouter
     id: '~z-ai/glm-flash-latest:tee'
@@ -4478,6 +4570,14 @@ models:
     input_cost_per_mtok: 1.4
     output_cost_per_mtok: 4.4
     cache_read_cost_per_mtok: 0.26
+    effort_levels: [low, high, max]
+  - provider: openrouter
+    id: '~z-ai/glm-latest:tee'
+    context_window: 1048576
+    max_output_tokens: 943718
+    input_cost_per_mtok: 1.8
+    output_cost_per_mtok: 5.75
+    cache_read_cost_per_mtok: 0.45
     effort_levels: [low, high, max]
   - provider: qwen-cloud
     id: 'MiniMax-M2.5'
@@ -4668,6 +4768,13 @@ models:
     cache_write_cost_per_mtok: 0
     effort_levels: [low, medium, extrahigh]
   - provider: qwen-cloud
+    id: 'qwen4-35b-a3b'
+    context_window: 1000000
+    max_output_tokens: 262144
+    input_cost_per_mtok: 0
+    output_cost_per_mtok: 0
+    effort_levels: [low, high, extrahigh]
+  - provider: qwen-cloud
     id: 'qwen4-max'
     context_window: 1000000
     max_output_tokens: 262144
@@ -4753,7 +4860,7 @@ models:
     context_window: 1048576
     max_output_tokens: 65536
     input_cost_per_mtok: 1.5
-    output_cost_per_mtok: 9
+    output_cost_per_mtok: 7.5
     cache_read_cost_per_mtok: 0.15
     effort_levels: [low, medium, high]
   - provider: gemini
@@ -5309,6 +5416,15 @@ models:
     cache_write_cost_per_mtok: 5
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: anthropic
+    id: 'claude-opus-5-6'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 4
+    output_cost_per_mtok: 20
+    cache_read_cost_per_mtok: 0.2
+    cache_write_cost_per_mtok: 5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: anthropic
     id: 'claude-sonnet-4-6'
     context_window: 1000000
     max_output_tokens: 128000
@@ -5328,6 +5444,15 @@ models:
     effort_levels: [low, medium, high, extrahigh, max]
   - provider: anthropic
     id: 'claude-sonnet-5-5'
+    context_window: 1000000
+    max_output_tokens: 128000
+    input_cost_per_mtok: 2
+    output_cost_per_mtok: 10
+    cache_read_cost_per_mtok: 0.1
+    cache_write_cost_per_mtok: 2.5
+    effort_levels: [low, medium, high, extrahigh, max]
+  - provider: anthropic
+    id: 'claude-sonnet-5-6'
     context_window: 1000000
     max_output_tokens: 128000
     input_cost_per_mtok: 2
@@ -5455,7 +5580,7 @@ models:
     cache_write_cost_per_mtok: 0
   - provider: zai-coding
     id: 'glm-4.5v'
-    context_window: 64000
+    context_window: 65536
     max_output_tokens: 16384
     input_cost_per_mtok: 0.6
     output_cost_per_mtok: 1.8

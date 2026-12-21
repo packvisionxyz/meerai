@@ -41,6 +41,7 @@ pub(crate) fn run_memory(command: MemoryCommand) -> Result<()> {
             let kind = ProjectMemoryKind::parse(&kind)?;
             let memory = repo.insert(&NewProjectMemory {
                 project_root: project,
+                scope: meerai_store::MemoryScope::Workspace,
                 kind,
                 title,
                 body: body.unwrap_or_default(),

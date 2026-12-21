@@ -10,14 +10,14 @@ import sys
 # Dev dependencies do not ship. Build, optional, and target-specific edges still count.
 ONLY = {
     "meerai-commands": frozenset(),
-    "meerai-web-protocol": frozenset({"serde", "ts-rs"}),
-    "meerai-web-core": frozenset({"comrak", "meerai-commands", "serde", "serde_json", "wasm-bindgen"}),
+    "meerai-protocol": frozenset({"serde"}),
+    "meerai-client-core": frozenset({"comrak", "meerai-commands", "serde", "serde_json"}),
 }
 FORBID = {
     "meerai-tui": frozenset({
-        "meerai-acp", "meerai-hub", "meerai-mcp", "meerai-providers", "meerai-tools", "meerai-web",
+        "meerai-acp", "meerai-hub", "meerai-mcp", "meerai-providers", "meerai-tools", "meerai-daemon",
     }),
-    "meerai-hub": frozenset({"meerai-tui", "meerai-web", "hyper", "ratatui", "crossterm"}),
+    "meerai-hub": frozenset({"meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm"}),
 }
 
 

@@ -1605,6 +1605,178 @@ async fn first_prompt_sets_a_single_line_session_title() {
     assert_eq!(session.meta().title.as_deref(), Some(title.as_str()));
 }
 
+#[test]
+fn sanitize_llm_title_cleans_quotes_prefixes_and_punctuation() {
+    assert_eq!(
+        instructions::sanitize_llm_title("  \"Title: Fix Auth Token Refresh.\"  \nextra line"),
+        Some("Fix Auth Token Refresh".to_string())
+    );
+    assert_eq!(
+        instructions::sanitize_llm_title("# Session title: Deploy CI pipeline!"),
+        Some("Deploy CI pipeline".to_string())
+    );
+    assert_eq!(
+        instructions::sanitize_llm_title("  - `Debug flaky test suite;`"),
+        Some("Debug flaky test suite".to_string())
+    );
+    assert_eq!(instructions::sanitize_llm_title("   "), None);
+}
+
+#[test]
+fn is_provisional_prompt_title_matches_agent_and_hub_truncation() {
+    let long_prompt = "one two three four five six seven eight nine ten eleven";
+    assert!(instructions::is_provisional_prompt_title(
+        "one two three four five six seven eight…",
+        long_prompt
+    ));
+    assert!(instructions::is_provisional_prompt_title(
+        long_prompt,
+        long_prompt
+    ));
+    assert!(!instructions::is_provisional_prompt_title(
+        "Custom Team Name",
+        long_prompt
+    ));
+}
+
+#[tokio::test]
+async fn auto_title_generates_summary_and_emits_title_updated() {
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(text_end("first reply"))],
+        vec![ChatStreamEvent::End(text_end(
+            "\"Fix Auth Token Refresh.\"",
+        ))],
+        vec![ChatStreamEvent::End(text_end("second reply"))],
+    ]));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            auto_title: true,
+            ..HarnessConfig::default()
+        },
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent
+        .prompt_streaming(
+            "Please help me investigate why the OAuth refresh token flow keeps failing on desktop startup",
+            &tx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let mut emitted_title = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            && let AgentEvent::TitleUpdated { title } = event
+        {
+            emitted_title = Some(title);
+            break;
+        }
+    }
+
+    assert_eq!(emitted_title.as_deref(), Some("Fix Auth Token Refresh"));
+    assert_eq!(
+        session.meta().title.as_deref(),
+        Some("Fix Auth Token Refresh")
+    );
+
+    agent
+        .prompt_streaming("follow up question", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        session.meta().title.as_deref(),
+        Some("Fix Auth Token Refresh")
+    );
+}
+
+#[tokio::test]
+async fn auto_title_upgrades_hub_provisional_title_but_preserves_custom_title() {
+    let prompt = "one two three four five six seven eight nine ten eleven";
+    let hub_streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(text_end("reply"))],
+        vec![ChatStreamEvent::End(text_end("Refined Hub Summary"))],
+    ]));
+    let hub_session = memory_session();
+    hub_session
+        .set_title("one two three four five six seven eight…")
+        .await
+        .unwrap();
+    let mut hub_agent = harness_agent(
+        hub_streamer,
+        vec![],
+        "",
+        &hub_session,
+        auto_mode(),
+        HarnessConfig {
+            auto_title: true,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub_agent
+        .prompt_streaming(prompt, &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    let mut got_hub_title = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            && let AgentEvent::TitleUpdated { title } = event
+        {
+            got_hub_title = Some(title);
+            break;
+        }
+    }
+    assert_eq!(got_hub_title.as_deref(), Some("Refined Hub Summary"));
+    assert_eq!(
+        hub_session.meta().title.as_deref(),
+        Some("Refined Hub Summary")
+    );
+
+    let custom_streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(
+        text_end("reply"),
+    )]]));
+    let custom_session = memory_session();
+    custom_session
+        .set_title("Custom Sprint Thread")
+        .await
+        .unwrap();
+    let mut custom_agent = harness_agent(
+        custom_streamer,
+        vec![],
+        "",
+        &custom_session,
+        auto_mode(),
+        HarnessConfig {
+            auto_title: true,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    custom_agent
+        .prompt_streaming(prompt, &tx2, CancellationToken::new())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        custom_session.meta().title.as_deref(),
+        Some("Custom Sprint Thread")
+    );
+    while let Ok(ev) = rx2.try_recv() {
+        assert!(!matches!(ev, AgentEvent::TitleUpdated { .. }));
+    }
+}
+
 #[tokio::test]
 async fn attaching_a_harness_seeds_cumulative_usage() {
     let streamer = Arc::new(FakeStreamer::new(vec![vec![ChatStreamEvent::End(

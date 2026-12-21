@@ -415,11 +415,7 @@ fn build_slash_candidates(query: &str) -> Vec<CompletionItem> {
             .then_with(|| a.1.group.cmp(&b.1.group))
             .then_with(|| a.1.label.cmp(&b.1.label))
     });
-    scored
-        .into_iter()
-        .take(MAX_VISIBLE_ITEMS)
-        .map(|(_, item)| item)
-        .collect()
+    scored.into_iter().map(|(_, item)| item).collect()
 }
 
 fn build_model_candidates(models: &[(String, String)], query: &str) -> Vec<CompletionItem> {
@@ -620,7 +616,7 @@ mod tests {
                 spec.name
             );
             assert!(
-                spec.clients.has_tui() || spec.clients.has_web(),
+                spec.clients.has_tui() || spec.clients.has_app(),
                 "{} is listed for no client",
                 spec.name
             );

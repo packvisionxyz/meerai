@@ -560,6 +560,8 @@ async fn webhook_rejects_reserved_hub_ops_thread_key() {
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             timezone: None,
@@ -871,6 +873,7 @@ async fn workspace_brain_crud_and_runtime_context_injection() {
         .runner()
         .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
             workspace: canonical.clone(),
+            scope: None,
             id: None,
             kind: "notice".into(),
             title: "Staging DB resets nightly".into(),
@@ -929,6 +932,7 @@ async fn workspace_brain_compaction_supports_llm_json_and_deterministic_fallback
     let pinned = runner
         .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
             workspace: canonical.clone(),
+            scope: None,
             id: None,
             kind: "decision".into(),
             title: "Pinned rule".into(),
@@ -944,6 +948,7 @@ async fn workspace_brain_compaction_supports_llm_json_and_deterministic_fallback
         runner
             .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
                 workspace: canonical.clone(),
+                scope: None,
                 id: None,
                 kind: "progress".into(),
                 title: title.into(),
@@ -963,6 +968,7 @@ async fn workspace_brain_compaction_supports_llm_json_and_deterministic_fallback
     let concurrent = runner
         .save_workspace_memory(meerai_hub::SaveHubMemoryRequest {
             workspace: canonical.clone(),
+            scope: None,
             id: None,
             kind: "notice".into(),
             title: "Concurrent notice".into(),
@@ -993,6 +999,7 @@ async fn workspace_brain_compaction_supports_llm_json_and_deterministic_fallback
     let fallback_outcome = runner
         .compact_workspace_brain_deterministic(meerai_hub::CompactHubBrainRequest {
             workspace: canonical.clone(),
+            scope: None,
             include_pinned: false,
             focus: None,
         })

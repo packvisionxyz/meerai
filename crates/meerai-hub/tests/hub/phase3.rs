@@ -100,6 +100,8 @@ async fn ac_3_1_interval_trigger_fires_exact_count_with_prompt_and_no_duplicates
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
@@ -180,6 +182,8 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
             .runner()
             .create_trigger(CreateTriggerRequest {
                 agent_id: orch.id.clone(),
+                workspace: None,
+                target_worker_type: None,
                 kind: HubTriggerKind::Schedule,
                 spec: "every 1m".into(),
                 timezone: None,
@@ -221,15 +225,19 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
 
     // Part B: live background scheduler ticks on startup when a persisted trigger is past due.
     {
+        let ws_b = dir.path().join("ws_b");
+        std::fs::create_dir_all(&ws_b).unwrap();
         let db_path = dir.path().join("part_b.db");
         let store1 = Store::open(&db_path).unwrap();
         let opener1 = Arc::new(FakeOpener::new(store1.clone()));
         let engine1 = start_engine(dir.path(), false, store1.clone(), opener1);
-        let orch = register_ws(&engine1, &ws, "orch-b").orchestrator.unwrap();
+        let orch = register_ws(&engine1, &ws_b, "orch-b").orchestrator.unwrap();
         let trigger = engine1
             .runner()
             .create_trigger(CreateTriggerRequest {
                 agent_id: orch.id.clone(),
+                workspace: None,
+                target_worker_type: None,
                 kind: HubTriggerKind::Schedule,
                 spec: "every 1h".into(),
                 timezone: None,
@@ -239,7 +247,7 @@ async fn ac_3_2_missed_schedule_fires_once_on_startup_and_advances_past_now() {
             })
             .unwrap()
             .trigger;
-        set_cron_next_fire_ms(&store1, &ws, &trigger.id, Some(100_000));
+        set_cron_next_fire_ms(&store1, &ws_b, &trigger.id, Some(100_000));
         engine1.shutdown();
 
         let store2 = Store::open(&db_path).unwrap();
@@ -313,6 +321,8 @@ async fn ac_3_3_disabled_trigger_and_paused_agent_advance_without_enqueuing_runs
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: active_orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
@@ -327,6 +337,8 @@ async fn ac_3_3_disabled_trigger_and_paused_agent_advance_without_enqueuing_runs
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: paused_orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
@@ -383,6 +395,8 @@ async fn trigger_crud_and_validation() {
 
     let bad_spec = engine.runner().create_trigger(CreateTriggerRequest {
         agent_id: orch.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Schedule,
         spec: "every 0m".into(),
         timezone: None,
@@ -394,6 +408,8 @@ async fn trigger_crud_and_validation() {
 
     let bad_cron = engine.runner().create_trigger(CreateTriggerRequest {
         agent_id: orch.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Schedule,
         spec: "not a cron".into(),
         timezone: None,
@@ -405,6 +421,8 @@ async fn trigger_crud_and_validation() {
 
     let empty_prompt = engine.runner().create_trigger(CreateTriggerRequest {
         agent_id: orch.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Schedule,
         spec: "*/5 * * * *".into(),
         timezone: None,
@@ -418,6 +436,8 @@ async fn trigger_crud_and_validation() {
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "*/5 * * * *".into(),
             timezone: None,
@@ -503,6 +523,8 @@ async fn scheduled_first_thread_uses_the_agent_worktree() {
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1m".into(),
             timezone: None,
@@ -561,6 +583,8 @@ async fn persisted_queued_run_survives_a_restart_without_a_dead_trigger() {
         .hub()
         .create_trigger(&NewHubTrigger {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1h".into(),
             timezone: None,
@@ -697,6 +721,8 @@ async fn a_replayed_schedule_occurrence_creates_only_one_run() {
                 .unwrap()
                 .unwrap()
                 .id,
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "every 1h".into(),
             timezone: None,

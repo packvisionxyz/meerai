@@ -271,6 +271,23 @@ impl Toolset for LazyToolset {
         self.inner.grant_write_path_root(root);
     }
 
+    fn replace_extra_path_roots(
+        &self,
+        read_roots: &[std::path::PathBuf],
+        write_roots: &[std::path::PathBuf],
+    ) {
+        self.inner.replace_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(
+        &self,
+        read_roots: &[std::path::PathBuf],
+        write_roots: &[std::path::PathBuf],
+    ) {
+        self.inner
+            .replace_policy_path_roots(read_roots, write_roots);
+    }
+
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         if self.is_loader(fn_name) {
             return Ok(ToolOutput::from(self.load_from_args(args)));

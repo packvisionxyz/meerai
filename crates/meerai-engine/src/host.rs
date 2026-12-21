@@ -9,7 +9,7 @@ use meerai_agents::{
     AcpRunToolset, AgentHarness, ChatStreamer, DEFAULT_GLOBAL_CONCURRENCY, HarnessConfig,
     HistoryToolset, HookEngine, LoopInterceptor, MemoryCapture, MemoryToolset, MultiTurnAgent,
     MultiTurnAgentConfig, QuestionToolset, RoutingCoordinator, SubagentToolFactory,
-    SubagentToolset, TokenPricing, WorkspaceToolset, load_memory_prompt,
+    SubagentToolset, TokenPricing, WorkspaceToolset, load_memory_prompt_in_scope,
 };
 use meerai_common::definitions::{
     AgentDefinition, SkillDefinition, load_workspace_only_definitions,
@@ -21,8 +21,8 @@ use meerai_common::providers::{
 };
 use meerai_common::secrets::{Credential, SecretStore};
 use meerai_common::settings::{
-    AppSettings, ContextSettings, find_project_root, load_project_settings, load_user_settings,
-    merge_project_settings, save_user_settings,
+    AppSettings, ContextSettings, ExternalDirAccess, ExternalDirSetting, find_project_root,
+    load_project_settings, load_user_settings, merge_project_settings, save_user_settings,
 };
 use meerai_common::workspace_tools::load_workspace_custom_tools;
 use meerai_core::{PermissionAction, Toolset};
@@ -35,7 +35,7 @@ use meerai_session::{Session, SessionConfig, SessionId};
 use meerai_skills::{LoopToolset, SkillToolset, new_loop_handle};
 use meerai_store::{
     HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirPermission, HubPermissionLevel,
-    HubToolProfile, Store,
+    HubToolProfile, MemoryScope, Store,
 };
 use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tools::{CodeTools, ExecutionWorld, LspToolset, RepoMapToolset, SearchAsCodeToolset};
@@ -224,6 +224,11 @@ pub struct SessionHost {
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
     pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
     pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
+    pub llama_server: Arc<meerai_providers::llama_server::LlamaServerManager>,
+    pub hf_download: Arc<meerai_providers::hf_download::HfDownloadManager>,
+    pub probed_load_states: Mutex<
+        std::collections::HashMap<(String, String), meerai_common::providers::ModelLoadState>,
+    >,
 }
 
 impl SessionHost {
@@ -275,13 +280,22 @@ impl SessionHost {
         memory_root: &Path,
         context: Option<&ContextSettings>,
     ) -> Option<String> {
+        self.memory_prompt_block_in_scope(memory_root, &MemoryScope::Workspace, context)
+    }
+
+    pub fn memory_prompt_block_in_scope(
+        &self,
+        memory_root: &Path,
+        scope: &MemoryScope,
+        context: Option<&ContextSettings>,
+    ) -> Option<String> {
         let bytes = context
             .and_then(|context| context.memory_prompt_bytes)
             .unwrap_or(meerai_store::DEFAULT_MEMORY_PROMPT_BYTES as u64)
             as usize;
         self.store()
             .ok()
-            .and_then(|store| load_memory_prompt(&store, memory_root, bytes))
+            .and_then(|store| load_memory_prompt_in_scope(&store, memory_root, scope, bytes))
     }
 
     pub fn memory_prompt_block(&self, context: Option<&ContextSettings>) -> Option<String> {
@@ -296,13 +310,32 @@ impl SessionHost {
         context: Option<&ContextSettings>,
         include_launch_definitions: bool,
     ) -> String {
+        self.compose_session_system_in_scope(
+            workspace_root,
+            memory_root,
+            &MemoryScope::Workspace,
+            context,
+            include_launch_definitions,
+        )
+        .await
+    }
+
+    pub async fn compose_session_system_in_scope(
+        &self,
+        workspace_root: &Path,
+        memory_root: Option<&Path>,
+        memory_scope: &MemoryScope,
+        context: Option<&ContextSettings>,
+        include_launch_definitions: bool,
+    ) -> String {
         if !self
             .base_system
             .starts_with(meerai_agents::prompt::BASE_SYSTEM_PROMPT)
         {
             return self.base_system.clone();
         }
-        let memory_block = memory_root.and_then(|root| self.memory_prompt_block_for(root, context));
+        let memory_block = memory_root
+            .and_then(|root| self.memory_prompt_block_in_scope(root, memory_scope, context));
         let composed = meerai_agents::prompt::compose_system_prompt_with_memory(
             &self.launch_system,
             workspace_root,
@@ -324,6 +357,39 @@ impl SessionHost {
         meta_provider: Option<&str>,
         meta_model: Option<&str>,
     ) -> (String, String) {
+        let user = self.lock_user_settings().clone();
+        let mut effective_settings = self.settings.clone();
+        if user.active_provider.is_some() {
+            effective_settings.active_provider = user.active_provider.clone();
+        }
+        if user.active_model.is_some() {
+            effective_settings.active_model = user.active_model.clone();
+        }
+        for (provider_id, entry) in &user.providers {
+            effective_settings
+                .providers
+                .insert(provider_id.clone(), entry.clone());
+        }
+        let live_default_provider = user
+            .active_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_provider_id)
+            .unwrap_or_else(|| self.default_provider.clone());
+        let live_default_model = user
+            .active_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if live_default_provider == self.default_provider {
+                    self.default_model.clone()
+                } else {
+                    String::new()
+                }
+            });
         let (catalog, runtime_provider) = {
             let rt = self
                 .runtime
@@ -332,15 +398,15 @@ impl SessionHost {
                 .map(|rt| (rt.catalog.clone(), rt.active_provider.clone()));
             match rt {
                 Some((catalog, provider)) => (Some(catalog), provider),
-                None => (None, self.default_provider.clone()),
+                None => (None, live_default_provider.clone()),
             }
         };
         resolve_session_model(
             catalog.as_ref(),
             &runtime_provider,
-            &self.settings,
-            &self.default_provider,
-            &self.default_model,
+            &effective_settings,
+            &live_default_provider,
+            &live_default_model,
             meta_provider,
             meta_model,
         )
@@ -388,7 +454,9 @@ impl SessionHost {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .filter(|_| agent_provider.is_none() || agent_provider == ws_provider);
-        let pref_model = agent_model.or(ws_model).or(fallback_model);
+        let safe_fallback_model = fallback_model
+            .filter(|_| pref_provider.is_none() || pref_provider == fallback_provider);
+        let pref_model = agent_model.or(ws_model).or(safe_fallback_model);
         self.resolve_session_provider_model(pref_provider, pref_model)
     }
 
@@ -506,8 +574,15 @@ impl SessionHost {
                 agent.tool_profile
             }
         });
-        let effective_read_only =
-            read_only || matches!(tool_profile, Some(HubToolProfile::Readonly));
+        let is_readonly_profile = matches!(tool_profile, Some(HubToolProfile::Readonly));
+        let effective_read_only = read_only;
+        let structurally_read_only = effective_read_only || is_readonly_profile;
+        let worker_memory_scope = hub_agent
+            .as_ref()
+            .filter(|agent| agent.role == HubAgentRole::Worker)
+            .and_then(|agent| agent.worker_type.as_deref())
+            .and_then(|wt| MemoryScope::worker_type(wt).ok())
+            .unwrap_or(MemoryScope::Workspace);
         let mode = if effective_read_only {
             ApprovalMode::Plan
         } else if let Some(agent) = &hub_agent {
@@ -566,7 +641,8 @@ impl SessionHost {
             .map(|agent| PathBuf::from(&agent.workspace))
             .unwrap_or_else(|| find_project_root(&workspace_root));
         let settings = self.settings_for(&policy_project_root);
-        let mut policy = build_policy(mode, settings.permissions.as_ref(), &workspace_root)?;
+        let mut policy = build_policy(mode, settings.permissions.as_ref(), &workspace_root)?
+            .with_session_artifact_owner(session.id().as_str());
         let cap_dirs = effective_caps
             .as_ref()
             .filter(|caps| !caps.working_dirs.is_empty())
@@ -589,7 +665,7 @@ impl SessionHost {
                         HubDirAccess::None => DirAccessLevel::None,
                         HubDirAccess::Read => DirAccessLevel::Read,
                         HubDirAccess::ReadWrite => {
-                            if effective_read_only {
+                            if structurally_read_only {
                                 DirAccessLevel::Read
                             } else {
                                 DirAccessLevel::ReadWrite
@@ -606,15 +682,46 @@ impl SessionHost {
             }
             policy = policy.with_dir_rules(dir_rules);
         } else if let Some(workspace) = &hub_workspace {
-            let extra: Vec<PathBuf> = workspace
+            let extra_roots: Vec<DirPermissionRule> = workspace
                 .dirs
                 .iter()
-                .map(|dir| PathBuf::from(&dir.path))
-                .filter(|root| root != &workspace_root)
+                .filter_map(|dir| {
+                    let root = PathBuf::from(&dir.path);
+                    if root == workspace_root {
+                        return None;
+                    }
+                    let level = if !structurally_read_only && dir.permission == HubDirPermission::Edit {
+                        DirAccessLevel::ReadWrite
+                    } else {
+                        DirAccessLevel::Read
+                    };
+                    Some(DirPermissionRule { path: root, level })
+                })
                 .collect();
-            if !extra.is_empty() {
-                policy = policy.with_extra_workspace_roots(extra);
+            if !extra_roots.is_empty() {
+                policy = policy.with_extra_roots(extra_roots);
             }
+        }
+        let agent_external_dirs = if !is_hub_agent {
+            let mut combined = settings.external_dirs.clone();
+            combined.extend(self.settings.external_dirs.clone());
+            resolve_configured_external_dirs(&combined, &workspace_root)
+        } else {
+            Vec::new()
+        };
+        if !agent_external_dirs.is_empty() {
+            let extra_roots: Vec<DirPermissionRule> = agent_external_dirs
+                .iter()
+                .map(|(root, access)| DirPermissionRule {
+                    path: root.clone(),
+                    level: if !structurally_read_only && *access == ExternalDirAccess::ReadWrite {
+                        DirAccessLevel::ReadWrite
+                    } else {
+                        DirAccessLevel::Read
+                    },
+                })
+                .collect();
+            policy = policy.with_extra_roots(extra_roots);
         }
 
         let ws_catalog =
@@ -787,7 +894,7 @@ impl SessionHost {
                 if grant.permission != HubDirAccess::None && !readable.contains(&root) {
                     readable.push(root.clone());
                 }
-                if !effective_read_only
+                if !structurally_read_only
                     && grant.permission == HubDirAccess::ReadWrite
                     && !writable.contains(&root)
                 {
@@ -797,7 +904,7 @@ impl SessionHost {
             (readable, writable)
         } else {
             let mut readable = vec![workspace_root.clone()];
-            let mut writable = if effective_read_only {
+            let mut writable = if structurally_read_only {
                 Vec::new()
             } else {
                 vec![workspace_root.clone()]
@@ -814,7 +921,7 @@ impl SessionHost {
                     if !readable.contains(&root) {
                         readable.push(root.clone());
                     }
-                    if !effective_read_only
+                    if !structurally_read_only
                         && dir.permission == HubDirPermission::Edit
                         && !writable.contains(&root)
                     {
@@ -822,10 +929,21 @@ impl SessionHost {
                     }
                 }
             }
+            for (root, access) in &agent_external_dirs {
+                if !readable.contains(root) {
+                    readable.push(root.clone());
+                }
+                if !structurally_read_only
+                    && *access == ExternalDirAccess::ReadWrite
+                    && !writable.contains(root)
+                {
+                    writable.push(root.clone());
+                }
+            }
             (readable, writable)
         };
 
-        let external_dir_notes: Vec<String> = if is_hub_worker {
+        let external_dir_notes: Vec<String> = if is_hub_worker || !agent_external_dirs.is_empty() {
             let session_dir = session.dir().map(Path::to_path_buf);
             readable_roots
                 .iter()
@@ -874,7 +992,7 @@ impl SessionHost {
             .as_ref()
             .and_then(|sandbox| sandbox.network.as_ref())
             .map(meerai_common::settings::SandboxNetworkSettings::effective_policy);
-        let network_policy = if effective_read_only || mode == ApprovalMode::Plan {
+        let network_policy = if structurally_read_only || mode == ApprovalMode::Plan {
             meerai_tools::NetworkPolicy::Deny
         } else if is_hub_agent {
             let mut resolved = effective_caps
@@ -913,7 +1031,7 @@ impl SessionHost {
             .as_deref()
             .and_then(|aid| self.hub_env_resolver_factory.as_ref().and_then(|f| f(aid)));
         let hub_network_resolver =
-            if is_hub_agent && !effective_read_only && mode != ApprovalMode::Plan {
+            if is_hub_agent && !structurally_read_only && mode != ApprovalMode::Plan {
                 agent_id.as_deref().and_then(|aid| {
                     let resolver = self
                         .hub_network_resolver_factory
@@ -968,17 +1086,19 @@ impl SessionHost {
             &repo_map,
             &lsp,
             &sac,
-            effective_read_only,
+            structurally_read_only,
             tool_profile,
         );
         let memory_project_root = policy_project_root.clone();
         if let Some(store) = &shared_store {
+            let memory_read_only = effective_read_only || mode == ApprovalMode::Plan;
             initial_tools.push(Box::new(
                 MemoryToolset::new(store.clone(), &memory_project_root)
+                    .with_scope(worker_memory_scope.clone())
                     .with_source_session(Some(session.id().clone()))
-                    .with_read_only(effective_read_only),
+                    .with_read_only(memory_read_only),
             ));
-            if !effective_read_only {
+            if !structurally_read_only {
                 initial_tools.push(Box::new(QuestionToolset));
                 if !is_hub_agent {
                     initial_tools.push(Box::new(WorkspaceToolset));
@@ -997,7 +1117,7 @@ impl SessionHost {
         {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(hub_tools)));
         }
-        if !effective_read_only
+        if !structurally_read_only
             && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
             && (!is_hub_worker
                 || effective_caps
@@ -1008,7 +1128,7 @@ impl SessionHost {
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
             ));
         }
-        if is_hub_agent && !effective_read_only && mode != ApprovalMode::Plan {
+        if is_hub_agent && !structurally_read_only && mode != ApprovalMode::Plan {
             let allow_full = tool_profile.is_none_or(|p| p == HubToolProfile::Full);
             let allow_scoped = matches!(
                 tool_profile,
@@ -1064,7 +1184,7 @@ impl SessionHost {
             .as_ref()
             .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
         let mcp_auth_service = self.mcp_auth_service();
-        if has_configured_mcp && !is_hub_agent && !effective_read_only {
+        if has_configured_mcp && !is_hub_agent && !structurally_read_only {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(Box::new(
                 McpAuthToolset::new(mcp_auth_service.clone(), policy_project_root.clone()),
             ))));
@@ -1072,7 +1192,7 @@ impl SessionHost {
         let (used_mcp_servers, used_mcp_tools) = session_used_mcp_servers(&session.events());
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
         let mut live_mcp: Vec<Arc<meerai_mcp::McpToolset>> = Vec::new();
-        if has_configured_mcp && !plan_mode && !effective_read_only {
+        if has_configured_mcp && !plan_mode && !structurally_read_only {
             let mut to_reconnect: Vec<(meerai_mcp::McpServerConfig, bool)> = Vec::new();
             for config in mcp_registry.servers() {
                 if !config.is_connectable() {
@@ -1273,9 +1393,10 @@ impl SessionHost {
         let subagent_disabled = settings.disabled_tools.clone();
         let subagent_store = shared_store.clone();
         let subagent_memory_root = memory_project_root.clone();
+        let subagent_memory_scope = worker_memory_scope.clone();
         let subagent_session_root = self.session_config.root.clone();
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
-            let effective_sub_ro = sub_ro || effective_read_only;
+            let effective_sub_ro = sub_ro || structurally_read_only || effective_read_only;
             let mut tools = build_workspace_toolsets_for_profile(
                 &code_tools,
                 &repo_map,
@@ -1286,7 +1407,9 @@ impl SessionHost {
             );
             if let Some(store) = &subagent_store {
                 tools.push(Box::new(
-                    MemoryToolset::new(store.clone(), &subagent_memory_root).with_read_only(true),
+                    MemoryToolset::new(store.clone(), &subagent_memory_root)
+                        .with_scope(subagent_memory_scope.clone())
+                        .with_read_only(true),
                 ));
             }
             tools.push(Box::new(HistoryToolset::new(
@@ -1356,6 +1479,8 @@ impl SessionHost {
             rt.catalog.format_genai_spec(provider, model)
         };
 
+        let system =
+            meerai_agents::prompt::append_session_artifact_dir(system, session.id().as_str());
         let system = restored_session_system(&session).unwrap_or(system);
         let mut agent = MultiTurnAgent::with_streamer(
             self.streamer.clone(),
@@ -1397,21 +1522,42 @@ impl SessionHost {
                 DEFAULT_GLOBAL_CONCURRENCY,
             ))
         });
-        if !effective_read_only {
+        if !structurally_read_only {
             let state = new_loop_handle();
             if let Some(saved) = last_loop_state(&session) {
                 *state.lock() = saved;
             }
             agent.set_loop_handle(state.clone());
-            agent.add_tool(LoopToolset::new(state.clone()));
+            let mut loop_tool: Box<dyn Toolset> = Box::new(LoopToolset::new(state.clone()));
+            if let Some(caps) = &effective_caps
+                && !caps.tools.is_empty()
+            {
+                loop_tool = Box::new(CapabilityToolsToolset {
+                    inner: loop_tool,
+                    grants: caps.tools.clone(),
+                    allow_hub_manager: !is_hub_worker,
+                });
+            }
+            if !agent_allowlist.is_empty() {
+                loop_tool = Box::new(AllowlistToolset {
+                    inner: loop_tool,
+                    patterns: agent_allowlist.clone(),
+                });
+            }
+            if !settings.disabled_tools.is_empty() {
+                loop_tool = Box::new(DisabledToolsToolset {
+                    inner: loop_tool,
+                    disabled: settings.disabled_tools.clone(),
+                });
+            }
+            agent.add_tools(vec![loop_tool]);
             agent.add_shared_interceptor(Arc::new(LoopInterceptor::new(state)));
             agent.set_hooks(effective_hooks.clone());
             if let Some(store) = shared_store {
-                agent.set_memory_capture(MemoryCapture::new(
-                    store,
-                    &memory_project_root,
-                    Some(session.id().clone()),
-                ));
+                agent.set_memory_capture(
+                    MemoryCapture::new(store, &memory_project_root, Some(session.id().clone()))
+                        .with_scope(worker_memory_scope),
+                );
             }
         }
         agent.set_post_edit_diagnostics(
@@ -1421,13 +1567,22 @@ impl SessionHost {
                 .and_then(|context| context.post_edit_diagnostics)
                 .unwrap_or(false),
         );
-        let allowlist_permits_subagent = agent_allowlist.is_empty()
-            || agent_allowlist
-                .iter()
-                .any(|pattern| matches_tool_pattern(pattern, "subagent-run"));
+        let disabled_permits_subagent = !settings
+            .disabled_tools
+            .iter()
+            .any(|pattern| matches_tool_pattern(pattern, "subagent-run"));
+        let allowlist_permits_subagent = disabled_permits_subagent
+            && (agent_allowlist.is_empty()
+                || agent_allowlist
+                    .iter()
+                    .any(|pattern| matches_tool_pattern(pattern, "subagent-run")));
         let subagent_access = allowlist_permits_subagent
             .then(|| {
-                resolve_subagent_access(is_hub_worker, effective_read_only, effective_caps.as_ref())
+                resolve_subagent_access(
+                    is_hub_worker,
+                    structurally_read_only,
+                    effective_caps.as_ref(),
+                )
             })
             .flatten()
             .and_then(|allowed_types| {
@@ -1473,7 +1628,7 @@ impl SessionHost {
             agent.set_subagent_pricing_resolver(pricing_resolver);
         }
         let plan_usage = config.plan_usage;
-        if let Ok(mut runtime) = self.runtime.write() {
+        if !is_hub_agent && let Ok(mut runtime) = self.runtime.write() {
             runtime.active_provider = canonical_provider_id(provider);
             runtime.plan_usage = plan_usage;
         }
@@ -1490,6 +1645,7 @@ impl SessionHost {
     fn harness_config(&self, provider: &str, model: &str, settings: &AppSettings) -> HarnessConfig {
         let mut config = HarnessConfig::from_context_settings(settings.context.as_ref())
             .with_routing(settings.routing.clone().unwrap_or_default());
+        config.auto_title = true;
         let Ok(runtime) = self.runtime.read() else {
             return config;
         };
@@ -1824,6 +1980,61 @@ fn session_used_mcp_servers(
     (used_servers, used_tools)
 }
 
+pub fn resolve_configured_external_dirs(
+    entries: &[ExternalDirSetting],
+    workspace_root: &Path,
+) -> Vec<(PathBuf, ExternalDirAccess)> {
+    use std::path::Component;
+
+    let canonical_ws = std::fs::canonicalize(workspace_root)
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut resolved: Vec<(PathBuf, ExternalDirAccess)> = Vec::new();
+    for entry in entries {
+        let raw = entry.path.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let expanded = if raw == "~" {
+            let Some(home) = meerai_core::env::home_dir() else {
+                continue;
+            };
+            home
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            let Some(home) = meerai_core::env::home_dir() else {
+                continue;
+            };
+            home.join(rest)
+        } else {
+            PathBuf::from(raw)
+        };
+        if !expanded.is_absolute() {
+            continue;
+        }
+        let mut normalized = PathBuf::new();
+        for component in expanded.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                other => normalized.push(other),
+            }
+        }
+        let canonical = std::fs::canonicalize(&normalized).unwrap_or(normalized);
+        if canonical == canonical_ws || canonical == workspace_root {
+            continue;
+        }
+        if let Some((_, existing)) = resolved.iter_mut().find(|(path, _)| path == &canonical) {
+            if entry.access == ExternalDirAccess::ReadWrite {
+                *existing = ExternalDirAccess::ReadWrite;
+            }
+        } else {
+            resolved.push((canonical, entry.access));
+        }
+    }
+    resolved
+}
+
 #[cfg(test)]
 mod resume_cache_tests {
     use super::*;
@@ -1890,6 +2101,9 @@ mod resume_cache_tests {
             hub_env_resolver_factory: None,
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,
+            llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+            hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+            probed_load_states: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -1932,6 +2146,110 @@ mod resume_cache_tests {
             host.user_settings_snapshot()
                 .model_context_window("llama-cpp", "org/model"),
             None
+        );
+    }
+
+    #[cfg(feature = "host")]
+    #[tokio::test]
+    async fn llama_server_config_and_probe_update_catalog_and_preserve_user_override() {
+        use meerai_host::SessionOpener;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body) = match path {
+                        "/v1/models" => (
+                            200,
+                            r#"{"data":[{"id":"live-model","meta":{"n_ctx_train":262144}}]}"#,
+                        ),
+                        "/props" => (
+                            200,
+                            r#"{"default_generation_settings":{"n_ctx":131072},"modalities":{"vision":true},"chat_template_caps":{"supports_tool_calls":true,"reasoning_effort_levels":["low","high"]}}"#,
+                        ),
+                        _ => (404, "{}"),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        SessionOpener::set_provider_base_url(
+            &host,
+            "llama-cpp",
+            Some(format!("http://{addr}/v1/")),
+        )
+        .await
+        .unwrap();
+        SessionOpener::set_model_context_window(&host, "llama-cpp", "live-model", Some(32_768))
+            .await
+            .unwrap();
+
+        let saved = SessionOpener::upsert_llama_server_model(
+            &host,
+            meerai_common::llama_cpp::LlamaCppModelPreset {
+                id: "offline-preset".to_string(),
+                ctx_size: Some(65_536),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(saved.exists);
+        assert!(saved.path.ends_with("llama-cpp/models.ini"));
+
+        let probe = SessionOpener::probe_provider_models(&host, "llama-cpp")
+            .await
+            .unwrap();
+        assert!(probe.reachable);
+        assert!(probe.models.iter().any(|m| m.id == "live-model"));
+        assert!(probe.models.iter().any(|m| m.id == "offline-preset"));
+
+        let snapshot = SessionOpener::providers_snapshot(&host).await.unwrap();
+        let live = snapshot
+            .models
+            .iter()
+            .find(|m| m.provider == "llama-cpp" && m.id == "live-model")
+            .unwrap();
+        assert_eq!(live.context_window_tokens, Some(32_768));
+        assert!(live.supports_vision);
+        assert!(live.supports_tools);
+        assert_eq!(
+            live.effort_levels.as_deref(),
+            Some(
+                &[
+                    meerai_common::settings::EffortLevel::Low,
+                    meerai_common::settings::EffortLevel::High
+                ][..]
+            )
+        );
+
+        let preset = snapshot
+            .models
+            .iter()
+            .find(|m| m.provider == "llama-cpp" && m.id == "offline-preset")
+            .unwrap();
+        assert_eq!(preset.context_window_tokens, Some(65_536));
+        assert_eq!(
+            preset.load_state,
+            meerai_common::providers::ModelLoadState::Unloaded
         );
     }
 
@@ -2208,6 +2526,101 @@ mod resume_cache_tests {
         assert_eq!(
             tools.get("crm"),
             Some(&vec!["mcp__crm__list_leads".to_string()])
+        );
+    }
+
+    #[cfg(feature = "host")]
+    #[tokio::test]
+    async fn select_model_updates_default_provider_and_model_for_new_sessions_and_snapshot() {
+        use meerai_host::SessionOpener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        let catalog = ProviderCatalog::load_with_user_dir(None);
+        let settings = AppSettings::default();
+        host.runtime = Arc::new(RwLock::new(RuntimeProviderState::from_settings(
+            &settings, catalog,
+        )));
+        host.default_provider = "openai".to_string();
+        host.default_model = "gpt-4o".to_string();
+
+        SessionOpener::select_model(&host, "openai", "gpt-4.1")
+            .await
+            .unwrap();
+        assert_eq!(
+            host.resolve_session_provider_model(None, None),
+            ("openai".to_string(), "gpt-4.1".to_string())
+        );
+        let created_same = SessionOpener::create_session(&host).await.unwrap();
+        assert_eq!(created_same.provider, "openai");
+        assert_eq!(created_same.model, "gpt-4.1");
+        let snapshot_same = SessionOpener::providers_snapshot(&host).await.unwrap();
+        assert_eq!(snapshot_same.default_provider.as_deref(), Some("openai"));
+        assert_eq!(snapshot_same.default_model.as_deref(), Some("gpt-4.1"));
+
+        SessionOpener::select_model(&host, "anthropic", "claude-sonnet-4-5")
+            .await
+            .unwrap();
+        assert_eq!(
+            host.resolve_session_provider_model(None, None),
+            ("anthropic".to_string(), "claude-sonnet-4-5".to_string())
+        );
+        let created_other = SessionOpener::create_session(&host).await.unwrap();
+        assert_eq!(created_other.provider, "anthropic");
+        assert_eq!(created_other.model, "claude-sonnet-4-5");
+        let snapshot_other = SessionOpener::providers_snapshot(&host).await.unwrap();
+        assert_eq!(
+            snapshot_other.default_provider.as_deref(),
+            Some("anthropic")
+        );
+        assert_eq!(
+            snapshot_other.default_model.as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+    }
+
+    #[test]
+    fn resolve_configured_external_dirs_merges_and_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let ro = tmp.path().join("ro");
+        let rw = tmp.path().join("rw");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+
+        let entries = vec![
+            ExternalDirSetting {
+                path: "relative/path".to_string(),
+                access: ExternalDirAccess::ReadWrite,
+            },
+            ExternalDirSetting {
+                path: ws.display().to_string(),
+                access: ExternalDirAccess::ReadWrite,
+            },
+            ExternalDirSetting {
+                path: ro.display().to_string(),
+                access: ExternalDirAccess::Read,
+            },
+            ExternalDirSetting {
+                path: rw.display().to_string(),
+                access: ExternalDirAccess::Read,
+            },
+            ExternalDirSetting {
+                path: rw.display().to_string(),
+                access: ExternalDirAccess::ReadWrite,
+            },
+        ];
+
+        let resolved = resolve_configured_external_dirs(&entries, &ws);
+        let ro_canon = std::fs::canonicalize(&ro).unwrap();
+        let rw_canon = std::fs::canonicalize(&rw).unwrap();
+        assert_eq!(
+            resolved,
+            vec![
+                (ro_canon, ExternalDirAccess::Read),
+                (rw_canon, ExternalDirAccess::ReadWrite),
+            ]
         );
     }
 }

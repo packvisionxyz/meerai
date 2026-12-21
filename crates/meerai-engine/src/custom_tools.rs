@@ -19,6 +19,7 @@ const MAX_OUTPUT_CHARS: usize = 64 * 1024;
 pub struct CustomWorkspaceToolset {
     workspace_root: PathBuf,
     writable_roots: Vec<PathBuf>,
+    dynamic_roots: meerai_core::SharedPathRoots,
     network_policy: meerai_tools::NetworkPolicy,
     network_policy_resolver: Option<SharedNetworkPolicyResolver>,
     execution_world: Arc<dyn ExecutionWorld>,
@@ -48,6 +49,7 @@ impl CustomWorkspaceToolset {
         Self {
             workspace_root: canonical_ws,
             writable_roots: canonical_roots,
+            dynamic_roots: meerai_core::SharedPathRoots::new(),
             network_policy,
             network_policy_resolver: None,
             execution_world,
@@ -78,6 +80,14 @@ impl CustomWorkspaceToolset {
         self.tools
             .iter()
             .find(|tool| tool.runtime_name() == fn_name)
+    }
+
+    pub fn effective_writable_roots(&self) -> Vec<PathBuf> {
+        self.dynamic_roots
+            .effective_write(&self.writable_roots)
+            .into_iter()
+            .map(|root| std::fs::canonicalize(&root).unwrap_or(root))
+            .collect()
     }
 }
 
@@ -140,6 +150,41 @@ impl Toolset for CustomWorkspaceToolset {
         })
     }
 
+    fn grant_path_root(&self, root: &std::path::Path) {
+        self.grant_write_path_root(root);
+    }
+
+    fn grant_write_path_root(&self, root: &std::path::Path) {
+        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        self.dynamic_roots.add_extra_write(&canonical);
+    }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        let canonical_read: Vec<PathBuf> = read_roots
+            .iter()
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+            .collect();
+        let canonical_write: Vec<PathBuf> = write_roots
+            .iter()
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+            .collect();
+        self.dynamic_roots
+            .replace_extra(&canonical_read, &canonical_write);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        let canonical_read: Vec<PathBuf> = read_roots
+            .iter()
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+            .collect();
+        let canonical_write: Vec<PathBuf> = write_roots
+            .iter()
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+            .collect();
+        self.dynamic_roots
+            .replace_policy(&canonical_read, &canonical_write);
+    }
+
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         let tool = self
             .find_tool(fn_name)
@@ -174,6 +219,7 @@ impl Toolset for CustomWorkspaceToolset {
                 .map(SharedEnvResolver::resolve)
                 .unwrap_or_default(),
         };
+        let writable_roots = self.effective_writable_roots();
         let policy = match tool.effect {
             CustomToolEffect::Read => SandboxPolicy::ReadOnly {
                 workspace_root: self.workspace_root.clone(),
@@ -181,12 +227,12 @@ impl Toolset for CustomWorkspaceToolset {
             },
             CustomToolEffect::Write | CustomToolEffect::Execute => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
-                writable_roots: self.writable_roots.clone(),
+                writable_roots: writable_roots.clone(),
                 network: meerai_tools::NetworkPolicy::Deny,
             },
             CustomToolEffect::External => SandboxPolicy::WorkspaceWrite {
                 workspace_root: self.workspace_root.clone(),
-                writable_roots: self.writable_roots.clone(),
+                writable_roots,
                 network: self
                     .network_policy_resolver
                     .as_ref()

@@ -93,6 +93,18 @@ pub fn merge_project_settings(
             "ignoring project hub settings: only the user config controls hub limits".to_string(),
         );
     }
+    if project.hf.is_some() {
+        warnings.push(
+            "ignoring project hf settings: only the user config controls Hugging Face download directories"
+                .to_string(),
+        );
+    }
+    if !project.external_dirs.is_empty() {
+        warnings.push(
+            "ignoring project external_dirs: a repository cannot grant access to directories outside the workspace"
+                .to_string(),
+        );
+    }
 
     if let Some(permissions) = project.permissions.as_ref()
         && let Some((asks, denies)) = split_project_permissions(permissions, &mut warnings)

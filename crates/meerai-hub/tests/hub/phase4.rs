@@ -57,6 +57,8 @@ fn create_webhook(
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: agent_id.to_string(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             timezone: None,

@@ -18,8 +18,9 @@ use serde::Deserialize;
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, ClearWorkspaceMcpAuthRequest,
     CompleteWorkspaceMcpAuthRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
-    PermissionDecisionAction, SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
-    UpdateAgentRequest, UpdateTriggerRequest, UpsertTaskRequest, deserialize_double_option,
+    HubSseEvent, PermissionDecisionAction, SaveWorkspaceMcpCredentialsRequest,
+    StartWorkspaceMcpAuthRequest, UpdateAgentRequest, UpdateTriggerRequest, UpsertTaskRequest,
+    deserialize_double_option,
 };
 use crate::error::HubError;
 use crate::permissions::{
@@ -38,6 +39,7 @@ const TOOLSET_NAME: &str = "hub";
 const TOOL_AGENT_CREATE: &str = "hub-agent_create";
 const TOOL_AGENT_UPDATE: &str = "hub-agent_update";
 const TOOL_AGENT_REMOVE: &str = "hub-agent_remove";
+const TOOL_WORKER_TERMINATE: &str = "hub-worker_terminate";
 const TOOL_TRIGGER_SET: &str = "hub-trigger_set";
 const TOOL_TRIGGER_REMOVE: &str = "hub-trigger_remove";
 const TOOL_TASK_UPSERT: &str = "hub-task_upsert";
@@ -226,7 +228,7 @@ impl HubManagerToolset {
             .unwrap_or(&orch.approval_mode);
         let approval_mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         let approval_mode = if tool_profile == HubToolProfile::Readonly {
-            "plan".to_string()
+            "ask".to_string()
         } else {
             approval_mode
         };
@@ -474,6 +476,8 @@ impl HubManagerToolset {
             #[serde(default)]
             agent_id: Option<String>,
             #[serde(default)]
+            worker_type: Option<String>,
+            #[serde(default)]
             kind: Option<String>,
             #[serde(default)]
             trigger_id: Option<String>,
@@ -507,14 +511,21 @@ impl HubManagerToolset {
                     "403 forbidden: cannot edit webhook triggers".to_string(),
                 ));
             }
-            let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+            if !existing.agent_id.trim().is_empty() {
+                let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+            } else if existing.workspace.as_deref() != Some(orch.workspace.as_str()) {
+                return Err(tool_err(
+                    "403 forbidden: trigger belongs to another workspace".to_string(),
+                ));
+            }
             if let Some(aid) = req.agent_id.as_deref() {
                 let _ = self.load_worker_in_workspace(&orch, aid)?;
             }
             let edits = req.spec.is_some()
                 || req.prompt.is_some()
                 || req.timezone.is_some()
-                || req.agent_id.is_some();
+                || req.agent_id.is_some()
+                || req.worker_type.is_some();
             if edits {
                 let updated = self
                     .runner
@@ -522,6 +533,10 @@ impl HubManagerToolset {
                         tid,
                         UpdateTriggerRequest {
                             agent_id: req.agent_id,
+                            target_worker_type: req.worker_type.map(|wt| {
+                                let trimmed = wt.trim();
+                                (!trimmed.is_empty()).then(|| trimmed.to_string())
+                            }),
                             spec: req.spec,
                             timezone: req.timezone,
                             prompt: req.prompt,
@@ -536,10 +551,23 @@ impl HubManagerToolset {
                 .map_err(hub_err)?;
             return json_out(&updated);
         }
-        let agent_id = req.agent_id.ok_or_else(|| {
-            tool_err("hub-trigger_set requires agent_id when creating a trigger".to_string())
-        })?;
-        let _ = self.load_worker_in_workspace(&orch, &agent_id)?;
+        let (target_agent_id, target_worker_type) = if let Some(wt) = req
+            .worker_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            (String::new(), Some(wt.to_string()))
+        } else {
+            let agent_id = req.agent_id.ok_or_else(|| {
+                tool_err(
+                    "hub-trigger_set requires worker_type or agent_id when creating a trigger"
+                        .to_string(),
+                )
+            })?;
+            let _ = self.load_worker_in_workspace(&orch, &agent_id)?;
+            (agent_id, None)
+        };
         let spec = req.spec.ok_or_else(|| {
             tool_err("hub-trigger_set requires spec when creating a trigger".to_string())
         })?;
@@ -549,7 +577,9 @@ impl HubManagerToolset {
         let created = self
             .runner
             .create_trigger(CreateTriggerRequest {
-                agent_id,
+                agent_id: target_agent_id,
+                workspace: Some(orch.workspace.clone()),
+                target_worker_type,
                 kind: HubTriggerKind::Schedule,
                 spec,
                 prompt,
@@ -578,7 +608,13 @@ impl HubManagerToolset {
                 "403 forbidden: orchestrator cannot remove webhook triggers".to_string(),
             ));
         }
-        let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+        if !existing.agent_id.trim().is_empty() {
+            let _ = self.load_worker_in_workspace(&orch, &existing.agent_id)?;
+        } else if existing.workspace.as_deref() != Some(orch.workspace.as_str()) {
+            return Err(tool_err(
+                "403 forbidden: trigger belongs to another workspace".to_string(),
+            ));
+        }
         self.runner
             .delete_trigger(&req.trigger_id)
             .map_err(hub_err)?;
@@ -650,11 +686,43 @@ impl HubManagerToolset {
         json_out(&serde_json::json!({ "deleted": true, "task_id": req.task_id }))
     }
 
+    async fn handle_worker_terminate(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            agent_id: String,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let worker = self.load_worker_in_workspace(&orch, &req.agent_id)?;
+        let reason = req
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("orchestrator_terminated");
+        let terminated = self
+            .runner
+            .terminate_worker(&worker.id, reason)
+            .await
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({
+            "terminated": true,
+            "agent_id": terminated.id,
+            "state": terminated.state.as_str(),
+        }))
+    }
+
     async fn handle_assign(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
             #[serde(default)]
             agent_id: Option<String>,
+            #[serde(default)]
+            worker_type: Option<String>,
+            #[serde(default)]
+            idle_ttl_secs: Option<u64>,
             #[serde(default)]
             name: Option<String>,
             #[serde(default)]
@@ -691,8 +759,37 @@ impl HubManagerToolset {
         let req: Args = parse_args(args)?;
         let hub = self.runner.store().hub();
 
+        let mut spawned_worker_id: Option<String> = None;
         let target = if let Some(aid) = req.agent_id.as_deref() {
-            self.load_worker_in_workspace(&orch, aid)?
+            let worker = self.load_worker_in_workspace(&orch, aid)?;
+            if worker.state == HubAgentState::Terminated {
+                return Err(tool_err(format!(
+                    "worker '{}' ({}) is terminated; dispatch by worker_type instead",
+                    worker.name, worker.id
+                )));
+            }
+            worker
+        } else if let Some(worker_type) = req
+            .worker_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let spawned = self
+                .runner
+                .spawn_ephemeral_worker(
+                    &orch.workspace,
+                    worker_type,
+                    req.idle_ttl_secs,
+                    req.instructions,
+                    req.provider,
+                    req.model,
+                    req.max_cost_usd,
+                    None,
+                )
+                .map_err(hub_err)?;
+            spawned_worker_id = Some(spawned.id.clone());
+            spawned
         } else if let Some(name) = req.name.as_deref() {
             let existing = hub
                 .list_agents(Some(&orch.workspace))
@@ -734,7 +831,7 @@ impl HubManagerToolset {
             }
         } else {
             return Err(tool_err(
-                "hub-assign requires either agent_id or name".to_string(),
+                "hub-assign requires worker_type, agent_id, or name".to_string(),
             ));
         };
 
@@ -744,7 +841,7 @@ impl HubManagerToolset {
                 .active_run_id(&SessionId::from(sid))
         });
         let caller_depth = self.runner.supervisor().active_chain_depth(&orch.id);
-        let run = self
+        let run = match self
             .runner
             .run_delegated_with_depth(
                 &target.id,
@@ -755,7 +852,18 @@ impl HubManagerToolset {
                 caller_depth,
             )
             .await
-            .map_err(hub_err)?;
+        {
+            Ok(run) => run,
+            Err(err) => {
+                if let Some(wid) = spawned_worker_id.as_deref() {
+                    let _ = self
+                        .runner
+                        .terminate_worker(wid, "assign_dispatch_failed")
+                        .await;
+                }
+                return Err(hub_err(err));
+            }
+        };
         if req.wait {
             let report = self
                 .runner
@@ -1674,8 +1782,9 @@ impl HubManagerToolset {
         };
         meerai_common::workspace_tools::save_workspace_custom_tool(ws_path, &tool)
             .map_err(|err| tool_err(err.to_string()))?;
-        crate::discovery::trust_workspace_tools_in_store(ws_path, self.runner.store())
-            .map_err(|err| tool_err(err.to_string()))?;
+        self.runner.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: orch.workspace.clone(),
+        });
         self.runner.record_audit(
             crate::audit::AuditEvent::orchestrator(
                 crate::audit::ACTION_TOOL_UPSERT,
@@ -1683,12 +1792,13 @@ impl HubManagerToolset {
             )
             .workspace(orch.workspace.clone())
             .target(crate::audit::TARGET_TOOL, tool.id.clone())
-            .detail("created by orchestrator and trusted"),
+            .detail("created by orchestrator (awaiting operator trust)"),
         );
         json_out(&serde_json::json!({
             "id": tool.id,
             "runtime_name": tool.runtime_name(),
-            "trusted": true,
+            "trusted": false,
+            "message": "Tool saved. Operator must approve workspace tools trust before it can execute.",
         }))
     }
 
@@ -1974,6 +2084,11 @@ impl Toolset for HubManagerToolset {
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"]}),
             ),
             def(
+                TOOL_WORKER_TERMINATE,
+                "Soft-terminate a subordinate worker and distill its type memory.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"reason":{"type":"string"}},"required":["agent_id"]}),
+            ),
+            def(
                 TOOL_TRIGGER_SET,
                 "Create, edit, or toggle a worker schedule trigger. Pass trigger_id to edit; omit edits to toggle.",
                 serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":["string","null"]},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":[]}),
@@ -2000,8 +2115,8 @@ impl Toolset for HubManagerToolset {
             ),
             def(
                 TOOL_ASSIGN,
-                "Enqueue a prompt run on a worker (or spawn from template). Set wait=true to park until completion.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"wait":{"type":"boolean","description":"Park and wait until the worker run finishes (default false)."},"wait_timeout_secs":{"type":"integer","description":"Maximum wait seconds when wait=true (5..=1800, default 300)."}},"required":["prompt"]}),
+                "Spawn or reuse a worker and enqueue a prompt run. Set wait=true to park until completion.",
+                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"worker_type":{"type":"string"},"idle_ttl_secs":{"type":"integer"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"wait":{"type":"boolean","description":"Park and wait until the worker run finishes (default false)."},"wait_timeout_secs":{"type":"integer","description":"Maximum wait seconds when wait=true (5..=1800, default 300)."}},"required":["prompt"]}),
             ),
             def(
                 TOOL_OBSERVE,
@@ -2253,6 +2368,7 @@ impl Toolset for HubManagerToolset {
             TOOL_AGENT_CREATE
                 | TOOL_AGENT_UPDATE
                 | TOOL_AGENT_REMOVE
+                | TOOL_WORKER_TERMINATE
                 | TOOL_TRIGGER_SET
                 | TOOL_TRIGGER_REMOVE
                 | TOOL_TASK_UPSERT
@@ -2333,6 +2449,7 @@ impl Toolset for HubManagerToolset {
             TOOL_AGENT_CREATE => self.handle_agent_create(args).await,
             TOOL_AGENT_UPDATE => self.handle_agent_update(args).await,
             TOOL_AGENT_REMOVE => self.handle_agent_remove(args).await,
+            TOOL_WORKER_TERMINATE => self.handle_worker_terminate(args).await,
             TOOL_TRIGGER_SET => self.handle_trigger_set(args).await,
             TOOL_TRIGGER_REMOVE => self.handle_trigger_remove(args).await,
             TOOL_TASK_UPSERT => self.handle_task_upsert(args).await,

@@ -1,6 +1,6 @@
 use super::statusline::key_status_style;
 use super::*;
-use crate::app::{ApprovalClickAction, DiffListState, PackTab};
+use crate::app::{ApprovalClickAction, DiffListState, ModelProbeState, PackTab};
 use meerai_common::providers::LocalServerKind;
 
 use crate::diff::DiffRow;
@@ -41,6 +41,14 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::ApiKeyInput { .. }
         | ActiveModal::CustomProvider(_)
         | ActiveModal::CustomProviderDeleteConfirm { .. }
+        | ActiveModal::LlamaServerStopConfirm
+        | ActiveModal::LlamaServerLogs { .. }
+        | ActiveModal::LlamaServerCacheInput { .. }
+        | ActiveModal::LlamaServerCacheCleanConfirm
+        | ActiveModal::LlamaPresetDeleteConfirm { .. }
+        | ActiveModal::HfModels { .. }
+        | ActiveModal::HfDirInput { .. }
+        | ActiveModal::HfModelDeleteConfirm { .. }
         | ActiveModal::ModelInput { .. } => render_provider_modal(app, frame, area, modal),
         ActiveModal::UserMessageActions { .. }
         | ActiveModal::CommandPalette { .. }

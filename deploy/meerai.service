@@ -1,0 +1,25 @@
+[Unit]
+Description=Meerai headless daemon (Agent + Hub API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meerai
+Group=meerai
+WorkingDirectory=/var/lib/meerai
+ExecStart=/usr/local/bin/meerai daemon start
+Environment=MEERAI_SERVE_EXPOSURE=remote_server
+Environment=MEERAI_SERVE_BIND=127.0.0.1
+Environment=MEERAI_SERVE_PORT=28860
+Environment=MEERAI_PUBLIC_ORIGINS=https://hub.example.com
+EnvironmentFile=-/etc/meerai/meerai.env
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/meerai /etc/meerai
+
+[Install]
+WantedBy=multi-user.target

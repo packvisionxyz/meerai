@@ -13,8 +13,8 @@ Compares interactive Agent mode (`RuntimeProfile::Agent`) and autonomous Hub mod
 
 Meerai runs two isolated runtime profiles in the same workspace:
 
-- **Agent mode (`RuntimeProfile::Agent`)** serves interactive single-session coding and research in `meerai tui`, headless `meerai` CLI runs, and the Agent tab (`/`) of `meerai web`.
-- **Hub mode (`RuntimeProfile::Hub`)** serves multi-workspace, long-running team orchestration in the Hub tab (`/hub`) of `meerai web`, backed by `meerai-hub` and managed via `meerai auth --hub` / `meerai config --hub`.
+- **Agent mode (`RuntimeProfile::Agent`)** serves interactive single-session coding and research in `meerai tui`, headless `meerai` CLI runs, and Agent mode in the standalone Flutter desktop app (`meerai-desktop`).
+- **Hub mode (`RuntimeProfile::Hub`)** serves multi-workspace, Secretary-led team orchestration in Hub mode of `meerai-desktop`, backed by `meerai-hub` and managed via `meerai auth --hub` / `meerai config --hub`. The legacy browser SPA and Hub Flow Board are archived under `archive/`.
 
 In `meerai web`, both runtimes boot side by side via [`meerai-engine/src/runtime.rs`](../meerai-engine/src/runtime.rs) and [`meerai-engine/src/hub.rs`](../meerai-engine/src/hub.rs) behind a single `ServeAuth` gate, while keeping separate config directories, databases, credential vaults, session registries, and discovery rules.
 
@@ -22,14 +22,14 @@ In `meerai web`, both runtimes boot side by side via [`meerai-engine/src/runtime
 
 | Dimension | Agent Mode (`RuntimeProfile::Agent`) | Hub Mode (`RuntimeProfile::Hub`) |
 | --- | --- | --- |
-| **User surfaces** | `meerai tui`, headless `meerai`, `meerai web` (`/`) | `meerai web` (`/hub`); `meerai-tui` has zero `meerai-hub` dependency |
+| **User surfaces** | `meerai tui`, headless `meerai`, `meerai-desktop` (Agent mode) | `meerai-desktop` (Hub mode, Secretary chat); `meerai-tui` has zero `meerai-hub` dependency |
 | **Process & locking** | TUI is multi-instance; web shares `web.lock` | Single-instance inside `meerai web` (`web.lock`) |
 | **User config root** | `<config_dir>/meerai/` | `<config_dir>/meerai/hub/` |
 | **User data & DB root** | `<data_dir>/meerai/meerai.db` (`MEERAI_DB_PATH`) | `<data_dir>/meerai/hub/meerai.db` (`MEERAI_HUB_DB_PATH`) |
 | **Encrypted vault & env passphrase** | `vault_secrets` (`providers`) in Agent DB; `MEERAI_VAULT_PASSPHRASE` | `vault_secrets` (`providers`, `webhooks`, `mcp`) in Hub DB; `MEERAI_HUB_VAULT_PASSPHRASE` |
 | **Provider / model env overrides** | `MEERAI_PROVIDER`, `MEERAI_MODEL` | `MEERAI_HUB_PROVIDER`, `MEERAI_HUB_MODEL` |
 | **CLI targeting** | `meerai auth`, `meerai config` | `meerai auth --hub`, `meerai config --hub` |
-| **Execution model** | Single interactive session per tab; ad-hoc subagent calls via `subagent-run` | Flat 2-level team per workspace: 1 Orchestrator (manager) + N Workers, durable tasks, schedules, webhooks, ops inbox |
+| **Execution model** | Single interactive session per tab; ad-hoc subagent calls via `subagent-run` | Flat 2-level team per workspace: 1 persistent Orchestrator (Secretary) + on-demand ephemeral and scheduled workers with per-worker-type persistent memory (`worker_type:<id>`), durable tasks, schedules, webhooks, and inline approvals |
 | **Approval modes** | User selects `plan`, `ask`, or `auto` per session | **Orchestrator**: locked to `auto` (with optional non-blocking **Delegate only** preset restricting direct edits without lowering worker ceilings). **Workers**: `plan`, `ask`, or `auto` clamped to ceiling and `tool_profile` |
 | **MCP discovery & trust** | Global `<config_dir>/meerai/.mcp.json` + project `<workspace>/.mcp.json`; SHA-256 byte-bound trust prompt; project tightens only | Workspace-only `<workspace>/.meerai/mcp.json` + `<workspace>/.mcp.json`; auto-trusted on explicit workspace creation and Settings edits (pre-existing repos on `register_workspace` require explicit trust); credentials encrypted in SQLite `vault_secrets` (`kind = 'mcp'`) |
 | **Subagent & skill discovery** | Built-ins + user `<config_dir>/meerai/{agents,skills}` + packs + project `.meerai` / `.agents` / `.claude` | Built-ins + workspace-only `.meerai` / `.agents` / `.claude` via `load_workspace_only_definitions`; UI manages `.meerai/agents/*.md` and disables via `.meerai/settings.yml` |

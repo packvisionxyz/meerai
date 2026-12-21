@@ -34,15 +34,15 @@ Releases, verify the checksum, and install into a user bin directory
 directory to your `PATH` unless `MEERAI_NO_MODIFY_PATH` is set. `-v <TAG>` picks
 a version.
 
-### Desktop tray app
+### Desktop app
 
-Release downloads also include standalone desktop installers bundling the Flutter system tray launcher (`meerai-desktop`) with the headless `meerai` daemon:
+Release downloads include standalone two-mode desktop installers bundling the native Flutter app (`meerai-desktop` — **Agent** coding workbench and **Hub** Secretary chat), the native Rust FFI bridge (`meerai-desktop/rust`), and the headless `meerai` daemon:
 
 - macOS arm64: `meerai-desktop-aarch64-apple-darwin.dmg`
 - Windows x64: `meerai-desktop-x86_64-pc-windows-msvc.msi`
 - Linux x86_64: `meerai-desktop-x86_64-unknown-linux-gnu.AppImage`
 
-The tray app configures `<config_dir>/meerai/server.yml`, supervises `meerai daemon`, and opens Agent and Hub in your browser without requiring terminal commands. Release builds run through the separate selectable-platform workflow (`.github/workflows/release-desktop.yml`), and macOS builds use Swift Package Manager (no CocoaPods needed).
+The app configures `<config_dir>/meerai/server.yml`, supervises the headless `meerai daemon`, and provides native Agent and Hub modes without requiring Node, pnpm, or Wasm. Release builds run through `.github/workflows/release-desktop.yml`, and macOS builds use Swift Package Manager (no CocoaPods needed).
 
 Run locally from source via `Makefile`:
 
@@ -51,7 +51,7 @@ make run-desktop            # auto-detect macOS / Linux / Windows
 make run-desktop-macos      # macOS (SwiftPM, no CocoaPods)
 make run-desktop-linux      # Linux
 make run-desktop-windows    # Windows
-make desktop-test           # flutter pub get && flutter analyze && flutter test
+make desktop-test           # build/test Rust bridge + flutter analyze && flutter test
 ```
 
 See [docs/desktop-and-remote-access.md](docs/desktop-and-remote-access.md).
@@ -62,41 +62,24 @@ See [docs/desktop-and-remote-access.md](docs/desktop-and-remote-access.md).
 make install
 ```
 
-`make install` builds `meerai-web-core` (Wasm) and the React browser bundle (`meerai-web/app`), then installs `meerai` with the `web` feature compiled in, so `meerai web` (including Hub mode) works. Without `make`, run the two steps yourself:
+`make install` installs both the headless `meerai` CLI/TUI/daemon binary (with the `web` API/daemon feature compiled in) and the local desktop app (embedding the sidecar and native bridge). Run `make install-cli` to install only the CLI/TUI/daemon binary, or `make install-desktop` to install only the desktop app (pass `DESKTOP_APP_DIR=/path` to override the install directory). Legacy browser UIs and the Hub Flow Board are archived under `archive/`. Or build without installing:
 
 ```sh
-python3 scripts/build-web.py
-cargo install --path meerai-cli --bin meerai --features web
+cargo build --release -p meerai-cli --features daemon    # target/release/meerai
 ```
 
-Or build without installing:
-
-```sh
-make build-web
-cargo build --release -p meerai-cli --features web    # target/release/meerai
-```
-
-`make package` builds the same web-enabled binary into a `dist/` archive plus
-`.sha256`, matching the release artifacts.
+`make package` builds the same API-enabled binary into a `dist/` archive plus `.sha256`, matching the release artifacts.
 
 ### Developing meerai in meerai
 
-`make dev` runs a hot-restart loop for backend work, and `pnpm --dir meerai-web/app dev` runs the Vite HMR dev server (`http://127.0.0.1:5173`, proxying `/api` to `MEERAI_WEB_URL`). `make dev` rebuilds the web bundle and binary on every change and restarts `meerai web` only after a green build, so a failed build never drops the browser connection.
+`make dev` runs a hot-restart loop for backend work, rebuilding the binary on every change and restarting `meerai daemon` only after a green build.
 
 ```sh
 make dev                                  # resume the latest session
-python3 scripts/dev.py --no-web           # Rust-only loop; skip the Wasm build
-python3 scripts/dev.py -- --port 3000     # forward flags to `meerai web`
+python3 scripts/dev.py -- --port 3000     # forward flags to `meerai`
 ```
 
-It needs `watchexec` (`cargo install watchexec-cli --locked`). Then open
-`http://127.0.0.1:28860` and sign in with `meerai` / `12345678`. See
-[docs/browser-ui.md](docs/browser-ui.md#46-hot-restart-development-loop).
-
-Rust `1.100.0`, the `wasm32-unknown-unknown` target (pinned in
-[rust-toolchain.toml](rust-toolchain.toml)), Node >=24, and `pnpm` >=12 are required to build the browser bundle; `rustup` installs the Rust toolchain automatically, and `scripts/build-web.py` runs the workspace's
-`meerai-web-bindgen` helper using the `wasm-bindgen` version locked in
-`Cargo.lock`.
+It needs `watchexec` (`cargo install watchexec-cli --locked`). Rust `1.100.0` (pinned in [rust-toolchain.toml](rust-toolchain.toml)) is required for the daemon and native bridge; Flutter is only required to develop `meerai-desktop`.
 
 ### Platform support
 
@@ -144,7 +127,7 @@ Run `meerai --help` for the generated command and option list. Common commands:
 | `meerai pack list\|add\|enable\|trust\|pin\|remove` | Manage declarative packs |
 | `meerai hooks trust\|untrust\|status\|verify` | Manage project hooks |
 | `meerai acp doctor` | Print the ACP handshake |
-| `meerai web` (`--features web`) | Start the password-protected local browser companion; switch to hub mode in the app |
+| `meerai daemon` (`--features daemon`) | Start the password-protected local browser companion; switch to hub mode in the app |
 
 In the TUI, type `!` before a command to run it in the workspace, for example
 `!cargo test`. It runs through the same sandbox, environment scrub, and
@@ -253,8 +236,8 @@ Headless runs print the assistant text to stdout. `--json` prints one NDJSON
 | `meerai-syntax` | Tree-sitter highlighting |
 | `meerai-tui` | Terminal UI |
 | `meerai-host` | UI-neutral host seams |
-| `meerai-web-protocol` | Browser companion DTOs |
-| `meerai-web` | Loopback server and React + `meerai-web-core` browser companion (`meerai-web/app`) |
+| `meerai-protocol` | Browser companion DTOs |
+| `meerai-daemon` | Loopback server and React + `meerai-daemon-core` browser companion (`archive/web-app`) |
 | `meerai-cli` | The `meerai` binary: CLI, headless runner, and TUI launcher |
 | `meerai-acp` | ACP client bridge |
 | `meerai-mcp` | MCP client: `.mcp.json`, trust, and toolsets |
@@ -411,13 +394,13 @@ the escape.
 
 ### Browser companion & Hub
 
-`meerai web` starts the single-instance browser companion (`web.lock`) on
+`meerai daemon` starts the single-instance browser companion (`daemon.lock`) on
 loopback with mandatory HTTP Basic auth. It includes both Agent mode (using the
 shared engine host, registry, session log, policy, and approvals) and an
 integrated Hub mode (`/hub`, with isolated `meerai/hub` config/store/vault and
 multi-LLM workers). `meerai auth --hub` and `meerai config --hub` manage Hub
 provider credentials and settings separately from Agent mode. Text, controls,
-and diffs are native DOM nodes in `meerai-web/app`, so selection, find, zoom,
+and diffs are native DOM nodes in `archive/web-app`, so selection, find, zoom,
 and screen readers work. See [docs/browser-ui.md](docs/browser-ui.md) and
 [docs/hub.md](docs/hub.md). Hub workers use their configured approval mode;
 `auto` does not remove explicit policy checks. The Hub queues live inbox responses
@@ -1237,12 +1220,12 @@ cargo test --workspace
 
 `make verify` (alias `make ci`) runs the three commands. `cargo check -p
 meerai-cli --no-default-features` builds the headless surface without ratatui,
-git2, comrak, `meerai-host`, `meerai-web`, or `meerai-tui`; `cargo check -p
+git2, comrak, `meerai-host`, `meerai-daemon`, or `meerai-tui`; `cargo check -p
 meerai-tui --no-default-features` builds the TUI without the reqwest update
 check. Every released binary and every `make install` binary already contains
-the bundle and the `web` feature, so `meerai web` works out of the box. To run
+the bundle and the `daemon` feature, so `meerai daemon` works out of the box. To run
 the browser companion from source, build the bundle with
-`python3 scripts/build-web.py` and run `cargo run -p meerai-cli --features web
+`python3 scripts/build-web.py` and run `cargo run -p meerai-cli --features daemon
 -- web` (or use `make build-web` and `make run-web`). It binds `127.0.0.1:28860` with
 Basic auth (`meerai` / `12345678`) by default unless overridden (`--port`,
 `--user`, `--password`, `MEERAI_SERVE_SECRET`, or `--auth`). CI runs both
@@ -1281,17 +1264,19 @@ for example `OPENROUTER_API_KEY` (also `OPEN_ROUTER_API_KEY`) and
 
 `ollama` and `llama-cpp` are local and need no credential. `llama-cpp` talks to
 a running `llama-server` over its OpenAI-compatible route at
-`http://127.0.0.1:9931/v1/`. Start the server with the Hugging Face repository
-you want, then pick the same repository as the model:
+`http://127.0.0.1:9931/v1/`, and supports multiple `[model-id]` presets in
+`<config_dir>/llama-cpp/models.ini` (with `[*]` defaults) or a single loaded
+model:
 
 ```sh
 llama-server -hf ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M --port 9931
 ```
 
-The model picker shows this command for the repository you type. Set a base URL
-override to reach a different port or host; the command follows that port.
-`llama-server` serves one model at a time, so the model name must match the
-loaded model or its `--alias`. meerai does not start or stop the server.
+Hugging Face downloads are managed in a standalone section (`/hf` in the TUI,
+**Hugging Face Models** in Desktop Settings). Download GGUF repositories once,
+then discover and reuse them from `llama-cpp`, `ollama`
+(`hf.co/<owner>/<repo>:<quant>`), and custom providers. Set a base URL override
+to reach a different port or host.
 
 Set **Max context (tokens)** in the model picker to pin a context window for
 the selected model. The value is saved per provider and model, and it overrides
@@ -1399,9 +1384,9 @@ OS sandboxing on Windows hosts.
 - [docs/harness-internals.md](docs/harness-internals.md) — implementation reference: crate layout, configuration, turn-loop internals, TUI internals, and known traps
 - [docs/llm-vpn-plan.md](docs/llm-vpn-plan.md) — LLM proxy routing and tests for VPN tunnel loss
 - [docs/tui-design.md](docs/tui-design.md) — modal TUI design, keybindings, pickers, diff review, and async Rust rendering architecture
-- [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai web`): host registry, parity HTTP/SSE API, `web.lock`, and the React + TypeScript DOM client (Agent + Hub modes) behind `--features web`
+- [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai daemon`): host registry, parity HTTP/SSE API, `daemon.lock`, and the React + TypeScript DOM client (Agent + Hub modes) behind `--features daemon`
 - [docs/acp.md](docs/acp.md) — Agent Client Protocol: the landed `agy` client (M13), the planned `meerai acp` editor surface (M14), and the trust boundary
-- [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai web` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
+- [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai daemon` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
 - [docs/hub-delegation-hardening-plan.md](docs/hub-delegation-hardening-plan.md) — delegation hardening plan: exact run control, manager supervision (`hub-ops`), child permissions and spend caps, durable ingress (`hub_ingress`), and pilot checks
 - [docs/hub-ui-revamp-plan.md](docs/hub-ui-revamp-plan.md) — Hub UI revamp record: unified attention model, shared mutation pending/error handling, accessible board lanes, and URL routes
 - [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and generic channel connectors ([docs/hub-connectors.md](docs/hub-connectors.md))

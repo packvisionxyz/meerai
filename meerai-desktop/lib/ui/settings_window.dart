@@ -1,18 +1,23 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api/protocol_models.dart';
+import '../bridge/rust_bridge.dart';
 import '../config/desktop_config.dart';
 import '../config/server_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../plugins/desktop_plugin.dart';
 import '../plugins/plugin_manager.dart';
-import '../theme/meerai_theme.dart';
+import '../shell/meerai_shell.dart';
+import '../shell/notification_service.dart';
+import '../theme/app_theme.dart';
 import 'access_security_tab.dart';
 import 'general_tab.dart';
 import 'plugins_tab.dart';
 import 'status_logs_tab.dart';
-import 'widgets/meerai_brand_mark.dart';
-import 'widgets/meerai_status_badge.dart';
+import 'widgets/brand_mark.dart';
+import 'widgets/shells.dart';
+import 'widgets/status_badge.dart';
 
 typedef PickDirectoryCallback = Future<String?> Function({
   String? initialDirectory,
@@ -23,16 +28,32 @@ class MeeraiDesktopApp extends StatefulWidget {
     super.key,
     required this.controller,
     required this.requestedTabIndex,
+    this.activeMode,
+    this.openSettingsSignal,
     this.pluginManager,
+    this.bridge,
+    this.attentionNotifier,
     this.pickDirectory,
     this.pickFile,
+    this.onModeChanged,
+    this.onRemoteServerUrlChanged,
+    this.agentClientFactory,
+    this.hubClientFactory,
   });
 
   final DaemonController controller;
   final ValueNotifier<int> requestedTabIndex;
+  final ValueNotifier<DesktopAppMode>? activeMode;
+  final ValueNotifier<int>? openSettingsSignal;
   final DesktopPluginManager? pluginManager;
+  final MeeraiRustBridge? bridge;
+  final AttentionNotifier? attentionNotifier;
   final PickDirectoryCallback? pickDirectory;
   final PickFileCallback? pickFile;
+  final ValueChanged<DesktopAppMode>? onModeChanged;
+  final ValueChanged<String?>? onRemoteServerUrlChanged;
+  final AgentClientFactory? agentClientFactory;
+  final HubClientFactory? hubClientFactory;
 
   @override
   State<MeeraiDesktopApp> createState() => _MeeraiDesktopAppState();
@@ -40,6 +61,7 @@ class MeeraiDesktopApp extends StatefulWidget {
 
 class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
   DesktopThemeMode _fallbackThemeMode = DesktopThemeMode.system;
+  ThemeTokens? _hostThemeTokens;
 
   @override
   void initState() {
@@ -80,6 +102,15 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
 
   ThemeMode get _flutterThemeMode {
     return switch (_desktopThemeMode) {
+      DesktopThemeMode.host =>
+        _hostThemeTokens != null &&
+                !_hostThemeTokens!.isDefault &&
+                isLightThemeColor(
+                  parseCssColor(_hostThemeTokens!.background) ??
+                      AppColors.dark.background,
+                )
+            ? ThemeMode.light
+            : ThemeMode.dark,
       DesktopThemeMode.system => ThemeMode.system,
       DesktopThemeMode.light => ThemeMode.light,
       DesktopThemeMode.dark => ThemeMode.dark,
@@ -88,20 +119,44 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
 
   @override
   Widget build(BuildContext context) {
+    final hostTheme =
+        (_desktopThemeMode == DesktopThemeMode.host && _hostThemeTokens != null)
+        ? buildAppThemeFromHostTokens(_hostThemeTokens!)
+        : null;
+    final lightTheme = hostTheme?.brightness == Brightness.light
+        ? hostTheme!
+        : buildAppTheme(Brightness.light);
+    final darkTheme = hostTheme?.brightness == Brightness.dark
+        ? hostTheme!
+        : buildAppTheme(Brightness.dark);
+
     return MaterialApp(
       title: 'Meerai',
       debugShowCheckedModeBanner: false,
       themeMode: _flutterThemeMode,
-      theme: buildMeeraiTheme(Brightness.light),
-      darkTheme: buildMeeraiTheme(Brightness.dark),
-      home: SettingsWindow(
+      theme: lightTheme,
+      darkTheme: darkTheme,
+      home: MeeraiShell(
         controller: widget.controller,
         requestedTabIndex: widget.requestedTabIndex,
+        activeMode: widget.activeMode,
+        openSettingsSignal: widget.openSettingsSignal,
         pluginManager: widget.pluginManager,
+        bridge: widget.bridge,
+        attentionNotifier: widget.attentionNotifier,
         pickDirectory: widget.pickDirectory,
         pickFile: widget.pickFile,
         themeMode: _desktopThemeMode,
         onThemeModeChanged: _setThemeMode,
+        onHostThemeChanged: (tokens) {
+          if (_hostThemeTokens != tokens && mounted) {
+            setState(() => _hostThemeTokens = tokens);
+          }
+        },
+        onModeChanged: widget.onModeChanged,
+        onRemoteServerUrlChanged: widget.onRemoteServerUrlChanged,
+        agentClientFactory: widget.agentClientFactory,
+        hubClientFactory: widget.hubClientFactory,
       ),
     );
   }
@@ -117,6 +172,9 @@ class SettingsWindow extends StatefulWidget {
     this.pickFile,
     this.themeMode = DesktopThemeMode.system,
     this.onThemeModeChanged,
+    this.embedded = false,
+    this.onSwitchMode,
+    this.onRemoteServerUrlChanged,
   });
 
   final DaemonController controller;
@@ -126,6 +184,9 @@ class SettingsWindow extends StatefulWidget {
   final PickFileCallback? pickFile;
   final DesktopThemeMode themeMode;
   final ValueChanged<DesktopThemeMode>? onThemeModeChanged;
+  final bool embedded;
+  final ValueChanged<DesktopAppMode>? onSwitchMode;
+  final ValueChanged<String?>? onRemoteServerUrlChanged;
 
   @override
   State<SettingsWindow> createState() => _SettingsWindowState();
@@ -220,9 +281,10 @@ class _SettingsWindowState extends State<SettingsWindow> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
     final pickDir = widget.pickDirectory ?? _defaultPickDirectory;
-    final hasPluginError = widget.pluginManager?.plugins.any(
+    final hasPluginError =
+        widget.pluginManager?.plugins.any(
           (plugin) =>
               plugin.isEnabled &&
               plugin.runtimeStatus == PluginRuntimeStatus.error,
@@ -235,123 +297,122 @@ class _SettingsWindowState extends State<SettingsWindow> {
     return Scaffold(
       body: Column(
         children: [
-          Container(
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: MeeraiSpacing.md),
-            decoration: BoxDecoration(
-              color: colors.background,
-              border: Border(bottom: BorderSide(color: colors.border)),
-            ),
-            child: Row(
-              children: [
-                const MeeraiBrandMark(size: 26),
-                const SizedBox(width: MeeraiSpacing.sm),
-                Text(
-                  'Meerai Server',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: colors.foreground,
+          if (!widget.embedded)
+            Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+              decoration: BoxDecoration(
+                color: colors.sidebar,
+                border: Border(bottom: BorderSide(color: colors.hairline)),
+              ),
+              child: Row(
+                children: [
+                  const BrandMark(size: 26),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(
+                    'Meerai Server',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.foreground,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                _DaemonStatusBadge(controller: controller),
-                const Spacer(),
-                _ThemeModeSwitcher(
-                  value: widget.themeMode,
-                  onChanged: widget.onThemeModeChanged,
-                ),
-                const SizedBox(width: MeeraiSpacing.sm),
-                if (controller.isRunning) ...[
-                  OutlinedButton.icon(
-                    style: MeeraiButtonStyles.compactOutlined(context),
-                    onPressed: controller.openAgent,
-                    icon: const Icon(Icons.terminal, size: 13.5),
-                    label: const Text('Open Agent'),
+                  const SizedBox(width: 10),
+                  _DaemonStatusBadge(controller: controller),
+                  const Spacer(),
+                  _ThemeModeSwitcher(
+                    value: widget.themeMode,
+                    onChanged: widget.onThemeModeChanged,
                   ),
-                  const SizedBox(width: 6),
-                  FilledButton.icon(
-                    style: MeeraiButtonStyles.compactFilled(context),
-                    onPressed: controller.openHub,
-                    icon: const Icon(Icons.hub_outlined, size: 13.5),
-                    label: const Text('Open Hub'),
-                  ),
-                  const SizedBox(width: 6),
-                  if (controller.ownership == DaemonOwnership.managed)
-                    OutlinedButton(
-                      style: MeeraiButtonStyles.compactOutlined(context),
-                      onPressed: controller.stopServer,
-                      child: const Text('Stop Server'),
+                  const SizedBox(width: AppSpacing.sm),
+                  if (controller.isRunning) ...[
+                    OutlinedButton.icon(
+                      style: AppButtonStyles.compactOutlined(context),
+                      onPressed: widget.onSwitchMode == null
+                          ? null
+                          : () => widget.onSwitchMode!(DesktopAppMode.agent),
+                      icon: const Icon(Icons.terminal, size: 13.5),
+                      label: const Text('Open Agent'),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.icon(
+                      style: AppButtonStyles.compactFilled(context),
+                      onPressed: widget.onSwitchMode == null
+                          ? null
+                          : () => widget.onSwitchMode!(DesktopAppMode.hub),
+                      icon: const Icon(Icons.hub_outlined, size: 13.5),
+                      label: const Text('Open Hub'),
+                    ),
+                    const SizedBox(width: 6),
+                    if (controller.ownership == DaemonOwnership.managed)
+                      OutlinedButton(
+                        style: AppButtonStyles.compactOutlined(context),
+                        onPressed: controller.stopServer,
+                        child: const Text('Stop Server'),
+                      )
+                    else
+                      OutlinedButton(
+                        style: AppButtonStyles.compactOutlined(context),
+                        onPressed: controller.stopExternalServer,
+                        child: const Text('Stop External'),
+                      ),
+                  ] else if (controller.status == DaemonStatus.starting)
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colors.foreground,
+                      ),
                     )
                   else
-                    OutlinedButton(
-                      style: MeeraiButtonStyles.compactOutlined(context),
-                      onPressed: controller.stopExternalServer,
-                      child: const Text('Stop External'),
+                    FilledButton.icon(
+                      style: AppButtonStyles.compactFilled(context),
+                      onPressed: controller.startServer,
+                      icon: const Icon(Icons.play_arrow, size: 14),
+                      label: const Text('Start Server'),
                     ),
-                ] else if (controller.status == DaemonStatus.starting)
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: colors.primary,
-                    ),
-                  )
-                else
-                  FilledButton.icon(
-                    style: MeeraiButtonStyles.compactFilled(context),
-                    onPressed: controller.startServer,
-                    icon: const Icon(Icons.play_arrow, size: 14),
-                    label: const Text('Start Server'),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
           Expanded(
-            child: Row(
-              children: [
-                Container(
-                  width: 184,
-                  decoration: BoxDecoration(
-                    color: colors.sidebar,
-                    border: Border(
-                      right: BorderSide(color: colors.sidebarBorder),
-                    ),
-                  ),
-                  padding: const EdgeInsets.all(10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final sidebarWidth =
+                    widget.embedded || constraints.maxWidth < 960 ? 164.0 : 184.0;
+                return Row(
+                  children: [
+                    Container(
+                      width: sidebarWidth,
+                      decoration: BoxDecoration(
+                        color: colors.sidebar,
+                        border: Border(
+                          right: BorderSide(color: colors.hairline),
+                        ),
+                      ),
+                      padding: const EdgeInsets.all(10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
-                        child: Text(
-                          'SERVER',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w500,
-                            letterSpacing: 0.7,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
+                      const ModalNavGroupLabel(
+                        label: 'SERVER',
+                        first: true,
                       ),
-                      _SidebarNavItem(
+                      ModalNavItem(
                         icon: Icons.tune_outlined,
                         selectedIcon: Icons.tune,
                         label: 'General',
                         selected: _selectedTab == 0,
                         onTap: () => setState(() => _selectedTab = 0),
                       ),
-                      const SizedBox(height: MeeraiSpacing.xs),
-                      _SidebarNavItem(
+                      ModalNavItem(
                         icon: Icons.shield_outlined,
                         selectedIcon: Icons.shield,
                         label: 'Access',
                         selected: _selectedTab == 1,
                         onTap: () => setState(() => _selectedTab = 1),
                       ),
-                      const SizedBox(height: MeeraiSpacing.xs),
-                      _SidebarNavItem(
+                      ModalNavItem(
                         icon: Icons.extension_outlined,
                         selectedIcon: Icons.extension,
                         label: 'Plugins',
@@ -359,16 +420,15 @@ class _SettingsWindowState extends State<SettingsWindow> {
                         badgeColor: hasPluginError ? colors.destructive : null,
                         onTap: () => setState(() => _selectedTab = 2),
                       ),
-                      const SizedBox(height: MeeraiSpacing.xs),
-                      _SidebarNavItem(
+                      ModalNavItem(
                         icon: Icons.article_outlined,
                         selectedIcon: Icons.article,
                         label: 'Status & Logs',
                         selected: _selectedTab == 3,
                         badgeColor: hasAttention
                             ? (controller.status == DaemonStatus.error
-                                ? colors.destructive
-                                : colors.warning)
+                                  ? colors.destructive
+                                  : colors.warning)
                             : null,
                         onTap: () => setState(() => _selectedTab = 3),
                       ),
@@ -379,43 +439,60 @@ class _SettingsWindowState extends State<SettingsWindow> {
                   child: IndexedStack(
                     index: _selectedTab,
                     children: [
-                      GeneralTab(
-                        config: _draft,
-                        onChanged: _updateDraft,
-                        pickDirectory: pickDir,
-                        themeMode: widget.themeMode,
-                        onThemeModeChanged: widget.onThemeModeChanged,
+                      TickerMode(
+                        enabled: _selectedTab == 0,
+                        child: GeneralTab(
+                          config: _draft,
+                          onChanged: _updateDraft,
+                          pickDirectory: pickDir,
+                          themeMode: widget.themeMode,
+                          onThemeModeChanged: widget.onThemeModeChanged,
+                        ),
                       ),
-                      AccessSecurityTab(
-                        config: _draft,
-                        controller: controller,
-                        onChanged: _updateDraft,
+                      TickerMode(
+                        enabled: _selectedTab == 1,
+                        child: AccessSecurityTab(
+                          config: _draft,
+                          controller: controller,
+                          onChanged: _updateDraft,
+                          remoteServerUrl: controller.remoteServerUrl,
+                          onRemoteServerUrlChanged:
+                              widget.onRemoteServerUrlChanged,
+                        ),
                       ),
-                      PluginsTab(
-                        controller: controller,
-                        pluginManager: widget.pluginManager,
-                        onNavigateTab: (idx) {
-                          setState(() => _selectedTab = idx.clamp(0, 3));
-                        },
-                        pickFile: widget.pickFile,
+                      TickerMode(
+                        enabled: _selectedTab == 2,
+                        child: PluginsTab(
+                          controller: controller,
+                          pluginManager: widget.pluginManager,
+                          onNavigateTab: (idx) {
+                            setState(() => _selectedTab = idx.clamp(0, 3));
+                          },
+                          pickFile: widget.pickFile,
+                        ),
                       ),
-                      StatusLogsTab(
-                        controller: controller,
-                        pluginManager: widget.pluginManager,
+                      TickerMode(
+                        enabled: _selectedTab == 3,
+                        child: StatusLogsTab(
+                          controller: controller,
+                          pluginManager: widget.pluginManager,
+                        ),
                       ),
                     ],
                   ),
                 ),
-              ],
+                  ],
+                );
+              },
             ),
           ),
           if (_selectedTab < 2)
             Container(
-              height: 48,
-              padding: const EdgeInsets.symmetric(horizontal: MeeraiSpacing.lg),
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
               decoration: BoxDecoration(
-                color: colors.sidebar,
-                border: Border(top: BorderSide(color: colors.border)),
+                color: colors.background,
+                border: Border(top: BorderSide(color: colors.hairline)),
               ),
               child: Row(
                 children: [
@@ -424,7 +501,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
                         ? Text(
                             _statusMessage!,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13,
                               fontWeight: FontWeight.w500,
                               color: _statusIsError
                                   ? colors.destructive
@@ -437,13 +514,13 @@ class _SettingsWindowState extends State<SettingsWindow> {
                                 ? 'Unsaved changes.'
                                 : 'Saved in ${controller.paths.serverConfigPath}',
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13,
                               color: colors.mutedForeground,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
                   ),
-                  const SizedBox(width: MeeraiSpacing.md),
+                  const SizedBox(width: AppSpacing.md),
                   if (_dirty) ...[
                     TextButton(
                       onPressed: _saving
@@ -457,13 +534,13 @@ class _SettingsWindowState extends State<SettingsWindow> {
                             },
                       child: const Text('Revert'),
                     ),
-                    const SizedBox(width: MeeraiSpacing.sm),
+                    const SizedBox(width: AppSpacing.sm),
                   ],
                   OutlinedButton(
                     onPressed: _saving ? null : () => _save(restart: false),
                     child: const Text('Save'),
                   ),
-                  const SizedBox(width: MeeraiSpacing.sm),
+                  const SizedBox(width: AppSpacing.sm),
                   FilledButton(
                     onPressed: (_saving || !controller.isRunning)
                         ? null
@@ -479,93 +556,22 @@ class _SettingsWindowState extends State<SettingsWindow> {
   }
 }
 
-class _SidebarNavItem extends StatelessWidget {
-  const _SidebarNavItem({
-    required this.icon,
-    required this.selectedIcon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.badgeColor,
-  });
-
-  final IconData icon;
-  final IconData selectedIcon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final Color? badgeColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
-
-    return Material(
-      color: selected ? colors.sidebarAccent : Colors.transparent,
-      borderRadius: MeeraiRadii.radiusMd,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: MeeraiRadii.radiusMd,
-        child: Container(
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(
-            children: [
-              Icon(
-                selected ? selectedIcon : icon,
-                size: 15,
-                color: selected ? colors.primary : colors.mutedForeground,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-                    color: selected
-                        ? colors.sidebarAccentForeground
-                        : colors.sidebarForeground,
-                  ),
-                ),
-              ),
-              if (badgeColor != null)
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: badgeColor,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ThemeModeSwitcher extends StatelessWidget {
-  const _ThemeModeSwitcher({
-    required this.value,
-    this.onChanged,
-  });
+  const _ThemeModeSwitcher({required this.value, this.onChanged});
 
   final DesktopThemeMode value;
   final ValueChanged<DesktopThemeMode>? onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
 
     return Container(
       height: 28,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        color: colors.muted.withValues(alpha: 0.65),
-        borderRadius: MeeraiRadii.radiusMd,
+        color: colors.surfaceInput,
+        borderRadius: AppRadii.radiusMd,
         border: Border.all(color: colors.border),
       ),
       child: Row(
@@ -621,29 +627,24 @@ class _ThemeIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
 
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: selected ? colors.card : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: MeeraiRadii.radiusSm,
-          side: selected
-              ? BorderSide(color: colors.border)
-              : BorderSide.none,
-        ),
+        color: selected ? colors.surfaceElevated : Colors.transparent,
+        borderRadius: AppRadii.radiusSm,
         child: InkWell(
           key: buttonKey,
           onTap: onTap,
-          borderRadius: MeeraiRadii.radiusSm,
+          borderRadius: AppRadii.radiusSm,
           child: SizedBox(
             width: 24,
             height: 22,
             child: Icon(
               icon,
               size: 13.5,
-              color: selected ? colors.primary : colors.mutedForeground,
+              color: selected ? colors.foreground : colors.mutedForeground,
             ),
           ),
         ),
@@ -659,27 +660,26 @@ class _DaemonStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (MeeraiTone tone, String text, bool pulse) =
-        switch (controller.status) {
-      DaemonStatus.stopped => (MeeraiTone.neutral, 'Stopped', false),
-      DaemonStatus.starting => (MeeraiTone.info, 'Starting…', true),
+    final (
+      AppTone tone,
+      String text,
+      bool pulse,
+    ) = switch (controller.status) {
+      DaemonStatus.stopped => (AppTone.neutral, 'Stopped', false),
+      DaemonStatus.starting => (AppTone.info, 'Starting…', true),
       DaemonStatus.running => (
-          MeeraiTone.success,
-          'Running on :${controller.activePort}',
-          true,
-        ),
+        AppTone.success,
+        'Running on :${controller.activePort}',
+        true,
+      ),
       DaemonStatus.runningNeedsAttention => (
-          MeeraiTone.warning,
-          'Running (${controller.pendingHubCount} pending)',
-          true,
-        ),
-      DaemonStatus.error => (MeeraiTone.destructive, 'Error', false),
+        AppTone.warning,
+        'Running (${controller.pendingHubCount} pending)',
+        true,
+      ),
+      DaemonStatus.error => (AppTone.destructive, 'Error', false),
     };
 
-    return MeeraiStatusBadge(
-      label: text,
-      tone: tone,
-      pulse: pulse,
-    );
+    return StatusBadge(label: text, tone: tone, pulse: pulse);
   }
 }

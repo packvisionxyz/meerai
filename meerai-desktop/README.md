@@ -1,17 +1,43 @@
-# meerai_desktop
+# meerai-desktop
 
-A new Flutter project.
+Standalone two-mode Flutter desktop app for Meerai. It supervises the headless
+`meerai daemon` sidecar and renders native Agent and Hub views over HTTP/SSE.
+A Rust C-ABI bridge (`rust/`) provides markdown AST, syntax highlighting,
+slash commands, protocol validation, and the local Agent Terminal PTY via `dart:ffi`.
 
-## Getting Started
+See [docs/desktop-and-remote-access.md](../docs/desktop-and-remote-access.md)
+for the full specification and [deploy/README.md](../deploy/README.md) for
+headless deployment templates.
 
-This project is a starting point for a Flutter application.
+## Run
 
-A few resources to get you started if this is your first Flutter project:
+```sh
+make run-desktop          # current host OS
+make run-desktop-macos
+make run-desktop-linux
+make run-desktop-windows
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Install
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```sh
+make install              # installs both meerai CLI/TUI/daemon and desktop app
+make install-desktop      # installs only the desktop app (optional DESKTOP_APP_DIR=/path)
+```
+
+## Test
+
+```sh
+make desktop-test         # Rust bridge tests + flutter analyze + flutter test
+```
+
+## Layout
+
+- `lib/features/agent/` — Agent workbench
+- `lib/features/hub/` — Hub Secretary chat and inbox
+- `lib/daemon/` — sidecar supervision, secrets, daemon.lock
+- `lib/shell/` — tray, window, OS notifications
+- `lib/ui/` — Settings modal (General, Access, Plugins, Status & Logs)
+- `lib/plugins/cloudflared/` — opt-in tunnel plugin (disabled by default)
+- `rust/` — native FFI bridge (isolated from the Cargo workspace)
+- `packaging/` — `.dmg`, `.msi`, and `.AppImage` builders

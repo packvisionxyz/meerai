@@ -359,6 +359,41 @@ async fn writable_roots_allow_writing_outside_workspace() {
 }
 
 #[tokio::test]
+async fn set_extra_and_policy_roots_revoke_read_and_write_access() {
+    let workspace = Workspace::new();
+    let extra = tempfile::tempdir().unwrap();
+    let target = extra.path().join("note.txt");
+    std::fs::write(&target, "hello\n").unwrap();
+
+    let tools = workspace
+        .tools()
+        .with_readable_roots(vec![extra.path().to_path_buf()])
+        .with_writable_roots(vec![extra.path().to_path_buf()]);
+    tools.set_extra_path_roots(&[], &[extra.path().to_path_buf()]);
+    assert!(tools.effective_writable_roots().contains(&extra.path().to_path_buf()));
+
+    tools.set_policy_path_roots(
+        &[workspace.root().to_path_buf()],
+        &[workspace.root().to_path_buf()],
+    );
+    tools.set_extra_path_roots(&[], &[]);
+    assert!(!tools.effective_writable_roots().contains(&extra.path().to_path_buf()));
+    assert!(!tools.effective_readable_roots().contains(&extra.path().to_path_buf()));
+
+    let read_run = call(&tools, "read_file", json!({ "path": target })).await;
+    assert_eq!(read_run.observation.status, ObservationStatus::Refused);
+
+    let write_run = call(
+        &tools,
+        "write_file",
+        json!({ "path": extra.path().join("blocked.txt"), "content": "x" }),
+    )
+    .await;
+    assert_eq!(write_run.observation.status, ObservationStatus::Refused);
+    assert!(!extra.path().join("blocked.txt").exists());
+}
+
+#[tokio::test]
 async fn edit_file_requires_unique_match_unless_replace_all() {
     let workspace = Workspace::new();
     workspace.write("src/lib.rs", "alpha\nbeta\nbeta\n");

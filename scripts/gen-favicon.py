@@ -336,7 +336,7 @@ def parse_args(default_out: Path) -> argparse.Namespace:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    args = parse_args(repo_root / "crates" / "meerai-web" / "assets")
+    args = parse_args(repo_root / "site" / "assets")
     written = generate_assets(args.out.resolve())
     if args.desktop:
         written.extend(generate_desktop_assets(repo_root / "meerai-desktop"))

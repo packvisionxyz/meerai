@@ -108,6 +108,25 @@ pub fn ensure_agent_worktree(
     Ok(target)
 }
 
+pub fn is_worktree_dirty(data_dir: &Path, agent_id: &str) -> bool {
+    let target = worktree_path(data_dir, agent_id);
+    if !target.exists() {
+        return false;
+    }
+    let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(&target)
+        .args(["status", "--porcelain"])
+        .output()
+    else {
+        return true;
+    };
+    if !out.status.success() {
+        return true;
+    }
+    !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+}
+
 pub fn remove_agent_worktree(data_dir: &Path, workspace: &Path, agent_id: &str) {
     let target = worktree_path(data_dir, agent_id);
     let lock = worktree_lock(&target);

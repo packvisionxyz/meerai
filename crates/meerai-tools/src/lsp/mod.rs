@@ -42,7 +42,7 @@ struct ClientKey {
 pub struct LspToolset {
     workspace_root: PathBuf,
     readable_roots: Vec<PathBuf>,
-    extra_read_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+    dynamic_roots: meerai_core::SharedPathRoots,
     overrides: HashMap<String, ServerSpec>,
     clients: Arc<AsyncMutex<HashMap<ClientKey, Arc<LspClient>>>>,
     #[cfg(test)]
@@ -99,7 +99,7 @@ impl LspToolset {
         Self {
             workspace_root: workspace_root.into(),
             readable_roots: Vec::new(),
-            extra_read_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+            dynamic_roots: meerai_core::SharedPathRoots::new(),
             overrides: HashMap::new(),
             clients: Arc::new(AsyncMutex::new(HashMap::new())),
             #[cfg(test)]
@@ -267,14 +267,9 @@ impl LspToolset {
         &self,
         raw_path: &str,
     ) -> Result<(PathBuf, PathBuf, lsp_types::Uri, Arc<LspClient>, bool), Box<ToolRun>> {
-        let mut roots = self.readable_roots.clone();
-        if let Ok(extra) = self.extra_read_roots.read() {
-            for root in extra.iter() {
-                if !roots.contains(root) {
-                    roots.push(root.clone());
-                }
-            }
-        }
+        let roots = self
+            .dynamic_roots
+            .effective_read_or_write(&self.readable_roots);
         let guard = CodeTools::new(&self.workspace_root).with_readable_roots(roots);
         let resolved = guard
             .resolve_for_read(raw_path)
@@ -560,15 +555,19 @@ impl Toolset for LspToolset {
     }
 
     fn grant_read_path_root(&self, root: &Path) {
-        if let Ok(mut extra) = self.extra_read_roots.write()
-            && !extra.iter().any(|existing| existing == root)
-        {
-            extra.push(root.to_path_buf());
-        }
+        self.dynamic_roots.add_extra_read(root);
     }
 
     fn grant_path_root(&self, root: &Path) {
         self.grant_read_path_root(root);
+    }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.dynamic_roots.replace_extra(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.dynamic_roots.replace_policy(read_roots, write_roots);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

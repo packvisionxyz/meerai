@@ -86,7 +86,14 @@
           "type": "string"
         },
         "agent": {
-          "type": "string"
+          "type": "string",
+          "default": ""
+        },
+        "worker_type": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "spec": {
           "type": "string"
@@ -107,7 +114,6 @@
       },
       "required": [
         "id",
-        "agent",
         "spec",
         "prompt"
       ]

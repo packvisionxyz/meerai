@@ -3,13 +3,13 @@ use std::sync::Arc;
 use meerai_common::secrets::SecretStore;
 use meerai_core::genai::Client;
 use meerai_core::genai::chat::{ChatMessage, ChatRequest};
-use meerai_providers::providers::{build_genai_client_for, inference_error};
-use meerai_web::server::hub_instructions::{
+use meerai_daemon::server::hub_instructions::{
     BrainCompactPrompt, INSTRUCTION_SYSTEM_PROMPT, InstructionFuture, InstructionPrompt,
     MEMORY_COMPACT_SYSTEM_PROMPT, OrchestratorInstructionWriter, SESSION_SUMMARY_SYSTEM_PROMPT,
     SessionSummaryPrompt, brain_compact_user_message, instruction_user_message,
     session_summary_user_message,
 };
+use meerai_providers::providers::{build_genai_client_for, inference_error};
 
 pub(crate) struct ProviderInstructionWriter {
     runtime: Arc<std::sync::RwLock<meerai_common::providers::RuntimeProviderState>>,

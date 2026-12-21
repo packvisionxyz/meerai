@@ -3,7 +3,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clients {
     Tui,
-    Web,
+    App,
     Both,
 }
 
@@ -12,8 +12,8 @@ impl Clients {
         matches!(self, Clients::Tui | Clients::Both)
     }
 
-    pub fn has_web(self) -> bool {
-        matches!(self, Clients::Web | Clients::Both)
+    pub fn has_app(self) -> bool {
+        matches!(self, Clients::App | Clients::Both)
     }
 }
 
@@ -137,7 +137,7 @@ const fn both_alias(
     }
 }
 
-const fn web(
+const fn app(
     group: CommandGroup,
     name: &'static str,
     args: &'static str,
@@ -150,7 +150,7 @@ const fn web(
         args,
         desc,
         takes_arg,
-        clients: Clients::Web,
+        clients: Clients::App,
         alias_of: None,
     }
 }
@@ -266,6 +266,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         "/model",
         "[name]",
         "Choose or set the active model",
+        true,
+    ),
+    both(
+        CommandGroup::Model,
+        "/hf",
+        "[repo]",
+        "Download and manage local Hugging Face models",
         true,
     ),
     both(
@@ -509,7 +516,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Show version and update instructions",
         false,
     ),
-    web(
+    app(
         CommandGroup::App,
         "/settings",
         "",

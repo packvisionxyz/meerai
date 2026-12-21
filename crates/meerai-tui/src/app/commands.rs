@@ -429,6 +429,12 @@ impl AppState {
                     self.select_provider_and_model(&target_provider, &target_model);
                 }
             }
+            "/hf" => {
+                self.open_hf_models(
+                    (!arg.trim().is_empty()).then(|| arg.trim().to_string()),
+                    HfModalReturn::None,
+                );
+            }
             "/effort" => {
                 if arg.is_empty() {
                     self.open_sampling(0);

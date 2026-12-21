@@ -215,6 +215,7 @@ pub fn inspect_workspace(
     let hub_yml_trust = match file_sha256(&hub_yml_path) {
         None => TrustState::Absent,
         Some(current_hash) => {
+            let key = canonical_trust_key(workspace);
             let trusted = store
                 .and_then(|s| {
                     s.config()
@@ -222,7 +223,7 @@ pub fn inspect_workspace(
                         .ok()
                         .flatten()
                 })
-                .and_then(|map| map.get(&workspace_str).cloned());
+                .and_then(|map| map.get(&key).or_else(|| map.get(&workspace_str)).cloned());
             if trusted.as_deref() == Some(current_hash.as_str()) {
                 TrustState::Trusted
             } else {

@@ -1,0 +1,47 @@
+[package]
+name = "meerai-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+meerai-agents = { workspace = true }
+meerai-common = { workspace = true }
+meerai-core = { workspace = true }
+meerai-host = { workspace = true }
+meerai-hub = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
+meerai-store = { workspace = true }
+meerai-protocol = { workspace = true }
+
+anyhow = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+getrandom = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+jsonwebtoken = { workspace = true }
+meerai-commands = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
+tempfile = { workspace = true }

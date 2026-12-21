@@ -19,12 +19,12 @@ mod workspace;
 pub use config::ConfigRepo;
 pub use db::Store;
 pub use hub::{
-    HubAgent, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
-    HubParkedReason, HubRepo, HubRun, HubRunAgentSummary, HubRunCount, HubRunOrigin, HubRunQuery,
-    HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus, HubThreadSummary,
-    HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode,
-    HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome, NewHubAgent,
-    NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
+    HubAgent, HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
+    HubNotifyMode, HubParkedReason, HubRepo, HubRun, HubRunAgentSummary, HubRunCount, HubRunOrigin,
+    HubRunQuery, HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus,
+    HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
+    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome,
+    NewHubAgent, NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
 };
 pub use hub_audit::{
     HubAuditActorKind, HubAuditEntry, HubAuditOutcome, HubAuditQuery, HubAuditRepo,
@@ -48,7 +48,7 @@ pub use mcp_cache::{CachedMcpTool, McpCacheEntry, McpCacheRepo};
 pub use meerai_core::network::NetworkAccessMode;
 pub use memory::{
     DEFAULT_MEMORY_PROMPT_BYTES, MemoryCompactionDraft, MemoryCompactionOutcome, MemoryRepo,
-    NewProjectMemory, ProjectMemory, ProjectMemoryKind, parse_compacted_memories_json,
+    MemoryScope, NewProjectMemory, ProjectMemory, ProjectMemoryKind, parse_compacted_memories_json,
     render_memories_for_compaction,
 };
 pub use packs::{InstalledPack, PackRepo, PackSourceKind};

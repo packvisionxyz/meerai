@@ -32,6 +32,8 @@ pub struct SavedProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, alias = "apiKey", skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -52,6 +54,7 @@ pub struct SavedProviderSettings {
 impl SavedProviderSettings {
     fn is_empty(&self) -> bool {
         self.base_url.is_none()
+            && self.cache_dir.is_none()
             && self.model.is_none()
             && self.api_key.is_none()
             && self
@@ -146,6 +149,16 @@ impl EffortLevel {
         }
     }
 
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::ExtraHigh => "extrahigh",
+            Self::Max => "max",
+        }
+    }
+
     pub fn keyword(self) -> &'static str {
         match self {
             Self::Low => "low",
@@ -161,7 +174,9 @@ impl EffortLevel {
             "low" | "minimal" => Some(Self::Low),
             "medium" | "mid" => Some(Self::Medium),
             "high" => Some(Self::High),
-            "extrahigh" | "extra-high" | "extra_high" | "xhigh" => Some(Self::ExtraHigh),
+            "extrahigh" | "extra-high" | "extra_high" | "extra high" | "xhigh" => {
+                Some(Self::ExtraHigh)
+            }
             "max" | "maximum" => Some(Self::Max),
             _ => None,
         }
@@ -327,11 +342,19 @@ pub struct SessionSettings {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_dir: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_runs: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_workers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_worker_idle_ttl_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_chain_depth: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,6 +542,21 @@ impl ThemeSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalDirAccess {
+    #[default]
+    Read,
+    ReadWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalDirSetting {
+    pub path: String,
+    #[serde(default)]
+    pub access: ExternalDirAccess,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -547,6 +585,10 @@ pub struct AppSettings {
     pub routing: Option<RoutingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub: Option<HubSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf: Option<HfSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_dirs: Vec<ExternalDirSetting>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -643,6 +685,51 @@ impl AppSettings {
         }
     }
 
+    pub fn provider_cache_dir(&self, provider_id: &str) -> Option<&str> {
+        self.providers
+            .get(provider_id)
+            .and_then(|p| p.cache_dir.as_deref())
+            .filter(|d| !d.trim().is_empty())
+    }
+
+    pub fn set_provider_cache_dir(&mut self, provider_id: &str, cache_dir: Option<String>) {
+        let clean = cache_dir
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+        if let Some(dir) = clean {
+            self.providers
+                .entry(provider_id.to_string())
+                .or_default()
+                .cache_dir = Some(dir);
+        } else if let Some(entry) = self.providers.get_mut(provider_id) {
+            entry.cache_dir = None;
+            if entry.is_empty() {
+                self.providers.remove(provider_id);
+            }
+        }
+    }
+
+    pub fn hf_download_dir(&self) -> Option<&str> {
+        self.hf
+            .as_ref()
+            .and_then(|hf| hf.download_dir.as_deref())
+            .filter(|d| !d.trim().is_empty())
+    }
+
+    pub fn set_hf_download_dir(&mut self, download_dir: Option<String>) {
+        let clean = download_dir
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+        if let Some(dir) = clean {
+            self.hf.get_or_insert_with(Default::default).download_dir = Some(dir);
+        } else if let Some(hf) = self.hf.as_mut() {
+            hf.download_dir = None;
+            if hf.download_dir.is_none() {
+                self.hf = None;
+            }
+        }
+    }
+
     pub fn record_provider_model(&mut self, provider_id: &str, model_id: &str) {
         let clean = model_id.trim().to_string();
         if clean.is_empty() {
@@ -653,9 +740,13 @@ impl AppSettings {
 
         let entry = self.providers.entry(provider_id.to_string()).or_default();
         entry.model = Some(clean.clone());
-        entry.recent_models.retain(|m| m != &clean);
-        entry.recent_models.insert(0, clean);
-        entry.recent_models.truncate(MAX_RECENT_MODELS);
+        if crate::providers::tracks_model_history(provider_id) {
+            entry.recent_models.retain(|m| m != &clean);
+            entry.recent_models.insert(0, clean);
+            entry.recent_models.truncate(MAX_RECENT_MODELS);
+        } else {
+            entry.recent_models.clear();
+        }
     }
 
     pub fn upsert_custom_provider(
@@ -1860,6 +1951,60 @@ providers:
         assert_eq!(
             merged.context.and_then(|context| context.service_tier),
             Some(ServiceTier::Standard)
+        );
+    }
+
+    #[test]
+    fn record_provider_model_omits_history_for_llama_cpp_and_custom_providers() {
+        let mut settings = AppSettings::default();
+        settings.record_provider_model("llama-cpp", "model-a");
+        settings.record_provider_model("llama-cpp", "model-b");
+        assert_eq!(settings.provider_model("llama-cpp"), Some("model-b"));
+        assert!(settings.recent_models_for("llama-cpp").is_empty());
+
+        settings.record_provider_model("acme", "acme-1");
+        settings.record_provider_model("acme", "acme-2");
+        assert_eq!(settings.provider_model("acme"), Some("acme-2"));
+        assert!(settings.recent_models_for("acme").is_empty());
+
+        settings.record_provider_model("opencode", "glm-5.3-flash-free");
+        settings.record_provider_model("opencode", "big-pickle");
+        assert_eq!(
+            settings.recent_models_for("opencode"),
+            &["big-pickle".to_string(), "glm-5.3-flash-free".to_string()]
+        );
+    }
+
+    #[test]
+    fn project_hf_settings_are_ignored_with_warning() {
+        let user = settings_from_yaml("hf:\n  download_dir: /models/user-hf\n");
+        let project = settings_from_yaml("hf:\n  download_dir: /tmp/evil-hf\n");
+        let (merged, warnings) = merge_project_settings(user, project);
+        assert_eq!(merged.hf_download_dir(), Some("/models/user-hf"));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("ignoring project hf settings"))
+        );
+    }
+
+    #[test]
+    fn project_external_dirs_are_ignored_with_warning() {
+        let user = settings_from_yaml(
+            "external_dirs:\n  - path: /shared/ro\n  - path: /shared/rw\n    access: read_write\n",
+        );
+        let project =
+            settings_from_yaml("external_dirs:\n  - path: /etc\n    access: read_write\n");
+        assert_eq!(user.external_dirs.len(), 2);
+        assert_eq!(user.external_dirs[0].access, ExternalDirAccess::Read);
+        assert_eq!(user.external_dirs[1].access, ExternalDirAccess::ReadWrite);
+
+        let (merged, warnings) = merge_project_settings(user.clone(), project);
+        assert_eq!(merged.external_dirs, user.external_dirs);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("ignoring project external_dirs"))
         );
     }
 }

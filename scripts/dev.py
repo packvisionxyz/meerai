@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch the workspace, rebuild, and restart `meerai web` only after a green build.
+"""Watch the workspace, rebuild, and restart `meerai daemon` only after a green build.
 
 Runs under watchexec. File changes arrive as SIGHUP; each one schedules a rebuild. A failed
 build leaves the running server untouched, so the browser tab keeps its connection.
@@ -96,17 +96,9 @@ def run_step(cmd: list[str]) -> bool:
     return False
 
 
-def build(no_web: bool) -> bool:
-    if not no_web:
-        web = [
-            sys.executable,
-            str(ROOT / "scripts" / "build-web.py"),
-            "--dev",
-        ]
-        if not run_step(web):
-            return False
+def build(_no_web: bool) -> bool:
     cargo = shutil.which("cargo") or "cargo"
-    return run_step([cargo, "build", "-p", "meerai-cli", "--features", "web"])
+    return run_step([cargo, "build", "-p", "meerai-cli", "--features", "daemon"])
 
 
 def wait_for_port(port: int, timeout: float) -> bool:
@@ -138,7 +130,7 @@ class Supervisor:
         self.running = False
 
     def child_command(self) -> list[str]:
-        command = [str(BIN), "web"]
+        command = [str(BIN), "daemon", "start"]
         if self.resume:
             command.append("--continue")
         return command + self.args.serve_args

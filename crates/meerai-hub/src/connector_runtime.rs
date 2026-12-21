@@ -195,6 +195,7 @@ pub struct HubConnectorRuntime {
     statuses: Mutex<HashMap<(String, String), ConnectorRuntimeStatus>>,
     dispatch_errors: Mutex<HashMap<(String, String), String>>,
     workspace_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    sync_inbox_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     workspace_epochs: Mutex<HashMap<String, u64>>,
     next_epoch: AtomicU64,
     sse_task: Mutex<Option<JoinHandle<()>>>,
@@ -214,6 +215,7 @@ impl HubConnectorRuntime {
             statuses: Mutex::new(HashMap::new()),
             dispatch_errors: Mutex::new(HashMap::new()),
             workspace_locks: Mutex::new(HashMap::new()),
+            sync_inbox_locks: Mutex::new(HashMap::new()),
             workspace_epochs: Mutex::new(HashMap::new()),
             next_epoch: AtomicU64::new(1),
             sse_task: Mutex::new(None),
@@ -1545,7 +1547,7 @@ impl HubConnectorRuntime {
     ) {
         let hub = runner.store().hub();
         let target_agent = if let Some(target_ref) = manifest.inbound.target_agent.as_deref() {
-            let found = match hub.get_agent_by_name(target_ref) {
+            let found = match hub.get_agent_by_name_in_workspace(workspace, target_ref) {
                 Ok(Some(agent)) => Some(agent),
                 Ok(None) => match hub.get_agent(target_ref) {
                     Ok(opt) => opt,
@@ -2321,6 +2323,16 @@ impl HubConnectorRuntime {
     }
 
     async fn sync_inbox(&self, runner: &Arc<HubRunner>, workspace: &str) {
+        let lock = {
+            let Ok(mut map) = self.sync_inbox_locks.lock() else {
+                return;
+            };
+            Arc::clone(
+                map.entry(workspace.to_string())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = lock.lock().await;
         let ws_path = Path::new(workspace);
         let (connectors, _) = load_workspace_connectors(ws_path);
         let Ok(inbox) = runner.list_inbox(Some(workspace)).await else {
@@ -2928,6 +2940,7 @@ fn request_missing_secrets(
     else {
         return;
     };
+    let mut created_any = false;
     for key in missing {
         if existing.iter().any(|req| req.key == *key) {
             continue;
@@ -2939,19 +2952,27 @@ fn request_missing_secrets(
             .map(|s| s.description.clone())
             .filter(|d| !d.trim().is_empty())
             .unwrap_or_else(|| format!("Provide value for connector {} secret {key}", manifest.id));
-        let _ = hub.create_env_request(&NewHubEnvRequest {
-            workspace: workspace.to_string(),
-            worker_id: orch.id.clone(),
-            worker_name: orch.name.clone(),
-            session_id: None,
-            key: key.clone(),
-            description: description.clone(),
-            is_secret: true,
-            kind: HubEnvRequestKind::ProvideValue,
-            reason: description,
-            status: HubEnvRequestStatus::PendingUser,
-            target_agent_id: None,
-        });
+        if hub
+            .create_env_request(&NewHubEnvRequest {
+                workspace: workspace.to_string(),
+                worker_id: orch.id.clone(),
+                worker_name: orch.name.clone(),
+                session_id: None,
+                key: key.clone(),
+                description: description.clone(),
+                is_secret: true,
+                kind: HubEnvRequestKind::ProvideValue,
+                reason: description,
+                status: HubEnvRequestStatus::PendingUser,
+                target_agent_id: None,
+            })
+            .is_ok()
+        {
+            created_any = true;
+        }
+    }
+    if created_any {
+        runner.emit_sse(HubSseEvent::InboxUpdated);
     }
 }
 
@@ -3600,7 +3621,11 @@ fn sanitize_reqwest_err(err: &reqwest::Error) -> String {
 }
 
 fn extract_final_assistant_text(events: &[meerai_session::LoggedEvent]) -> Option<String> {
-    events.iter().rev().find_map(|entry| {
+    let start = events
+        .iter()
+        .rposition(|entry| matches!(entry.event, SessionEvent::TurnStarted { .. }))
+        .unwrap_or(0);
+    events[start..].iter().rev().find_map(|entry| {
         if let SessionEvent::AssistantMessage { content, .. } = &entry.event {
             let parts: Vec<&str> = content
                 .iter()

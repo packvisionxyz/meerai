@@ -10,5 +10,5 @@ __pycache__/
 .pnpm-store/
 target/
 dist/
-meerai-web-protocol/bindings/
+.verify-tree/
 

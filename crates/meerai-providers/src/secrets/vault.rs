@@ -263,10 +263,11 @@ impl VaultSecretStore {
         Ok(())
     }
 
-    fn key(&self, conn: &Connection, create: bool) -> Result<Option<Dek>> {
+    fn read_key_metadata(conn: &Connection) -> Result<Option<String>> {
         let (marker, encoded): (Option<String>, Option<String>) = conn.query_row(
             "SELECT (SELECT value FROM meta WHERE key = ?1), (SELECT value FROM meta WHERE key = ?2)",
-            params![INITIALIZED, KEY_META], |r| Ok((r.get(0)?, r.get(1)?)),
+            params![INITIALIZED, KEY_META],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let Some(encoded) = encoded else {
             let occupied: bool = conn.query_row(
@@ -278,23 +279,23 @@ impl VaultSecretStore {
                 marker.is_none() && !occupied,
                 "credential vault key metadata is missing or unreadable; restore the vault from                  backup or run `meerai auth reset-vault` to discard the unrecoverable saved                  credentials"
             );
-            return if create {
-                self.initialize(conn).map(Some)
-            } else {
-                Ok(None)
-            };
+            return Ok(None);
         };
         ensure!(
             marker.as_deref() == Some("1"),
             "invalid credential vault marker"
         );
+        Ok(Some(encoded))
+    }
+
+    fn unlock_envelope(&self, encoded: String) -> Result<Dek> {
         if let Some(cached) = &*self
             .cache
             .lock()
             .map_err(|_| anyhow!("vault key cache lock poisoned"))?
             && cached.envelope == encoded
         {
-            return Ok(Some(cached.dek.clone()));
+            return Ok(cached.dek.clone());
         }
         let envelope = serde_json::from_str(&encoded)
             .map_err(|_| anyhow!("invalid credential vault key metadata"))?;
@@ -312,7 +313,7 @@ impl VaultSecretStore {
                 let mut dek = Zeroizing::new([0; 32]);
                 dek.copy_from_slice(&clear);
                 self.cache(encoded, dek.clone())?;
-                Ok(Some(dek))
+                Ok(dek)
             }
             Envelope::Keychain {
                 id,
@@ -341,16 +342,36 @@ impl VaultSecretStore {
                 ensure!(len == dek.len(), "invalid native vault key length");
                 open(&dek, &nonce, account.as_bytes(), &verifier)
                     .context("native vault key does not match this database")?;
-                Ok(Some(dek))
+                Ok(dek)
             }
         }
     }
 
+    fn load_existing_key(&self) -> Result<Option<(String, Dek)>> {
+        let Some(encoded) = self.database()?.read(Self::read_key_metadata)? else {
+            return Ok(None);
+        };
+        let key = self.unlock_envelope(encoded.clone())?;
+        Ok(Some((encoded, key)))
+    }
+
+    fn key(&self, conn: &Connection, create: bool) -> Result<Option<Dek>> {
+        let Some(encoded) = Self::read_key_metadata(conn)? else {
+            return if create {
+                self.initialize(conn).map(Some)
+            } else {
+                Ok(None)
+            };
+        };
+        self.unlock_envelope(encoded).map(Some)
+    }
+
     fn read<T>(&self, f: impl FnOnce(&Connection, Option<&Dek>) -> Result<T>) -> Result<T> {
+        let unlocked = self.load_existing_key()?;
+        let key = unlocked.as_ref().map(|(_, dek)| dek);
         self.database()?.read(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let key = self.key(&tx, false)?;
-            let result = f(&tx, key.as_ref())?;
+            let result = f(&tx, key)?;
             tx.commit()?;
             Ok(result)
         })
@@ -379,8 +400,11 @@ impl VaultSecretStore {
     }
 
     pub fn remove_wireguard_config(&self) -> Result<bool> {
+        let Some((expected_meta, _)) = self.load_existing_key()? else {
+            return Ok(false);
+        };
         self.database()?.immediate(|tx| {
-            if self.key(tx, false)?.is_none() {
+            if Self::read_key_metadata(tx)?.as_deref() != Some(expected_meta.as_str()) {
                 return Ok(false);
             }
             Ok(tx.execute("DELETE FROM meta WHERE key = ?1", [WIREGUARD_META])? == 1)
@@ -388,8 +412,11 @@ impl VaultSecretStore {
     }
 
     fn delete(&self, provider: &str, kind: Option<CredentialKind>) -> Result<()> {
+        let Some((expected_meta, key)) = self.load_existing_key()? else {
+            return Ok(());
+        };
         self.database()?.immediate(|tx| {
-            if let Some(key) = self.key(tx, false)?
+            if Self::read_key_metadata(tx)?.as_deref() == Some(expected_meta.as_str())
                 && let Some(current) = read_entry(tx, &key, provider)?
                 && kind.is_none_or(|kind| current.kind() == kind)
             {
@@ -408,10 +435,13 @@ impl VaultSecretStore {
         expected: &OAuthCredential,
         replacement: &OAuthCredential,
     ) -> Result<bool> {
+        let Some((expected_meta, key)) = self.load_existing_key()? else {
+            return Ok(false);
+        };
         self.database()?.immediate(|tx| {
-            let Some(key) = self.key(tx, false)? else {
+            if Self::read_key_metadata(tx)?.as_deref() != Some(expected_meta.as_str()) {
                 return Ok(false);
-            };
+            }
             if !refresh_matches(
                 read_entry(tx, &key, provider)?.as_ref(),
                 expected,

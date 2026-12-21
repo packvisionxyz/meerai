@@ -35,7 +35,7 @@ pub use intercept::{
 pub use loop_interceptor::LoopInterceptor;
 pub use memory::{
     DEFAULT_MEMORY_PROMPT_BYTES, MEMORY_DELETE, MEMORY_GET, MEMORY_SAVE, MEMORY_SEARCH,
-    MemoryCapture, MemoryToolset, load_memory_prompt,
+    MemoryCapture, MemoryToolset, load_memory_prompt, load_memory_prompt_in_scope,
 };
 pub use multi_turn_agent::{
     BoxedChatStream, ChatStreamer, MultiTurnAgent, MultiTurnAgentConfig, spawn_worker,

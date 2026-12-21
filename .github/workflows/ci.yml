@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths-ignore:
       - "**/*.md"
+      - "archive/**"
       - "docs/**"
       - "site/**"
       - ".agents/**"
@@ -13,17 +14,12 @@ on:
     branches: [main]
     paths-ignore:
       - "**/*.md"
+      - "archive/**"
       - "docs/**"
       - "site/**"
       - ".agents/**"
       - "LICENSE"
   workflow_dispatch:
-    inputs:
-      browser:
-        description: "Run browser (Wasm core check, web bundle build, and web app tests)"
-        type: boolean
-        default: false
-        required: false
 
 permissions:
   contents: read
@@ -71,46 +67,13 @@ jobs:
       - name: Check TUI without update check
         run: cargo check -p meerai-tui --no-default-features
 
-      - name: Add Wasm target
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Check browser Wasm core
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        run: cargo check -p meerai-web-core --target wasm32-unknown-unknown
-
-      - name: Set up pnpm
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        uses: pnpm/action-setup@v4
-        with:
-          version: "12"
-
-      - name: Set up Node.js
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
-
-      - name: Build browser bundle
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        run: python3 scripts/build-web.py
-
-      - name: Run browser app tests
-        if: github.event_name == 'workflow_dispatch' && inputs.browser
-        working-directory: crates/meerai-web/app
-        run: pnpm test
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
 
       - name: Build tests
-        run: |
-          mkdir -p target/web
-          cargo nextest run --workspace --profile ci --no-run
+        run: cargo nextest run --workspace --profile ci --no-run
 
       - name: Run tests
         run: cargo nextest run --workspace --profile ci
@@ -169,6 +132,23 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache Rust bridge artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: meerai-desktop/rust -> target
+
+      - name: Test and build Rust desktop bridge
+        run: |
+          cargo test --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo build --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo build --release --manifest-path meerai-desktop/rust/Cargo.toml
+          echo "MEERAI_BRIDGE_LIB=${GITHUB_WORKSPACE}/meerai-desktop/rust/target/debug/libmeerai_desktop_bridge.so" >> "$GITHUB_ENV"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

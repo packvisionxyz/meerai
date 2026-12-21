@@ -55,16 +55,22 @@ impl HubRunner {
                     });
                 }
             }
-            for trigger in hub.list_triggers(Some(&agent.id))? {
-                let enabled = matches!(state, HubWorkspaceState::Active);
-                if trigger.enabled != enabled {
-                    let _ = hub.set_trigger_enabled(&trigger.id, enabled, trigger.next_fire_ms)?;
-                }
+        }
+        let triggers_enabled = matches!(state, HubWorkspaceState::Active);
+        for trigger in hub.list_triggers_for_workspace(&canonical)? {
+            if trigger.enabled != triggers_enabled {
+                let _ =
+                    hub.set_trigger_enabled(&trigger.id, triggers_enabled, trigger.next_fire_ms)?;
             }
         }
         if let Ok(Some(mut cfg)) =
             crate::workspace_config::load_workspace_config(Path::new(&canonical))
         {
+            let ws_path = Path::new(&canonical);
+            let was_trusted = matches!(
+                crate::workspace_config::workspace_crons_trust_state(ws_path, Some(&self.store)),
+                crate::discovery::TrustState::Trusted | crate::discovery::TrustState::Absent
+            );
             let enabled = matches!(state, HubWorkspaceState::Active);
             let mut changed = false;
             for cron in &mut cfg.crons {
@@ -74,13 +80,11 @@ impl HubRunner {
                 }
             }
             if changed
-                && crate::workspace_config::save_workspace_config(Path::new(&canonical), &cfg)
-                    .is_ok()
+                && crate::workspace_config::save_workspace_config(ws_path, &cfg).is_ok()
+                && was_trusted
             {
-                let _ = crate::workspace_config::trust_workspace_crons_in_store(
-                    Path::new(&canonical),
-                    &self.store,
-                );
+                let _ =
+                    crate::workspace_config::trust_workspace_crons_in_store(ws_path, &self.store);
             }
         }
         let updated = hub
@@ -115,9 +119,15 @@ impl HubRunner {
         let canonical = canonicalize_workspace(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let hub = self.store.hub();
-        let agents = hub.list_agents(Some(&canonical))?;
+        let agents = hub.list_agents_including_terminated(Some(&canonical))?;
         let mut cleared = ResetWorkspaceCounts::default();
         for agent in &agents {
+            self.supervisor().clear_agent_runtime_state(&agent.id);
+            for thread in hub.list_agent_threads(&agent.id).unwrap_or_default() {
+                let _ = self
+                    .registry()
+                    .close_if_idle(&SessionId::from(thread.session_id.as_str()));
+            }
             cleared.runs += hub.clear_runs_for_agent(&agent.id)?;
             cleared.tasks += hub.clear_tasks_for_agent(&agent.id)?;
             cleared.sessions += hub.clear_sessions_for_agent(&agent.id)?;
@@ -131,13 +141,15 @@ impl HubRunner {
                 },
             )?;
             for agent in &agents {
-                let _ = hub.update_agent(
-                    &agent.id,
-                    &HubAgentPatch {
-                        state: Some(HubAgentState::Active),
-                        ..Default::default()
-                    },
-                )?;
+                if agent.state != HubAgentState::Terminated {
+                    let _ = hub.update_agent(
+                        &agent.id,
+                        &HubAgentPatch {
+                            state: Some(HubAgentState::Active),
+                            ..Default::default()
+                        },
+                    )?;
+                }
             }
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
@@ -149,6 +161,7 @@ impl HubRunner {
     pub fn delete_workspace(&self, workspace: &str) -> Result<bool, HubError> {
         let canonical = resolve_stored_workspace_path(Path::new(workspace))
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        self.stop_connector_workspace(&canonical);
         let hub = self.store.hub();
         if let Ok(entries) = hub.list_env_entries(&canonical) {
             for entry in entries {
@@ -157,8 +170,25 @@ impl HubRunner {
                     .delete_credential(&crate::env::env_vault_key(&canonical, &entry.key));
             }
         }
+        if let Ok(triggers) = hub.list_triggers_for_workspace(&canonical) {
+            for trigger in triggers {
+                let _ = self
+                    .secrets
+                    .delete_credential(&crate::webhook::webhook_vault_key(&trigger.id));
+            }
+        }
         let mut deleted_agents = false;
-        for agent in hub.list_agents(Some(&canonical))? {
+        let base_dir = crate::threads::thread_base_dir(self.data_dir(), &canonical);
+        for agent in hub.list_agents_including_terminated(Some(&canonical))? {
+            self.supervisor().clear_agent_runtime_state(&agent.id);
+            for thread in hub.list_agent_threads(&agent.id).unwrap_or_default() {
+                let _ = self
+                    .registry()
+                    .close_if_idle(&SessionId::from(thread.session_id.as_str()));
+            }
+            if agent.workspace_isolation == HubWorkspaceIsolation::GitWorktree {
+                crate::worktree::remove_agent_worktree(&base_dir, Path::new(&canonical), &agent.id);
+            }
             if hub.delete_agent(&agent.id)? {
                 deleted_agents = true;
             }
@@ -270,7 +300,10 @@ impl HubRunner {
                 name,
                 workspace: canonical.clone(),
                 role: HubAgentRole::Orchestrator,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
                 state: HubAgentState::Active,
+                idle_ttl_secs: None,
                 managed_by: None,
                 agent_definition: None,
                 instructions: req.orchestrator_instructions,
@@ -332,7 +365,7 @@ impl HubRunner {
             }
             HubCleanupScope::IdleSessions => {
                 let active_sids = hub.list_active_run_session_ids(&canonical)?;
-                let agents = hub.list_agents(Some(&canonical))?;
+                let agents = hub.list_agents_including_terminated(Some(&canonical))?;
                 let mut deleted_sessions = 0usize;
                 for agent in agents {
                     if let Some(target_id) = target_agent

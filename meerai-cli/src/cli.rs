@@ -128,12 +128,8 @@ const COMMANDS: &[HelpRow] = &[
         description: "Launch the terminal UI (the default when no command is given)",
     },
     HelpRow {
-        usage: "web [--port N] [--exposure MODE] [--public-origin URL] [--user NAME] [--password PASS] [--auth]",
-        description: "Start the single-instance browser UI (Agent + Hub); defaults to 127.0.0.1:28860",
-    },
-    HelpRow {
         usage: "daemon [start] [--port N] [--exposure MODE] [--public-origin URL] [--workspace DIR]",
-        description: "Run the headless Agent + Hub web daemon using host server.yml defaults",
+        description: "Run the headless Agent + Hub daemon using host server.yml defaults",
     },
     HelpRow {
         usage: "daemon status [--json] | daemon stop | daemon config [--json]",
@@ -234,6 +230,14 @@ const OPTIONS: &[HelpRow] = &[
         description: "Apply a markdown skill by id (repeatable)",
     },
     HelpRow {
+        usage: "--add-dir <PATH>",
+        description: "Grant read access to an external directory (repeatable)",
+    },
+    HelpRow {
+        usage: "--add-dir-rw <PATH>",
+        description: "Grant read/write access to an external directory (repeatable)",
+    },
+    HelpRow {
         usage: "--env-file <PATH>",
         description: "Load variables from PATH (no implicit .env loading)",
     },
@@ -270,7 +274,7 @@ pub(crate) fn help_text() -> String {
         "Usage:\n  \
     meerai [-p|--provider <PROVIDER>] [-m|--model <MODEL>] [--system <INSTRUCTIONS>]\n          \
     [--mode <plan|ask|auto>] [--continue | --resume <ID> | --fork <ID>] [--env-file <PATH>]\n          \
-    [--acp] [--agent <ID>] [--skill <ID>]... [-h|--help] [-V|--version]\n  \
+    [--acp] [--agent <ID>] [--skill <ID>]... [--add-dir <PATH>]... [--add-dir-rw <PATH>]... [-h|--help] [-V|--version]\n  \
     meerai --prompt <TEXT> [--json] [--acp] [--continue | --resume <ID> | --fork <ID>] [--mode <MODE>]\n          \
     [--agent <ID>] [--skill <ID>]...\n  \
     meerai acp doctor\n  \
@@ -282,7 +286,7 @@ pub(crate) fn help_text() -> String {
     meerai sessions <list|rm|prune|fork>\n  \
     meerai hooks <trust|untrust|status|verify>\n  \
     meerai tui\n  \
-    meerai web [--port <PORT>] [--user <NAME>] [--password <PASS>] [--auth] [--continue | --resume <ID> | --fork <ID>]\n\n",
+    meerai daemon [start] [--port <PORT>] [--user <NAME>] [--password <PASS>] [--auth] [--continue | --resume <ID> | --fork <ID>]\n\n",
     );
     text.push_str(&help_section("Commands", COMMANDS, &auth_path));
     text.push('\n');
@@ -411,11 +415,12 @@ pub(crate) enum AcpCommand {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct WebStartCommand {
+pub(crate) struct DaemonStartCommand {
     pub(crate) port: Option<u16>,
     pub(crate) bind_addr: Option<IpAddr>,
     pub(crate) exposure: Option<ExposureMode>,
     pub(crate) public_origins: Vec<PublicOrigin>,
+    pub(crate) cors_allowed_origins: Vec<PublicOrigin>,
     pub(crate) username: Option<String>,
     pub(crate) password: Option<String>,
     pub(crate) auth: bool,
@@ -423,13 +428,14 @@ pub(crate) struct WebStartCommand {
     pub(crate) cf_audience: Option<String>,
     pub(crate) cf_allowed_emails: Vec<String>,
     pub(crate) workspace: Option<PathBuf>,
-    pub(crate) is_daemon: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum DaemonSecretSlot {
     #[default]
     ServeSecret,
+    ApiToken,
+    RemoteApiToken,
     CloudflaredToken,
 }
 
@@ -439,11 +445,19 @@ impl FromStr for DaemonSecretSlot {
     fn from_str(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "serve" | "daemon-serve-secret" | "daemon_serve_secret" => Ok(Self::ServeSecret),
+            "api_token" | "api-token" | "bearer" | "daemon-api-token" | "daemon_api_token" => {
+                Ok(Self::ApiToken)
+            }
+            "remote_api_token" | "remote-api-token" | "daemon-remote-api-token" => {
+                Ok(Self::RemoteApiToken)
+            }
             "cloudflared_token" | "cloudflared-token" | "plugin-cloudflared-token" => {
                 Ok(Self::CloudflaredToken)
             }
             other => {
-                bail!("invalid secret slot `{other}`; expected `serve` or `cloudflared_token`")
+                bail!(
+                    "invalid secret slot `{other}`; expected `serve`, `api_token`, `remote_api_token`, or `cloudflared_token`"
+                )
             }
         }
     }
@@ -466,7 +480,7 @@ pub(crate) struct DaemonSecretCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DaemonCommand {
-    Start(WebStartCommand),
+    Start(Box<DaemonStartCommand>),
     Status { json: bool },
     Stop,
     Config { json: bool },
@@ -485,7 +499,15 @@ pub(crate) enum CliSubcommand {
     Routes(RoutesCommand),
     Sessions(SessionsCommand),
     Tui,
-    Web(WebStartCommand),
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) enum SessionSelection {
+    #[default]
+    New,
+    Continue,
+    Resume(String),
+    Fork(String),
 }
 
 #[derive(Debug)]
@@ -500,11 +522,10 @@ pub(crate) struct CliArgs {
     pub(crate) mode: Option<String>,
     pub(crate) service_tier: Option<String>,
     pub(crate) env_file: Option<String>,
-    pub(crate) continue_session: bool,
-    pub(crate) resume: Option<String>,
-    pub(crate) fork: Option<String>,
+    pub(crate) session: SessionSelection,
     pub(crate) agents: Vec<String>,
     pub(crate) skills: Vec<String>,
+    pub(crate) extra_dirs: Vec<meerai_common::settings::ExternalDirSetting>,
     pub(crate) show_help: bool,
     pub(crate) version: bool,
 }
@@ -527,11 +548,9 @@ pub(crate) fn parse_port(raw: &str) -> Result<u16> {
         .map_err(|_| anyhow::anyhow!("invalid port `{raw}` (expected 0-65535)"))
 }
 
-fn web_start_cmd_mut(subcommand: Option<&mut CliSubcommand>) -> Option<&mut WebStartCommand> {
+fn daemon_start_cmd_mut(subcommand: Option<&mut CliSubcommand>) -> Option<&mut DaemonStartCommand> {
     match subcommand {
-        Some(CliSubcommand::Web(cmd)) | Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => {
-            Some(cmd)
-        }
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => Some(cmd),
         _ => None,
     }
 }
@@ -698,7 +717,7 @@ where
         && slot == DaemonSecretSlot::CloudflaredToken
         && matches!(action, DaemonSecretAction::Generate { .. })
     {
-        bail!("daemon secret generate is only supported for the serve slot");
+        bail!("daemon secret generate is only supported for the serve and api_token slots");
     }
 
     Ok(DaemonSecretCommand { slot, action })
@@ -723,6 +742,7 @@ where
     let mut fork = None;
     let mut agents = Vec::new();
     let mut skills = Vec::new();
+    let mut extra_dirs = Vec::new();
     let mut show_help = false;
     let mut version = false;
 
@@ -738,18 +758,10 @@ where
             "tui" if subcommand.is_none() => {
                 subcommand = Some(CliSubcommand::Tui);
             }
-            "web" if subcommand.is_none() => {
-                subcommand = Some(CliSubcommand::Web(WebStartCommand::default()));
-            }
             "daemon" if subcommand.is_none() => match iter.peek().map(String::as_str) {
                 Some("start") => {
                     iter.next();
-                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(
-                        WebStartCommand {
-                            is_daemon: true,
-                            ..Default::default()
-                        },
-                    )));
+                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::default())));
                 }
                 Some("status") => {
                     iter.next();
@@ -795,20 +807,10 @@ where
                     subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Secret(secret_cmd)));
                 }
                 None => {
-                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(
-                        WebStartCommand {
-                            is_daemon: true,
-                            ..Default::default()
-                        },
-                    )));
+                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::default())));
                 }
                 Some(flag) if flag.starts_with('-') => {
-                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(
-                        WebStartCommand {
-                            is_daemon: true,
-                            ..Default::default()
-                        },
-                    )));
+                    subcommand = Some(CliSubcommand::Daemon(DaemonCommand::Start(Box::default())));
                 }
                 Some(other) => {
                     bail!(
@@ -1497,16 +1499,16 @@ where
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --port"))?;
                 let parsed = parse_port(&value)?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.port = Some(parsed),
-                    None => bail!("--port can only be used with `web` or `daemon start`"),
+                    None => bail!("--port can only be used with `daemon start`"),
                 }
             }
             _ if arg.starts_with("--port=") => {
                 let parsed = parse_port(&arg["--port=".len()..])?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.port = Some(parsed),
-                    None => bail!("--port can only be used with `web` or `daemon start`"),
+                    None => bail!("--port can only be used with `daemon start`"),
                 }
             }
             "--bind" => {
@@ -1514,17 +1516,17 @@ where
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --bind"))?;
                 let parsed = parse_bind_addr(&value)?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.bind_addr = Some(parsed),
-                    None => bail!("--bind can only be used with `web` or `daemon start`"),
+                    None => bail!("--bind can only be used with `daemon start`"),
                 }
             }
             _ if split_flag_value(&arg, "--bind=").is_some() => {
                 let raw = split_flag_value(&arg, "--bind=").unwrap_or_default();
                 let parsed = parse_bind_addr(raw)?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.bind_addr = Some(parsed),
-                    None => bail!("--bind can only be used with `web` or `daemon start`"),
+                    None => bail!("--bind can only be used with `daemon start`"),
                 }
             }
             "--exposure" => {
@@ -1532,17 +1534,17 @@ where
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --exposure"))?;
                 let parsed: ExposureMode = value.parse()?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.exposure = Some(parsed),
-                    None => bail!("--exposure can only be used with `web` or `daemon start`"),
+                    None => bail!("--exposure can only be used with `daemon start`"),
                 }
             }
             _ if split_flag_value(&arg, "--exposure=").is_some() => {
                 let raw = split_flag_value(&arg, "--exposure=").unwrap_or_default();
                 let parsed: ExposureMode = raw.parse()?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.exposure = Some(parsed),
-                    None => bail!("--exposure can only be used with `web` or `daemon start`"),
+                    None => bail!("--exposure can only be used with `daemon start`"),
                 }
             }
             "--public-origin" => {
@@ -1550,77 +1552,95 @@ where
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --public-origin"))?;
                 let parsed = PublicOrigin::parse(&value)?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.public_origins.push(parsed),
-                    None => bail!("--public-origin can only be used with `web` or `daemon start`"),
+                    None => bail!("--public-origin can only be used with `daemon start`"),
                 }
             }
             _ if split_flag_value(&arg, "--public-origin=").is_some() => {
                 let raw = split_flag_value(&arg, "--public-origin=").unwrap_or_default();
                 let parsed = PublicOrigin::parse(raw)?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.public_origins.push(parsed),
-                    None => bail!("--public-origin can only be used with `web` or `daemon start`"),
+                    None => bail!("--public-origin can only be used with `daemon start`"),
+                }
+            }
+            "--cors-origin" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --cors-origin"))?;
+                let parsed = PublicOrigin::parse(&value)?;
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
+                    Some(cmd) => cmd.cors_allowed_origins.push(parsed),
+                    None => bail!("--cors-origin can only be used with `daemon start`"),
+                }
+            }
+            _ if split_flag_value(&arg, "--cors-origin=").is_some() => {
+                let raw = split_flag_value(&arg, "--cors-origin=").unwrap_or_default();
+                let parsed = PublicOrigin::parse(raw)?;
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
+                    Some(cmd) => cmd.cors_allowed_origins.push(parsed),
+                    None => bail!("--cors-origin can only be used with `daemon start`"),
                 }
             }
             "--user" | "--username" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.username = Some(value),
-                    None => bail!("{arg} can only be used with `web` or `daemon start`"),
+                    None => bail!("{arg} can only be used with `daemon start`"),
                 }
             }
             _ if arg.starts_with("--user=") => {
                 let value = arg["--user=".len()..].to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.username = Some(value),
-                    None => bail!("--user can only be used with `web` or `daemon start`"),
+                    None => bail!("--user can only be used with `daemon start`"),
                 }
             }
             _ if arg.starts_with("--username=") => {
                 let value = arg["--username=".len()..].to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.username = Some(value),
-                    None => bail!("--username can only be used with `web` or `daemon start`"),
+                    None => bail!("--username can only be used with `daemon start`"),
                 }
             }
             "--password" | "--secret" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.password = Some(value),
-                    None => bail!("{arg} can only be used with `web` or `daemon start`"),
+                    None => bail!("{arg} can only be used with `daemon start`"),
                 }
             }
             _ if arg.starts_with("--password=") => {
                 let value = arg["--password=".len()..].to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.password = Some(value),
-                    None => bail!("--password can only be used with `web` or `daemon start`"),
+                    None => bail!("--password can only be used with `daemon start`"),
                 }
             }
             _ if arg.starts_with("--secret=") => {
                 let value = arg["--secret=".len()..].to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.password = Some(value),
-                    None => bail!("--secret can only be used with `web` or `daemon start`"),
+                    None => bail!("--secret can only be used with `daemon start`"),
                 }
             }
-            "--auth" => match web_start_cmd_mut(subcommand.as_mut()) {
+            "--auth" => match daemon_start_cmd_mut(subcommand.as_mut()) {
                 Some(cmd) => cmd.auth = true,
-                None => bail!("--auth can only be used with `web` or `daemon start`"),
+                None => bail!("--auth can only be used with `daemon start`"),
             },
             "--cf-team-domain" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --cf-team-domain"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_team_domain = Some(value),
                     None => {
-                        bail!("--cf-team-domain can only be used with `web` or `daemon start`")
+                        bail!("--cf-team-domain can only be used with `daemon start`")
                     }
                 }
             }
@@ -1628,10 +1648,10 @@ where
                 let value = split_flag_value(&arg, "--cf-team-domain=")
                     .unwrap_or_default()
                     .to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_team_domain = Some(value),
                     None => {
-                        bail!("--cf-team-domain can only be used with `web` or `daemon start`")
+                        bail!("--cf-team-domain can only be used with `daemon start`")
                     }
                 }
             }
@@ -1639,28 +1659,28 @@ where
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --cf-audience"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_audience = Some(value),
-                    None => bail!("--cf-audience can only be used with `web` or `daemon start`"),
+                    None => bail!("--cf-audience can only be used with `daemon start`"),
                 }
             }
             _ if split_flag_value(&arg, "--cf-audience=").is_some() => {
                 let value = split_flag_value(&arg, "--cf-audience=")
                     .unwrap_or_default()
                     .to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_audience = Some(value),
-                    None => bail!("--cf-audience can only be used with `web` or `daemon start`"),
+                    None => bail!("--cf-audience can only be used with `daemon start`"),
                 }
             }
             "--cf-allowed-email" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --cf-allowed-email"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_allowed_emails.push(value),
                     None => {
-                        bail!("--cf-allowed-email can only be used with `web` or `daemon start`")
+                        bail!("--cf-allowed-email can only be used with `daemon start`")
                     }
                 }
             }
@@ -1668,10 +1688,10 @@ where
                 let value = split_flag_value(&arg, "--cf-allowed-email=")
                     .unwrap_or_default()
                     .to_string();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.cf_allowed_emails.push(value),
                     None => {
-                        bail!("--cf-allowed-email can only be used with `web` or `daemon start`")
+                        bail!("--cf-allowed-email can only be used with `daemon start`")
                     }
                 }
             }
@@ -1679,16 +1699,16 @@ where
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("missing value for --workspace"))?;
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.workspace = Some(PathBuf::from(value)),
-                    None => bail!("--workspace can only be used with `web` or `daemon start`"),
+                    None => bail!("--workspace can only be used with `daemon start`"),
                 }
             }
             _ if split_flag_value(&arg, "--workspace=").is_some() => {
                 let value = split_flag_value(&arg, "--workspace=").unwrap_or_default();
-                match web_start_cmd_mut(subcommand.as_mut()) {
+                match daemon_start_cmd_mut(subcommand.as_mut()) {
                     Some(cmd) => cmd.workspace = Some(PathBuf::from(value)),
-                    None => bail!("--workspace can only be used with `web` or `daemon start`"),
+                    None => bail!("--workspace can only be used with `daemon start`"),
                 }
             }
             "-p" | "--provider" => {
@@ -1766,6 +1786,24 @@ where
                     .ok_or_else(|| anyhow::anyhow!("missing value for --skill"))?;
                 skills.push(value);
             }
+            "--add-dir" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --add-dir"))?;
+                extra_dirs.push(meerai_common::settings::ExternalDirSetting {
+                    path: value,
+                    access: meerai_common::settings::ExternalDirAccess::Read,
+                });
+            }
+            "--add-dir-rw" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --add-dir-rw"))?;
+                extra_dirs.push(meerai_common::settings::ExternalDirSetting {
+                    path: value,
+                    access: meerai_common::settings::ExternalDirAccess::ReadWrite,
+                });
+            }
             _ if arg.starts_with("--provider=") => {
                 provider = Some(arg["--provider=".len()..].to_string());
             }
@@ -1808,6 +1846,18 @@ where
             _ if arg.starts_with("--skill=") => {
                 skills.push(arg["--skill=".len()..].to_string());
             }
+            _ if arg.starts_with("--add-dir=") => {
+                extra_dirs.push(meerai_common::settings::ExternalDirSetting {
+                    path: arg["--add-dir=".len()..].to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::Read,
+                });
+            }
+            _ if arg.starts_with("--add-dir-rw=") => {
+                extra_dirs.push(meerai_common::settings::ExternalDirSetting {
+                    path: arg["--add-dir-rw=".len()..].to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::ReadWrite,
+                });
+            }
             other => bail!("unknown argument: {other}"),
         }
     }
@@ -1831,6 +1881,15 @@ where
     if session_selectors > 1 {
         bail!("--continue, --resume, and --fork cannot be combined");
     }
+    let session = if continue_session {
+        SessionSelection::Continue
+    } else if let Some(id) = resume {
+        SessionSelection::Resume(id)
+    } else if let Some(id) = fork {
+        SessionSelection::Fork(id)
+    } else {
+        SessionSelection::New
+    };
     if prompt.is_some() && subcommand.is_some() {
         bail!("--prompt/--print cannot be combined with a subcommand");
     }
@@ -1852,7 +1911,7 @@ where
         && prompt.is_none()
         && !matches!(
             subcommand,
-            Some(CliSubcommand::Web(_) | CliSubcommand::Daemon(DaemonCommand::Start(_)))
+            Some(CliSubcommand::Daemon(DaemonCommand::Start(_)))
         )
     {
         bail!("ACP without --prompt requires a TUI build");
@@ -1869,11 +1928,10 @@ where
         mode,
         service_tier,
         env_file,
-        continue_session,
-        resume,
-        fork,
+        session,
         agents,
         skills,
+        extra_dirs,
         show_help,
         version,
     })
@@ -1907,5 +1965,39 @@ mod help_tests {
         for row in COMMANDS.iter().chain(TUI_COMMANDS).chain(OPTIONS) {
             assert!(seen.insert(row.usage), "duplicate usage {}", row.usage);
         }
+    }
+
+    #[test]
+    fn parses_add_dir_and_add_dir_rw_flags() {
+        let parsed = parse_args([
+            "--add-dir".to_string(),
+            "/tmp/ro1".to_string(),
+            "--add-dir=/tmp/ro2".to_string(),
+            "--add-dir-rw".to_string(),
+            "/tmp/rw1".to_string(),
+            "--add-dir-rw=/tmp/rw2".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.extra_dirs,
+            vec![
+                meerai_common::settings::ExternalDirSetting {
+                    path: "/tmp/ro1".to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::Read,
+                },
+                meerai_common::settings::ExternalDirSetting {
+                    path: "/tmp/ro2".to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::Read,
+                },
+                meerai_common::settings::ExternalDirSetting {
+                    path: "/tmp/rw1".to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::ReadWrite,
+                },
+                meerai_common::settings::ExternalDirSetting {
+                    path: "/tmp/rw2".to_string(),
+                    access: meerai_common::settings::ExternalDirAccess::ReadWrite,
+                },
+            ]
+        );
     }
 }

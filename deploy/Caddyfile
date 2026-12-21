@@ -1,0 +1,4 @@
+hub.example.com {
+	reverse_proxy 127.0.0.1:28860
+	encode zstd gzip
+}

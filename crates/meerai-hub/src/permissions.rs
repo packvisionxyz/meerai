@@ -25,6 +25,8 @@ const READ_TOOLS: &[&str] = &[
     "skill-load",
     "memory-search",
     "memory-get",
+    "memory-save",
+    "memory-delete",
     "history-search",
     "history-get",
 ];
@@ -244,19 +246,38 @@ fn clamp_network_policy(
             if requested.allowlist.is_empty() || ceiling.allowlist.is_empty() {
                 HubNetworkPolicy::deny()
             } else {
-                let intersected: Vec<String> = requested
-                    .allowlist
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|req_pat| {
-                        !req_pat.is_empty()
-                            && ceiling
-                                .allowlist
-                                .iter()
-                                .any(|ceil_pat| ceil_pat.trim().eq_ignore_ascii_case(req_pat))
-                    })
-                    .map(ToOwned::to_owned)
-                    .collect();
+                let mut intersected: Vec<String> = Vec::new();
+                for req_raw in &requested.allowlist {
+                    let req_pat = req_raw.trim();
+                    if req_pat.is_empty() {
+                        continue;
+                    }
+                    if ceiling
+                        .allowlist
+                        .iter()
+                        .any(|ceil_pat| ceil_pat.trim().eq_ignore_ascii_case(req_pat))
+                        || network_allowlist_covers_target(&ceiling.allowlist, req_pat)
+                    {
+                        if !intersected
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(req_pat))
+                        {
+                            intersected.push(req_pat.to_string());
+                        }
+                    } else if req_pat.contains('*') {
+                        for ceil_raw in &ceiling.allowlist {
+                            let ceil_pat = ceil_raw.trim();
+                            if !ceil_pat.is_empty()
+                                && network_allowlist_covers_target(&[req_pat.to_string()], ceil_pat)
+                                && !intersected
+                                    .iter()
+                                    .any(|existing| existing.eq_ignore_ascii_case(ceil_pat))
+                            {
+                                intersected.push(ceil_pat.to_string());
+                            }
+                        }
+                    }
+                }
                 if intersected.is_empty() {
                     HubNetworkPolicy::deny()
                 } else {
@@ -1069,6 +1090,7 @@ fn tool_ceiling_for_profile_and_mode(
             | "skill-load"
             | "question-ask"
             | "memory-search"
+            | "memory-get"
             | "history-search"
             | "history-get"
             | "hub-request_permission"
@@ -1113,11 +1135,14 @@ fn tool_ceiling_for_profile_and_mode(
             HubPermissionLevel::Ask
         };
     }
-    if matches!(
-        lower.as_str(),
-        "code-write_file" | "code-edit_file" | "memory-save" | "memory-delete"
-    ) || lower.starts_with("memory-")
-    {
+    if matches!(lower.as_str(), "memory-save" | "memory-delete") {
+        return if mode.eq_ignore_ascii_case("plan") {
+            HubPermissionLevel::Deny
+        } else {
+            HubPermissionLevel::Allow
+        };
+    }
+    if matches!(lower.as_str(), "code-write_file" | "code-edit_file") {
         if ro || !spec.allow_workspace_write {
             return HubPermissionLevel::Deny;
         }
@@ -1172,10 +1197,31 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     if pat == "*" || pat == "**" {
         return true;
     }
-    if let Some(prefix) = pat.strip_suffix('*') {
-        return val.starts_with(prefix);
+    let p: Vec<char> = pat.chars().collect();
+    let v: Vec<char> = val.chars().collect();
+    let (mut pi, mut vi) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while vi < v.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = vi;
+            pi += 1;
+        } else if let Some(star) = star_idx {
+            pi = star + 1;
+            match_idx += 1;
+            vi = match_idx;
+        } else {
+            return false;
+        }
     }
-    pat == val
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 pub(crate) fn canonicalize_path_allowing_missing(raw: &str) -> PathBuf {
@@ -1244,19 +1290,7 @@ pub(crate) fn normalize_dir_path(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let path = Path::new(trimmed);
-    let canonical = if path.exists() {
-        std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(trimmed))
-    } else {
-        PathBuf::from(trimmed)
-    };
-    let text = canonical.to_string_lossy();
-    let clean = text.trim_end_matches(['/', '\\']);
-    if clean.is_empty() {
-        "/".to_string()
-    } else {
-        clean.to_string()
-    }
+    path_to_clean_string(&canonicalize_path_allowing_missing(trimmed))
 }
 
 fn upsert_mcp_grant(list: &mut Vec<HubMcpGrant>, server: String, permission: HubPermissionLevel) {
@@ -1343,7 +1377,11 @@ mod tests {
             name: "acme-secretary".into(),
             workspace: "/tmp/acme".into(),
             role: HubAgentRole::Orchestrator,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
+            terminated_at_ms: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -1462,10 +1500,11 @@ mod tests {
                 },
             ]
         );
+        let expected_src = canonicalize_path_allowing_missing("/tmp/acme/src");
         assert_eq!(
             clamped.working_dirs,
             vec![HubDirGrant {
-                path: "/tmp/acme/src".into(),
+                path: expected_src.to_string_lossy().into_owned(),
                 permission: HubDirAccess::ReadWrite,
             }]
         );
@@ -1801,5 +1840,30 @@ mod tests {
                 r"^graph\.facebook\.com$".into()
             ]))
         );
+    }
+
+    #[test]
+    fn glob_matches_supports_multi_star_and_question_mark() {
+        assert!(glob_matches("hub-*_set", "hub-trigger_set"));
+        assert!(glob_matches("mcp/*/read?", "mcp/github/reads"));
+        assert!(!glob_matches("mcp/*/read?", "mcp/github/read_all"));
+        assert!(glob_matches("a*b*c", "axxxbyyyc"));
+        assert!(!glob_matches("a*b*c", "axxxbyyyd"));
+    }
+
+    #[test]
+    fn normalize_dir_path_resolves_parent_traversal() {
+        let normalized = normalize_dir_path("/tmp/acme/src/../../etc/passwd");
+        let expected = canonicalize_path_allowing_missing("/tmp/etc/passwd");
+        assert_eq!(normalized, expected.to_string_lossy());
+    }
+
+    #[test]
+    fn clamp_network_policy_preserves_exact_regex_allowlist_entries() {
+        let entry = r"^rupload\.facebook\.com$".to_string();
+        let req = HubNetworkPolicy::allowlist(vec![entry.clone()]);
+        let ceil = HubNetworkPolicy::allowlist(vec![entry.clone()]);
+        let clamped = clamp_network_policy(&req, &ceil);
+        assert_eq!(clamped, HubNetworkPolicy::allowlist(vec![entry]));
     }
 }

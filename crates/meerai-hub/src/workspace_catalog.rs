@@ -143,6 +143,11 @@ const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
         "Search persisted workspace memories.",
     ),
     (
+        "memory-get",
+        WorkspaceToolEffect::Read,
+        "Fetch one persisted memory note by id.",
+    ),
+    (
         "memory-save",
         WorkspaceToolEffect::Write,
         "Save durable facts and conventions to workspace memory.",
@@ -929,10 +934,17 @@ impl HubRunner {
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let name = req.name.trim();
         let ws_path = Path::new(&canonical);
-        let (config, _, _, _) = load_workspace_only_config(ws_path);
+        let (config, mcp_hash, _, _) = load_workspace_only_config(ws_path);
+        let was_trusted = self.workspace_mcp_is_trusted(ws_path, mcp_hash.as_deref());
         let Some(server) = config.server(name) else {
             return Err(HubError::NotFound(format!("MCP server '{name}' not found")));
         };
+        if !was_trusted {
+            return Err(HubError::Forbidden(
+                "workspace MCP configuration is not trusted yet; approve MCP trust before storing credentials"
+                    .to_string(),
+            ));
+        }
         let cred = if let Some(token) = req
             .bearer_token
             .as_deref()
@@ -965,7 +977,9 @@ impl HubRunner {
             };
             upsert_workspace_server(ws_path, &updated)
                 .map_err(|err| HubError::BadRequest(err.to_string()))?;
-            let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+            if was_trusted {
+                let _ = trust_workspace_mcp_in_store(ws_path, &self.store);
+            }
         }
 
         let vault_key = mcp_vault_key(&canonical, name);

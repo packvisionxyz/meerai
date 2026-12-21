@@ -255,6 +255,7 @@ class ServerConfig {
     this.exposure = ExposureMode.localOnly,
     this.bindAddr,
     this.publicOrigins = const [],
+    this.corsAllowedOrigins = const [],
     this.auth = const ServerAuthConfig(),
     this.defaultWorkspace,
     this.autostartServer = false,
@@ -266,6 +267,7 @@ class ServerConfig {
   final ExposureMode exposure;
   final String? bindAddr;
   final List<String> publicOrigins;
+  final List<String> corsAllowedOrigins;
   final ServerAuthConfig auth;
   final String? defaultWorkspace;
   final bool autostartServer;
@@ -288,6 +290,7 @@ class ServerConfig {
     String? bindAddr,
     bool clearBindAddr = false,
     List<String>? publicOrigins,
+    List<String>? corsAllowedOrigins,
     ServerAuthConfig? auth,
     String? defaultWorkspace,
     bool clearDefaultWorkspace = false,
@@ -300,6 +303,7 @@ class ServerConfig {
       exposure: exposure ?? this.exposure,
       bindAddr: clearBindAddr ? null : (bindAddr ?? this.bindAddr),
       publicOrigins: publicOrigins ?? this.publicOrigins,
+      corsAllowedOrigins: corsAllowedOrigins ?? this.corsAllowedOrigins,
       auth: auth ?? this.auth,
       defaultWorkspace: clearDefaultWorkspace
           ? null
@@ -356,6 +360,22 @@ class ServerConfig {
       }
     }
 
+    final normalizedCorsOrigins = <String>[];
+    for (final origin in corsAllowedOrigins) {
+      if (origin.contains('*')) {
+        errors.add('CORS allowed origin "$origin" must not contain a wildcard.');
+        continue;
+      }
+      final norm = normalizePublicOrigin(origin);
+      if (norm == null || !norm.startsWith('https://')) {
+        errors.add(
+          'Invalid CORS allowed origin "$origin". Expected an exact https:// origin with no path.',
+        );
+      } else {
+        normalizedCorsOrigins.add(norm);
+      }
+    }
+
     switch (exposure) {
       case ExposureMode.localOnly:
         if (parsedBind != null && !parsedBind.isLoopback) {
@@ -366,6 +386,11 @@ class ServerConfig {
         if (normalizedOrigins.isNotEmpty) {
           errors.add(
             'Public origins require "Behind tunnel / reverse proxy" or "Remote server" exposure.',
+          );
+        }
+        if (normalizedCorsOrigins.isNotEmpty) {
+          errors.add(
+            'CORS allowed origins require "Behind tunnel / reverse proxy" or "Remote server" exposure.',
           );
         }
       case ExposureMode.localTunnel:
@@ -437,6 +462,28 @@ class ServerConfig {
       }
     }
 
+    final corsOrigins = <String>[];
+    final corsOriginsNode = doc['cors_allowed_origins'];
+    if (corsOriginsNode is YamlList) {
+      for (final item in corsOriginsNode) {
+        final str = item?.toString().trim() ?? '';
+        if (str.isNotEmpty) {
+          if (str.contains('*')) {
+            throw FormatException(
+              'Invalid CORS allowed origin in server.yml: $str',
+            );
+          }
+          final norm = normalizePublicOrigin(str);
+          if (norm == null || !norm.startsWith('https://')) {
+            throw FormatException(
+              'Invalid CORS allowed origin in server.yml: $str',
+            );
+          }
+          corsOrigins.add(norm);
+        }
+      }
+    }
+
     final bindRaw = doc['bind_addr']?.toString().trim();
     final workspaceRaw = doc['default_workspace']?.toString().trim();
     final authNode = doc['auth'];
@@ -446,6 +493,7 @@ class ServerConfig {
       exposure: ExposureMode.fromWire(doc['exposure']?.toString()),
       bindAddr: bindRaw == null || bindRaw.isEmpty ? null : bindRaw,
       publicOrigins: origins,
+      corsAllowedOrigins: corsOrigins,
       auth: authNode is YamlMap
           ? ServerAuthConfig.fromYamlMap(authNode)
           : const ServerAuthConfig(),
@@ -467,6 +515,13 @@ class ServerConfig {
     if (publicOrigins.isNotEmpty) {
       buf.writeln('public_origins:');
       for (final origin in publicOrigins) {
+        final norm = normalizePublicOrigin(origin) ?? origin.trim();
+        buf.writeln('  - ${_yamlScalar(norm)}');
+      }
+    }
+    if (corsAllowedOrigins.isNotEmpty) {
+      buf.writeln('cors_allowed_origins:');
+      for (final origin in corsAllowedOrigins) {
         final norm = normalizePublicOrigin(origin) ?? origin.trim();
         buf.writeln('  - ${_yamlScalar(norm)}');
       }
@@ -509,6 +564,7 @@ class ServerConfig {
         other.exposure == exposure &&
         other.bindAddr == bindAddr &&
         _listEquals(other.publicOrigins, publicOrigins) &&
+        _listEquals(other.corsAllowedOrigins, corsAllowedOrigins) &&
         other.auth == auth &&
         other.defaultWorkspace == defaultWorkspace &&
         other.autostartServer == autostartServer &&
@@ -522,6 +578,7 @@ class ServerConfig {
         exposure,
         bindAddr,
         Object.hashAll(publicOrigins),
+        Object.hashAll(corsAllowedOrigins),
         auth,
         defaultWorkspace,
         autostartServer,
@@ -531,34 +588,78 @@ class ServerConfig {
 }
 
 class ServerConfigRepository {
-  const ServerConfigRepository(this.path);
+  ServerConfigRepository(this.path);
 
   final String path;
+  String? _lastLoadError;
+
+  static int _tempCounter = 0;
+  static final Map<String, Future<void>> _saveQueues = <String, Future<void>>{};
+
+  String? get lastLoadError => _lastLoadError;
 
   Future<ServerConfig?> load() async {
+    _lastLoadError = null;
     final file = File(path);
     if (!await file.exists()) return null;
-    final raw = await file.readAsString();
-    return ServerConfig.fromYaml(raw);
+    try {
+      final raw = await file.readAsString();
+      return ServerConfig.fromYaml(raw);
+    } catch (err) {
+      _lastLoadError = 'Failed to parse server.yml: $err';
+      rethrow;
+    }
   }
 
-  Future<void> save(ServerConfig config) async {
+  Future<void> save(ServerConfig config) {
     final errors = config.validate();
     if (errors.isNotEmpty) {
-      throw FormatException(errors.first);
+      return Future<void>.error(FormatException(errors.first));
     }
+    return _enqueue(() => _writeAtomic(config));
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final key = p.normalize(p.absolute(path));
+    final previous = _saveQueues[key] ?? Future<void>.value();
+    final next = previous.catchError((Object _) {}).then((_) => action());
+    final done = next.then((_) {}, onError: (Object _) {});
+    _saveQueues[key] = done;
+    done.whenComplete(() {
+      if (identical(_saveQueues[key], done)) {
+        _saveQueues.remove(key);
+      }
+    });
+    return next;
+  }
+
+  Future<void> _writeAtomic(ServerConfig config) async {
     final dir = Directory(p.dirname(path));
     await dir.create(recursive: true);
 
-    final tempPath = '$path.tmp';
+    final tempPath =
+        '$path.$pid.${DateTime.now().microsecondsSinceEpoch}.${_tempCounter++}.tmp';
     final tempFile = File(tempPath);
-    await tempFile.writeAsString(config.toYaml(), flush: true);
-    if (!Platform.isWindows) {
-      await Process.run('chmod', ['600', tempPath]);
+    try {
+      await tempFile.writeAsString(config.toYaml(), flush: true);
+      await _ensurePrivateMode(tempFile);
+      await tempFile.rename(path);
+      await _ensurePrivateMode(File(path));
+    } catch (_) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
     }
-    await tempFile.rename(path);
-    if (!Platform.isWindows) {
-      await Process.run('chmod', ['600', path]);
+  }
+
+  static Future<void> _ensurePrivateMode(File file) async {
+    if (Platform.isWindows) return;
+    final stat = await file.stat();
+    if ((stat.mode & 0x1FF) != 0x180) {
+      await Process.run('chmod', ['600', file.path]);
     }
   }
 }

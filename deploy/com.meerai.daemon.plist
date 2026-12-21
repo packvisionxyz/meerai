@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.meerai.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/meerai</string>
+    <string>daemon</string>
+    <string>start</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/meerai/meerai</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MEERAI_SERVE_EXPOSURE</key>
+    <string>local_tunnel</string>
+    <key>MEERAI_SERVE_BIND</key>
+    <string>127.0.0.1</string>
+    <key>MEERAI_SERVE_PORT</key>
+    <string>28860</string>
+    <key>MEERAI_PUBLIC_ORIGINS</key>
+    <string>https://hub.example.com</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/meerai/meerai/logs/daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/meerai/meerai/logs/daemon.err.log</string>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>

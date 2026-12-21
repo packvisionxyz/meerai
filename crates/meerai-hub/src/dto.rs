@@ -19,6 +19,8 @@ pub struct HubRuntimeConfig {
     pub max_concurrent_runs: usize,
     #[serde(default = "default_max_workers")]
     pub max_workers: usize,
+    #[serde(default = "default_worker_idle_ttl_secs")]
+    pub default_worker_idle_ttl_secs: u64,
     #[serde(default = "default_max_chain_depth")]
     pub max_chain_depth: u32,
     #[serde(default = "default_report_max_chars")]
@@ -54,6 +56,7 @@ impl Default for HubRuntimeConfig {
         Self {
             max_concurrent_runs: default_max_concurrent_runs(),
             max_workers: default_max_workers(),
+            default_worker_idle_ttl_secs: default_worker_idle_ttl_secs(),
             max_chain_depth: default_max_chain_depth(),
             report_max_chars: default_report_max_chars(),
             approval_stale_secs: default_deadline(),
@@ -81,6 +84,8 @@ pub struct ApiErrorBody {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceOverviewDto {
     pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,17 +375,6 @@ pub struct WorkerTemplateDto {
     pub instructions: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeedStarterWorkersRequest {
-    pub workspace: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SeedStarterWorkersResponse {
-    pub workspace: String,
-    pub created: Vec<HubAgent>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecisionAction {
@@ -444,6 +438,12 @@ pub struct SessionEventsResponse {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
     pub entries: Vec<LiveEntry>,
     pub streaming_text: String,
     pub streaming_reasoning: String,
@@ -523,7 +523,12 @@ pub struct InboxActionResponse {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateTriggerRequest {
+    #[serde(default)]
     pub agent_id: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub target_worker_type: Option<String>,
     pub kind: HubTriggerKind,
     pub spec: String,
     pub prompt: String,
@@ -571,6 +576,8 @@ pub struct ToggleTriggerRequest {
 pub struct UpdateTriggerRequest {
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub target_worker_type: Option<Option<String>>,
     #[serde(default)]
     pub spec: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -778,6 +785,8 @@ pub enum HubSseEvent {
         only_acknowledged: bool,
     },
     InboxUpdated,
+    ProvidersUpdated,
+    ResyncRequired,
     McpOauthPending {
         workspace: String,
         server: String,
@@ -1407,6 +1416,10 @@ fn default_max_workers() -> usize {
     16
 }
 
+fn default_worker_idle_ttl_secs() -> u64 {
+    300
+}
+
 fn default_max_chain_depth() -> u32 {
     8
 }
@@ -1492,9 +1505,57 @@ pub struct DecideHubEnvRequest {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerTypeSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub tool_profile: HubToolProfile,
+    pub approval_mode: String,
+    pub workspace_isolation: HubWorkspaceIsolation,
+    pub notify_manager: HubNotifyMode,
+    pub builtin: bool,
+    pub active_workers: usize,
+    pub memory_count: usize,
+    #[serde(default)]
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateThreadRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnWorkerTypeRequest {
+    pub workspace: String,
+    pub worker_type: String,
+    #[serde(default)]
+    pub instructions_extra: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub idle_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWorkerTypePromptRequest {
+    pub workspace: String,
+    pub worker_type: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SaveHubMemoryRequest {
     pub workspace: String,
+    #[serde(default)]
+    pub scope: Option<String>,
     #[serde(default)]
     pub id: Option<String>,
     pub kind: String,
@@ -1507,6 +1568,8 @@ pub struct SaveHubMemoryRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PinHubMemoryRequest {
     pub workspace: String,
+    #[serde(default)]
+    pub scope: Option<String>,
     pub pinned: bool,
 }
 
@@ -1514,6 +1577,8 @@ pub struct PinHubMemoryRequest {
 pub struct SummarizeAndDeleteSessionRequest {
     #[serde(default)]
     pub focus: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1545,6 +1610,8 @@ pub struct SummarizeAndDeleteSessionOutcome {
 pub struct CompactHubBrainRequest {
     pub workspace: String,
     #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
     pub include_pinned: bool,
     #[serde(default)]
     pub focus: Option<String>,
@@ -1553,6 +1620,7 @@ pub struct CompactHubBrainRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrainCompactionInput {
     pub workspace: String,
+    pub scope: Option<String>,
     pub include_pinned: bool,
     pub focus: Option<String>,
     pub provider: Option<String>,

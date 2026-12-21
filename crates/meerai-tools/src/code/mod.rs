@@ -43,40 +43,38 @@ pub(crate) fn cap_tool_output(text: String, max_bytes: usize) -> String {
 #[derive(Clone, Debug)]
 pub struct CodeTools {
     workspace_root: PathBuf,
-    writable_roots: Vec<PathBuf>,
-    readable_roots: Vec<PathBuf>,
-    sensitive_env_vars: Vec<String>,
     allowed_tools: Option<Vec<&'static str>>,
-    allow_sensitive_files: bool,
-    extra_read_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
-    extra_write_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+    readable_roots: Vec<PathBuf>,
+    writable_roots: Vec<PathBuf>,
+    dynamic_roots: meerai_core::SharedPathRoots,
     execution_world: Arc<dyn ExecutionWorld>,
-    require_sandbox: bool,
-    strict_env: bool,
     network_policy: meerai_core::network::NetworkPolicy,
     network_policy_resolver: Option<crate::world::SharedNetworkPolicyResolver>,
     env_resolver: Option<crate::world::SharedEnvResolver>,
+    sensitive_env_vars: Vec<String>,
+    allow_sensitive_files: bool,
+    require_sandbox: bool,
+    strict_env: bool,
 }
 
 impl CodeTools {
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: workspace_root.into(),
-            writable_roots: Vec::new(),
-            readable_roots: Vec::new(),
-            sensitive_env_vars: Vec::new(),
             allowed_tools: None,
-            allow_sensitive_files: false,
-            extra_read_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
-            extra_write_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
+            readable_roots: Vec::new(),
+            writable_roots: Vec::new(),
+            dynamic_roots: meerai_core::SharedPathRoots::new(),
             execution_world: Arc::new(HostWorld::with_warning(
                 "no ExecutionWorld injected; using host execution with path guards only",
             )),
-            require_sandbox: false,
-            strict_env: false,
             network_policy: meerai_core::network::NetworkPolicy::Deny,
             network_policy_resolver: None,
             env_resolver: None,
+            sensitive_env_vars: Vec::new(),
+            allow_sensitive_files: false,
+            require_sandbox: false,
+            strict_env: false,
         }
     }
 
@@ -186,25 +184,28 @@ impl CodeTools {
         &self.readable_roots
     }
 
+    pub fn effective_readable_roots(&self) -> Vec<PathBuf> {
+        self.dynamic_roots.effective_read(&self.readable_roots)
+    }
+
+    pub fn effective_writable_roots(&self) -> Vec<PathBuf> {
+        self.dynamic_roots.effective_write(&self.writable_roots)
+    }
+
+    pub fn set_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.dynamic_roots.replace_extra(read_roots, write_roots);
+    }
+
+    pub fn set_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.dynamic_roots.replace_policy(read_roots, write_roots);
+    }
+
     pub fn extra_read_roots(&self) -> Vec<PathBuf> {
-        let mut combined = self
-            .extra_read_roots
-            .read()
-            .map(|roots| roots.clone())
-            .unwrap_or_default();
-        for root in self.extra_write_roots() {
-            if !combined.contains(&root) {
-                combined.push(root);
-            }
-        }
-        combined
+        self.dynamic_roots.extra_read_roots()
     }
 
     pub fn extra_write_roots(&self) -> Vec<PathBuf> {
-        self.extra_write_roots
-            .read()
-            .map(|roots| roots.clone())
-            .unwrap_or_default()
+        self.dynamic_roots.extra_write_roots()
     }
 
     pub fn extra_roots(&self) -> Vec<PathBuf> {
@@ -212,19 +213,11 @@ impl CodeTools {
     }
 
     pub fn add_extra_read_root(&self, root: &std::path::Path) {
-        if let Ok(mut roots) = self.extra_read_roots.write()
-            && !roots.iter().any(|existing| existing == root)
-        {
-            roots.push(root.to_path_buf());
-        }
+        self.dynamic_roots.add_extra_read(root);
     }
 
     pub fn add_extra_write_root(&self, root: &std::path::Path) {
-        if let Ok(mut roots) = self.extra_write_roots.write()
-            && !roots.iter().any(|existing| existing == root)
-        {
-            roots.push(root.to_path_buf());
-        }
+        self.dynamic_roots.add_extra_write(root);
     }
 
     pub fn add_extra_root(&self, root: &std::path::Path) {
@@ -435,6 +428,14 @@ impl Toolset for CodeTools {
 
     fn grant_write_path_root(&self, root: &std::path::Path) {
         self.add_extra_write_root(root);
+    }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.set_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.set_policy_path_roots(read_roots, write_roots);
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

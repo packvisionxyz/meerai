@@ -649,6 +649,9 @@ impl SessionTab {
             AgentEvent::TurnActivityUpdated { activity } => {
                 self.live_turn_activity = Some(activity);
             }
+            AgentEvent::TitleUpdated { title } => {
+                self.title = normalize_tab_title(title);
+            }
             AgentEvent::LoopContinued { turn, max_turns } => {
                 self.transcript.push(TranscriptEntry::System {
                     text: format!("Loop continues (turn {turn}/{max_turns})"),

@@ -435,18 +435,29 @@ fn build_untracked_or_fallback_diff(
     display_path: &str,
     status: &str,
 ) -> FileDiffView {
+    let is_added = status == "??" || status.to_ascii_uppercase().starts_with('A');
     match fs::read_to_string(full_path) {
         Ok(content) => {
             let mut rows = Vec::new();
             for (idx, line) in content.lines().enumerate() {
-                rows.push(DiffRow {
-                    kind: DiffRowKind::Added,
-                    left: None,
-                    right: Some(DiffCell {
-                        line_no: Some(idx + 1),
-                        text: line.to_string(),
-                    }),
-                });
+                let text = line.to_string();
+                let cell = DiffCell {
+                    line_no: Some(idx + 1),
+                    text,
+                };
+                if is_added {
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::Added,
+                        left: None,
+                        right: Some(cell),
+                    });
+                } else {
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::Context,
+                        left: Some(cell.clone()),
+                        right: Some(cell),
+                    });
+                }
             }
             if rows.is_empty() {
                 rows.push(notice_row("(empty file)", "(empty file)"));
@@ -458,7 +469,7 @@ fn build_untracked_or_fallback_diff(
                     rows,
                 };
             }
-            let additions = rows.len();
+            let additions = if is_added { rows.len() } else { 0 };
             FileDiffView {
                 path: display_path.to_string(),
                 status: status.to_string(),
@@ -844,6 +855,30 @@ mod tests {
         assert_eq!(deleted.additions, 0);
         assert_eq!(deleted.deletions, 1);
 
+        let untracked = build_file_diff(&root, "notes.md", "??");
+        assert_eq!(untracked.additions, 1);
+        assert_eq!(untracked.deletions, 0);
+        assert!(
+            untracked
+                .rows
+                .iter()
+                .all(|row| row.kind == DiffRowKind::Added)
+        );
+
+        let clean_root = temp_dir("git2-clean");
+        init_repo_with_commit(&clean_root, &[("clean.rs", "fn main() {}\n")]);
+        let unchanged = build_file_diff(&clean_root, "clean.rs", "V");
+        assert_eq!(unchanged.additions, 0);
+        assert_eq!(unchanged.deletions, 0);
+        assert!(!unchanged.rows.is_empty());
+        assert!(
+            unchanged
+                .rows
+                .iter()
+                .all(|row| row.kind == DiffRowKind::Context)
+        );
+
+        let _ = fs::remove_dir_all(&clean_root);
         let _ = fs::remove_dir_all(&root);
     }
 }

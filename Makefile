@@ -51,10 +51,10 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 .SILENT:
 
 .PHONY: build build-debug \
-	build-desktop-linux build-desktop-macos build-desktop-windows build-web build-web-core \
-	check ci clean clean-dist desktop-sidecar desktop-test dev fmt fmt-check format help \
-	install lint package prompt-lint run run-desktop run-desktop-linux run-desktop-macos \
-	run-desktop-windows run-web test verify watch sync-models models-check crate-boundaries
+	build-desktop-linux build-desktop-macos build-desktop-windows \
+	check ci clean clean-dist desktop-bridge desktop-bridge-release desktop-sidecar desktop-test dev fmt fmt-check format help \
+	install install-cli install-desktop lint package prompt-lint run run-desktop run-desktop-linux run-desktop-macos \
+	run-desktop-windows run-daemon test verify watch sync-models models-check crate-boundaries
 
 # =============================================================================
 # Help & Information
@@ -82,8 +82,8 @@ check: ## Check required toolchain commands
 run: ## Run the TUI locally in development mode (pass flags via ARGS="...")
 	cargo run -p $(BIN_PKG) -- tui $(ARGS)
 
-run-web: build-web ## Build the web bundle and run meerai web (pass flags via ARGS="...")
-	cargo run -p $(BIN_PKG) --features web -- web $(ARGS)
+run-daemon: ## Run the headless meerai API daemon (pass flags via ARGS="...")
+	cargo run -p $(BIN_PKG) --features daemon -- daemon start $(ARGS)
 
 watch: ## Watch source changes and rerun meerai (requires watchexec)
 	@command -v watchexec >/dev/null 2>&1 || { echo "Install watchexec first: cargo install watchexec-cli --locked"; exit 1; }
@@ -118,31 +118,48 @@ verify: ci ## Alias for ci, matching the CI "verify" job
 
 ##@ Desktop (Flutter Tray App)
 
-desktop-sidecar: build-web ## Build the debug meerai sidecar binary with web+hub support
-	cargo build -p $(BIN_PKG) --features web
+desktop-bridge: ## Build the native Rust FFI bridge library for meerai-desktop
+	cargo build --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
 
-run-desktop: desktop-sidecar ## Run the Flutter tray app on the current host OS (pass flags via DESKTOP_ARGS="...")
+desktop-bridge-release: ## Build the release native Rust FFI bridge library for meerai-desktop
+	cargo build --release --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
+
+desktop-sidecar: ## Build the debug meerai sidecar binary with daemon+hub support
+	cargo build -p $(BIN_PKG) --features daemon
+
+run-desktop: desktop-sidecar desktop-bridge ## Run the Flutter desktop app on the current host OS (pass flags via DESKTOP_ARGS="...")
 	@device=""; \
+	ext="so"; prefix="lib"; \
 	if [ "$(OS)" = "Windows_NT" ]; then \
-		device="windows"; \
+		device="windows"; ext="dll"; prefix=""; \
 	elif [ "$(UNAME_S)" = "Darwin" ]; then \
-		device="macos"; \
+		device="macos"; ext="dylib"; \
 	else \
 		device="linux"; \
 	fi; \
-	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)$(BIN_EXT)" $(FLUTTER) run -d "$$device" $(DESKTOP_ARGS)
+	bridge_lib="$(CURDIR)/$(DESKTOP_DIR)/rust/target/debug/$${prefix}meerai_desktop_bridge.$${ext}"; \
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)$(BIN_EXT)" MEERAI_BRIDGE_LIB="$$bridge_lib" $(FLUTTER) run -d "$$device" $(DESKTOP_ARGS)
 
-run-desktop-macos: desktop-sidecar ## Run the Flutter tray app on macOS (pass flags via DESKTOP_ARGS="...")
-	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" $(FLUTTER) run -d macos $(DESKTOP_ARGS)
+run-desktop-macos: desktop-sidecar desktop-bridge ## Run the Flutter desktop app on macOS (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" MEERAI_BRIDGE_LIB="$(CURDIR)/$(DESKTOP_DIR)/rust/target/debug/libmeerai_desktop_bridge.dylib" $(FLUTTER) run -d macos $(DESKTOP_ARGS)
 
-run-desktop-linux: desktop-sidecar ## Run the Flutter tray app on Linux (pass flags via DESKTOP_ARGS="...")
-	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" $(FLUTTER) run -d linux $(DESKTOP_ARGS)
+run-desktop-linux: desktop-sidecar desktop-bridge ## Run the Flutter desktop app on Linux (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME)" MEERAI_BRIDGE_LIB="$(CURDIR)/$(DESKTOP_DIR)/rust/target/debug/libmeerai_desktop_bridge.so" $(FLUTTER) run -d linux $(DESKTOP_ARGS)
 
-run-desktop-windows: desktop-sidecar ## Run the Flutter tray app on Windows (pass flags via DESKTOP_ARGS="...")
-	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME).exe" $(FLUTTER) run -d windows $(DESKTOP_ARGS)
+run-desktop-windows: desktop-sidecar desktop-bridge ## Run the Flutter desktop app on Windows (pass flags via DESKTOP_ARGS="...")
+	cd $(DESKTOP_DIR) && MEERAI_BIN="$(CURDIR)/target/debug/$(BIN_NAME).exe" MEERAI_BRIDGE_LIB="$(CURDIR)/$(DESKTOP_DIR)/rust/target/debug/meerai_desktop_bridge.dll" $(FLUTTER) run -d windows $(DESKTOP_ARGS)
 
-desktop-test: ## Run Flutter analyze and unit/widget tests in meerai-desktop
-	cd $(DESKTOP_DIR) && $(FLUTTER) pub get && $(FLUTTER) analyze && $(FLUTTER) test
+desktop-test: desktop-bridge desktop-bridge-release ## Run Rust bridge tests, Flutter analyze, and unit/widget tests in meerai-desktop
+	cargo test --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
+	@ext="so"; \
+	prefix="lib"; \
+	if [ "$(OS)" = "Windows_NT" ]; then \
+		ext="dll"; prefix=""; \
+	elif [ "$(UNAME_S)" = "Darwin" ]; then \
+		ext="dylib"; \
+	fi; \
+	bridge_lib="$(CURDIR)/$(DESKTOP_DIR)/rust/target/debug/$${prefix}meerai_desktop_bridge.$${ext}"; \
+	cd $(DESKTOP_DIR) && MEERAI_BRIDGE_LIB="$$bridge_lib" $(FLUTTER) pub get && MEERAI_BRIDGE_LIB="$$bridge_lib" $(FLUTTER) analyze && MEERAI_BRIDGE_LIB="$$bridge_lib" $(FLUTTER) test
 
 build-desktop-macos: ## Build the macOS release desktop bundle (SwiftPM, no CocoaPods)
 	cd $(DESKTOP_DIR) && $(FLUTTER) build macos --release
@@ -167,12 +184,6 @@ build: ## Build release binary (optional target=<triple>, e.g. target=x86_64-unk
 build-debug: ## Build debug binary
 	cargo build -p $(BIN_PKG) $(ARGS)
 
-build-web: ## Build the React + Wasm browser bundle into target/web (pass flags via WEB_ARGS="...")
-	python3 scripts/build-web.py $(WEB_ARGS)
-
-build-web-core: ## Build only the meerai-web-core Wasm package for Vite HMR dev
-	python3 scripts/build-web.py --core-only $(WEB_ARGS)
-
 sync-models: ## Regenerate crates/meerai-common/models.yml from models.dev (pass flags via MODELS_ARGS="...")
 	python3 scripts/sync-models.py $(MODELS_ARGS)
 
@@ -187,13 +198,30 @@ models-check: ## Fail when crates/meerai-common/models.yml is stale (needs netwo
 	fi; \
 	echo "models.yml is up to date"
 
-install: build-web ## Build the hub+web release binary and install it locally, replacing the installed version
-	cargo install --path $(BIN_PKG) --locked --force --features web --target-dir target $(if $(target),--target $(target),) $(ARGS)
-	@echo "Installed $(BIN_NAME) from $(BIN_PKG) with the web feature"
+install-cli: ## Build and install the hub+api+TUI release binary locally
+	cargo install --path $(BIN_PKG) --locked --force --features daemon --target-dir target $(if $(target),--target $(target),) $(ARGS)
+	@echo "Installed $(BIN_NAME) from $(BIN_PKG) with the daemon feature"
 
-package: build-web ## Build and package the web-enabled archive + SHA256 into dist/ (optional target=<triple>)
+install-desktop: desktop-bridge-release ## Build and install the desktop app locally with embedded sidecar and bridge
+	@command -v $(FLUTTER) >/dev/null 2>&1 || { echo "error: $(FLUTTER) is not installed" >&2; exit 1; }
+	cargo build --release --locked -p $(BIN_PKG) --features daemon $(if $(target),--target $(target),) $(ARGS)
+	@if [ "$(OS)" = "Windows_NT" ]; then \
+		platform="windows"; ext="dll"; prefix=""; \
+	elif [ "$(UNAME_S)" = "Darwin" ]; then \
+		platform="macos"; ext="dylib"; prefix="lib"; \
+	else \
+		platform="linux"; ext="so"; prefix="lib"; \
+	fi; \
+	sidecar_bin="$(CURDIR)/target/$(if $(target),$(target)/,)release/$(BIN_NAME)$(BIN_EXT)"; \
+	bridge_lib="$(CURDIR)/$(DESKTOP_DIR)/rust/target/release/$${prefix}meerai_desktop_bridge.$${ext}"; \
+	(cd $(DESKTOP_DIR) && $(FLUTTER) build "$$platform" --release); \
+	bash "$(CURDIR)/$(DESKTOP_DIR)/packaging/install_local.sh" "$$sidecar_bin" "$$bridge_lib" "$(DESKTOP_APP_DIR)"
+
+install: install-cli install-desktop ## Install both the TUI/daemon binary and the desktop app locally
+
+package: ## Build and package the api-enabled archive + SHA256 into dist/ (optional target=<triple>)
 	@mkdir -p $(DIST_DIR)
-	cargo build --release --locked -p $(BIN_PKG) --features web --target $(BUILD_TARGET) $(ARGS)
+	cargo build --release --locked -p $(BIN_PKG) --features daemon --target $(BUILD_TARGET) $(ARGS)
 	@ARCHIVE_BASE="$(BIN_NAME)-$(BUILD_TARGET)"; \
 	if [[ "$(BUILD_TARGET)" == *windows* ]]; then \
 		ARCHIVE="$$ARCHIVE_BASE.zip"; \

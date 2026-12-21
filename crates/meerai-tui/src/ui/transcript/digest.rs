@@ -1,19 +1,39 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ActivityCounter {
+    count: usize,
+    active: bool,
+}
+
+impl ActivityCounter {
+    fn record(&mut self, active: bool) {
+        self.count += 1;
+        self.active |= active;
+    }
+
+    fn count(self) -> usize {
+        self.count
+    }
+
+    fn format(self, gerund: &str, singular: &str, plural: &str) -> Option<String> {
+        match self.count {
+            0 => None,
+            n if self.active => Some(format!("{gerund} {n}")),
+            1 => Some(format!("1 {singular}")),
+            n => Some(format!("{n} {plural}")),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TurnDigest {
-    pub(super) commands: usize,
-    pub(super) commands_active: bool,
-    pub(super) tools: usize,
-    pub(super) tools_active: bool,
-    pub(super) reads: usize,
-    pub(super) reads_active: bool,
-    pub(super) edits: usize,
-    pub(super) edits_active: bool,
-    pub(super) agents: usize,
-    pub(super) agents_active: bool,
-    pub(super) thoughts: usize,
-    pub(super) thoughts_active: bool,
+    pub(super) commands: ActivityCounter,
+    pub(super) tools: ActivityCounter,
+    pub(super) reads: ActivityCounter,
+    pub(super) edits: ActivityCounter,
+    pub(super) agents: ActivityCounter,
+    pub(super) thoughts: ActivityCounter,
 }
 
 impl TurnDigest {
@@ -23,73 +43,32 @@ impl TurnDigest {
         }
         let active = matches!(status, ToolCallStatus::Proposed | ToolCallStatus::Running);
         match name {
-            "code-shell" | "sac-run_script" => {
-                self.commands += 1;
-                self.commands_active |= active;
-            }
-            "code-read_file" => {
-                self.reads += 1;
-                self.reads_active |= active;
-            }
-            "code-write_file" | "code-edit_file" => {
-                self.edits += 1;
-                self.edits_active |= active;
-            }
-            "subagent-run" | "acp-run" => {
-                self.agents += 1;
-                self.agents_active |= active;
-            }
-            _ => {
-                self.tools += 1;
-                self.tools_active |= active;
-            }
+            "code-shell" | "sac-run_script" => self.commands.record(active),
+            "code-read_file" => self.reads.record(active),
+            "code-write_file" | "code-edit_file" => self.edits.record(active),
+            "subagent-run" | "acp-run" => self.agents.record(active),
+            _ => self.tools.record(active),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.commands + self.tools + self.reads + self.edits + self.agents + self.thoughts == 0
+        self.commands.count()
+            + self.tools.count()
+            + self.reads.count()
+            + self.edits.count()
+            + self.agents.count()
+            + self.thoughts.count()
+            == 0
     }
 
     fn summary(&self) -> String {
-        fn part(
-            count: usize,
-            active: bool,
-            gerund: &str,
-            singular: &str,
-            plural: &str,
-        ) -> Option<String> {
-            match count {
-                0 => None,
-                n if active => Some(format!("{gerund} {n}")),
-                1 => Some(format!("1 {singular}")),
-                n => Some(format!("{n} {plural}")),
-            }
-        }
         [
-            part(
-                self.commands,
-                self.commands_active,
-                "Running",
-                "command",
-                "commands",
-            ),
-            part(self.tools, self.tools_active, "Calling", "tool", "tools"),
-            part(self.reads, self.reads_active, "Reading", "read", "reads"),
-            part(self.edits, self.edits_active, "Editing", "edit", "edits"),
-            part(
-                self.agents,
-                self.agents_active,
-                "Delegating",
-                "agent",
-                "agents",
-            ),
-            part(
-                self.thoughts,
-                self.thoughts_active,
-                "Thinking",
-                "thought",
-                "thoughts",
-            ),
+            self.commands.format("Running", "command", "commands"),
+            self.tools.format("Calling", "tool", "tools"),
+            self.reads.format("Reading", "read", "reads"),
+            self.edits.format("Editing", "edit", "edits"),
+            self.agents.format("Delegating", "agent", "agents"),
+            self.thoughts.format("Thinking", "thought", "thoughts"),
         ]
         .into_iter()
         .flatten()
@@ -145,8 +124,7 @@ pub(super) fn segment_transcript(transcript: &[TranscriptEntry]) -> Vec<Transcri
                     digest: TurnDigest::default(),
                     items: Vec::new(),
                 });
-                group.digest.thoughts += 1;
-                group.digest.thoughts_active |= *streaming;
+                group.digest.thoughts.record(*streaming);
                 group.items.push(DigestItem::Reasoning(idx));
             }
             TranscriptEntry::ToolCall(tc) => {
@@ -164,11 +142,10 @@ pub(super) fn segment_transcript(transcript: &[TranscriptEntry]) -> Vec<Transcri
                     digest: TurnDigest::default(),
                     items: Vec::new(),
                 });
-                group.digest.agents += 1;
-                group.digest.agents_active |= matches!(
+                group.digest.agents.record(matches!(
                     sub.status,
                     ToolCallStatus::Proposed | ToolCallStatus::Running
-                );
+                ));
                 group.items.push(DigestItem::Subagent(idx));
             }
             TranscriptEntry::Assistant { reasoning, .. } => {
@@ -178,7 +155,7 @@ pub(super) fn segment_transcript(transcript: &[TranscriptEntry]) -> Vec<Transcri
                         digest: TurnDigest::default(),
                         items: Vec::new(),
                     });
-                    group.digest.thoughts += 1;
+                    group.digest.thoughts.record(false);
                     group.items.push(DigestItem::Reasoning(idx));
                 }
                 flush(&mut segments, &mut current);

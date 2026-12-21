@@ -142,6 +142,7 @@ Each fact has one owning document. Others link to it.
 | [browser-ui.md](browser-ui.md) | Local browser companion: `meerai web` host, protocol, server, React client, parity status, build, security rules, remaining polish. |
 | [design-tokens.md](design-tokens.md) | Cross-platform design tokens, typography, radii, elevation, flat card anatomy, and component parity for Web, Host, and Flutter desktop. |
 | [hub-ui-revamp-plan.md](hub-ui-revamp-plan.md) | Hub UI revamp record: unified attention model, shared primitives, collapsible board lanes, and routes. |
+| [hub-v2-flutter-desktop-plan.md](hub-v2-flutter-desktop-plan.md) | Hub v2 and standalone Flutter desktop plan: web UI archival, ephemeral/scheduled workers, per-worker-type memory, FRB bridge, remote-ready API, and two-mode app phases. |
 | [hub-delegation-hardening-plan.md](hub-delegation-hardening-plan.md) | Hub delegation hardening: run controls, `hub-ops` manager thread, child permissions/cost, and atomic `hub_ingress`. |
 | [desktop-and-remote-access.md](desktop-and-remote-access.md) | Planned desktop tray/app shell, persistent server/daemon lifecycle, and single-operator remote URL / Cloudflare Access exposure. |
 | [agent-vs-hub.md](agent-vs-hub.md) | Agent and Hub profile split: shared components, isolated stores and vaults, `<workspace>/.meerai/` behavior per mode, profile invariants. |

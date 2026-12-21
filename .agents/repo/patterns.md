@@ -11,10 +11,10 @@ Reference implementations a reviewer compares against. Rules and invariants live
 - Shared versions and workspace metadata live in root `Cargo.toml` under `[workspace.dependencies]`
   and `[workspace.package]`, inherited with `{ workspace = true }`.
 - `scripts/check-crate-boundaries.py` enforces direct dependencies: `meerai-tui` forbids
-  `meerai-acp`, `meerai-hub`, `meerai-mcp`, `meerai-providers`, `meerai-tools`, `meerai-web`;
-  `meerai-hub` forbids `meerai-tui`, `meerai-web`, `hyper`, `ratatui`, `crossterm`;
-  `meerai-commands` has no dependencies; `meerai-web-protocol` allows only `serde` and `ts-rs`;
-  `meerai-web-core` allows only `comrak`, `meerai-commands`, `serde`, `serde_json`, `wasm-bindgen`.
+  `meerai-acp`, `meerai-hub`, `meerai-mcp`, `meerai-providers`, `meerai-tools`, `meerai-daemon`;
+  `meerai-hub` forbids `meerai-tui`, `meerai-daemon`, `hyper`, `ratatui`, `crossterm`;
+  `meerai-commands` has no dependencies; `meerai-protocol` allows only `serde`;
+  `meerai-daemon-core` allows only `comrak`, `meerai-commands`, `serde`, `serde_json`, `wasm-bindgen`.
 
 ## Tool definitions (`meerai-core`, `meerai-macros`, `meerai-tools`)
 

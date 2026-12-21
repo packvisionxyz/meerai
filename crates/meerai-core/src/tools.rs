@@ -274,6 +274,20 @@ pub trait Toolset: Send + Sync {
         self.grant_path_root(root);
     }
 
+    fn replace_extra_path_roots(
+        &self,
+        _read_roots: &[std::path::PathBuf],
+        _write_roots: &[std::path::PathBuf],
+    ) {
+    }
+
+    fn replace_policy_path_roots(
+        &self,
+        _read_roots: &[std::path::PathBuf],
+        _write_roots: &[std::path::PathBuf],
+    ) {
+    }
+
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError>;
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
@@ -287,6 +301,123 @@ pub trait Toolset: Send + Sync {
         args: &str,
     ) -> Result<ToolRun, ToolError> {
         self.invoke_structured(fn_name, args).await
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct PathRootsState {
+    policy_read: Option<Vec<std::path::PathBuf>>,
+    policy_write: Option<Vec<std::path::PathBuf>>,
+    extra_read: Vec<std::path::PathBuf>,
+    extra_write: Vec<std::path::PathBuf>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SharedPathRoots(std::sync::Arc<std::sync::RwLock<PathRootsState>>);
+
+impl SharedPathRoots {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_extra_read(&self, root: &std::path::Path) {
+        if let Ok(mut state) = self.0.write()
+            && !state.extra_read.iter().any(|existing| existing == root)
+        {
+            state.extra_read.push(root.to_path_buf());
+        }
+    }
+
+    pub fn add_extra_write(&self, root: &std::path::Path) {
+        if let Ok(mut state) = self.0.write()
+            && !state.extra_write.iter().any(|existing| existing == root)
+        {
+            state.extra_write.push(root.to_path_buf());
+        }
+    }
+
+    pub fn extra_read_roots(&self) -> Vec<std::path::PathBuf> {
+        let Ok(state) = self.0.read() else {
+            return Vec::new();
+        };
+        let mut combined = state.extra_read.clone();
+        push_unique(&mut combined, &state.extra_write);
+        combined
+    }
+
+    pub fn extra_write_roots(&self) -> Vec<std::path::PathBuf> {
+        self.0
+            .read()
+            .map(|state| state.extra_write.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn replace_extra(&self, read: &[std::path::PathBuf], write: &[std::path::PathBuf]) {
+        if let Ok(mut state) = self.0.write() {
+            state.extra_read = read.to_vec();
+            state.extra_write = write.to_vec();
+        }
+    }
+
+    pub fn replace_policy(&self, read: &[std::path::PathBuf], write: &[std::path::PathBuf]) {
+        if let Ok(mut state) = self.0.write() {
+            state.policy_read = Some(read.to_vec());
+            state.policy_write = Some(write.to_vec());
+        }
+    }
+
+    pub fn effective_read(&self, base: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+        let Ok(state) = self.0.read() else {
+            return base.to_vec();
+        };
+        let mut combined = state
+            .policy_read
+            .clone()
+            .unwrap_or_else(|| base.to_vec());
+        push_unique(&mut combined, &state.extra_read);
+        push_unique(&mut combined, &state.extra_write);
+        combined
+    }
+
+    pub fn effective_write(&self, base: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+        let Ok(state) = self.0.read() else {
+            return base.to_vec();
+        };
+        let mut combined = state
+            .policy_write
+            .clone()
+            .unwrap_or_else(|| base.to_vec());
+        push_unique(&mut combined, &state.extra_write);
+        combined
+    }
+
+    pub fn effective_read_or_write(&self, base: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+        let Ok(state) = self.0.read() else {
+            return base.to_vec();
+        };
+        let mut combined = if state.policy_read.is_some() || state.policy_write.is_some() {
+            let mut roots = Vec::new();
+            if let Some(read) = &state.policy_read {
+                push_unique(&mut roots, read);
+            }
+            if let Some(write) = &state.policy_write {
+                push_unique(&mut roots, write);
+            }
+            roots
+        } else {
+            base.to_vec()
+        };
+        push_unique(&mut combined, &state.extra_read);
+        push_unique(&mut combined, &state.extra_write);
+        combined
+    }
+}
+
+fn push_unique(target: &mut Vec<std::path::PathBuf>, source: &[std::path::PathBuf]) {
+    for root in source {
+        if !target.contains(root) {
+            target.push(root.clone());
+        }
     }
 }
 

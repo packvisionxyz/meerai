@@ -7,7 +7,84 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* file_drop_channel;
+  gboolean file_drag_active;
+  gint last_drag_x;
+  gint last_drag_y;
 };
+
+static gboolean on_drag_motion(GtkWidget* widget, GdkDragContext* context,
+                               gint x, gint y, guint time, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->last_drag_x = x;
+  self->last_drag_y = y;
+  gdk_drag_status(context, GDK_ACTION_COPY, time);
+  if (self->file_drop_channel != nullptr) {
+    const gchar* method = self->file_drag_active ? "dragUpdated" : "dragEntered";
+    self->file_drag_active = TRUE;
+    g_autoptr(FlValue) payload = fl_value_new_map();
+    fl_value_set_string_take(payload, "x", fl_value_new_float(static_cast<double>(x)));
+    fl_value_set_string_take(payload, "y", fl_value_new_float(static_cast<double>(y)));
+    fl_value_set_string_take(payload, "count", fl_value_new_int(0));
+    fl_value_set_string_take(payload, "hasDirectory", fl_value_new_bool(FALSE));
+    fl_method_channel_invoke_method(self->file_drop_channel, method, payload,
+                                    nullptr, nullptr, nullptr);
+  }
+  return TRUE;
+}
+
+static void on_drag_leave(GtkWidget* widget, GdkDragContext* context,
+                          guint time, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->file_drag_active = FALSE;
+  if (self->file_drop_channel != nullptr) {
+    fl_method_channel_invoke_method(self->file_drop_channel, "dragExited",
+                                    nullptr, nullptr, nullptr, nullptr);
+  }
+}
+
+static gboolean on_drag_drop(GtkWidget* widget, GdkDragContext* context,
+                             gint x, gint y, guint time, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->last_drag_x = x;
+  self->last_drag_y = y;
+  GdkAtom target = gdk_atom_intern_static_string("text/uri-list");
+  gtk_drag_get_data(widget, context, target, time);
+  return TRUE;
+}
+
+static void on_drag_data_received(GtkWidget* widget, GdkDragContext* context,
+                                  gint x, gint y, GtkSelectionData* data,
+                                  guint info, guint time, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->file_drag_active = FALSE;
+  gchar** uris = gtk_selection_data_get_uris(data);
+  gboolean success = FALSE;
+  if (uris != nullptr && self->file_drop_channel != nullptr) {
+    g_autoptr(FlValue) paths = fl_value_new_list();
+    for (int i = 0; uris[i] != nullptr; ++i) {
+      gchar* filename = g_filename_from_uri(uris[i], nullptr, nullptr);
+      if (filename != nullptr && filename[0] != '\0') {
+        fl_value_append_take(paths, fl_value_new_string(filename));
+        success = TRUE;
+      }
+      g_free(filename);
+    }
+    if (success) {
+      g_autoptr(FlValue) payload = fl_value_new_map();
+      fl_value_set_string(payload, "paths", paths);
+      fl_value_set_string_take(payload, "x", fl_value_new_float(static_cast<double>(x)));
+      fl_value_set_string_take(payload, "y", fl_value_new_float(static_cast<double>(y)));
+      fl_method_channel_invoke_method(self->file_drop_channel, "filesDropped",
+                                      payload, nullptr, nullptr, nullptr);
+    } else {
+      fl_method_channel_invoke_method(self->file_drop_channel, "dragExited",
+                                      nullptr, nullptr, nullptr, nullptr);
+    }
+  }
+  g_strfreev(uris);
+  gtk_drag_finish(context, success, FALSE, time);
+}
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
@@ -19,6 +96,15 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows != nullptr) {
+    GtkWindow* existing = GTK_WINDOW(windows->data);
+    gtk_widget_show(GTK_WIDGET(existing));
+    gtk_window_deiconify(existing);
+    gtk_window_present(existing);
+    return;
+  }
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
@@ -55,6 +141,25 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  FlEngine* engine = fl_view_get_engine(view);
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_clear_object(&self->file_drop_channel);
+  self->file_drop_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "meerai/file_drop",
+      FL_METHOD_CODEC(codec));
+  self->file_drag_active = FALSE;
+
+  static const GtkTargetEntry drop_targets[] = {
+      {const_cast<gchar*>("text/uri-list"), 0, 0},
+  };
+  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_MOTION, drop_targets, 1,
+                    GDK_ACTION_COPY);
+  g_signal_connect(view, "drag-motion", G_CALLBACK(on_drag_motion), self);
+  g_signal_connect(view, "drag-leave", G_CALLBACK(on_drag_leave), self);
+  g_signal_connect(view, "drag-drop", G_CALLBACK(on_drag_drop), self);
+  g_signal_connect(view, "drag-data-received",
+                   G_CALLBACK(on_drag_data_received), self);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -101,6 +206,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->file_drop_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
@@ -123,7 +229,12 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
-  return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+  return MY_APPLICATION(g_object_new(
+      my_application_get_type(), "application-id", APPLICATION_ID, "flags",
+#if GLIB_CHECK_VERSION(2, 74, 0)
+      G_APPLICATION_DEFAULT_FLAGS,
+#else
+      G_APPLICATION_FLAGS_NONE,
+#endif
+      nullptr));
 }

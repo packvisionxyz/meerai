@@ -7,16 +7,16 @@ mod acp_cmd;
 mod auth_cmd;
 mod cli;
 mod config_cmd;
+#[cfg(feature = "daemon")]
+mod daemon_cmd;
 mod headless;
 mod hooks_cmd;
-#[cfg(feature = "web")]
+#[cfg(feature = "daemon")]
 mod instruction_writer;
 mod sessions_cmd;
 mod store_cmd;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "web")]
-mod web_cmd;
 
 use std::io::{self, IsTerminal};
 use std::path::Path;
@@ -54,7 +54,7 @@ use meerai_engine::{
     build_workspace_toolsets, build_workspace_toolsets_for_profile, resolve_session_model,
     split_session_model,
 };
-#[cfg(any(feature = "tui", feature = "web"))]
+#[cfg(any(feature = "tui", feature = "daemon"))]
 use meerai_host::{Backend, OpenedSession, SessionRegistry};
 use meerai_policy::{ApprovalMode, parse_approval_mode};
 use meerai_providers::secrets::default_secret_store;
@@ -65,7 +65,7 @@ use meerai_tools::search_as_code::ScriptRuntime;
 use meerai_tui::{TuiLaunchConfig, transcript_from_events};
 
 use auth_cmd::run_auth;
-use cli::{CliSubcommand, DaemonCommand, WebStartCommand, help_text, parse_args};
+use cli::{CliSubcommand, DaemonCommand, DaemonStartCommand, help_text, parse_args};
 use headless::{run_headless, run_headless_channels};
 use hooks_cmd::run_hooks;
 #[cfg(feature = "tui")]
@@ -366,37 +366,35 @@ async fn main() -> Result<()> {
         Some(CliSubcommand::Daemon(DaemonCommand::Config { json })) => {
             return run_daemon_config(*json);
         }
-        #[cfg(feature = "web")]
+        #[cfg(feature = "daemon")]
         Some(CliSubcommand::Daemon(DaemonCommand::Status { json })) => {
-            return web_cmd::run_daemon_status(*json);
+            return daemon_cmd::run_daemon_status(*json);
         }
-        #[cfg(feature = "web")]
+        #[cfg(feature = "daemon")]
         Some(CliSubcommand::Daemon(DaemonCommand::Stop)) => {
-            return web_cmd::run_daemon_stop().await;
+            return daemon_cmd::run_daemon_stop().await;
         }
-        #[cfg(feature = "web")]
+        #[cfg(feature = "daemon")]
         Some(CliSubcommand::Daemon(DaemonCommand::Secret(secret_cmd))) => {
-            return web_cmd::run_daemon_secret(secret_cmd.clone());
+            return daemon_cmd::run_daemon_secret(secret_cmd.clone());
         }
-        #[cfg(not(feature = "web"))]
+        #[cfg(not(feature = "daemon"))]
         Some(CliSubcommand::Daemon(
             DaemonCommand::Status { .. } | DaemonCommand::Stop | DaemonCommand::Secret(_),
         )) => {
-            bail!("meerai daemon requires a build with the `web` feature enabled");
+            bail!("meerai daemon requires a build with the `daemon` feature enabled");
         }
         _ => {}
     }
 
-    let web_cmd_ref = match cli.subcommand.as_ref() {
-        Some(CliSubcommand::Web(cmd)) | Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => {
-            Some(cmd)
-        }
+    let daemon_cmd_ref = match cli.subcommand.as_ref() {
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => Some(cmd.as_ref()),
         _ => None,
     };
-    let is_web = web_cmd_ref.is_some();
-    #[cfg(not(feature = "web"))]
-    if is_web {
-        bail!("meerai web/daemon requires a build with the `web` feature enabled");
+    let is_daemon = daemon_cmd_ref.is_some();
+    #[cfg(not(feature = "daemon"))]
+    if is_daemon {
+        bail!("meerai daemon requires a build with the `daemon` feature enabled");
     }
 
     if let Some(CliSubcommand::Sessions(command)) = cli.subcommand.as_ref() {
@@ -406,7 +404,7 @@ async fn main() -> Result<()> {
     let paths = RuntimePaths::resolve(RuntimeProfile::Agent);
     let config_dir = paths.config_dir.clone().or_else(default_config_dir);
     let data_dir = paths.data_dir.clone().or_else(default_data_dir);
-    let workspace_root = resolve_launch_workspace(web_cmd_ref, config_dir.as_deref())?;
+    let workspace_root = resolve_launch_workspace(daemon_cmd_ref, config_dir.as_deref())?;
     let project_root = find_project_root(&workspace_root);
 
     if let Some(CliSubcommand::Acp(command)) = cli.subcommand.as_ref() {
@@ -492,13 +490,13 @@ async fn main() -> Result<()> {
     }
 
     if cli.prompt.is_none()
-        && !is_web
+        && !is_daemon
         && (!io::stdin().is_terminal() || !io::stdout().is_terminal())
     {
         bail!("no terminal detected; use --prompt \"...\" for headless mode (see --help)");
     }
     #[cfg(not(feature = "tui"))]
-    if cli.prompt.is_none() && !is_web {
+    if cli.prompt.is_none() && !is_daemon {
         bail!("this build has no TUI support; use --prompt \"...\" for headless mode");
     }
 
@@ -587,10 +585,8 @@ async fn main() -> Result<()> {
     let session_config = SessionConfig::new(workspace_root.clone());
     #[cfg(feature = "tui")]
     let (reuse_empty, restore_ids) = if cli.prompt.is_none()
-        && !is_web
-        && !cli.continue_session
-        && cli.resume.is_none()
-        && cli.fork.is_none()
+        && !is_daemon
+        && matches!(cli.session, cli::SessionSelection::New)
     {
         let restored = meerai_common::settings::open_store_for_config_dir(config_dir.as_deref())
             .map(|store| meerai_tui::tabs::restored_tabs_for(&store, &workspace_root))
@@ -618,34 +614,44 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "tui"))]
     let (reuse_empty, restore_ids): (Option<SessionId>, Vec<SessionId>) = (None, Vec::new());
 
-    let web_without_session = is_web
-        && cli.prompt.is_none()
-        && !cli.continue_session
-        && cli.resume.is_none()
-        && cli.fork.is_none();
+    let daemon_without_session =
+        is_daemon && cli.prompt.is_none() && matches!(cli.session, cli::SessionSelection::New);
 
-    let session = if cli.continue_session {
-        let root = default_sessions_root();
-        let id = continue_session_id(&root).await?;
-        Session::open(&session_config, id, workspace_root.clone()).await?
-    } else if let Some(raw) = cli.resume.as_deref() {
-        let id = SessionId::parse(raw)?;
-        Session::open(&session_config, id, workspace_root.clone()).await?
-    } else if let Some(raw) = cli.fork.as_deref() {
-        let root = default_sessions_root();
-        fork_session(&root, &workspace_root, raw, None).await?
-    } else if web_without_session {
-        Session::memory(SessionId::new(), workspace_root.clone())
-    } else if let Some(id) = reuse_empty {
-        match Session::open(&session_config, id, workspace_root.clone()).await {
-            Ok(session) => session,
-            Err(_) => {
+    let session = match &cli.session {
+        cli::SessionSelection::Continue => {
+            let root = default_sessions_root();
+            let id = continue_session_id(&root).await?;
+            Session::open(&session_config, id, workspace_root.clone()).await?
+        }
+        cli::SessionSelection::Resume(raw) => {
+            let id = SessionId::parse(raw)?;
+            Session::open(&session_config, id, workspace_root.clone()).await?
+        }
+        cli::SessionSelection::Fork(raw) => {
+            let root = default_sessions_root();
+            fork_session(&root, &workspace_root, raw, None).await?
+        }
+        cli::SessionSelection::New if daemon_without_session => {
+            Session::memory(SessionId::new(), workspace_root.clone())
+        }
+        cli::SessionSelection::New => {
+            if let Some(id) = reuse_empty {
+                match Session::open(&session_config, id, workspace_root.clone()).await {
+                    Ok(session) => session,
+                    Err(_) => {
+                        Session::open_or_create(
+                            &session_config,
+                            SessionId::new(),
+                            workspace_root.clone(),
+                        )
+                        .await?
+                    }
+                }
+            } else {
                 Session::open_or_create(&session_config, SessionId::new(), workspace_root.clone())
                     .await?
             }
         }
-    } else {
-        Session::open_or_create(&session_config, SessionId::new(), workspace_root.clone()).await?
     };
 
     let stored = session.meta();
@@ -701,7 +707,7 @@ async fn main() -> Result<()> {
             .unwrap_or(approval_mode)
     };
     let _ = session.set_approval_mode(approval_mode.label()).await;
-    if !web_without_session {
+    if !daemon_without_session {
         prune_empty_sessions(session.id(), &restore_ids).await;
         auto_prune_sessions(&settings, session.id(), &restore_ids).await;
     }
@@ -710,10 +716,16 @@ async fn main() -> Result<()> {
     if use_acp && matches!(approval_mode, ApprovalMode::Plan) {
         bail!("ACP cannot run in plan mode; the external agent cannot be made read-only");
     }
-    if use_acp && (cli.continue_session || cli.resume.is_some()) && !session_is_acp {
+    if use_acp
+        && matches!(
+            cli.session,
+            cli::SessionSelection::Continue | cli::SessionSelection::Resume(_)
+        )
+        && !session_is_acp
+    {
         bail!("selected session is not an ACP session; remove --acp to resume it natively");
     }
-    let acp_start = if cli.fork.is_some() {
+    let acp_start = if matches!(cli.session, cli::SessionSelection::Fork(_)) {
         AcpStart::New
     } else {
         session
@@ -841,13 +853,42 @@ async fn main() -> Result<()> {
     let sandbox_kind = execution_world.kind().to_string();
     let sandbox_warning = execution_world.warning().map(str::to_string);
 
+    let extra_external_dirs: Vec<meerai_common::settings::ExternalDirSetting> = cli
+        .extra_dirs
+        .iter()
+        .filter_map(|entry| {
+            let raw = entry.path.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let expanded = if raw == "~" {
+                meerai_core::env::home_dir()?
+            } else if let Some(rest) = raw.strip_prefix("~/") {
+                meerai_core::env::home_dir()?.join(rest)
+            } else {
+                let path = Path::new(raw);
+                if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    workspace_root.join(path)
+                }
+            };
+            Some(meerai_common::settings::ExternalDirSetting {
+                path: expanded.display().to_string(),
+                access: entry.access,
+            })
+        })
+        .collect();
+
+    let mut host_settings = settings.clone();
+    host_settings.external_dirs = extra_external_dirs;
     let host = Arc::new(SessionHost {
         paths: paths.clone(),
         workspace_root: workspace_root.clone(),
         session_config,
         runtime: runtime.clone(),
         secrets: secrets.clone(),
-        settings: settings.clone(),
+        settings: host_settings,
         user_settings: std::sync::Mutex::new(user_settings.clone()),
         streamer: Arc::new(ProviderStreamer::new(
             runtime.clone(),
@@ -873,6 +914,9 @@ async fn main() -> Result<()> {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
 
     let explicit_system_override =
@@ -912,7 +956,7 @@ async fn main() -> Result<()> {
         std::process::exit(exit_code);
     }
 
-    #[cfg(any(feature = "tui", feature = "web"))]
+    #[cfg(any(feature = "tui", feature = "daemon"))]
     let opened = if use_acp {
         host.build_acp_opened_session(session, stored_acp_preset.unwrap_or(AGY), acp_start)?
     } else {
@@ -968,15 +1012,21 @@ async fn main() -> Result<()> {
         }
     };
 
-    #[cfg(feature = "web")]
-    if let Some(web_cmd) = match cli.subcommand {
-        Some(CliSubcommand::Web(cmd)) | Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => {
-            Some(cmd)
-        }
+    #[cfg(feature = "daemon")]
+    if let Some(daemon_cmd) = match cli.subcommand {
+        Some(CliSubcommand::Daemon(DaemonCommand::Start(cmd))) => Some(*cmd),
         _ => None,
     } {
-        let opened = (!web_without_session).then_some(opened);
-        return web_cmd::run_web(web_cmd, host, opened, &paths, cli.provider, cli.model).await;
+        let opened = (!daemon_without_session).then_some(opened);
+        return daemon_cmd::run_daemon_start(
+            daemon_cmd,
+            host,
+            opened,
+            &paths,
+            cli.provider,
+            cli.model,
+        )
+        .await;
     }
 
     #[cfg(feature = "tui")]
@@ -1038,13 +1088,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    #[cfg(not(any(feature = "tui", feature = "web")))]
+    #[cfg(not(any(feature = "tui", feature = "daemon")))]
     {
         let _ = session;
         let _ = initial_system;
         Ok(())
     }
-    #[cfg(all(not(feature = "tui"), feature = "web"))]
+    #[cfg(all(not(feature = "tui"), feature = "daemon"))]
     {
         let _ = opened;
         let _ = restore_ids;
@@ -1057,18 +1107,17 @@ async fn main() -> Result<()> {
 }
 
 fn resolve_launch_workspace(
-    web_cmd: Option<&WebStartCommand>,
+    daemon_cmd: Option<&DaemonStartCommand>,
     config_dir: Option<&Path>,
 ) -> Result<std::path::PathBuf> {
-    if let Some(cmd) = web_cmd {
+    if let Some(cmd) = daemon_cmd {
         if let Some(explicit) = &cmd.workspace {
             if !explicit.is_dir() {
                 bail!("workspace directory does not exist: {}", explicit.display());
             }
             return Ok(explicit.clone());
         }
-        if cmd.is_daemon
-            && let Some(dir) = config_dir
+        if let Some(dir) = config_dir
             && let Some(cfg) = load_server_config(dir)?
             && let Some(default_ws) = cfg.default_workspace
         {

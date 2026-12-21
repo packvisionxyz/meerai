@@ -21,6 +21,9 @@ impl AppState {
                     KeyCode::Char('n') if has_ctrl => {
                         self.open_custom_provider(None);
                     }
+                    KeyCode::Char('f') if has_ctrl => {
+                        self.open_hf_models(None, HfModalReturn::ProviderSelect);
+                    }
                     KeyCode::Char('e') if has_ctrl => {
                         let highlighted = providers
                             .get(selected.min(providers.len().saturating_sub(1)))
@@ -584,6 +587,583 @@ impl AppState {
                 }
                 true
             }
+            ActiveModal::LlamaServerStopConfirm => {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                        self.llama_server_busy = true;
+                        self.pending_session_actions
+                            .push(PendingSessionAction::StopLlamaServer);
+                        self.open_model_input();
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                        self.open_model_input();
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::LlamaServerStopConfirm);
+                    }
+                }
+                true
+            }
+            ActiveModal::LlamaServerLogs { mut scroll } => {
+                let max_fallback = self
+                    .llama_server_status
+                    .as_ref()
+                    .map(|status| status.recent_logs.len().saturating_sub(1))
+                    .unwrap_or(0);
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.open_model_input();
+                    }
+                    KeyCode::Char('r') => {
+                        self.pending_session_actions
+                            .push(PendingSessionAction::LoadLlamaServerStatus);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::Char('o') => {
+                        if let Some(dir) = self
+                            .llama_server_status
+                            .as_ref()
+                            .and_then(|s| s.cache_dir.as_deref())
+                        {
+                            match meerai_host::open_local_directory(std::path::Path::new(dir)) {
+                                Ok(()) => {
+                                    self.status_notice = Some(format!("Opened {dir}"));
+                                }
+                                Err(err) => {
+                                    self.status_notice =
+                                        Some(format!("Could not open cache folder: {err}"));
+                                }
+                            }
+                        } else {
+                            self.status_notice =
+                                Some("Cache directory is not available".to_string());
+                        }
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::Char('c') => {
+                        let initial = self
+                            .llama_server_status
+                            .as_ref()
+                            .and_then(|s| s.cache_dir_override.as_deref())
+                            .unwrap_or("")
+                            .to_string();
+                        self.modal = Some(ActiveModal::LlamaServerCacheInput {
+                            input: TextInput::new(initial),
+                            error: None,
+                        });
+                    }
+                    KeyCode::Char('x') => {
+                        self.modal = Some(ActiveModal::LlamaServerCacheCleanConfirm);
+                    }
+                    KeyCode::Char('d') => {
+                        self.open_hf_models(None, HfModalReturn::LlamaServerLogs);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        scroll = scroll.min(max_fallback).saturating_sub(1);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        scroll = scroll.min(max_fallback).saturating_add(1);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::PageUp => {
+                        scroll = scroll.min(max_fallback).saturating_sub(10);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::PageDown => {
+                        scroll = scroll.min(max_fallback).saturating_add(10);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: 0 });
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll });
+                    }
+                }
+                true
+            }
+            ActiveModal::LlamaServerCacheInput {
+                mut input,
+                mut error,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                    }
+                    _ => match handle_text_key(&mut input, key, 256, false, false) {
+                        TextAction::Submit => {
+                            let raw = input.trim();
+                            let arg = (!raw.is_empty()).then_some(raw);
+                            match meerai_common::llama_cpp::validate_cache_dir_override(arg) {
+                                Ok(normalized) => {
+                                    let notice = if normalized.is_some() {
+                                        "Saving LLAMA_CACHE override..."
+                                    } else {
+                                        "Clearing LLAMA_CACHE override..."
+                                    };
+                                    self.pending_session_actions.push(
+                                        PendingSessionAction::SetLlamaServerCacheDir {
+                                            cache_dir: normalized,
+                                        },
+                                    );
+                                    self.status_notice = Some(notice.to_string());
+                                    self.modal =
+                                        Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                                }
+                                Err(err) => {
+                                    error = Some(err.to_string());
+                                    self.modal =
+                                        Some(ActiveModal::LlamaServerCacheInput { input, error });
+                                }
+                            }
+                        }
+                        TextAction::Edited => {
+                            error = None;
+                            self.modal = Some(ActiveModal::LlamaServerCacheInput { input, error });
+                        }
+                        TextAction::Ignored => {
+                            self.modal = Some(ActiveModal::LlamaServerCacheInput { input, error });
+                        }
+                    },
+                }
+                true
+            }
+            ActiveModal::LlamaServerCacheCleanConfirm => {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                        self.pending_session_actions
+                            .push(PendingSessionAction::CleanLlamaServerCache);
+                        self.status_notice = Some("Cleaning llama-server cache...".to_string());
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::LlamaServerCacheCleanConfirm);
+                    }
+                }
+                true
+            }
+            ActiveModal::LlamaPresetDeleteConfirm { model_id } => {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                        self.pending_session_actions.push(
+                            PendingSessionAction::RemoveLlamaServerModel {
+                                model_id: model_id.clone(),
+                            },
+                        );
+                        self.status_notice =
+                            Some(format!("Removing [{model_id}] from models.ini..."));
+                        self.open_model_input();
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                        self.open_model_input();
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::LlamaPresetDeleteConfirm { model_id });
+                    }
+                }
+                true
+            }
+            ActiveModal::HfDirInput {
+                mut input,
+                mut error,
+                return_to,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.open_hf_models(None, return_to);
+                    }
+                    _ => match handle_text_key(&mut input, key, 256, false, false) {
+                        TextAction::Submit => {
+                            let raw = input.trim();
+                            let arg = (!raw.is_empty()).then_some(raw);
+                            match meerai_common::hf::validate_dir_override(arg) {
+                                Ok(normalized) => {
+                                    let notice = if normalized.is_some() {
+                                        "Saving HF download directory override..."
+                                    } else {
+                                        "Clearing HF download directory override..."
+                                    };
+                                    self.pending_session_actions.push(
+                                        PendingSessionAction::SetHfDownloadDir {
+                                            download_dir: normalized,
+                                        },
+                                    );
+                                    self.status_notice = Some(notice.to_string());
+                                    self.open_hf_models(None, return_to);
+                                }
+                                Err(err) => {
+                                    error = Some(err.to_string());
+                                    self.modal = Some(ActiveModal::HfDirInput {
+                                        input,
+                                        error,
+                                        return_to,
+                                    });
+                                }
+                            }
+                        }
+                        TextAction::Edited => {
+                            error = None;
+                            self.modal = Some(ActiveModal::HfDirInput {
+                                input,
+                                error,
+                                return_to,
+                            });
+                        }
+                        TextAction::Ignored => {
+                            self.modal = Some(ActiveModal::HfDirInput {
+                                input,
+                                error,
+                                return_to,
+                            });
+                        }
+                    },
+                }
+                true
+            }
+            ActiveModal::HfModelDeleteConfirm {
+                repo_id,
+                model_id,
+                return_to,
+            } => {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                        self.pending_session_actions
+                            .push(PendingSessionAction::DeleteHfModel {
+                                repo_id: repo_id.clone(),
+                            });
+                        self.status_notice = Some(format!("Deleting local HF repo {repo_id}..."));
+                        self.open_hf_models(None, return_to);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                        self.open_hf_models(None, return_to);
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::HfModelDeleteConfirm {
+                            repo_id,
+                            model_id,
+                            return_to,
+                        });
+                    }
+                }
+                true
+            }
+            ActiveModal::HfModels {
+                mut tab,
+                mut selected,
+                mut repo,
+                mut include,
+                mut target_dir,
+                mut field,
+                mut error,
+                mut scroll,
+                return_to,
+            } => {
+                let running = self
+                    .hf_download_status
+                    .as_ref()
+                    .is_some_and(|s| s.state.is_running());
+                let models: Vec<meerai_common::hf::HfLocalModel> = self
+                    .hf_library
+                    .as_ref()
+                    .map(|l| l.models.clone())
+                    .unwrap_or_default();
+                let close_or_return = |app: &mut AppState| match return_to {
+                    HfModalReturn::None => app.modal = None,
+                    HfModalReturn::ProviderSelect => app.open_provider_select(),
+                    HfModalReturn::ModelInput => app.open_model_input(),
+                    HfModalReturn::LlamaServerLogs => {
+                        app.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                    }
+                };
+
+                if tab == HfModalTab::Download && running {
+                    let max_fallback = self
+                        .hf_download_status
+                        .as_ref()
+                        .map(|s| s.recent_logs.len().saturating_sub(1))
+                        .unwrap_or(0);
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            close_or_return(self);
+                            return true;
+                        }
+                        KeyCode::Char('1') => {
+                            tab = HfModalTab::Library;
+                        }
+                        KeyCode::Char('r') => {
+                            self.pending_session_actions
+                                .push(PendingSessionAction::LoadHfDownloadStatus);
+                        }
+                        KeyCode::Char('x') => {
+                            self.pending_session_actions
+                                .push(PendingSessionAction::CancelHfDownload);
+                            self.status_notice =
+                                Some("Cancelling Hugging Face download...".to_string());
+                            scroll = usize::MAX;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            scroll = scroll.min(max_fallback).saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            scroll = scroll.min(max_fallback).saturating_add(1);
+                        }
+                        KeyCode::PageUp => {
+                            scroll = scroll.min(max_fallback).saturating_sub(10);
+                        }
+                        KeyCode::PageDown => {
+                            scroll = scroll.min(max_fallback).saturating_add(10);
+                        }
+                        KeyCode::Home | KeyCode::Char('g') => {
+                            scroll = 0;
+                        }
+                        KeyCode::End | KeyCode::Char('G') => {
+                            scroll = usize::MAX;
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(ActiveModal::HfModels {
+                        tab,
+                        selected,
+                        repo,
+                        include,
+                        target_dir,
+                        field,
+                        error,
+                        scroll,
+                        return_to,
+                    });
+                    return true;
+                }
+
+                if tab == HfModalTab::Library {
+                    let clamped_sel = if models.is_empty() {
+                        0
+                    } else {
+                        selected.min(models.len() - 1)
+                    };
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            close_or_return(self);
+                            return true;
+                        }
+                        KeyCode::Char('d') | KeyCode::Char('2') | KeyCode::Tab => {
+                            tab = HfModalTab::Download;
+                            error = None;
+                        }
+                        KeyCode::Char('r') => {
+                            self.pending_session_actions
+                                .push(PendingSessionAction::LoadHfModels);
+                            self.pending_session_actions
+                                .push(PendingSessionAction::LoadHfDownloadStatus);
+                        }
+                        KeyCode::Char('c') => {
+                            let initial = self
+                                .hf_library
+                                .as_ref()
+                                .and_then(|l| l.download_dir_override.clone())
+                                .unwrap_or_default();
+                            self.modal = Some(ActiveModal::HfDirInput {
+                                input: TextInput::new(initial),
+                                error: None,
+                                return_to,
+                            });
+                            return true;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            if !models.is_empty() {
+                                selected = if clamped_sel == 0 {
+                                    models.len() - 1
+                                } else {
+                                    clamped_sel - 1
+                                };
+                            }
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            if !models.is_empty() {
+                                selected = (clamped_sel + 1) % models.len();
+                            }
+                        }
+                        KeyCode::Char('a') => {
+                            if let Some(model) = models.get(clamped_sel) {
+                                let preset = meerai_common::llama_cpp::LlamaCppModelPreset {
+                                    id: model.id.clone(),
+                                    model: Some(model.model_path.clone()),
+                                    shard: (!model.shards.is_empty())
+                                        .then(|| model.shards.join(",")),
+                                    mmproj: model.mmproj_path.clone(),
+                                    ..Default::default()
+                                };
+                                self.pending_session_actions
+                                    .push(PendingSessionAction::UpsertLlamaServerModel { preset });
+                                self.status_notice =
+                                    Some(format!("Added [{}] to llama-cpp models.ini", model.id));
+                            }
+                        }
+                        KeyCode::Char('o') => {
+                            if let Some(model) = models.get(clamped_sel) {
+                                self.select_provider_and_model("ollama", &model.ollama_ref);
+                                self.status_notice = Some(format!(
+                                    "Selected ollama/{} (ensure pulled/served)",
+                                    model.ollama_ref
+                                ));
+                                self.modal = None;
+                                return true;
+                            }
+                        }
+                        KeyCode::Char('u') | KeyCode::Enter => {
+                            if let Some(model) = models.get(clamped_sel) {
+                                let active_provider = self.tab().active_provider.clone();
+                                let is_ollama = active_provider == "ollama"
+                                    || self
+                                        .runtime
+                                        .read()
+                                        .ok()
+                                        .and_then(|rt| {
+                                            rt.catalog
+                                                .provider(&active_provider)
+                                                .map(|p| p.adapter == "ollama")
+                                        })
+                                        .unwrap_or(false);
+                                if is_ollama {
+                                    self.select_provider_and_model(
+                                        &active_provider,
+                                        &model.ollama_ref,
+                                    );
+                                } else {
+                                    self.select_provider_and_model(&active_provider, &model.id);
+                                }
+                                self.modal = None;
+                                return true;
+                            }
+                        }
+                        KeyCode::Char('x') => {
+                            if let Some(model) = models.get(clamped_sel) {
+                                if model.source == meerai_common::hf::HfModelSource::LocalDir {
+                                    self.modal = Some(ActiveModal::HfModelDeleteConfirm {
+                                        repo_id: model.repo_id.clone(),
+                                        model_id: model.id.clone(),
+                                        return_to,
+                                    });
+                                    return true;
+                                }
+                                error = Some(
+                                    "Only local-models downloads can be deleted here.".to_string(),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(ActiveModal::HfModels {
+                        tab,
+                        selected,
+                        repo,
+                        include,
+                        target_dir,
+                        field,
+                        error,
+                        scroll,
+                        return_to,
+                    });
+                    return true;
+                }
+
+                match key.code {
+                    KeyCode::Esc => {
+                        if running {
+                            close_or_return(self);
+                        } else {
+                            tab = HfModalTab::Library;
+                            error = None;
+                            self.modal = Some(ActiveModal::HfModels {
+                                tab,
+                                selected,
+                                repo,
+                                include,
+                                target_dir,
+                                field,
+                                error,
+                                scroll,
+                                return_to,
+                            });
+                        }
+                        return true;
+                    }
+                    KeyCode::Tab => {
+                        field = (field + 1) % 3;
+                    }
+                    KeyCode::BackTab => {
+                        field = (field + 2) % 3;
+                    }
+                    KeyCode::Char('l') if has_ctrl => {
+                        tab = HfModalTab::Library;
+                        error = None;
+                    }
+                    _ => {
+                        let active = match field {
+                            0 => &mut repo,
+                            1 => &mut include,
+                            _ => &mut target_dir,
+                        };
+                        match handle_text_key(active, key, 256, false, false) {
+                            TextAction::Submit => {
+                                let include_pats: Vec<String> = include
+                                    .text
+                                    .split(|c: char| c == ',' || c.is_whitespace())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                                let td = target_dir.trim();
+                                let req = meerai_common::hf::HfDownloadRequest {
+                                    repo_id: repo.trim().to_string(),
+                                    include: include_pats,
+                                    revision: None,
+                                    target_dir: (!td.is_empty()).then(|| td.to_string()),
+                                };
+                                match meerai_common::hf::validate_hf_download_request(&req) {
+                                    Ok(valid) => {
+                                        self.pending_session_actions.push(
+                                            PendingSessionAction::StartHfDownload {
+                                                request: valid,
+                                            },
+                                        );
+                                        self.status_notice =
+                                            Some("Starting Hugging Face download...".to_string());
+                                        error = None;
+                                        scroll = usize::MAX;
+                                    }
+                                    Err(err) => {
+                                        error = Some(err.to_string());
+                                    }
+                                }
+                            }
+                            TextAction::Edited => {
+                                error = None;
+                            }
+                            TextAction::Ignored => {}
+                        }
+                    }
+                }
+                self.modal = Some(ActiveModal::HfModels {
+                    tab,
+                    selected,
+                    repo,
+                    include,
+                    target_dir,
+                    field,
+                    error,
+                    scroll,
+                    return_to,
+                });
+                true
+            }
             ActiveModal::ModelInput {
                 mut input,
                 mut selected,
@@ -608,6 +1188,90 @@ impl AppState {
                         selected = None;
                         error = None;
                     }
+                    KeyCode::Char('r') if has_ctrl => {
+                        let provider = self.tab().active_provider.clone();
+                        let can_probe = self
+                            .runtime
+                            .read()
+                            .ok()
+                            .is_some_and(|rt| rt.can_probe_provider(&provider));
+                        if can_probe {
+                            self.model_probe = ModelProbeState::Probing;
+                            self.pending_session_actions.push(
+                                PendingSessionAction::ProbeProviderModels {
+                                    provider_id: provider.clone(),
+                                },
+                            );
+                            if provider == "llama-cpp" {
+                                self.pending_session_actions
+                                    .push(PendingSessionAction::LoadLlamaServerStatus);
+                            }
+                            self.status_notice = Some(format!("Probing {provider}..."));
+                        }
+                    }
+                    KeyCode::Char('f') if has_ctrl => {
+                        self.open_hf_models(None, HfModalReturn::ModelInput);
+                        return true;
+                    }
+                    KeyCode::Char('l') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
+                        self.pending_session_actions
+                            .push(PendingSessionAction::LoadLlamaServerStatus);
+                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                        return true;
+                    }
+                    KeyCode::Char('s') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
+                        if !self.llama_server_busy {
+                            match self.llama_server_status.as_ref().map(|s| s.state) {
+                                Some(
+                                    meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
+                                ) => {
+                                    self.modal = Some(ActiveModal::LlamaServerStopConfirm);
+                                    return true;
+                                }
+                                Some(
+                                    meerai_common::llama_cpp::LlamaServerRunState::RunningExternal,
+                                ) => {
+                                    self.status_notice = Some(
+                                        "llama-server is running externally; stop it in its own terminal"
+                                            .to_string(),
+                                    );
+                                }
+                                _ => {
+                                    self.llama_server_busy = true;
+                                    self.pending_session_actions
+                                        .push(PendingSessionAction::StartLlamaServer);
+                                    self.status_notice =
+                                        Some("Starting llama-server...".to_string());
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('a') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
+                        let target = highlighted.clone().or_else(|| {
+                            let typed = input.trim();
+                            (!typed.is_empty()).then(|| typed.to_string())
+                        });
+                        if let Some(model_id) = target {
+                            let ctx = meerai_common::providers::parse_context_window_tokens(
+                                context_window.trim(),
+                            )
+                            .ok()
+                            .flatten();
+                            self.pending_session_actions.push(
+                                PendingSessionAction::UpsertLlamaServerModel {
+                                    preset: meerai_common::llama_cpp::LlamaCppModelPreset {
+                                        id: model_id.clone(),
+                                        ctx_size: ctx,
+                                        ..Default::default()
+                                    },
+                                },
+                            );
+                            self.status_notice =
+                                Some(format!("Saving '{model_id}' to models.ini..."));
+                        } else {
+                            error = Some("Type or select a model id first".to_string());
+                        }
+                    }
                     KeyCode::Char('d') if has_ctrl && !editing_context => {
                         let target = highlighted.clone().or_else(|| {
                             let typed = input.trim();
@@ -621,6 +1285,12 @@ impl AppState {
                             } else {
                                 target_provider
                             };
+                            if provider_id == "llama-cpp" {
+                                self.modal = Some(ActiveModal::LlamaPresetDeleteConfirm {
+                                    model_id: target_model,
+                                });
+                                return true;
+                            }
                             self.settings
                                 .forget_provider_model(&provider_id, &target_model);
                             self.persist_settings();
@@ -715,12 +1385,17 @@ impl AppState {
                                     &target_model,
                                     window,
                                 );
+                                let probed_window = self
+                                    .probed_models
+                                    .get(&target_provider)
+                                    .and_then(|list| list.iter().find(|m| m.id == target_model))
+                                    .and_then(|m| m.context_window.or(m.n_ctx_train));
                                 {
                                     let mut rt = self.runtime.write().unwrap();
                                     rt.set_model_context_window(
                                         &target_provider,
                                         &target_model,
-                                        window,
+                                        window.or(probed_window),
                                     );
                                 }
                                 self.select_provider_and_model(&target_provider, &target_model);

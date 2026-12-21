@@ -14,7 +14,7 @@ void main() {
       expect(paths.dataDir, '/custom/data/meerai');
       expect(paths.hubDataDir, '/custom/data/meerai/hub');
       expect(paths.serverConfigPath, '/custom/cfg/meerai/server.yml');
-      expect(paths.webLockPath, '/custom/data/meerai/web.lock');
+      expect(paths.daemonLockPath, '/custom/data/meerai/daemon.lock');
       expect(paths.daemonLogPath, '/custom/data/meerai/logs/daemon.log');
     });
 

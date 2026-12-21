@@ -201,22 +201,50 @@ pub fn default_sensitive_rules() -> Vec<PermissionRule> {
 }
 
 #[derive(Debug)]
+struct RuleLayer<R, C> {
+    raw: Vec<R>,
+    compiled: Vec<C>,
+}
+
+impl<R, C> RuleLayer<R, C> {
+    fn new(raw: Vec<R>) -> Self {
+        Self {
+            raw,
+            compiled: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, raw: Vec<R>) {
+        self.raw = raw;
+    }
+
+    fn raw(&self) -> &[R] {
+        &self.raw
+    }
+
+    fn compiled(&self) -> &[C] {
+        &self.compiled
+    }
+}
+
+impl<R, C> Default for RuleLayer<R, C> {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
+#[derive(Debug)]
 pub struct PolicyEngine {
     mode: ApprovalMode,
     workspace_root: PathBuf,
-    extra_workspace_roots: Vec<PathBuf>,
-    default_rules: Vec<PermissionRule>,
-    rules: Vec<PermissionRule>,
-    agent_rules: Vec<PermissionRule>,
-    capability_allows: Vec<PermissionRule>,
-    tool_rules: Vec<ToolPermissionRule>,
-    dir_rules: Vec<DirPermissionRule>,
-    compiled_default_rules: Vec<CompiledRule>,
-    compiled_rules: Vec<CompiledRule>,
-    compiled_agent_rules: Vec<CompiledRule>,
-    compiled_capability_allows: Vec<CompiledRule>,
-    compiled_tool_rules: Vec<CompiledToolRule>,
-    compiled_dir_rules: Vec<CompiledDirRule>,
+    extra_roots: Vec<DirPermissionRule>,
+    session_artifact_owner: Option<String>,
+    default_rules: RuleLayer<PermissionRule, CompiledRule>,
+    rules: RuleLayer<PermissionRule, CompiledRule>,
+    agent_rules: RuleLayer<PermissionRule, CompiledRule>,
+    capability_allows: RuleLayer<PermissionRule, CompiledRule>,
+    tool_rules: RuleLayer<ToolPermissionRule, CompiledToolRule>,
+    dir_rules: RuleLayer<DirPermissionRule, CompiledDirRule>,
     grants: RwLock<Vec<CompiledGrant>>,
     warnings: RwLock<Vec<String>>,
 }
@@ -226,19 +254,14 @@ impl PolicyEngine {
         let mut engine = Self {
             mode,
             workspace_root: PathBuf::from("."),
-            extra_workspace_roots: Vec::new(),
-            default_rules: default_sensitive_rules(),
-            rules: Vec::new(),
-            agent_rules: Vec::new(),
-            capability_allows: Vec::new(),
-            tool_rules: Vec::new(),
-            dir_rules: Vec::new(),
-            compiled_default_rules: Vec::new(),
-            compiled_rules: Vec::new(),
-            compiled_agent_rules: Vec::new(),
-            compiled_capability_allows: Vec::new(),
-            compiled_tool_rules: Vec::new(),
-            compiled_dir_rules: Vec::new(),
+            extra_roots: Vec::new(),
+            session_artifact_owner: None,
+            default_rules: RuleLayer::new(default_sensitive_rules()),
+            rules: RuleLayer::default(),
+            agent_rules: RuleLayer::default(),
+            capability_allows: RuleLayer::default(),
+            tool_rules: RuleLayer::default(),
+            dir_rules: RuleLayer::default(),
             grants: RwLock::new(Vec::new()),
             warnings: RwLock::new(Vec::new()),
         };
@@ -247,44 +270,58 @@ impl PolicyEngine {
     }
 
     pub fn with_default_sensitive_rules(mut self, enabled: bool) -> Self {
-        self.default_rules = if enabled {
+        self.default_rules.set(if enabled {
             default_sensitive_rules()
         } else {
             Vec::new()
-        };
+        });
         self.recompile();
         self
     }
 
+    pub fn with_session_artifact_owner(mut self, session_id: impl Into<String>) -> Self {
+        let raw = session_id.into();
+        let trimmed = raw.trim();
+        self.session_artifact_owner = (!trimmed.is_empty()
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\'))
+        .then(|| trimmed.to_string());
+        self
+    }
+
+    pub fn session_artifact_owner(&self) -> Option<&str> {
+        self.session_artifact_owner.as_deref()
+    }
+
     pub fn with_rules(mut self, rules: Vec<PermissionRule>) -> Self {
-        self.rules = rules;
+        self.rules.set(rules);
         self.recompile();
         self
     }
 
     pub fn with_agent_rules(mut self, rules: Vec<PermissionRule>) -> Self {
-        self.agent_rules = rules;
+        self.agent_rules.set(rules);
         self.recompile();
         self
     }
 
     pub fn with_capability_allows(mut self, rules: Vec<PermissionRule>) -> Self {
-        self.capability_allows = rules
-            .into_iter()
-            .filter(|rule| rule.effect == Effect::Allow)
-            .collect();
+        self.capability_allows
+            .set(rules.into_iter().filter(|rule| rule.effect == Effect::Allow).collect());
         self.recompile();
         self
     }
 
     pub fn with_tool_rules(mut self, rules: Vec<ToolPermissionRule>) -> Self {
-        self.tool_rules = rules;
+        self.tool_rules.set(rules);
         self.recompile();
         self
     }
 
     pub fn with_dir_rules(mut self, rules: Vec<DirPermissionRule>) -> Self {
-        self.dir_rules = rules;
+        self.dir_rules.set(rules);
         self.recompile();
         self
     }
@@ -295,36 +332,95 @@ impl PolicyEngine {
         self
     }
 
-    pub fn with_extra_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.extra_workspace_roots = roots;
+    pub fn with_extra_roots(mut self, roots: Vec<DirPermissionRule>) -> Self {
+        self.extra_roots = roots;
         self.recompile();
         self
     }
 
+    pub fn with_extra_read_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra_roots
+            .retain(|entry| entry.level != DirAccessLevel::Read);
+        self.extra_roots
+            .extend(roots.into_iter().map(|path| DirPermissionRule {
+                path,
+                level: DirAccessLevel::Read,
+            }));
+        self.recompile();
+        self
+    }
+
+    pub fn with_extra_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra_roots
+            .retain(|entry| entry.level != DirAccessLevel::ReadWrite);
+        self.extra_roots
+            .extend(roots.into_iter().map(|path| DirPermissionRule {
+                path,
+                level: DirAccessLevel::ReadWrite,
+            }));
+        self.recompile();
+        self
+    }
+
+    pub fn extra_roots(&self) -> &[DirPermissionRule] {
+        &self.extra_roots
+    }
+
     pub fn workspace_roots(&self) -> Vec<&Path> {
         std::iter::once(self.workspace_root.as_path())
-            .chain(self.extra_workspace_roots.iter().map(PathBuf::as_path))
+            .chain(
+                self.extra_roots
+                    .iter()
+                    .filter(|entry| entry.level == DirAccessLevel::ReadWrite)
+                    .map(|entry| entry.path.as_path()),
+            )
             .collect()
     }
 
-    pub fn extra_workspace_roots(&self) -> &[PathBuf] {
-        &self.extra_workspace_roots
+    pub fn workspace_roots_for(&self, action: PermissionAction) -> Vec<&Path> {
+        let mut roots = vec![self.workspace_root.as_path()];
+        for entry in &self.extra_roots {
+            let allowed = match action {
+                PermissionAction::Read => entry.level != DirAccessLevel::None,
+                _ => entry.level == DirAccessLevel::ReadWrite,
+            };
+            let path = entry.path.as_path();
+            if allowed && !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        roots
+    }
+
+    pub fn external_directory_effect(&self, path: &Path) -> Option<Effect> {
+        let raw = path.display().to_string();
+        let candidate =
+            Candidate::new(PermissionAction::ExternalDirectory, &raw, &self.workspace_root);
+        self.rules
+            .compiled()
+            .iter()
+            .chain(self.agent_rules.compiled().iter())
+            .rfind(|rule| {
+                rule.action == ActionSelector::Action(PermissionAction::ExternalDirectory)
+                    && rule.resource.matches(&candidate)
+            })
+            .map(|rule| rule.effect)
     }
 
     pub fn default_sensitive_rules_enabled(&self) -> bool {
-        !self.default_rules.is_empty()
+        !self.default_rules.raw().is_empty()
     }
 
     pub fn agent_rules(&self) -> &[PermissionRule] {
-        &self.agent_rules
+        self.agent_rules.raw()
     }
 
     pub fn capability_allows(&self) -> &[PermissionRule] {
-        &self.capability_allows
+        self.capability_allows.raw()
     }
 
     pub fn tool_rules(&self) -> &[ToolPermissionRule] {
-        &self.tool_rules
+        self.tool_rules.raw()
     }
 
     pub fn from_yaml(mode: ApprovalMode, permissions: &serde_yaml::Value) -> anyhow::Result<Self> {
@@ -345,11 +441,11 @@ impl PolicyEngine {
     }
 
     pub fn rules(&self) -> &[PermissionRule] {
-        &self.rules
+        self.rules.raw()
     }
 
     pub fn dir_rules(&self) -> &[DirPermissionRule] {
-        &self.dir_rules
+        self.dir_rules.raw()
     }
 
     pub fn update_live_policy(
@@ -360,14 +456,22 @@ impl PolicyEngine {
         capability_allows: Vec<PermissionRule>,
         agent_rules: Vec<PermissionRule>,
     ) {
-        self.extra_workspace_roots = extra_workspace_roots;
-        self.dir_rules = dir_rules;
-        self.tool_rules = tool_rules;
-        self.capability_allows = capability_allows
+        self.extra_roots = extra_workspace_roots
             .into_iter()
-            .filter(|rule| rule.effect == Effect::Allow)
+            .map(|path| DirPermissionRule {
+                path,
+                level: DirAccessLevel::ReadWrite,
+            })
             .collect();
-        self.agent_rules = agent_rules;
+        self.dir_rules.set(dir_rules);
+        self.tool_rules.set(tool_rules);
+        self.capability_allows.set(
+            capability_allows
+                .into_iter()
+                .filter(|rule| rule.effect == Effect::Allow)
+                .collect(),
+        );
+        self.agent_rules.set(agent_rules);
         self.recompile();
     }
 
@@ -386,6 +490,9 @@ impl PolicyEngine {
             return Some(Effect::Deny);
         }
         if rule == Some(Effect::Ask) || tool_rule == Some(Effect::Ask) {
+            return Some(Effect::Ask);
+        }
+        if self.touches_foreign_session_artifact(check) {
             return Some(Effect::Ask);
         }
         rule.or_else(|| {
@@ -422,6 +529,9 @@ impl PolicyEngine {
         }
         if self.grant_applies(&candidate) {
             return Decision::Allow;
+        }
+        if self.touches_foreign_session_artifact(check) {
+            return Decision::Ask;
         }
         if rule == Some(Effect::Ask) || tool_rule == Some(Effect::Ask) {
             return Decision::Ask;
@@ -480,33 +590,34 @@ impl PolicyEngine {
 
     fn recompile(&mut self) {
         let mut warnings = Vec::new();
-        self.compiled_default_rules = compile_rules(
+        self.default_rules.compiled = compile_rules(
             &self.workspace_root,
-            &self.default_rules,
+            self.default_rules.raw(),
             "default permission rule",
             &mut warnings,
         );
-        self.compiled_rules = compile_rules(
+        self.rules.compiled = compile_rules(
             &self.workspace_root,
-            &self.rules,
+            self.rules.raw(),
             "permission rule",
             &mut warnings,
         );
-        self.compiled_agent_rules = compile_rules(
+        self.agent_rules.compiled = compile_rules(
             &self.workspace_root,
-            &self.agent_rules,
+            self.agent_rules.raw(),
             "agent permission rule",
             &mut warnings,
         );
-        self.compiled_capability_allows = compile_rules(
+        self.capability_allows.compiled = compile_rules(
             &self.workspace_root,
-            &self.capability_allows,
+            self.capability_allows.raw(),
             "capability allow rule",
             &mut warnings,
         );
-        self.compiled_tool_rules = compile_tool_rules(&self.tool_rules, &mut warnings);
-        self.compiled_dir_rules = self
+        self.tool_rules.compiled = compile_tool_rules(self.tool_rules.raw(), &mut warnings);
+        self.dir_rules.compiled = self
             .dir_rules
+            .raw()
             .iter()
             .map(|rule| CompiledDirRule {
                 path: resolve_dir_path(&self.workspace_root, &rule.path),
@@ -516,8 +627,31 @@ impl PolicyEngine {
         *self.warnings_mut() = warnings;
     }
 
+    fn touches_foreign_session_artifact(&self, check: &PermissionCheck) -> bool {
+        if check.action != PermissionAction::Edit {
+            return false;
+        }
+        let Some(own_id) = self.session_artifact_owner.as_deref() else {
+            return false;
+        };
+        let trimmed = check.resource.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let artifacts_root = resolve_dir_path(&self.workspace_root, Path::new(".meerai/artifacts"));
+        let target = resolve_dir_path(&self.workspace_root, Path::new(trimmed));
+        let Ok(rel) = target.strip_prefix(&artifacts_root) else {
+            return false;
+        };
+        let mut components = rel.components();
+        let Some(std::path::Component::Normal(first)) = components.next() else {
+            return false;
+        };
+        first != std::ffi::OsStr::new(own_id)
+    }
+
     fn dir_rule_denies(&self, check: &PermissionCheck) -> bool {
-        if self.compiled_dir_rules.is_empty()
+        if self.dir_rules.compiled().is_empty()
             || !matches!(
                 check.action,
                 PermissionAction::Read | PermissionAction::Edit
@@ -532,7 +666,8 @@ impl PolicyEngine {
             resolve_dir_path(&self.workspace_root, Path::new(trimmed))
         };
         let best = self
-            .compiled_dir_rules
+            .dir_rules
+            .compiled()
             .iter()
             .filter(|rule| target.starts_with(&rule.path))
             .max_by_key(|rule| rule.path.components().count());
@@ -552,23 +687,26 @@ impl PolicyEngine {
     }
 
     fn last_matching_rule(&self, candidate: &Candidate<'_>) -> Option<Effect> {
-        self.compiled_default_rules
+        self.default_rules
+            .compiled()
             .iter()
-            .chain(self.compiled_rules.iter())
-            .chain(self.compiled_agent_rules.iter())
+            .chain(self.rules.compiled().iter())
+            .chain(self.agent_rules.compiled().iter())
             .rfind(|rule| rule.matches(candidate))
             .map(|rule| rule.effect)
     }
 
     fn last_matching_tool_rule(&self, tool_name: &str) -> Option<Effect> {
-        self.compiled_tool_rules
+        self.tool_rules
+            .compiled()
             .iter()
             .rfind(|rule| rule.matcher.is_match(tool_name))
             .map(|rule| rule.effect)
     }
 
     fn capability_allow_applies(&self, candidate: &Candidate<'_>) -> bool {
-        self.compiled_capability_allows
+        self.capability_allows
+            .compiled()
             .iter()
             .any(|rule| rule.matches(candidate))
     }
@@ -2265,5 +2403,116 @@ read:
             Decision::Deny { .. }
         ));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn session_artifact_owner_protects_other_sessions_in_auto_mode() {
+        let base =
+            std::env::temp_dir().join(format!("meerai_artifact_owner_test_{}", std::process::id()));
+        let ws = base.join("ws");
+        std::fs::create_dir_all(ws.join(".meerai/artifacts/ses-a")).unwrap();
+        std::fs::create_dir_all(ws.join(".meerai/artifacts/ses-b")).unwrap();
+        let engine = PolicyEngine::new(ApprovalMode::Auto)
+            .with_workspace_root(&ws)
+            .with_session_artifact_owner("ses-a");
+
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                ".meerai/artifacts/ses-a/plan.md",
+                EffectClass::Write
+            )),
+            Decision::Allow
+        );
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                ".meerai/artifacts/ses-b/plan.md",
+                EffectClass::Write
+            )),
+            Decision::Ask
+        );
+        assert_eq!(
+            engine.matched_effect(&check(
+                PermissionAction::Edit,
+                ".meerai/artifacts/ses-b/plan.md",
+                EffectClass::Write
+            )),
+            Some(Effect::Ask)
+        );
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Read,
+                ".meerai/artifacts/ses-b/plan.md",
+                EffectClass::Read
+            )),
+            Decision::Allow
+        );
+
+        engine.record_grant(Grant {
+            action: PermissionAction::Edit,
+            resource: ".meerai/artifacts/ses-b/plan.md".to_string(),
+            scope: GrantScope::Turn,
+        });
+        assert_eq!(
+            engine.decide(&check(
+                PermissionAction::Edit,
+                ".meerai/artifacts/ses-b/plan.md",
+                EffectClass::Write
+            )),
+            Decision::Allow
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extra_read_roots_apply_only_to_read_and_external_directory_ignores_wildcard_action() {
+        let ws = Path::new("/tmp/ws");
+        let ro = PathBuf::from("/tmp/ro");
+        let rw = PathBuf::from("/tmp/rw");
+        let engine = PolicyEngine::new(ApprovalMode::Ask)
+            .with_workspace_root(ws)
+            .with_extra_read_roots(vec![ro.clone()])
+            .with_extra_workspace_roots(vec![rw.clone()])
+            .with_rules(vec![
+                PermissionRule {
+                    action: ActionSelector::Any,
+                    resource: "*".to_string(),
+                    effect: Effect::Allow,
+                },
+                PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::ExternalDirectory),
+                    resource: "/tmp/denied/**".to_string(),
+                    effect: Effect::Deny,
+                },
+                PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::ExternalDirectory),
+                    resource: "/tmp/allowed/**".to_string(),
+                    effect: Effect::Allow,
+                },
+            ]);
+
+        let read_roots = engine.workspace_roots_for(PermissionAction::Read);
+        assert!(read_roots.contains(&ws));
+        assert!(read_roots.contains(&ro.as_path()));
+        assert!(read_roots.contains(&rw.as_path()));
+
+        let edit_roots = engine.workspace_roots_for(PermissionAction::Edit);
+        assert!(edit_roots.contains(&ws));
+        assert!(!edit_roots.contains(&ro.as_path()));
+        assert!(edit_roots.contains(&rw.as_path()));
+
+        assert_eq!(
+            engine.external_directory_effect(Path::new("/tmp/other/file.rs")),
+            None
+        );
+        assert_eq!(
+            engine.external_directory_effect(Path::new("/tmp/denied/secret.txt")),
+            Some(Effect::Deny)
+        );
+        assert_eq!(
+            engine.external_directory_effect(Path::new("/tmp/allowed/note.md")),
+            Some(Effect::Allow)
+        );
     }
 }

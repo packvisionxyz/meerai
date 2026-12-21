@@ -43,7 +43,20 @@ string_enum!(HubAgentRole {
 string_enum!(HubAgentState {
     Active => "active",
     Paused => "paused",
+    Terminated => "terminated",
 });
+
+string_enum!(HubAgentLifecycle {
+    Orchestrator => "orchestrator",
+    Ephemeral => "ephemeral",
+    Scheduled => "scheduled",
+});
+
+impl Default for HubAgentLifecycle {
+    fn default() -> Self {
+        Self::Ephemeral
+    }
+}
 
 string_enum!(HubToolProfile {
     Full => "full",
@@ -160,7 +173,15 @@ pub struct HubAgent {
     pub name: String,
     pub workspace: String,
     pub role: HubAgentRole,
+    #[serde(default)]
+    pub worker_type: Option<String>,
+    #[serde(default)]
+    pub lifecycle: HubAgentLifecycle,
     pub state: HubAgentState,
+    #[serde(default)]
+    pub idle_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub terminated_at_ms: Option<u64>,
     pub managed_by: Option<String>,
     pub agent_definition: Option<String>,
     pub instructions: Option<String>,
@@ -190,7 +211,10 @@ pub struct NewHubAgent {
     pub name: String,
     pub workspace: String,
     pub role: HubAgentRole,
+    pub worker_type: Option<String>,
+    pub lifecycle: HubAgentLifecycle,
     pub state: HubAgentState,
+    pub idle_ttl_secs: Option<u64>,
     pub managed_by: Option<String>,
     pub agent_definition: Option<String>,
     pub instructions: Option<String>,
@@ -214,6 +238,10 @@ pub struct NewHubAgent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HubAgentPatch {
     pub name: Option<String>,
+    pub worker_type: Option<Option<String>>,
+    pub lifecycle: Option<HubAgentLifecycle>,
+    pub idle_ttl_secs: Option<Option<u64>>,
+    pub terminated_at_ms: Option<Option<u64>>,
     pub agent_definition: Option<Option<String>>,
     pub instructions: Option<Option<String>>,
     pub provider: Option<Option<String>>,
@@ -238,6 +266,10 @@ pub struct HubAgentPatch {
 pub struct HubTrigger {
     pub id: String,
     pub agent_id: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub target_worker_type: Option<String>,
     pub kind: HubTriggerKind,
     pub spec: String,
     pub auth_mode: HubWebhookAuthMode,
@@ -253,6 +285,8 @@ pub struct HubTrigger {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewHubTrigger {
     pub agent_id: String,
+    pub workspace: Option<String>,
+    pub target_worker_type: Option<String>,
     pub kind: HubTriggerKind,
     pub spec: String,
     pub auth_mode: HubWebhookAuthMode,
@@ -265,6 +299,7 @@ pub struct NewHubTrigger {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HubTriggerPatch {
     pub agent_id: Option<String>,
+    pub target_worker_type: Option<Option<String>>,
     pub spec: Option<String>,
     pub timezone: Option<Option<String>>,
     pub prompt: Option<String>,
@@ -579,7 +614,19 @@ impl HubRepo {
                 [&workspace],
             )?;
             tx.execute(
+                "DELETE FROM hub_connector_state WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
                 "DELETE FROM hub_connector_items WHERE workspace = ?1",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_triggers WHERE workspace = ?1 AND agent_id IS NULL",
+                [&workspace],
+            )?;
+            tx.execute(
+                "DELETE FROM hub_permission_requests WHERE workspace = ?1",
                 [&workspace],
             )?;
             tx.execute(
@@ -634,26 +681,32 @@ impl HubRepo {
             .transpose()?;
         let max_concurrency = draft.max_concurrency.map(i64::from);
         let run_deadline_secs = i64::try_from(draft.run_deadline_secs)?;
+        let idle_ttl_secs = draft.idle_ttl_secs.map(i64::try_from).transpose()?;
         let ts = i64::try_from(now)?;
 
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO hub_agents (
-                    id, name, workspace, agent_definition, instructions, provider, model,
-                    approval_mode, tool_profile, allowed_tools_json, permissions_yaml,
-                    capabilities_json, workspace_isolation, run_deadline_secs, max_cost_usd,
-                    cost_window, max_concurrency, role, managed_by, notify_manager, state, effort,
-                    temperature, created_at_ms, updated_at_ms
+                    id, name, workspace, worker_type, lifecycle, idle_ttl_secs, terminated_at_ms,
+                    agent_definition, instructions, provider, model, approval_mode, tool_profile,
+                    allowed_tools_json, permissions_yaml, capabilities_json, workspace_isolation,
+                    run_deadline_secs, max_cost_usd, cost_window, max_concurrency, role,
+                    managed_by, notify_manager, state, effort, temperature, created_at_ms,
+                    updated_at_ms
                  ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                    ?8, ?9, ?10, ?11,
-                    ?12, ?13, ?14, ?15, ?16,
-                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                    ?1, ?2, ?3, ?4, ?5, ?6, NULL,
+                    ?7, ?8, ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20, ?21,
+                    ?22, ?23, ?24, ?25, ?26, ?27, ?28
                  )",
                 params![
                     id,
                     name,
                     workspace,
+                    draft.worker_type,
+                    draft.lifecycle.as_str(),
+                    idle_ttl_secs,
                     draft.agent_definition,
                     draft.instructions,
                     draft.provider,
@@ -702,8 +755,30 @@ impl HubRepo {
     pub fn get_agent_by_name(&self, name: &str) -> Result<Option<HubAgent>> {
         self.store.read(|conn| {
             conn.query_row(
-                &format!("SELECT {AGENT_COLUMNS} FROM hub_agents WHERE name = ?1"),
+                &format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents WHERE name = ?1 AND state != 'terminated'"
+                ),
                 [name],
+                agent_row,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn get_agent_by_name_in_workspace(
+        &self,
+        workspace: &str,
+        name: &str,
+    ) -> Result<Option<HubAgent>> {
+        let workspace = normalize_workspace(workspace)?;
+        self.store.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents
+                     WHERE workspace = ?1 AND name = ?2 AND state != 'terminated'"
+                ),
+                params![workspace, name],
                 agent_row,
             )
             .optional()
@@ -729,21 +804,47 @@ impl HubRepo {
     }
 
     pub fn list_agents(&self, workspace: Option<&str>) -> Result<Vec<HubAgent>> {
+        self.list_agents_filtered(workspace, false)
+    }
+
+    pub fn list_agents_including_terminated(
+        &self,
+        workspace: Option<&str>,
+    ) -> Result<Vec<HubAgent>> {
+        self.list_agents_filtered(workspace, true)
+    }
+
+    fn list_agents_filtered(
+        &self,
+        workspace: Option<&str>,
+        include_terminated: bool,
+    ) -> Result<Vec<HubAgent>> {
         let workspace = workspace.map(normalize_workspace).transpose()?;
+        let state_clause = if include_terminated {
+            ""
+        } else {
+            "state != 'terminated'"
+        };
         self.store.read(|conn| {
-            let sql = match &workspace {
-                Some(_) => {
-                    format!(
-                        "SELECT {AGENT_COLUMNS} FROM hub_agents WHERE workspace = ?1
-                         ORDER BY CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
-                    )
-                }
-                None => {
-                    format!(
-                        "SELECT {AGENT_COLUMNS} FROM hub_agents
-                         ORDER BY workspace, CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
-                    )
-                }
+            let sql = match (&workspace, state_clause.is_empty()) {
+                (Some(_), true) => format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents WHERE workspace = ?1
+                     ORDER BY CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                ),
+                (Some(_), false) => format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents
+                     WHERE workspace = ?1 AND {state_clause}
+                     ORDER BY CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                ),
+                (None, true) => format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents
+                     ORDER BY workspace, CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                ),
+                (None, false) => format!(
+                    "SELECT {AGENT_COLUMNS} FROM hub_agents
+                     WHERE {state_clause}
+                     ORDER BY workspace, CASE role WHEN 'orchestrator' THEN 0 ELSE 1 END, created_at_ms, name"
+                ),
             };
             let mut stmt = conn.prepare(&sql)?;
             let mut out = Vec::new();
@@ -768,6 +869,18 @@ impl HubRepo {
         };
         if let Some(name) = &patch.name {
             current.name = normalize_nonempty(name, "agent name")?;
+        }
+        if let Some(worker_type) = &patch.worker_type {
+            current.worker_type = worker_type.clone();
+        }
+        if let Some(lifecycle) = patch.lifecycle {
+            current.lifecycle = lifecycle;
+        }
+        if let Some(idle_ttl_secs) = patch.idle_ttl_secs {
+            current.idle_ttl_secs = idle_ttl_secs;
+        }
+        if let Some(terminated_at_ms) = patch.terminated_at_ms {
+            current.terminated_at_ms = terminated_at_ms;
         }
         if let Some(def) = &patch.agent_definition {
             current.agent_definition = def.clone();
@@ -837,21 +950,28 @@ impl HubRepo {
             .transpose()?;
         let max_concurrency = current.max_concurrency.map(i64::from);
         let run_deadline_secs = i64::try_from(current.run_deadline_secs)?;
+        let idle_ttl_secs = current.idle_ttl_secs.map(i64::try_from).transpose()?;
+        let terminated_at_ms = current.terminated_at_ms.map(i64::try_from).transpose()?;
         let updated = i64::try_from(current.updated_at_ms)?;
 
         self.store.immediate(|tx| {
             tx.execute(
                 "UPDATE hub_agents SET
-                    name = ?2, agent_definition = ?3, instructions = ?4, provider = ?5,
-                    model = ?6, approval_mode = ?7, tool_profile = ?8, allowed_tools_json = ?9,
-                    permissions_yaml = ?10, capabilities_json = ?11, workspace_isolation = ?12,
-                    run_deadline_secs = ?13, max_cost_usd = ?14, cost_window = ?15,
-                    max_concurrency = ?16, notify_manager = ?17, state = ?18, effort = ?19,
-                    temperature = ?20, updated_at_ms = ?21
+                    name = ?2, worker_type = ?3, lifecycle = ?4, idle_ttl_secs = ?5,
+                    terminated_at_ms = ?6, agent_definition = ?7, instructions = ?8, provider = ?9,
+                    model = ?10, approval_mode = ?11, tool_profile = ?12, allowed_tools_json = ?13,
+                    permissions_yaml = ?14, capabilities_json = ?15, workspace_isolation = ?16,
+                    run_deadline_secs = ?17, max_cost_usd = ?18, cost_window = ?19,
+                    max_concurrency = ?20, notify_manager = ?21, state = ?22, effort = ?23,
+                    temperature = ?24, updated_at_ms = ?25
                  WHERE id = ?1",
                 params![
                     id,
                     current.name,
+                    current.worker_type,
+                    current.lifecycle.as_str(),
+                    idle_ttl_secs,
+                    terminated_at_ms,
                     current.agent_definition,
                     current.instructions,
                     current.provider,
@@ -877,6 +997,38 @@ impl HubRepo {
         })?;
 
         Ok(Some(current))
+    }
+
+    pub fn terminate_agent(&self, id: &str, terminated_at_ms: u64) -> Result<Option<HubAgent>> {
+        self.update_agent(
+            id,
+            &HubAgentPatch {
+                state: Some(HubAgentState::Terminated),
+                terminated_at_ms: Some(Some(terminated_at_ms)),
+                ..HubAgentPatch::default()
+            },
+        )
+    }
+
+    pub fn prune_terminated_agents_without_runs(&self, cutoff_ms: u64) -> Result<usize> {
+        let cutoff = i64::try_from(cutoff_ms).unwrap_or(i64::MAX);
+        self.store.immediate(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM hub_agents
+                 WHERE state = 'terminated'
+                   AND COALESCE(terminated_at_ms, updated_at_ms) < ?1
+                   AND id NOT IN (SELECT agent_id FROM hub_runs)
+                   AND id NOT IN (
+                       SELECT worker_id FROM hub_permission_requests
+                       WHERE status IN ('pending_orchestrator', 'escalated')
+                   )
+                   AND id NOT IN (
+                       SELECT worker_id FROM hub_env_requests
+                       WHERE status IN ('pending_orchestrator', 'pending_user', 'escalated')
+                   )",
+                [cutoff],
+            )?)
+        })
     }
 
     pub fn set_agent_state(&self, id: &str, state: HubAgentState) -> Result<Option<HubAgent>> {
@@ -1366,6 +1518,20 @@ impl HubRepo {
         })
     }
 
+    pub fn list_runs_for_session(&self, session_id: &str, limit: usize) -> Result<Vec<HubRun>> {
+        let limit = i64::try_from(limit.clamp(1, 500))?;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {RUN_COLUMNS} FROM hub_runs
+                 WHERE session_id = ?1
+                 ORDER BY started_at_ms DESC, id LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![session_id, limit], run_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
     pub fn search_runs(&self, query: &HubRunQuery) -> Result<Vec<HubRun>> {
         let (sql, args) = build_run_query(query, true)?;
         self.store.read(|conn| {
@@ -1596,15 +1762,26 @@ impl HubRepo {
         let now = now_millis();
         let ts = i64::try_from(now)?;
         let next_fire = draft.next_fire_ms.map(i64::try_from).transpose()?;
+        let agent_id_sql: Option<&str> = {
+            let trimmed = draft.agent_id.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let workspace_sql = draft
+            .workspace
+            .as_deref()
+            .map(normalize_workspace)
+            .transpose()?;
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO hub_triggers (
-                    id, agent_id, kind, spec, auth_mode, prompt, enabled,
-                    next_fire_ms, timezone, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    id, agent_id, workspace, target_worker_type, kind, spec, auth_mode, prompt,
+                    enabled, next_fire_ms, timezone, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     id,
-                    draft.agent_id,
+                    agent_id_sql,
+                    workspace_sql,
+                    draft.target_worker_type,
                     draft.kind.as_str(),
                     spec,
                     draft.auth_mode.as_str(),
@@ -1669,8 +1846,8 @@ impl HubRepo {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT {TRIGGER_PREFIXED_COLUMNS} FROM hub_triggers t
-                 JOIN hub_agents a ON a.id = t.agent_id
-                 WHERE a.workspace = ?1
+                 LEFT JOIN hub_agents a ON a.id = t.agent_id
+                 WHERE t.workspace = ?1 OR a.workspace = ?1
                  ORDER BY t.created_at_ms, t.id"
             ))?;
             let rows = stmt.query_map([workspace], trigger_row)?;
@@ -1708,11 +1885,20 @@ impl HubRepo {
         let Some(existing) = self.get_trigger(id)? else {
             return Ok(None);
         };
-        let agent_id = patch
+        let agent_id_owned = patch
             .agent_id
             .as_deref()
             .unwrap_or(&existing.agent_id)
             .to_string();
+        let agent_id_sql = (!agent_id_owned.trim().is_empty()).then_some(agent_id_owned.as_str());
+        let target_worker_type = match &patch.target_worker_type {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => existing.target_worker_type.clone(),
+        };
         let spec = patch.spec.as_deref().unwrap_or(&existing.spec).to_string();
         let timezone = match &patch.timezone {
             Some(opt) => opt.clone(),
@@ -1733,13 +1919,23 @@ impl HubRepo {
             tx.execute(
                 "UPDATE hub_triggers SET
                     agent_id = ?2,
-                    spec = ?3,
-                    timezone = ?4,
-                    prompt = ?5,
-                    next_fire_ms = ?6,
-                    updated_at_ms = ?7
+                    target_worker_type = ?3,
+                    spec = ?4,
+                    timezone = ?5,
+                    prompt = ?6,
+                    next_fire_ms = ?7,
+                    updated_at_ms = ?8
                  WHERE id = ?1",
-                params![id, agent_id, spec, timezone, prompt, next_fire_sql, now],
+                params![
+                    id,
+                    agent_id_sql,
+                    target_worker_type,
+                    spec,
+                    timezone,
+                    prompt,
+                    next_fire_sql,
+                    now
+                ],
             )
             .map_err(Into::into)
         })?;
@@ -2007,56 +2203,6 @@ impl HubRepo {
         })
     }
 
-    pub fn find_webhook_dedup(
-        &self,
-        trigger_id: &str,
-        idempotency_key: &str,
-    ) -> Result<Option<(String, String)>> {
-        self.store.read(|conn| {
-            conn.query_row(
-                "SELECT run_id, session_id FROM hub_webhook_dedup
-                 WHERE trigger_id = ?1 AND idempotency_key = ?2",
-                params![trigger_id, idempotency_key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(Into::into)
-        })
-    }
-
-    pub fn record_webhook_dedup(
-        &self,
-        trigger_id: &str,
-        idempotency_key: &str,
-        run_id: &str,
-        session_id: &str,
-    ) -> Result<()> {
-        let ts = i64::try_from(now_millis())?;
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO hub_webhook_dedup (
-                    trigger_id, idempotency_key, run_id, session_id, created_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(trigger_id, idempotency_key) DO UPDATE SET
-                    run_id = excluded.run_id,
-                    session_id = excluded.session_id,
-                    created_at_ms = excluded.created_at_ms",
-                params![trigger_id, idempotency_key, run_id, session_id, ts],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn prune_webhook_dedup_before(&self, cutoff_ms: u64) -> Result<usize> {
-        let cutoff = i64::try_from(cutoff_ms)?;
-        self.store.immediate(|tx| {
-            Ok(tx.execute(
-                "DELETE FROM hub_webhook_dedup WHERE created_at_ms < ?1",
-                [cutoff],
-            )?)
-        })
-    }
-
     pub fn check_ingress(
         &self,
         kind: &str,
@@ -2228,16 +2374,18 @@ pub struct IngressAcceptance {
     pub run: Option<HubRun>,
 }
 
-const AGENT_COLUMNS: &str = "id, name, workspace, role, state, managed_by, agent_definition, \
-    instructions, provider, model, approval_mode, tool_profile, allowed_tools_json, \
-    permissions_yaml, capabilities_json, workspace_isolation, notify_manager, run_deadline_secs, \
-    max_cost_usd, cost_window, max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
+const AGENT_COLUMNS: &str = "id, name, workspace, role, worker_type, lifecycle, state, \
+    idle_ttl_secs, terminated_at_ms, managed_by, agent_definition, instructions, provider, model, \
+    approval_mode, tool_profile, allowed_tools_json, permissions_yaml, capabilities_json, \
+    workspace_isolation, notify_manager, run_deadline_secs, max_cost_usd, cost_window, \
+    max_concurrency, effort, temperature, created_at_ms, updated_at_ms";
 
-const TRIGGER_COLUMNS: &str = "id, agent_id, kind, spec, auth_mode, prompt, enabled, \
-    next_fire_ms, timezone, created_at_ms, updated_at_ms";
+const TRIGGER_COLUMNS: &str = "id, agent_id, workspace, target_worker_type, kind, spec, \
+    auth_mode, prompt, enabled, next_fire_ms, timezone, created_at_ms, updated_at_ms";
 
-const TRIGGER_PREFIXED_COLUMNS: &str = "t.id, t.agent_id, t.kind, t.spec, t.auth_mode, \
-    t.prompt, t.enabled, t.next_fire_ms, t.timezone, t.created_at_ms, t.updated_at_ms";
+const TRIGGER_PREFIXED_COLUMNS: &str = "t.id, t.agent_id, t.workspace, t.target_worker_type, \
+    t.kind, t.spec, t.auth_mode, t.prompt, t.enabled, t.next_fire_ms, t.timezone, \
+    t.created_at_ms, t.updated_at_ms";
 
 const TASK_COLUMNS: &str = "id, workspace, orchestrator_id, title, goal, status, \
     assigned_agent_id, active_run_id, summary, created_at_ms, updated_at_ms";
@@ -2263,71 +2411,83 @@ pub(crate) fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error 
 
 fn agent_row(row: &Row<'_>) -> rusqlite::Result<HubAgent> {
     let role_raw: String = row.get(3)?;
-    let state_raw: String = row.get(4)?;
-    let profile_raw: String = row.get(11)?;
-    let allowed_raw: Option<String> = row.get(12)?;
-    let caps_raw: Option<String> = row.get(14)?;
-    let iso_raw: String = row.get(15)?;
-    let notify_raw: String = row.get(16)?;
-    let window_raw: String = row.get(19)?;
+    let lifecycle_raw: String = row.get(5)?;
+    let state_raw: String = row.get(6)?;
+    let profile_raw: String = row.get(15)?;
+    let allowed_raw: Option<String> = row.get(16)?;
+    let caps_raw: Option<String> = row.get(18)?;
+    let iso_raw: String = row.get(19)?;
+    let notify_raw: String = row.get(20)?;
+    let window_raw: String = row.get(23)?;
     let allowed_tools = allowed_raw
         .map(|json| serde_json::from_str::<Vec<String>>(&json))
         .transpose()
-        .map_err(|err| sql_conv_error(12, err.into()))?;
+        .map_err(|err| sql_conv_error(16, err.into()))?;
     let capabilities = caps_raw
         .map(|json| serde_json::from_str::<HubAgentCapabilities>(&json))
         .transpose()
-        .map_err(|err| sql_conv_error(14, err.into()))?;
+        .map_err(|err| sql_conv_error(18, err.into()))?;
 
     Ok(HubAgent {
         id: row.get(0)?,
         name: row.get(1)?,
         workspace: row.get(2)?,
         role: HubAgentRole::parse(&role_raw).map_err(|err| sql_conv_error(3, err))?,
-        state: HubAgentState::parse(&state_raw).map_err(|err| sql_conv_error(4, err))?,
-        managed_by: row.get(5)?,
-        agent_definition: row.get(6)?,
-        instructions: row.get(7)?,
-        provider: row.get(8)?,
-        model: row.get(9)?,
-        approval_mode: row.get(10)?,
-        tool_profile: HubToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(11, err))?,
+        worker_type: row.get(4)?,
+        lifecycle: HubAgentLifecycle::parse(&lifecycle_raw)
+            .map_err(|err| sql_conv_error(5, err))?,
+        state: HubAgentState::parse(&state_raw).map_err(|err| sql_conv_error(6, err))?,
+        idle_ttl_secs: row
+            .get::<_, Option<i64>>(7)?
+            .and_then(|v| u64::try_from(v).ok()),
+        terminated_at_ms: row
+            .get::<_, Option<i64>>(8)?
+            .and_then(|v| u64::try_from(v).ok()),
+        managed_by: row.get(9)?,
+        agent_definition: row.get(10)?,
+        instructions: row.get(11)?,
+        provider: row.get(12)?,
+        model: row.get(13)?,
+        approval_mode: row.get(14)?,
+        tool_profile: HubToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(15, err))?,
         allowed_tools,
-        permissions_yaml: row.get(13)?,
+        permissions_yaml: row.get(17)?,
         capabilities,
         workspace_isolation: HubWorkspaceIsolation::parse(&iso_raw)
-            .map_err(|err| sql_conv_error(15, err))?,
-        notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(16, err))?,
-        run_deadline_secs: u64::try_from(row.get::<_, i64>(17)?).unwrap_or(0),
-        max_cost_usd: row.get(18)?,
-        cost_window: HubCostWindow::parse(&window_raw).map_err(|err| sql_conv_error(19, err))?,
+            .map_err(|err| sql_conv_error(19, err))?,
+        notify_manager: HubNotifyMode::parse(&notify_raw).map_err(|err| sql_conv_error(20, err))?,
+        run_deadline_secs: u64::try_from(row.get::<_, i64>(21)?).unwrap_or(0),
+        max_cost_usd: row.get(22)?,
+        cost_window: HubCostWindow::parse(&window_raw).map_err(|err| sql_conv_error(23, err))?,
         max_concurrency: row
-            .get::<_, Option<i64>>(20)?
+            .get::<_, Option<i64>>(24)?
             .and_then(|v| u32::try_from(v).ok()),
-        effort: row.get(21)?,
-        temperature: row.get(22)?,
-        created_at_ms: u64::try_from(row.get::<_, i64>(23)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(24)?).unwrap_or(0),
+        effort: row.get(25)?,
+        temperature: row.get(26)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(27)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(28)?).unwrap_or(0),
     })
 }
 
 fn trigger_row(row: &Row<'_>) -> rusqlite::Result<HubTrigger> {
-    let kind_raw: String = row.get(2)?;
-    let auth_raw: String = row.get(4)?;
+    let kind_raw: String = row.get(4)?;
+    let auth_raw: String = row.get(6)?;
     Ok(HubTrigger {
         id: row.get(0)?,
-        agent_id: row.get(1)?,
-        kind: HubTriggerKind::parse(&kind_raw).map_err(|err| sql_conv_error(2, err))?,
-        spec: row.get(3)?,
-        auth_mode: HubWebhookAuthMode::parse(&auth_raw).map_err(|err| sql_conv_error(4, err))?,
-        prompt: row.get(5)?,
-        enabled: row.get::<_, i64>(6)? != 0,
+        agent_id: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        workspace: row.get(2)?,
+        target_worker_type: row.get(3)?,
+        kind: HubTriggerKind::parse(&kind_raw).map_err(|err| sql_conv_error(4, err))?,
+        spec: row.get(5)?,
+        auth_mode: HubWebhookAuthMode::parse(&auth_raw).map_err(|err| sql_conv_error(6, err))?,
+        prompt: row.get(7)?,
+        enabled: row.get::<_, i64>(8)? != 0,
         next_fire_ms: row
-            .get::<_, Option<i64>>(7)?
+            .get::<_, Option<i64>>(9)?
             .and_then(|v| u64::try_from(v).ok()),
-        timezone: row.get(8)?,
-        created_at_ms: u64::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+        timezone: row.get(10)?,
+        created_at_ms: u64::try_from(row.get::<_, i64>(11)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
     })
 }
 

@@ -210,45 +210,37 @@ jobs:
             chmod +x "sidecar/${BIN_NAME}"
           fi
 
-      - name: Install Rust toolchain (when building sidecar from source)
-        if: steps.sidecar_dl.outcome != 'success'
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
           targets: ${{ matrix.target }}
 
-      - name: Cache Cargo artifacts (when building sidecar from source)
-        if: steps.sidecar_dl.outcome != 'success'
+      - name: Cache Cargo artifacts
         uses: swatinem/rust-cache@v2
         with:
           key: desktop-${{ matrix.target }}
 
-      - name: Add Wasm target (when building sidecar from source)
-        if: steps.sidecar_dl.outcome != 'success'
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Set up pnpm (when building sidecar from source)
-        if: steps.sidecar_dl.outcome != 'success'
-        uses: pnpm/action-setup@v4
-        with:
-          version: "12"
-
-      - name: Set up Node.js (when building sidecar from source)
-        if: steps.sidecar_dl.outcome != 'success'
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: crates/meerai-web/app/pnpm-lock.yaml
+      - name: Build native Rust desktop bridge (release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path meerai-desktop/rust/Cargo.toml
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            bridge_path="${PWD}/meerai-desktop/rust/target/release/meerai_desktop_bridge.dll"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            bridge_path="${PWD}/meerai-desktop/rust/target/release/libmeerai_desktop_bridge.dylib"
+          else
+            bridge_path="${PWD}/meerai-desktop/rust/target/release/libmeerai_desktop_bridge.so"
+          fi
+          echo "MEERAI_BRIDGE_LIB=${bridge_path}" >> "$GITHUB_ENV"
 
       - name: Build sidecar binary from source
         if: steps.sidecar_dl.outcome != 'success'
         shell: bash
         run: |
           set -euo pipefail
-          python_command="$(command -v python3 || command -v python)"
-          "$python_command" scripts/build-web.py
-          cargo build --release --locked -p meerai-cli --features web --target "${{ matrix.target }}"
+          cargo build --release --locked -p meerai-cli --features daemon --target "${{ matrix.target }}"
           mkdir -p sidecar
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" "sidecar/${BIN_NAME}.exe"
@@ -314,13 +306,13 @@ jobs:
             IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
           fi
           APPLE_SIGNING_IDENTITY="${IDENTITY}" \
-            meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+            meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}" "${MEERAI_BRIDGE_LIB}"
           rm -f "${CERT_PATH}"
 
       - name: Package unsigned macOS DMG
         if: runner.os == 'macOS' && env.APPLE_CERTIFICATE == ''
         shell: bash
-        run: meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+        run: meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}" "${MEERAI_BRIDGE_LIB}"
 
       - name: Clean up macOS desktop signing keychain
         if: always() && runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
@@ -348,7 +340,8 @@ jobs:
           pwsh -File meerai-desktop/packaging/windows/package_msi.ps1 `
             -DistDir "${PWD}\dist" `
             -SidecarExe "${PWD}\sidecar\${env:BIN_NAME}.exe" `
-            -Version "${{ needs.prepare.outputs.version }}"
+            -Version "${{ needs.prepare.outputs.version }}" `
+            -BridgeDll "${env:MEERAI_BRIDGE_LIB}"
 
       - name: Build and package Linux AppImage
         if: runner.os == 'Linux'
@@ -359,7 +352,7 @@ jobs:
             cd meerai-desktop
             flutter build linux --release --build-name="${{ needs.prepare.outputs.version }}"
           )
-          meerai-desktop/packaging/linux/package_appimage.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}"
+          meerai-desktop/packaging/linux/package_appimage.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}" "${MEERAI_BRIDGE_LIB}"
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v7

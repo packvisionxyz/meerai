@@ -46,7 +46,9 @@ The decision order is:
    Wildcards on action and resource; patterns without `/` match the
    basename at any depth, patterns with `/` match the workspace-relative
    path. Actions: `read`, `edit`, `shell`, `subagent`, `webfetch`,
-   `external_directory`, `mcp`.
+   `external_directory`, `mcp`. Explicit `external_directory` rules match
+   outside-workspace target paths directly; wildcard `*` allow rules do not
+   bypass outside-workspace prompts.
 5. **Tier defaults.** `ask`: Read allows, Write/Execute/External ask.
    `auto`: every tier default allows, but explicit `ask` and `deny` rules
    still win. An unmatched `mcp` call asks in both modes, so a remote
@@ -56,9 +58,15 @@ The decision order is:
 decision. Denied calls return a structured refusal to the model and are
 logged. A refusal caused by a matching `deny` rule says so, and no approval
 is offered, because a grant could not override that deny; the user has to
-change the rule. Outside-workspace access forces an approval; approving adds a
-literal path root (`Toolset::grant_path_root`), session-scoped and cleared
-on reset/rewind. Headless runs fail fast on tool approvals (exit `2`);
+change the rule. Outside-workspace access forces an approval unless an
+explicit `external_directory` rule or a user-configured external directory
+(`external_dirs` in user settings, or `--add-dir` / `--add-dir-rw` on the
+CLI; ignored in project `.meerai/settings.yml`) covers it. An `AcceptOnce`
+approval grants only that single tool call and is revoked right after it
+runs. Turn grants clear at turn end, session grants clear on reset or
+rewind, and Hub `UpdatePolicy` replaces active toolset and sandbox roots
+together so revoked directories never persist in `code-shell` or sibling
+toolsets. Headless runs fail fast on tool approvals (exit `2`);
 Spend and external-agent approvals decline (exit `1` path for Spend).
 
 **Default sensitive-file rules.** `PolicyEngine::default_sensitive_rules`
@@ -81,8 +89,10 @@ and `*secret*.txt` by pattern.
 `resolve_for_read`/`resolve_for_write` canonicalize every target (through
 the nearest existing ancestor for new files) and confine reads to the
 workspace plus readable roots and writes to the workspace plus writable
-roots; approved extra roots widen both. These are in-process policy
-checks, not a kernel boundary.
+roots. Per-call `AcceptOnce` grants, turn-scoped grants, session-scoped
+grants, and Hub live policy updates replace active roots across `CodeTools`,
+`LspToolset`, and `CustomWorkspaceToolset` so revoked roots are removed
+immediately. These are in-process policy checks, not a kernel boundary.
 
 ### 2.3 OS sandbox (`ExecutionWorld`)
 
@@ -483,7 +493,9 @@ A project file cannot control retention. Windows has no mode enforcement (§5.4)
 processes cannot write or delete the same live session concurrently;
 `Session::fork_stored` reads events without taking the write lock.
 
-### 2.13 Browser companion server (`meerai-web`, `web` feature)
+### 2.13 Headless API daemon (`meerai-daemon`, `daemon` feature) & Flutter desktop bridge
+
+- **Archived browser SPA & native FFI bridge boundary:** The legacy React/Wasm browser SPA and Hub Flow Board are archived under `archive/` and no longer served by `meerai daemon`. The standalone Flutter desktop app (`meerai-desktop`) connects exclusively over HTTP/SSE (`AgentApiClient` strictly scoped to `/api/*`, `HubApiClient` strictly scoped to `/api/hub/*`). Its bundled native Rust C-ABI bridge (`meerai-desktop/rust`, wrapping `meerai-client-core` and `meerai-protocol`) performs in-memory parsing, markdown AST generation, syntax highlighting, slash-command completion, and DTO validation, and additionally exposes an opt-in local PTY (`rust/src/pty.rs`) for the Agent drawer Terminal tab. The PTY spawns a user-level shell directly under the desktop user's OS account and inherits its own OS policy (it is not a sandbox). The bridge holds zero daemon vault, policy, or network authority. Remote target bearer tokens use the dedicated `remote_api_token` keychain slot and never fall back to sending the local operator Basic secret to a remote URL.
 
 - **Exposure modes & bind policy:** Default `ExposureMode::LocalOnly` binds strictly to `127.0.0.1` (default port `28860`). `ExposureMode::LocalTunnel` keeps the `127.0.0.1` bind (zero inbound LAN/WAN ports) while allowlisting explicit `https://` `public_origins` for reverse-proxy or Cloudflare Tunnel access. `ExposureMode::RemoteServer` permits configuring a non-loopback `bind_addr` behind an `https://` TLS-terminating reverse proxy. Host server defaults live only in `<config_dir>/meerai/server.yml`, never in project `.meerai/`.
 - **Fail-closed authentication:**
@@ -491,6 +503,8 @@ processes cannot write or delete the same live session concurrently;
   - `LocalTunnel` and `RemoteServer` fail closed on startup if `ServeAuth::None` is combined with no Cloudflare Access config, or if `DEFAULT_SERVE_SECRET` (`12345678`) is configured.
   - **Session cookies & local bootstrap:** `POST /api/auth/login` verifies credentials and issues a CSPRNG opaque `meerai_session` cookie (`HttpOnly; SameSite=Lax`, plus `Secure` when accessed over a non-loopback public origin), stored server-side as a SHA-256 hash. `GET /api/auth/bootstrap` consumes a single-use short-lived token for local launcher redirects.
   - **Cloudflare Access JWT verification:** When `CloudflareAccessConfig` is configured, requests carrying `Cf-Access-Jwt-Assertion` (or `CF_Authorization` cookie) are verified against the team's JWKS (`RS256`, `iss`, `aud`, `exp`, and optional `allowed_emails`), failing closed (`401`, `403` for email mismatch, `503` when JWKS is unavailable with no valid cached key). Basic-auth and Cloudflare JWT failure backoffs are isolated so unauthenticated Basic probes cannot lock out valid JWT requests.
+  - **Opt-in Bearer API tokens (`api_token`):** External API clients can authenticate with `Authorization: Bearer <token>` when configured via `MEERAI_API_TOKEN` or the OS keychain slot `daemon-api-token` (`meerai daemon secret --slot api_token`). `BearerToken` validates length/characters, refuses `DEFAULT_SERVE_SECRET`, stores only the SHA-256 hash in memory, compares in constant time (`subtle`), redacts `Debug`, and uses an isolated `bearer_backoff` bucket so invalid Bearer probes cannot lock out Basic or Cloudflare Access auth.
+  - **Fail-closed CORS allowlist (`cors_allowed_origins`):** Default empty (`[]`) emits zero CORS headers and rejects `OPTIONS` with `405`. Non-empty lists require `LocalTunnel` or `RemoteServer` exposure and validated `https://` `PublicOrigin` entries (no wildcards `*`, paths, queries, or userinfo). `Host` validation runs first and is never relaxed by CORS. Listed cross-origins receive exact single-origin `Access-Control-Allow-Origin`, `Access-Control-Allow-Headers: Authorization, Content-Type, Last-Event-ID`, and `Vary: Origin`; unlisted cross-origins receive `403` with zero CORS headers.
   - **Health vs daemon status & webhooks:** `GET /api/health` is an unauthenticated liveness check returning exposure/port/hub flags only; `GET /api/daemon/status` is a privileged authenticated route. `POST /api/hub/hooks/{id}` remains authenticated by per-trigger webhook secrets (not operator Basic/JWT auth) and requires a scoped edge bypass if routed through Cloudflare Access.
 - **Opt-in desktop plugins (`meerai-desktop`):** Desktop integrations (including `cloudflared`) are disabled by default in `<config_dir>/meerai/desktop.yml` (`0o600` on Unix) and perform zero binary probes, keychain reads, tray additions, or subprocess spawns while disabled. When enabled, `cloudflared` resolves a user-installed binary only (never bundled) and runs as an external OS process that keeps its own OS policy (not a sandbox). Managed tunnel tokens live in the OS keychain (`plugin-cloudflared-token` via `meerai daemon secret --slot cloudflared_token`), pass solely through the `TUNNEL_TOKEN` environment variable (never CLI args, YAML, or logs), and are scrubbed from captured plugin logs. Enabling `cloudflared` never weakens `ExposureMode` or fail-closed origin auth.
 - **CSRF / cross-origin guards:** Mutating `POST`/`PUT`/`PATCH`/`DELETE` `/api/*` requests verify `Host` against `OriginPolicy` (loopback `127.0.0.1:<port>`/`localhost:<port>` plus configured `https://` `public_origins`), an exact matching `Origin`, and `application/json` content type for body-carrying methods (`DELETE` ignores `Content-Type`).
@@ -511,12 +525,10 @@ processes cannot write or delete the same live session concurrently;
   does not widen tool authority. The route returns forward-slash paths on every
   platform and strips Windows verbatim (`\\?\`) prefixes, so a returned path is
   safe to echo back as a query parameter.
-- **DOM output hardening:** The React client renders model, tool, file, diff,
-  title, and repository text as text nodes. It does not use
-  `dangerouslySetInnerHTML` for untrusted content. Markdown HTML stays text,
-  links are scheme-checked, images render as links, and theme values are
-  validated before they become CSS custom properties. The CSP restricts
-  scripts and network origins.
+- **Flutter output hardening:** The native Flutter client renders model, tool,
+  file, diff, title, and repository text as text widgets. Markdown HTML stays
+  text, links are scheme-checked, and theme values are validated before use.
+  The archived React SPA under `archive/` is not served by the daemon.
 
 ### 2.14 Supply chain
 
@@ -583,7 +595,7 @@ processes cannot write or delete the same live session concurrently;
   AEAD-encrypted in Hub `vault_secrets` (`kind = 'env'`, isolated from provider keys). Connector
   HTTP requests disable redirects (`redirect::Policy::none()`) and `reqwest` errors map to fixed
   static strings without secret substrings. Connectors support `push` and `poll` transports only so
-  `meerai web` remains loopback-only (`127.0.0.1`); inbound webhooks stay on Hub webhook triggers.
+  `meerai daemon` remains loopback-only (`127.0.0.1`); inbound webhooks stay on Hub webhook triggers.
   Optional Hub-managed local connector servers (`server:` block, max 4 per workspace) spawn
   directly via `argv` inside workspace-contained `cwd`, scrub host credentials via
   `is_sensitive_env_with`, inject an ephemeral 256-bit `MEERAI_CONNECTOR_TOKEN` plus only
@@ -592,7 +604,7 @@ processes cannot write or delete the same live session concurrently;
   (`allowlist` default), `check_agent_and_workspace_budget`, `screen_untrusted_text`, `hub-ops`
   blocking with `connector:<id>:<thread_key>` namespacing, and workspace/connector/pending/chat/sender
   checks before invoking existing `HubRunner` decision methods. Declarative connector UI rows (`ui.panel`)
-  render strictly via allowlisted React primitives (no raw HTML or scripts), validate `link` rows to
+  render strictly via allowlisted UI primitives (no raw HTML or scripts), validate `link` rows to
   `http://`/`https://`, bound and `redact_text`-filter optional `hub_v1` `GET /ui` responses, and
   dispatch `custom` panel actions only for `action_id` entries declared in the trusted manifest.
 - **Worktree isolation and run chains.** `GitWorktree` workers resolve worktree
@@ -651,7 +663,34 @@ providers bypass it to reach local inference servers directly. For remote
 providers it requires HTTPS and retains certificate verification. It rejects
 redirects and never retries directly when the proxy or tunnel fails. The policy
 does not change the tool network policy or the separate OAuth and model catalog
-clients.
+clients. Model probing (`probe_http_client`) follows the same split: loopback
+endpoints connect directly, and remote custom providers stay subject to
+`llm_network`.
+
+Managed `llama-server` (`crates/meerai-providers/src/llama_server.rs`) is an
+external process and runs outside the harness sandbox and policy engine. It is
+started only by explicit user action (and confirmed before stopping a managed
+process), never auto-started from repository files. It binds to loopback hosts
+only (`127.0.0.1`, `localhost`, or `::1`), rejects wildcard or remote bind
+addresses, attaches to an already-running server without spawning or stopping
+it, reads its preset from the profile's user config
+(`<config_dir>/llama-cpp/models.ini`, mode `0600` in a `0700` dir, isolated
+between Agent and Hub), and removes `MEERAI_VAULT_PASSPHRASE` and
+`MEERAI_HUB_VAULT_PASSPHRASE` from the child environment.
+
+Standalone Hugging Face downloads (`crates/meerai-providers/src/hf_download.rs`,
+`crates/meerai-common/src/hf.rs`) invoke the local `hf` or `huggingface-cli`
+binary directly (no shell) outside the harness sandbox and policy engine.
+Requests run only on explicit user action, validate `owner/repo` IDs (or
+`huggingface.co` URLs), reject option-like or traversal `--include` /
+`--revision` values, target `<root>/local-models/<owner>--<repo>`, and scrub
+`MEERAI_VAULT_PASSPHRASE` and `MEERAI_HUB_VAULT_PASSPHRASE` from the child
+environment. Project `.meerai/settings.yml` ignores `hf` settings
+(`hf.download_dir`) with a warning so repositories cannot redirect downloads.
+Local repo deletion (`delete_local_hf_repo`) validates the repo ID, refuses
+symlinks and non-directories, and requires explicit confirmation in both TUI
+and desktop clients. Hub routes under `/api/hub/hf/*` are protected by the Hub
+worker session guard.
 
 For `require_proxy`, the operator must trust the process listening on that
 port; other local processes could use the proxy or take over an unused port,
@@ -791,14 +830,14 @@ emission, or model consumption: environment scrub at spawn (§2.4) →
     resource; a new `deny` for that resource takes effect immediately, and the
     refusal names the deny instead of prompting for an approval that could not
     apply. Grants never widen to globs and cannot loosen `plan`.
-12. **Browser credentials and DOM output.** Basic auth over loopback HTTP is
-    not encrypted; a local root user or a process with packet-capture
-    privileges can read the credential or the traffic. The browser caches the
-    credential until it closes, and there is no logout; restarting the server
-    with a new secret revokes it. The React client renders a DOM path. React
-    escaping, the HTML-as-text rule, link scheme checks, and the CSP reduce the
-    injection risk, but a bug in a custom renderer or a missed raw-HTML path
-    could still inject markup.
+12. **Desktop credentials and rendered output.** Basic auth over loopback HTTP
+    is not encrypted; a local root user or a process with packet-capture
+    privileges can read the credential or the traffic. The Flutter desktop
+    holds the operator secret in memory and in the OS keychain; restarting
+    the server with a new secret revokes it. The Flutter client renders text
+    widgets with the HTML-as-text rule and link scheme checks, which reduce
+    the injection risk, but a bug in a custom renderer could still misrender
+    untrusted content. Remote exposure must use HTTPS (tunnel or TLS proxy).
 13. **Approved sandbox escape.** An accepted `SandboxEscape` reruns the
     approved shell command with `SandboxPolicy::Unrestricted`: the command can
     read and write anything the user can and can reach the network, with no

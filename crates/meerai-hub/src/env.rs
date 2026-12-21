@@ -436,6 +436,19 @@ impl HubRunner {
             .get_agent(worker_id)?
             .ok_or_else(|| HubError::NotFound(format!("worker {worker_id} not found")))?;
 
+        if worker.tool_profile == meerai_store::HubToolProfile::Readonly
+            || worker.approval_mode.eq_ignore_ascii_case("plan")
+        {
+            return Ok(HubEnvGetOutcome {
+                status: "denied".to_string(),
+                key,
+                is_secret: true,
+                injected_in_shell: false,
+                value: None,
+                note: Some("readonly/plan workers cannot access workspace env vars".to_string()),
+            });
+        }
+
         let perm = worker
             .capabilities
             .as_ref()
@@ -591,6 +604,23 @@ impl HubRunner {
         let (tx, rx) = oneshot::channel();
         if let Ok(mut waiters) = self.env_waiters.lock() {
             waiters.insert(req.id.clone(), tx);
+        }
+        if let Ok(Some(current)) = self.store.hub().get_env_request(&req.id) {
+            match current.status {
+                HubEnvRequestStatus::Approved => {
+                    if let Ok(mut waiters) = self.env_waiters.lock() {
+                        waiters.remove(&req.id);
+                    }
+                    return Ok(EnvWaitDecision::Approved);
+                }
+                HubEnvRequestStatus::Denied => {
+                    if let Ok(mut waiters) = self.env_waiters.lock() {
+                        waiters.remove(&req.id);
+                    }
+                    return Ok(EnvWaitDecision::Denied(current.decision_note));
+                }
+                _ => {}
+            }
         }
         let sid = session_id.map(SessionId::from);
         if let Some(sid) = &sid {
@@ -774,7 +804,8 @@ impl HubRunner {
                         req.key
                     )));
                 }
-                self.grant_env_to_agent(&orch.workspace, &req.worker_id, &req.key)?;
+                let target_id = req.target_agent_id.as_deref().unwrap_or(&req.worker_id);
+                self.grant_env_to_agent(&orch.workspace, target_id, &req.key)?;
                 let updated = hub
                     .update_env_request(
                         request_id,

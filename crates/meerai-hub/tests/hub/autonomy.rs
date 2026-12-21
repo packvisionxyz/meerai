@@ -358,6 +358,8 @@ async fn timezone_cron_computes_utc_fire_and_rejects_invalid_zone() {
 
     let bad = engine.runner().create_trigger(CreateTriggerRequest {
         agent_id: orch.id.clone(),
+        workspace: None,
+        target_worker_type: None,
         kind: HubTriggerKind::Schedule,
         spec: "0 9 * * *".into(),
         timezone: Some("Mars/Olympus".into()),
@@ -371,6 +373,8 @@ async fn timezone_cron_computes_utc_fire_and_rejects_invalid_zone() {
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "0 9 * * *".into(),
             timezone: Some("Asia/Ho_Chi_Minh".into()),
@@ -418,6 +422,8 @@ async fn webhook_idempotency_key_deduplicates_retries() {
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id,
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             timezone: None,
@@ -690,6 +696,8 @@ workers:
         .runner()
         .create_trigger(CreateTriggerRequest {
             agent_id: orch.id,
+            workspace: None,
+            target_worker_type: None,
             kind: HubTriggerKind::Webhook,
             spec: "webhook".into(),
             timezone: None,

@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "meerai-desktop-bridge"
+version = "0.4.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "meerai_desktop_bridge"
+
+[dependencies]
+base64 = "0.22"
+meerai-client-core = { path = "../../crates/meerai-client-core" }
+meerai-protocol = { path = "../../crates/meerai-protocol" }
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

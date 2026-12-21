@@ -3,14 +3,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../config/desktop_config.dart';
 import '../config/server_config.dart';
-import '../theme/meerai_theme.dart';
+import '../theme/app_theme.dart';
 import 'settings_window.dart';
-import 'widgets/meerai_card.dart';
-import 'widgets/meerai_field.dart';
-import 'widgets/meerai_page_body.dart';
-import 'widgets/meerai_section_header.dart';
-import 'widgets/meerai_segmented_control.dart';
-import 'widgets/meerai_switch_row.dart';
+import 'widgets/page_body.dart';
+import 'widgets/segmented_control.dart';
+import 'widgets/settings_group.dart';
+import 'widgets/switch_row.dart';
 
 class GeneralTab extends StatefulWidget {
   const GeneralTab({
@@ -35,6 +33,8 @@ class GeneralTab extends StatefulWidget {
 class _GeneralTabState extends State<GeneralTab> {
   late final TextEditingController _portController;
   late final TextEditingController _workspaceController;
+  final FocusNode _portFocus = FocusNode();
+  final FocusNode _workspaceFocus = FocusNode();
 
   @override
   void initState() {
@@ -43,15 +43,20 @@ class _GeneralTabState extends State<GeneralTab> {
     _workspaceController = TextEditingController(
       text: widget.config.defaultWorkspace ?? '',
     );
+    _portFocus.addListener(_onPortFocusChanged);
+    _workspaceFocus.addListener(_onWorkspaceFocusChanged);
   }
 
-  @override
-  void didUpdateWidget(covariant GeneralTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
+  void _onPortFocusChanged() {
+    if (_portFocus.hasFocus) return;
     final portStr = widget.config.port.toString();
     if (_portController.text != portStr) {
       _portController.text = portStr;
     }
+  }
+
+  void _onWorkspaceFocusChanged() {
+    if (_workspaceFocus.hasFocus) return;
     final wsStr = widget.config.defaultWorkspace ?? '';
     if (_workspaceController.text != wsStr) {
       _workspaceController.text = wsStr;
@@ -59,7 +64,24 @@ class _GeneralTabState extends State<GeneralTab> {
   }
 
   @override
+  void didUpdateWidget(covariant GeneralTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final portStr = widget.config.port.toString();
+    if (!_portFocus.hasFocus && _portController.text != portStr) {
+      _portController.text = portStr;
+    }
+    final wsStr = widget.config.defaultWorkspace ?? '';
+    if (!_workspaceFocus.hasFocus && _workspaceController.text != wsStr) {
+      _workspaceController.text = wsStr;
+    }
+  }
+
+  @override
   void dispose() {
+    _portFocus.removeListener(_onPortFocusChanged);
+    _workspaceFocus.removeListener(_onWorkspaceFocusChanged);
+    _portFocus.dispose();
+    _workspaceFocus.dispose();
     _portController.dispose();
     _workspaceController.dispose();
     super.dispose();
@@ -70,37 +92,165 @@ class _GeneralTabState extends State<GeneralTab> {
       initialDirectory: widget.config.defaultWorkspace,
     );
     if (chosen == null || chosen.trim().isEmpty) return;
+    final trimmed = chosen.trim();
+    _workspaceController.text = trimmed;
     widget.onChanged(
-      widget.config.copyWith(defaultWorkspace: chosen.trim()),
+      widget.config.copyWith(defaultWorkspace: trimmed),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
 
-    return MeeraiPageBody(
+    return PageBody(
+      maxWidth: 880,
       children: [
-        const MeeraiSectionHeader(
+        const SettingsPageHeader(
           title: 'General',
-          description:
-              'Configure server port, default Agent workspace, and desktop startup behavior.',
-          icon: Icons.tune_outlined,
+          subtitle:
+              'Configure appearance, desktop behavior, and local server defaults.',
         ),
-        const SizedBox(height: MeeraiSpacing.lg),
-        MeeraiCard(
-          title: 'Server & Workspace',
-          subtitle: 'Port binding and default working folder for local sessions.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              MeeraiField(
-                label: 'Listen port',
-                helperText:
-                    'Default is 28860. Changing the port requires restart.',
+        const SizedBox(height: 16),
+        Text(
+          'Appearance',
+          style: TextStyle(
+            fontFamilyFallback: AppTypography.sansFallback,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.1,
+            color: colors.foreground,
+          ),
+        ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final cards = [
+              OptionCard(
+                cardKey: const Key('settings-theme-host'),
+                icon: Icons.palette_outlined,
+                title: 'Host',
+                selected: widget.themeMode == DesktopThemeMode.host,
+                onTap: () =>
+                    widget.onThemeModeChanged?.call(DesktopThemeMode.host),
+              ),
+              OptionCard(
+                cardKey: const Key('settings-theme-system'),
+                icon: Icons.brightness_auto_outlined,
+                title: 'System',
+                selected: widget.themeMode == DesktopThemeMode.system,
+                onTap: () =>
+                    widget.onThemeModeChanged?.call(DesktopThemeMode.system),
+              ),
+              OptionCard(
+                cardKey: const Key('settings-theme-light'),
+                icon: Icons.light_mode_outlined,
+                title: 'Light',
+                selected: widget.themeMode == DesktopThemeMode.light,
+                onTap: () =>
+                    widget.onThemeModeChanged?.call(DesktopThemeMode.light),
+              ),
+              OptionCard(
+                cardKey: const Key('settings-theme-dark'),
+                icon: Icons.dark_mode_outlined,
+                title: 'Dark',
+                selected: widget.themeMode == DesktopThemeMode.dark,
+                onTap: () =>
+                    widget.onThemeModeChanged?.call(DesktopThemeMode.dark),
+              ),
+            ];
+            if (constraints.maxWidth < 540) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: cards[0]),
+                      const SizedBox(width: 10),
+                      Expanded(child: cards[1]),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: cards[2]),
+                      const SizedBox(width: 10),
+                      Expanded(child: cards[3]),
+                    ],
+                  ),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                for (var i = 0; i < cards.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  Expanded(child: cards[i]),
+                ],
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+        SettingsGroup(
+          title: 'Desktop',
+          children: [
+            SwitchRow(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              title: 'Auto-start server on launch',
+              subtitle:
+                  'Local mode always starts and connects automatically on desktop launch.',
+              value: widget.config.autostartServer,
+              onChanged: (val) {
+                widget.onChanged(widget.config.copyWith(autostartServer: val));
+              },
+            ),
+            SwitchRow(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              title: 'Launch Meerai at OS login',
+              subtitle: 'Open Meerai automatically when you sign in.',
+              value: widget.config.launchAtLogin,
+              onChanged: (val) {
+                widget.onChanged(widget.config.copyWith(launchAtLogin: val));
+              },
+            ),
+            SettingsRow(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              title: 'Quit behavior',
+              subtitle: 'Choose what happens to the local server on exit.',
+              trailing: SegmentedControl<QuitBehavior>(
+                value: widget.config.quitBehavior,
+                onChanged: (val) {
+                  widget.onChanged(widget.config.copyWith(quitBehavior: val));
+                },
+                options: const [
+                  SegmentOption(
+                    value: QuitBehavior.stopServer,
+                    label: 'Stop server',
+                  ),
+                  SegmentOption(
+                    value: QuitBehavior.detachServer,
+                    label: 'Keep running',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        SettingsGroup(
+          title: 'Server',
+          children: [
+            SettingsRow(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              title: 'Listen port',
+              subtitle: 'Default 28860. Restart required to apply.',
+              trailing: SizedBox(
+                width: 96,
                 child: TextField(
                   controller: _portController,
-                  style: MeeraiTypography.monoStyle(
+                  focusNode: _portFocus,
+                  style: AppTypography.monoStyle(
                     12.5,
                     color: colors.foreground,
                   ),
@@ -115,160 +265,113 @@ class _GeneralTabState extends State<GeneralTab> {
                   },
                 ),
               ),
-              const SizedBox(height: MeeraiSpacing.lg),
-              MeeraiField(
-                label: 'Default Agent workspace',
-                helperText:
-                    'Opened automatically when starting the background daemon.',
-                trailing: OutlinedButton.icon(
-                  style: MeeraiButtonStyles.fieldOutlined(context),
-                  onPressed: _browseWorkspace,
-                  icon: const Icon(Icons.folder_open_outlined, size: 15),
-                  label: const Text('Browse…'),
-                ),
-                child: TextField(
-                  controller: _workspaceController,
-                  style: MeeraiTypography.monoStyle(
-                    12.5,
-                    color: colors.foreground,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: '/path/to/workspace',
-                    suffixIcon: widget.config.defaultWorkspace != null
-                        ? IconButton(
-                            tooltip: 'Clear workspace',
-                            icon: const Icon(Icons.clear, size: 14),
-                            onPressed: () {
-                              widget.onChanged(
-                                widget.config.copyWith(
-                                  clearDefaultWorkspace: true,
-                                ),
-                              );
-                            },
-                          )
-                        : null,
-                  ),
-                  onChanged: (raw) {
-                    final trimmed = raw.trim();
-                    widget.onChanged(
-                      trimmed.isEmpty
-                          ? widget.config.copyWith(clearDefaultWorkspace: true)
-                          : widget.config.copyWith(defaultWorkspace: trimmed),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final stacked = constraints.maxWidth < 500;
+                  final label = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Default Agent workspace',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: colors.foreground,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Folder opened automatically for new Agent sessions.',
+                        style: TextStyle(
+                          fontSize: 12.0,
+                          height: 1.38,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  );
+                  final controls = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (stacked)
+                        Expanded(child: _buildWorkspaceField(colors))
+                      else
+                        SizedBox(
+                          width: 240,
+                          child: _buildWorkspaceField(colors),
+                        ),
+                      const SizedBox(width: AppSpacing.sm),
+                      OutlinedButton.icon(
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: _browseWorkspace,
+                        icon: const Icon(Icons.folder_open_outlined, size: 15),
+                        label: const Text('Browse…'),
+                      ),
+                    ],
+                  );
+                  if (stacked) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        label,
+                        const SizedBox(height: 8),
+                        controls,
+                      ],
                     );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: MeeraiSpacing.lg),
-        MeeraiCard(
-          title: 'Desktop Behavior',
-          subtitle: 'Appearance, login integration, and quit lifecycle.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              MeeraiSwitchRow(
-                title: 'Auto-start server when tray opens',
-                subtitle:
-                    'Start the headless Agent and Hub server automatically when Meerai launches.',
-                value: widget.config.autostartServer,
-                onChanged: (val) {
-                  widget.onChanged(
-                    widget.config.copyWith(autostartServer: val),
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: label),
+                      const SizedBox(width: AppSpacing.md),
+                      controls,
+                    ],
                   );
                 },
               ),
-              Divider(color: colors.border),
-              MeeraiSwitchRow(
-                title: 'Launch Meerai at OS login',
-                subtitle:
-                    'Register Meerai Desktop to start automatically when you sign in.',
-                value: widget.config.launchAtLogin,
-                onChanged: (val) {
-                  widget.onChanged(widget.config.copyWith(launchAtLogin: val));
-                },
-              ),
-              Divider(color: colors.border),
-              const SizedBox(height: MeeraiSpacing.md),
-              Wrap(
-                spacing: MeeraiSpacing.xxl,
-                runSpacing: MeeraiSpacing.lg,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Quit behavior',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: colors.foreground,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      MeeraiSegmentedControl<QuitBehavior>(
-                        value: widget.config.quitBehavior,
-                        onChanged: (val) {
-                          widget.onChanged(
-                            widget.config.copyWith(quitBehavior: val),
-                          );
-                        },
-                        options: const [
-                          MeeraiSegmentOption(
-                            value: QuitBehavior.stopServer,
-                            label: 'Stop server on quit',
-                          ),
-                          MeeraiSegmentOption(
-                            value: QuitBehavior.detachServer,
-                            label: 'Keep server running',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Appearance',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: colors.foreground,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      MeeraiSegmentedControl<DesktopThemeMode>(
-                        value: widget.themeMode,
-                        onChanged: (mode) =>
-                            widget.onThemeModeChanged?.call(mode),
-                        options: const [
-                          MeeraiSegmentOption(
-                            value: DesktopThemeMode.system,
-                            label: 'System',
-                            icon: Icons.brightness_auto_outlined,
-                          ),
-                          MeeraiSegmentOption(
-                            value: DesktopThemeMode.light,
-                            label: 'Light',
-                            icon: Icons.light_mode_outlined,
-                          ),
-                          MeeraiSegmentOption(
-                            value: DesktopThemeMode.dark,
-                            label: 'Dark',
-                            icon: Icons.dark_mode_outlined,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ],
+    );
+  }
+
+  Widget _buildWorkspaceField(AppColors colors) {
+    return TextField(
+      controller: _workspaceController,
+      focusNode: _workspaceFocus,
+      style: AppTypography.monoStyle(
+        12.5,
+        color: colors.foreground,
+      ),
+      decoration: InputDecoration(
+        hintText: '/path/to/workspace',
+        suffixIcon: widget.config.defaultWorkspace != null
+            ? IconButton(
+                tooltip: 'Clear workspace',
+                icon: const Icon(Icons.clear, size: 14),
+                onPressed: () {
+                  _workspaceController.clear();
+                  widget.onChanged(
+                    widget.config.copyWith(
+                      clearDefaultWorkspace: true,
+                    ),
+                  );
+                },
+              )
+            : null,
+      ),
+      onChanged: (raw) {
+        final trimmed = raw.trim();
+        widget.onChanged(
+          trimmed.isEmpty
+              ? widget.config.copyWith(clearDefaultWorkspace: true)
+              : widget.config.copyWith(defaultWorkspace: trimmed),
+        );
+      },
     );
   }
 }

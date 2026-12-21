@@ -29,7 +29,7 @@ use meerai_agents::{AgentCommand, ItemId, TurnId};
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::providers::{
     KeyStatus, LocalServerKind, ProviderAuthKind, ProviderInfo, RuntimeProviderState,
-    canonical_provider_id, check_key_status,
+    canonical_provider_id, check_key_status, tracks_model_history,
 };
 use meerai_common::secrets::SecretStore;
 use meerai_common::settings::{AppSettings, EffortLevel};
@@ -123,6 +123,20 @@ pub enum WorkspacePickerPurpose {
     SwitchSession,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HfModalTab {
+    Library,
+    Download,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HfModalReturn {
+    None,
+    ProviderSelect,
+    ModelInput,
+    LlamaServerLogs,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActiveModal {
     ProviderSelect {
@@ -169,6 +183,39 @@ pub enum ActiveModal {
     CustomProviderDeleteConfirm {
         provider_id: String,
         provider_name: String,
+    },
+    LlamaServerStopConfirm,
+    LlamaServerLogs {
+        scroll: usize,
+    },
+    LlamaServerCacheInput {
+        input: TextInput,
+        error: Option<String>,
+    },
+    LlamaServerCacheCleanConfirm,
+    LlamaPresetDeleteConfirm {
+        model_id: String,
+    },
+    HfModels {
+        tab: HfModalTab,
+        selected: usize,
+        repo: TextInput,
+        include: TextInput,
+        target_dir: TextInput,
+        field: u8,
+        error: Option<String>,
+        scroll: usize,
+        return_to: HfModalReturn,
+    },
+    HfDirInput {
+        input: TextInput,
+        error: Option<String>,
+        return_to: HfModalReturn,
+    },
+    HfModelDeleteConfirm {
+        repo_id: String,
+        model_id: String,
+        return_to: HfModalReturn,
     },
     ModelInput {
         input: TextInput,
@@ -448,6 +495,46 @@ pub enum PendingSessionAction {
     },
     CloseSession {
         session_id: SessionId,
+    },
+    ProbeProviderModels {
+        provider_id: String,
+    },
+    LoadLlamaServerStatus,
+    StartLlamaServer,
+    StopLlamaServer,
+    UpsertLlamaServerModel {
+        preset: meerai_common::llama_cpp::LlamaCppModelPreset,
+    },
+    RemoveLlamaServerModel {
+        model_id: String,
+    },
+    SetLlamaServerCacheDir {
+        cache_dir: Option<String>,
+    },
+    CleanLlamaServerCache,
+    LoadHfDownloadStatus,
+    StartHfDownload {
+        request: meerai_common::hf::HfDownloadRequest,
+    },
+    CancelHfDownload,
+    LoadHfModels,
+    SetHfDownloadDir {
+        download_dir: Option<String>,
+    },
+    DeleteHfModel {
+        repo_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModelProbeState {
+    #[default]
+    Idle,
+    Probing,
+    Ready {
+        reachable: bool,
+        probed_count: usize,
+        error: Option<String>,
     },
 }
 
@@ -1614,6 +1701,12 @@ pub struct AppState {
     notice_set_at: Option<Instant>,
     pub session_opener: Option<Arc<dyn SessionOpener>>,
     pub(super) pending_session_actions: Vec<PendingSessionAction>,
+    pub model_probe: ModelProbeState,
+    pub probed_models: HashMap<String, Vec<meerai_common::providers::ProbedModelInfo>>,
+    pub llama_server_status: Option<meerai_common::llama_cpp::LlamaServerStatus>,
+    pub llama_server_busy: bool,
+    pub hf_download_status: Option<meerai_common::hf::HfDownloadStatus>,
+    pub hf_library: Option<meerai_common::hf::HfLibrarySnapshot>,
     closed_empty_session: Option<SessionId>,
     next_tab_id: u64,
     pending_g: bool,
@@ -1677,7 +1770,11 @@ impl AppState {
         let missing_key_idx = {
             let mut rt = runtime.write().unwrap();
             rt.active_provider = active_provider.clone();
-            let mut completion_models = settings.recent_models_for(&active_provider).to_vec();
+            let mut completion_models = if tracks_model_history(&active_provider) {
+                settings.recent_models_for(&active_provider).to_vec()
+            } else {
+                Vec::new()
+            };
             if let Some(default_model) = rt.catalog.default_model_for_provider(&active_provider)
                 && !completion_models.contains(&default_model)
             {
@@ -1827,6 +1924,12 @@ impl AppState {
             notice_set_at: None,
             session_opener: None,
             pending_session_actions: Vec::new(),
+            model_probe: ModelProbeState::Idle,
+            probed_models: HashMap::new(),
+            llama_server_status: None,
+            llama_server_busy: false,
+            hf_download_status: None,
+            hf_library: None,
             closed_empty_session: None,
             next_tab_id: 2,
             pending_g: false,
@@ -2415,7 +2518,33 @@ impl AppState {
 
     pub fn recent_models_for_active_provider(&self) -> Vec<String> {
         let provider = &self.tab().active_provider;
-        let mut models = self.settings.recent_models_for(provider).to_vec();
+        let mut models = if tracks_model_history(provider) {
+            self.settings.recent_models_for(provider).to_vec()
+        } else {
+            Vec::new()
+        };
+        if provider == "llama-cpp" {
+            if let Some(probed) = self.probed_models.get("llama-cpp") {
+                for model in probed {
+                    if !model.id.trim().is_empty() && !models.contains(&model.id) {
+                        models.push(model.id.clone());
+                    }
+                }
+            }
+            if let Some(dir) = self.config_dir.as_deref() {
+                let ini_path = meerai_common::llama_cpp::models_ini_path_for_dir(dir);
+                if ini_path.is_file()
+                    && let Ok(raw) = std::fs::read_to_string(&ini_path)
+                {
+                    let parsed = meerai_common::llama_cpp::parse_models_ini(&raw);
+                    for preset in parsed.models {
+                        if !preset.id.trim().is_empty() && !models.contains(&preset.id) {
+                            models.push(preset.id);
+                        }
+                    }
+                }
+            }
+        }
         let (default_model, catalog_models) = {
             let rt = self.runtime.read().unwrap();
             (
@@ -2432,10 +2561,25 @@ impl AppState {
                 models.push(model);
             }
         }
-        if let Some(default_model) = default_model
+        if provider != "llama-cpp"
+            && let Some(default_model) = default_model
             && !models.contains(&default_model)
         {
             models.push(default_model);
+        }
+        let is_ollama = provider == "ollama"
+            || self
+                .runtime
+                .read()
+                .ok()
+                .and_then(|rt| rt.catalog.provider(provider).map(|p| p.adapter == "ollama"))
+                .unwrap_or(false);
+        if is_ollama && let Some(ref lib) = self.hf_library {
+            for hf_model in &lib.models {
+                if !models.contains(&hf_model.ollama_ref) {
+                    models.push(hf_model.ollama_ref.clone());
+                }
+            }
         }
         models
     }

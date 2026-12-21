@@ -52,6 +52,26 @@ impl RegistryState {
                 );
             }
 
+            AgentEvent::TitleUpdated { title } => {
+                let Some(clean) = normalize_title(&title) else {
+                    return;
+                };
+                let summary = {
+                    let Some(record) = state.sessions.get_mut(session_id) else {
+                        return;
+                    };
+                    if record.summary.title.as_deref() == Some(clean.as_str()) {
+                        return;
+                    }
+                    record.summary.title = Some(clean);
+                    record.summary.clone()
+                };
+                state.push_event(
+                    broadcast_tx,
+                    RegistryEventKind::SessionUpdated { session: summary },
+                );
+            }
+
             AgentEvent::LoopContinued { turn, max_turns } => {
                 let entry = LiveEntry::System {
                     id: state.next_entry_id(),

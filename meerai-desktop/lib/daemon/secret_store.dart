@@ -2,14 +2,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+const String remoteApiTokenSlot = 'remote_api_token';
+
 class SecretStoreStatus {
   const SecretStoreStatus({
     required this.keychainAvailable,
     required this.configured,
+    this.usingInMemoryFallback = false,
   });
 
   final bool keychainAvailable;
   final bool configured;
+  final bool usingInMemoryFallback;
 }
 
 abstract class OperatorSecretStore {
@@ -44,10 +48,23 @@ String? validateOperatorSecret(String raw) {
 class CliKeychainSecretStore implements OperatorSecretStore {
   CliKeychainSecretStore({
     required this.resolveBinary,
+    this.slot,
   });
 
   final Future<String?> Function() resolveBinary;
+  final String? slot;
   String? _memoryFallbackSecret;
+  bool _usingInMemoryFallback = false;
+  String? _lastPersistWarning;
+
+  bool get usingInMemoryFallback => _usingInMemoryFallback;
+  String? get lastPersistWarning => _lastPersistWarning;
+
+  List<String> _slotArgs() {
+    final value = slot?.trim();
+    if (value == null || value.isEmpty) return const [];
+    return ['--slot', value];
+  }
 
   @override
   Future<SecretStoreStatus> status() async {
@@ -56,17 +73,19 @@ class CliKeychainSecretStore implements OperatorSecretStore {
       return SecretStoreStatus(
         keychainAvailable: false,
         configured: _memoryFallbackSecret != null,
+        usingInMemoryFallback: _usingInMemoryFallback,
       );
     }
     try {
       final result = await Process.run(
         bin,
-        ['daemon', 'secret', 'status', '--json'],
+        ['daemon', 'secret', 'status', '--json', ..._slotArgs()],
       );
       if (result.exitCode != 0) {
         return SecretStoreStatus(
           keychainAvailable: false,
           configured: _memoryFallbackSecret != null,
+          usingInMemoryFallback: _usingInMemoryFallback,
         );
       }
       final parsed = jsonDecode(result.stdout.toString());
@@ -77,12 +96,14 @@ class CliKeychainSecretStore implements OperatorSecretStore {
         return SecretStoreStatus(
           keychainAvailable: available,
           configured: configured,
+          usingInMemoryFallback: _usingInMemoryFallback,
         );
       }
     } catch (_) {}
     return SecretStoreStatus(
       keychainAvailable: false,
       configured: _memoryFallbackSecret != null,
+      usingInMemoryFallback: _usingInMemoryFallback,
     );
   }
 
@@ -91,7 +112,10 @@ class CliKeychainSecretStore implements OperatorSecretStore {
     final bin = await resolveBinary();
     if (bin != null) {
       try {
-        final result = await Process.run(bin, ['daemon', 'secret', 'get']);
+        final result = await Process.run(
+          bin,
+          ['daemon', 'secret', 'get', ..._slotArgs()],
+        );
         if (result.exitCode == 0) {
           final value =
               result.stdout.toString().replaceAll(RegExp(r'[\r\n]+$'), '');
@@ -120,27 +144,34 @@ class CliKeychainSecretStore implements OperatorSecretStore {
       try {
         final process = await Process.start(
           bin,
-          ['daemon', 'secret', 'set', '--stdin'],
+          ['daemon', 'secret', 'set', '--stdin', ..._slotArgs()],
         );
         process.stdin.writeln(secret);
         await process.stdin.close();
         final exitCode = await process.exitCode;
         if (exitCode == 0) {
           _memoryFallbackSecret = secret;
+          _usingInMemoryFallback = false;
+          _lastPersistWarning = null;
           return;
         }
       } catch (_) {}
     }
     _memoryFallbackSecret = secret;
+    _usingInMemoryFallback = true;
+    _lastPersistWarning =
+        'OS keychain unavailable; secret stored in memory only for this session.';
   }
 
   @override
   Future<void> clearSecret() async {
     _memoryFallbackSecret = null;
+    _usingInMemoryFallback = false;
+    _lastPersistWarning = null;
     final bin = await resolveBinary();
     if (bin == null) return;
     try {
-      await Process.run(bin, ['daemon', 'secret', 'clear']);
+      await Process.run(bin, ['daemon', 'secret', 'clear', ..._slotArgs()]);
     } catch (_) {}
   }
 }

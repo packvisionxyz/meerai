@@ -121,9 +121,15 @@ fn push_root_variants(roots: &mut Vec<PathBuf>, base: &Path, raw: &Path) {
 
 fn initial_granted_dirs(bridge: &SubagentBridge) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    push_root_variants(&mut roots, &bridge.workspace_root, &bridge.workspace_root);
-    for root in &bridge.parent_workspace_roots {
-        push_root_variants(&mut roots, &bridge.workspace_root, root);
+    push_root_variants(
+        &mut roots,
+        &bridge.policy.workspace_root,
+        &bridge.policy.workspace_root,
+    );
+    for entry in &bridge.policy.extra_roots {
+        if entry.level != meerai_policy::DirAccessLevel::None {
+            push_root_variants(&mut roots, &bridge.policy.workspace_root, &entry.path);
+        }
     }
     roots
 }
@@ -304,7 +310,8 @@ impl Toolset for AcpRunToolset {
         let mut granted_dirs = initial_granted_dirs(&bridge);
         let spawn_cwd = match requested_dir {
             Some(raw_dir) => {
-                let resolved = normalize_path_against(&bridge.workspace_root, Path::new(&raw_dir));
+                let resolved =
+                    normalize_path_against(&bridge.policy.workspace_root, Path::new(&raw_dir));
                 match tokio::fs::metadata(&resolved).await {
                     Ok(meta) if meta.is_dir() => {}
                     _ => {
@@ -314,10 +321,10 @@ impl Toolset for AcpRunToolset {
                         ))));
                     }
                 }
-                if !bridge.parent_dir_rules.is_empty() {
-                    let dir_policy = PolicyEngine::new(bridge.parent_policy_mode)
-                        .with_workspace_root(bridge.workspace_root.clone())
-                        .with_dir_rules(bridge.parent_dir_rules.clone());
+                if !bridge.policy.dir_rules.is_empty() {
+                    let dir_policy = PolicyEngine::new(bridge.policy.mode)
+                        .with_workspace_root(bridge.policy.workspace_root.clone())
+                        .with_dir_rules(bridge.policy.dir_rules.clone());
                     let check = PermissionCheck {
                         action: PermissionAction::Edit,
                         resource: resolved.to_string_lossy().to_string(),
@@ -330,7 +337,7 @@ impl Toolset for AcpRunToolset {
                             resolved.display()
                         ))));
                     }
-                    push_root_variants(&mut granted_dirs, &bridge.workspace_root, &resolved);
+                    push_root_variants(&mut granted_dirs, &bridge.policy.workspace_root, &resolved);
                 } else if !granted_dirs.iter().any(|root| resolved.starts_with(root)) {
                     let (reply_tx, reply_rx) = oneshot::channel();
                     let request = ApprovalRequest {
@@ -366,7 +373,7 @@ impl Toolset for AcpRunToolset {
                         ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
                             push_root_variants(
                                 &mut granted_dirs,
-                                &bridge.workspace_root,
+                                &bridge.policy.workspace_root,
                                 &resolved,
                             );
                         }
@@ -389,14 +396,14 @@ impl Toolset for AcpRunToolset {
                 }
                 resolved
             }
-            None => bridge.workspace_root.clone(),
+            None => bridge.policy.workspace_root.clone(),
         };
 
         if let Some(hooks) = &self.hooks
             && let Some(reason) = fire_hooks(
                 hooks,
                 &parent,
-                &bridge.workspace_root,
+                &bridge.policy.workspace_root,
                 args,
                 &task,
                 None,
@@ -432,7 +439,7 @@ impl Toolset for AcpRunToolset {
                 report: None,
                 child_session_id: Some(child_session_id.clone()),
                 model: Some(harness_tag.clone()),
-                approval_mode: bridge.parent_policy_mode,
+                approval_mode: bridge.policy.mode,
                 steps_used: 0,
                 max_steps: 0,
                 usage: Usage::default(),
@@ -486,7 +493,7 @@ impl Toolset for AcpRunToolset {
                                     &granted_dirs,
                                 );
                                 if in_granted
-                                    && (bridge.parent_policy_mode == ApprovalMode::Auto
+                                    && (bridge.policy.mode == ApprovalMode::Auto
                                         || session_auto_approve_in_dirs)
                                 {
                                     let _ = cmd_tx.send(AgentCommand::Approve {
@@ -622,7 +629,7 @@ impl Toolset for AcpRunToolset {
                 report: Some(text.clone()),
                 child_session_id: Some(child_session_id.clone()),
                 model: Some(format!("acp:{agent_id}")),
-                approval_mode: bridge.parent_policy_mode,
+                approval_mode: bridge.policy.mode,
                 steps_used: 0,
                 max_steps: 0,
                 usage: Usage::default(),
@@ -635,7 +642,7 @@ impl Toolset for AcpRunToolset {
             let _ = fire_hooks(
                 hooks,
                 &parent,
-                &bridge.workspace_root,
+                &bridge.policy.workspace_root,
                 args,
                 &task,
                 Some(&text),
@@ -664,7 +671,7 @@ mod tests {
         AbortCause, ApprovalKind, ApprovalPreview, ApprovalRequest, RequestId, TurnId,
     };
     use crate::harness::HarnessConfig;
-    use crate::subagent::SubagentBridge;
+    use crate::subagent::{ParentPolicySnapshot, SubagentBridge};
 
     struct FakeSpawner {
         scripted: Mutex<Vec<AgentEvent>>,
@@ -738,6 +745,8 @@ mod tests {
         let (grant_tx, grants) = mpsc::unbounded_channel();
         let (budget_tx, budgets) = mpsc::unbounded_channel();
         let bridge = SubagentBridge {
+            parent_agent_id: None,
+            parent_session: Some(parent.clone()),
             event_tx,
             approval_tx,
             usage_tx,
@@ -745,22 +754,11 @@ mod tests {
             budget_tx,
             cancel,
             turn_deadline: None,
-            parent_session: Some(parent.clone()),
-            parent_policy_mode: ApprovalMode::Ask,
-            parent_policy_rules: Vec::new(),
-            parent_agent_rules: Vec::new(),
-            parent_tool_rules: Vec::new(),
-            parent_capability_allows: Vec::new(),
-            parent_default_sensitive_rules: true,
-            parent_policy_grants: Vec::new(),
-            workspace_root: parent.meta().cwd.clone(),
-            parent_workspace_roots: vec![parent.meta().cwd],
-            parent_dir_rules: Vec::new(),
+            policy: ParentPolicySnapshot::empty(parent.meta().cwd.clone()),
             parent_harness_config: HarnessConfig::default(),
+            routing: None,
             parent_used_tokens: 0,
             shared_used_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            routing: None,
-            parent_agent_id: None,
         };
         Fixture {
             bridge,
@@ -1055,8 +1053,11 @@ mod tests {
         let spawner = Arc::new(FakeSpawner::new(vec![text_event("OK"), completed_event()]));
         let tool = AcpRunToolset::new(spawner.clone());
         let mut fix = fixture(&parent, CancellationToken::new());
-        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
-        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+        fix.bridge.policy.extra_roots = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::ReadWrite,
+        }];
+        fix.bridge.policy.dir_rules = vec![meerai_policy::DirPermissionRule {
             path: ext.clone(),
             level: meerai_policy::DirAccessLevel::ReadWrite,
         }];
@@ -1087,8 +1088,11 @@ mod tests {
         let spawner = Arc::new(FakeSpawner::new(Vec::new()));
         let tool = AcpRunToolset::new(spawner.clone());
         let mut fix = fixture(&parent, CancellationToken::new());
-        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
-        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+        fix.bridge.policy.extra_roots = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::Read,
+        }];
+        fix.bridge.policy.dir_rules = vec![meerai_policy::DirPermissionRule {
             path: ext.clone(),
             level: meerai_policy::DirAccessLevel::Read,
         }];
@@ -1160,9 +1164,12 @@ mod tests {
         ]));
         let tool = Arc::new(AcpRunToolset::new(spawner.clone()));
         let mut fix = fixture(&parent, CancellationToken::new());
-        fix.bridge.parent_policy_mode = ApprovalMode::Auto;
-        fix.bridge.parent_workspace_roots = vec![ws, ext.clone()];
-        fix.bridge.parent_dir_rules = vec![meerai_policy::DirPermissionRule {
+        fix.bridge.policy.mode = ApprovalMode::Auto;
+        fix.bridge.policy.extra_roots = vec![meerai_policy::DirPermissionRule {
+            path: ext.clone(),
+            level: meerai_policy::DirAccessLevel::ReadWrite,
+        }];
+        fix.bridge.policy.dir_rules = vec![meerai_policy::DirPermissionRule {
             path: ext.clone(),
             level: meerai_policy::DirAccessLevel::ReadWrite,
         }];

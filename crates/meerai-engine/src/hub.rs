@@ -148,6 +148,9 @@ fn merge_hub_settings(
     HubRuntimeConfig {
         max_concurrent_runs: hub.max_concurrent_runs.unwrap_or(base.max_concurrent_runs),
         max_workers: hub.max_workers.unwrap_or(base.max_workers),
+        default_worker_idle_ttl_secs: hub
+            .default_worker_idle_ttl_secs
+            .unwrap_or(base.default_worker_idle_ttl_secs),
         max_chain_depth: hub.max_chain_depth.unwrap_or(base.max_chain_depth),
         report_max_chars: hub.report_max_chars.unwrap_or(base.report_max_chars),
         approval_stale_secs: hub.approval_stale_secs.unwrap_or(base.approval_stale_secs),
@@ -189,7 +192,6 @@ mod tests {
                 provider: None,
             })
             .unwrap();
-        runner.seed_starter_workers(&canonical, None, None).unwrap();
     }
 
     #[tokio::test]

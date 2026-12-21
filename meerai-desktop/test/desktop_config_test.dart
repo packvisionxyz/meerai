@@ -34,6 +34,9 @@ void main() {
     expect(reparsed, original);
     expect(reparsed.themeMode, DesktopThemeMode.light);
     expect(reparsed.isPluginEnabled(DesktopPluginId.cloudflared), isTrue);
+
+    const hostCfg = DesktopConfig(themeMode: DesktopThemeMode.host);
+    expect(DesktopConfig.fromYaml(hostCfg.toYaml()), hostCfg);
   });
 
   test('DesktopConfigRepository persists desktop.yml with private permissions',
@@ -60,5 +63,12 @@ void main() {
       final stat = await File(repo.path).stat();
       expect(stat.mode & 0x1FF, 0x180);
     }
+  });
+
+  test('DesktopConfig defaults activeMode to agent', () {
+    expect(const DesktopConfig().activeMode, DesktopAppMode.agent);
+    expect(DesktopConfig.fromYaml('').activeMode, DesktopAppMode.agent);
+    expect(DesktopAppMode.fromWire('unknown'), DesktopAppMode.agent);
+    expect(DesktopAppMode.fromWire('hub'), DesktopAppMode.hub);
   });
 }

@@ -33,8 +33,8 @@ Permissions: `contents: read`. Every job skips a `main` push whose subject start
 3. `cargo check -p meerai-cli --no-default-features`.
 4. `cargo check -p meerai-tui --no-default-features`.
 5. Browser steps, only on `workflow_dispatch` with `browser: true`: add `wasm32-unknown-unknown`,
-   `cargo check -p meerai-web-core --target wasm32-unknown-unknown`, pnpm 12 + Node 24,
-   `python3 scripts/build-web.py`, then `pnpm test` in `crates/meerai-web/app`.
+   `cargo check -p meerai-daemon-core --target wasm32-unknown-unknown`, pnpm 12 + Node 24,
+   `python3 scripts/build-web.py`, then `pnpm test` in `crates/archive/web-app`.
 6. Install `cargo-nextest` via `taiki-e/install-action@v2`, build tests (`cargo nextest run --workspace --profile ci --no-run`), run tests (`cargo nextest run --workspace --profile ci`, `.config/nextest.toml` `status-level = "slow"`), then run doctests (`cargo test --workspace --doc`).
 
 `audit` (`timeout-minutes: 15`) installs `cargo-deny` via `taiki-e/install-action@v2` and runs `cargo deny --all-features check` (`deny.toml`) on every push to `main` and on `workflow_dispatch`. On a PR it lists the PR files with `gh api .../pulls/<n>/files` and skips the audit unless `Cargo.toml` or `Cargo.lock` changed.
@@ -85,7 +85,7 @@ Jobs run `detect -> release-notes -> build -> publish`:
 | :--- | :--- |
 | `detect` | Full-history checkout of `github.sha`; `verify_release_version.py` with `TAG_FROM_VERSION=1` when no `tag` input, so the tag is `v<workspace version>`. `Require the bump commit message` compares `git log -1 --format=%s` with the bump subject and fails on a mismatch (warning on dispatch). `verify_bump_commit.py` proves a pure version bump. `gh release view` sets `skip=true` when the release exists. |
 | `release-notes` | `generate_release_notes.py` writes `release-notes.md` and uploads it as the `release-notes` artifact (1 day). |
-| `build` | Matrix, skipped when `skip` is true. Adds `wasm32-unknown-unknown`, pnpm 12 + Node 24, `python3 scripts/build-web.py`, then `cargo build --release --locked -p meerai-cli --features web --target <triple>`, so the binary embeds the browser bundle. Conditional macOS `codesign`/`notarytool` (`APPLE_CERTIFICATE` + Apple credentials) and Windows `signtool` (`WINDOWS_CERTIFICATE`), archive plus `.sha256`, `actions/upload-artifact` (1-day retention). |
+| `build` | Matrix, skipped when `skip` is true. Adds `wasm32-unknown-unknown`, pnpm 12 + Node 24, `python3 scripts/build-web.py`, then `cargo build --release --locked -p meerai-cli --features daemon --target <triple>`, so the binary embeds the browser bundle. Conditional macOS `codesign`/`notarytool` (`APPLE_CERTIFICATE` + Apple credentials) and Windows `signtool` (`WINDOWS_CERTIFICATE`), archive plus `.sha256`, `actions/upload-artifact` (1-day retention). |
 | `publish` | Checkout the release commit, download notes and artifacts, build `SHA256SUMS.txt`, then `gh release create <tag> --target <release sha> --title "meerai <tag>" --notes-file notes/release-notes.md` with `--prerelease` for a pre-release version and `--notes-start-tag <previous tag>` when one exists. |
 
 The run title is `Release from version bump` for the push trigger and `Release <tag>` (or `Release
@@ -107,7 +107,7 @@ grouped by conventional type, a compare link, and the install snippet. It does n
 files. It caps the commit list at 100 (`NOTES_MAX_COMMITS`) and emits `previous_tag`, `base_sha`,
 and `commit_count`.
 
-Build matrix — three targets, each with the `web` feature and the embedded bundle:
+Build matrix — three targets, each with the `daemon` feature and the embedded bundle:
 
 | Target | Runner | Archive |
 | :--- | :--- | :--- |
@@ -151,7 +151,7 @@ becomes a warning there, so verify the commit before dispatch.
 
 `site/install.sh` (POSIX `sh`) and `site/install.ps1` (PowerShell) resolve a target triple from the
 host, download `meerai-<triple>.<ext>` plus its `.sha256` from GitHub Releases, verify the checksum,
-and install into a user bin directory. Both install the web-enabled binary, so `meerai web` works
+and install into a user bin directory. Both install the web-enabled binary, so `meerai daemon` works
 after install; no separate web archive is published.
 
 - `site/requirements.json` is the single source for the "missing requirement" checks; the block

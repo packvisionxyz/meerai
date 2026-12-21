@@ -387,7 +387,7 @@ impl MultiTurnAgent {
     ) -> (TurnId, Result<(String, TurnEndReason), TurnError>) {
         let turn_id = TurnId::new();
         self.injected_instruction_dirs.clear();
-        let title = self.new_session_title(prompt);
+        let title_plan = self.auto_title_plan(prompt);
         let _ = event_tx.send(AgentEvent::TurnStarted {
             turn_id: turn_id.clone(),
             model: self.model.clone(),
@@ -453,7 +453,7 @@ impl MultiTurnAgent {
             },
         )
         .await;
-        if let Some(title) = title
+        if let Some(title) = title_plan.provisional_to_write
             && let Some(harness) = &self.harness
         {
             let _ = harness.session.set_title(title).await;
@@ -475,6 +475,11 @@ impl MultiTurnAgent {
                     },
                 )
                 .await;
+                if matches!(reason, TurnEndReason::Completed)
+                    && let Some(expected_title) = title_plan.summarize_expected_title
+                {
+                    self.spawn_auto_title(prompt, &text, expected_title, event_tx.clone());
+                }
                 Ok((text, reason))
             }
             Err(err) => {
@@ -515,10 +520,9 @@ impl MultiTurnAgent {
         if let Some(harness) = &self.harness {
             harness.policy.clear_scoped_grants(GrantScope::Turn);
         }
-        self.outside_read_grants
-            .retain(|_, scope| *scope != GrantScope::Turn);
-        self.outside_write_grants
-            .retain(|_, scope| *scope != GrantScope::Turn);
+        self.outside_grants
+            .retain_scope(|scope| scope != GrantScope::Turn);
+        self.outside_grants.sync_to(&self.tools, &[]);
         self.sandbox_escape_grants
             .retain(|_, scope| *scope != GrantScope::Turn);
         (turn_id, outcome)

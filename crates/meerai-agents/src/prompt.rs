@@ -113,6 +113,24 @@ pub fn append_script_guidance(mut prompt: String, runtime: Option<&str>) -> Stri
     prompt
 }
 
+pub fn append_session_artifact_dir(mut prompt: String, session_id: &str) -> String {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || prompt.is_empty()
+        || prompt.contains("Session artifact directory:")
+    {
+        return prompt;
+    }
+    prompt.push_str("\n\nSession artifact directory: .meerai/artifacts/");
+    prompt.push_str(trimmed);
+    prompt.push('/');
+    prompt
+}
+
 pub fn model_identity(model: &str) -> &str {
     model
         .trim()

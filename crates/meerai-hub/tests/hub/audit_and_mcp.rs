@@ -41,6 +41,8 @@ async fn audit_records_workspace_agent_and_trigger_events() {
         .runner()
         .create_trigger(meerai_hub::CreateTriggerRequest {
             agent_id: worker.id.clone(),
+            workspace: None,
+            target_worker_type: None,
             kind: meerai_store::HubTriggerKind::Schedule,
             spec: "every 5m".into(),
             prompt: "check".into(),

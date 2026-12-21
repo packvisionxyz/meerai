@@ -272,6 +272,9 @@ pub enum AgentEvent {
     TurnActivityUpdated {
         activity: TurnActivity,
     },
+    TitleUpdated {
+        title: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

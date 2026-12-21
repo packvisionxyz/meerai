@@ -20,12 +20,12 @@ use meerai_session::{
     replay::{ReplayEntry, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
-    HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
+    HubAgent, HubAgentCapabilities, HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState,
+    HubCostWindow, HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
     HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunQuery,
     HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger,
     HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation,
-    HubWorkspaceLink, HubWorkspacePatch, IngressOutcome, NewHubAgent, NewHubIngress,
+    HubWorkspaceLink, HubWorkspacePatch, IngressOutcome, MemoryScope, NewHubAgent, NewHubIngress,
     NewHubPermissionRequest, NewHubRun, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
@@ -35,17 +35,13 @@ use crate::audit::{
     ACTION_APPROVAL_DECIDE, ACTION_PERMISSION_DECIDE, ACTION_QUESTION_ANSWER, ACTION_RUN_AMEND,
     ACTION_RUN_CONTINUE, ACTION_RUN_DELETE, ACTION_RUN_DISMISS, ACTION_RUN_START, ACTION_RUN_STOP,
     ACTION_TRIGGER_CREATE, ACTION_TRIGGER_DELETE, ACTION_TRIGGER_TOKEN, ACTION_TRIGGER_UPDATE,
-    ACTION_WEBHOOK_INGEST, ACTION_WORKSPACE_HOLD, ACTION_WORKSPACE_LINK, ACTION_WORKSPACE_REGISTER,
-    ACTION_WORKSPACE_REMOVE, ACTION_WORKSPACE_TRUST, AuditEvent, TARGET_AGENT, TARGET_RUN,
-    TARGET_SESSION, TARGET_TRIGGER, TARGET_WORKSPACE,
+    ACTION_WEBHOOK_INGEST, ACTION_WORKER_SPAWN, ACTION_WORKSPACE_HOLD, ACTION_WORKSPACE_LINK,
+    ACTION_WORKSPACE_REGISTER, ACTION_WORKSPACE_REMOVE, ACTION_WORKSPACE_TRUST, AuditEvent,
+    TARGET_AGENT, TARGET_RUN, TARGET_SESSION, TARGET_TRIGGER, TARGET_WORKSPACE,
 };
 use crate::blueprint::{
     ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
     import_workspace_blueprint, preview_workspace_blueprint,
-};
-use crate::board::{
-    BoardSaveOutcome, WorkspaceBoard, WorkspaceBoardResponse, read_workspace_board,
-    save_workspace_board,
 };
 use crate::discovery::{
     canonicalize_workspace, default_orchestrator_name, inspect_workspace,
@@ -73,8 +69,8 @@ use crate::error::HubError;
 use crate::permissions::{
     apply_grant_to_capabilities, check_request_within_orchestrator_ceiling_with_network,
     clamp_worker_capabilities_for_workspace_with_network,
-    clamp_worker_capabilities_with_workspace_network, default_capabilities_for_template,
-    promote_ask_grants_for_auto, validate_hub_network_policy, widen_network_policy_with_target,
+    clamp_worker_capabilities_with_workspace_network, promote_ask_grants_for_auto,
+    validate_hub_network_policy, widen_network_policy_with_target,
 };
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::scheduler::{HubScheduler, RetentionPolicy};
@@ -82,7 +78,7 @@ use crate::supervisor::{
     HubSupervisor, ParkedInput, ParkedInputDispatch, check_agent_and_workspace_budget,
     collapse_snippet,
 };
-use crate::templates::{default_worker_name, default_worker_templates};
+use crate::templates::default_worker_templates;
 use crate::threads::open_or_create_thread;
 use crate::webhook::{
     WebhookAuthFailure, compose_webhook_prompt, compute_hmac_sha256_hex, generate_webhook_token,
@@ -240,7 +236,7 @@ impl HubRunner {
         );
         supervisor.reconcile_on_startup()?;
         supervisor.resume_queued_runs()?;
-        let scheduler = HubScheduler::new(
+        let scheduler = HubScheduler::with_runtime(
             store.clone(),
             Arc::clone(&registry),
             Arc::clone(&opener),
@@ -251,6 +247,7 @@ impl HubRunner {
                 run_days: runtime.run_retention_days,
                 audit_days: runtime.audit_retention_days,
             },
+            runtime.clone(),
         );
         scheduler.start_background(runtime.scheduler_enabled);
         if let Ok(agents) = store.hub().list_agents(None) {
@@ -553,10 +550,17 @@ impl HubRunner {
         let runs = if self.runtime.run_retention_days > 0 {
             let cutoff =
                 now.saturating_sub(u64::from(self.runtime.run_retention_days) * 86_400_000);
-            self.store
+            let pruned = self
+                .store
                 .hub()
                 .prune_finished_runs_before(cutoff)
-                .unwrap_or(0)
+                .unwrap_or(0);
+            let _ = self
+                .store
+                .hub()
+                .prune_terminated_agents_without_runs(cutoff);
+            let _ = self.store.hub_signals().prune_delivered_before(cutoff);
+            pruned
         } else {
             0
         };
@@ -850,6 +854,7 @@ impl HubRunner {
             .map(|ws| (ws.path.clone(), ws))
             .collect();
         let agents = hub.list_agents(None)?;
+        let all_agents = hub.list_agents_including_terminated(None)?;
         let runs = hub.list_runs(None, None, 500)?;
         let settings = self.load_user_settings();
 
@@ -884,8 +889,11 @@ impl HubRunner {
                 .iter()
                 .filter(|agent| agent.role == HubAgentRole::Worker)
                 .count();
-            let agent_ids: std::collections::HashSet<&str> =
-                ws_agents.iter().map(|agent| agent.id.as_str()).collect();
+            let agent_ids: std::collections::HashSet<&str> = all_agents
+                .iter()
+                .filter(|agent| agent.workspace == workspace)
+                .map(|agent| agent.id.as_str())
+                .collect();
             let running_runs = runs
                 .iter()
                 .filter(|run| {
@@ -909,6 +917,7 @@ impl HubRunner {
             );
             out.push(WorkspaceOverviewDto {
                 workspace,
+                name: hub_ws.map(|ws| ws.name.clone()),
                 default_provider,
                 default_model,
                 default_effort,
@@ -950,7 +959,10 @@ impl HubRunner {
                     name,
                     workspace: canonical.clone(),
                     role: HubAgentRole::Orchestrator,
+                    worker_type: None,
+                    lifecycle: HubAgentLifecycle::Orchestrator,
                     state: HubAgentState::Active,
+                    idle_ttl_secs: None,
                     managed_by: None,
                     agent_definition: None,
                     instructions: None,
@@ -1846,7 +1858,10 @@ impl HubRunner {
                 )));
             }
         }
-        if hub.get_agent_by_name(req.name.trim())?.is_some() {
+        if hub
+            .get_agent_by_name_in_workspace(&canonical, req.name.trim())?
+            .is_some()
+        {
             return Err(HubError::Conflict(format!(
                 "agent named '{}' already exists",
                 req.name.trim()
@@ -1916,11 +1931,24 @@ impl HubRunner {
             (other, _) => other,
         };
 
+        let (worker_type, lifecycle, idle_ttl_secs) = match req.role {
+            HubAgentRole::Orchestrator => (None, HubAgentLifecycle::Orchestrator, None),
+            HubAgentRole::Worker => (
+                req.agent_definition
+                    .as_deref()
+                    .and_then(crate::templates::normalize_worker_type),
+                HubAgentLifecycle::Ephemeral,
+                Some(self.runtime.default_worker_idle_ttl_secs),
+            ),
+        };
         let agent = hub.create_agent(&NewHubAgent {
             name: req.name,
             workspace: canonical,
             role: req.role,
+            worker_type,
+            lifecycle,
             state: HubAgentState::Active,
+            idle_ttl_secs,
             managed_by,
             agent_definition: req.agent_definition,
             instructions: req.instructions,
@@ -1960,6 +1988,20 @@ impl HubRunner {
         let Some(existing) = hub.get_agent(id)? else {
             return Err(HubError::NotFound(format!("agent {id} not found")));
         };
+        if req.state == Some(HubAgentState::Terminated)
+            && existing.state != HubAgentState::Terminated
+        {
+            return Err(HubError::BadRequest(
+                "use terminate_worker to terminate a worker".to_string(),
+            ));
+        }
+        if existing.state == HubAgentState::Terminated
+            && req.state.is_some_and(|s| s != HubAgentState::Terminated)
+        {
+            return Err(HubError::Conflict(
+                "terminated workers cannot be reactivated".to_string(),
+            ));
+        }
         if req.state == Some(HubAgentState::Active) && existing.role == HubAgentRole::Orchestrator {
             let peers = hub.list_agents(Some(&existing.workspace))?;
             if peers.iter().any(|peer| {
@@ -2041,6 +2083,34 @@ impl HubRunner {
                     )
                     .map(Some)
                 }
+                None if (clamped_profile.is_some()
+                    && clamped_profile != Some(existing.tool_profile))
+                    || (clamped_mode.is_some()
+                        && clamped_mode.as_deref() != Some(existing.approval_mode.as_str())) =>
+                {
+                    existing
+                        .capabilities
+                        .as_ref()
+                        .map(|caps| match orch.as_ref() {
+                            Some(orch) => clamp_worker_capabilities_with_workspace_network(
+                                caps,
+                                orch,
+                                &workspace_dirs,
+                                ws_net.clone(),
+                                effective_profile,
+                                &effective_mode,
+                            ),
+                            None => clamp_worker_capabilities_for_workspace_with_network(
+                                caps,
+                                &existing.workspace,
+                                &workspace_dirs,
+                                ws_net.clone(),
+                                effective_profile,
+                                &effective_mode,
+                            ),
+                        })
+                        .map(Some)
+                }
                 None => None,
             };
             (clamped_mode, clamped_profile, caps)
@@ -2085,6 +2155,7 @@ impl HubRunner {
                     state: req.state,
                     effort,
                     temperature,
+                    ..Default::default()
                 },
             )?
             .ok_or_else(|| HubError::NotFound(format!("agent {id} not found")))?;
@@ -3052,107 +3123,6 @@ impl HubRunner {
             .collect()
     }
 
-    pub fn seed_starter_workers(
-        &self,
-        workspace: &str,
-        provider: Option<&str>,
-        model: Option<&str>,
-    ) -> Result<Vec<HubAgent>, HubError> {
-        let canonical = canonicalize_workspace(Path::new(workspace))
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let hub = self.store.hub();
-        let existing = hub.list_agents(Some(&canonical))?;
-        let orchestrator = existing
-            .iter()
-            .find(|agent| {
-                agent.role == HubAgentRole::Orchestrator && agent.state == HubAgentState::Active
-            })
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|agent| agent.role == HubAgentRole::Orchestrator)
-            });
-        let managed_by = orchestrator.map(|agent| agent.id.clone());
-        let resolved_provider = provider
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| orchestrator.and_then(|agent| agent.provider.clone()));
-        let resolved_model = model
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| orchestrator.and_then(|agent| agent.model.clone()));
-
-        let workspace_dirs = self.workspace_dirs_for(&canonical);
-        let mut created = Vec::new();
-        for template in default_worker_templates()
-            .iter()
-            .filter(|t| t.seed_on_create)
-        {
-            let expected_name = default_worker_name(Path::new(&canonical), template.id);
-            let already_exists = existing.iter().any(|agent| {
-                agent.role == HubAgentRole::Worker
-                    && (agent.name.eq_ignore_ascii_case(&expected_name)
-                        || agent.name.eq_ignore_ascii_case(template.id))
-            });
-            if already_exists {
-                continue;
-            }
-            let name = self.unique_agent_name(&expected_name)?;
-            let base_caps = default_capabilities_for_template(template.id, &canonical);
-            let ws_net = self.workspace_network_for(&canonical);
-            let capabilities = match orchestrator {
-                Some(orch) => Some(clamp_worker_capabilities_with_workspace_network(
-                    &base_caps,
-                    orch,
-                    &workspace_dirs,
-                    ws_net,
-                    template.tool_profile,
-                    template.approval_mode,
-                )),
-                None => Some(base_caps),
-            };
-            let agent = hub.create_agent(&NewHubAgent {
-                name,
-                workspace: canonical.clone(),
-                role: HubAgentRole::Worker,
-                state: HubAgentState::Active,
-                managed_by: managed_by.clone(),
-                agent_definition: None,
-                instructions: Some(
-                    crate::templates::worker_instructions(Path::new(&canonical), template.id)
-                        .unwrap_or_else(|| template.instructions.to_string()),
-                ),
-                provider: resolved_provider.clone(),
-                model: resolved_model.clone(),
-                approval_mode: template.approval_mode.to_string(),
-                tool_profile: template.tool_profile,
-                allowed_tools: None,
-                permissions_yaml: None,
-                capabilities,
-                workspace_isolation: template.workspace_isolation,
-                notify_manager: template.notify_manager,
-                run_deadline_secs: DEFAULT_DEADLINE_SECS,
-                max_cost_usd: None,
-                cost_window: HubCostWindow::Lifetime,
-                max_concurrency: None,
-                effort: None,
-                temperature: None,
-            })?;
-            self.emit_sse(HubSseEvent::AgentUpdated {
-                agent: Box::new(agent.clone()),
-            });
-            created.push(agent);
-        }
-        if !created.is_empty() {
-            self.emit_sse(HubSseEvent::WorkspaceUpdated {
-                workspace: canonical,
-            });
-        }
-        Ok(created)
-    }
-
     pub(crate) fn sync_live_agent(&self, agent: &HubAgent, close_idle: bool) {
         let Ok(threads) = self.store.hub().list_agent_threads(&agent.id) else {
             return;
@@ -3207,6 +3177,16 @@ impl HubRunner {
         let Some(existing) = hub.get_agent(id)? else {
             return Err(HubError::NotFound(format!("agent {id} not found")));
         };
+        if existing.state == HubAgentState::Terminated && state != HubAgentState::Terminated {
+            return Err(HubError::Conflict(
+                "terminated workers cannot be reactivated".to_string(),
+            ));
+        }
+        if state == HubAgentState::Terminated && existing.state != HubAgentState::Terminated {
+            return Err(HubError::BadRequest(
+                "use terminate_worker to terminate a worker".to_string(),
+            ));
+        }
         if state == HubAgentState::Active && existing.role == HubAgentRole::Orchestrator {
             let peers = hub.list_agents(Some(&existing.workspace))?;
             if peers.iter().any(|peer| {
@@ -3371,17 +3351,353 @@ impl HubRunner {
         Ok(())
     }
 
+    pub fn spawn_ephemeral_worker(
+        &self,
+        workspace: &str,
+        worker_type: &str,
+        idle_ttl_secs: Option<u64>,
+        instructions_extra: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        max_cost_usd: Option<f64>,
+        workspace_isolation: Option<HubWorkspaceIsolation>,
+    ) -> Result<HubAgent, HubError> {
+        spawn_worker_for_type(
+            &self.store,
+            &self.sse_tx,
+            &self.runtime,
+            SpawnWorkerRequest {
+                workspace: workspace.to_string(),
+                worker_type: worker_type.to_string(),
+                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
+                idle_ttl_secs,
+                instructions_extra,
+                provider,
+                model,
+                max_cost_usd,
+                workspace_isolation,
+            },
+        )
+    }
+
+    pub async fn terminate_worker(
+        &self,
+        agent_id: &str,
+        reason: &str,
+    ) -> Result<HubAgent, HubError> {
+        self.supervisor.terminate_worker(agent_id, reason).await
+    }
+
+    pub fn list_worker_types(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<crate::dto::WorkerTypeSummaryDto>, HubError> {
+        let canonical = resolve_stored_workspace_path(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let specs = crate::templates::list_worker_type_specs(Path::new(&canonical));
+        let active_agents = self.store.hub().list_agents(Some(&canonical))?;
+        let mut active_counts: HashMap<String, usize> = HashMap::new();
+        for agent in active_agents {
+            if agent.role == HubAgentRole::Worker
+                && let Some(wt) = agent.worker_type
+            {
+                *active_counts.entry(wt).or_insert(0) += 1;
+            }
+        }
+        let memory_counts = self
+            .store
+            .memories()
+            .count_by_scope(&canonical)
+            .unwrap_or_default();
+        Ok(specs
+            .into_iter()
+            .map(|spec| {
+                let scope_key = MemoryScope::WorkerType(spec.id.clone()).as_db_key();
+                let active_workers = active_counts.get(&spec.id).copied().unwrap_or(0);
+                let memory_count = memory_counts.get(&scope_key).copied().unwrap_or(0);
+                crate::dto::WorkerTypeSummaryDto {
+                    id: spec.id,
+                    title: spec.title,
+                    summary: spec.summary,
+                    tool_profile: spec.tool_profile,
+                    approval_mode: spec.approval_mode,
+                    workspace_isolation: spec.workspace_isolation,
+                    notify_manager: spec.notify_manager,
+                    builtin: spec.builtin,
+                    active_workers,
+                    memory_count,
+                    instructions: spec.instructions,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn create_thread(
+        &self,
+        agent_id: &str,
+        title: Option<&str>,
+    ) -> Result<meerai_store::HubThreadSummary, HubError> {
+        let hub = self.store.hub();
+        let agent = hub
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
+        match agent.state {
+            HubAgentState::Terminated => {
+                return Err(HubError::Conflict(format!(
+                    "agent '{}' is terminated",
+                    agent.name
+                )));
+            }
+            HubAgentState::Paused => {
+                return Err(HubError::Conflict(format!(
+                    "agent '{}' is paused; resume it first",
+                    agent.name
+                )));
+            }
+            HubAgentState::Active => {}
+        }
+        let key = meerai_store::new_hub_thread_key()?;
+        let sid = self.ensure_session_for_agent(&agent, Some(&key)).await?;
+        let trimmed_title = title.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(t) = trimmed_title {
+            let _ = hub.set_thread_title_if_empty(sid.as_str(), t);
+        }
+        let thread = hub
+            .list_agent_threads(&agent.id)?
+            .into_iter()
+            .find(|t| t.session_id == sid.as_str())
+            .ok_or_else(|| HubError::Internal(anyhow::anyhow!("created thread {sid} not found")))?;
+        self.emit_sse(HubSseEvent::SessionUpdated {
+            session_id: sid.to_string(),
+        });
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: agent.workspace,
+        });
+        Ok(thread)
+    }
+
+    pub fn ensure_workspace_orchestrator(&self, workspace: &str) -> Result<HubAgent, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let registered = hub.get_workspace_by_path(&canonical)?.is_some()
+            || hub.list_workspaces()?.iter().any(|w| w == &canonical);
+        if !registered {
+            return Err(HubError::NotFound(format!(
+                "workspace '{canonical}' is not registered"
+            )));
+        }
+        if let Some(active) = hub.active_orchestrator_for_workspace(&canonical)? {
+            return Ok(active);
+        }
+        if let Some(paused) = hub
+            .list_agents(Some(&canonical))?
+            .into_iter()
+            .find(|a| a.role == HubAgentRole::Orchestrator && a.state == HubAgentState::Paused)
+        {
+            return self.set_agent_state(&paused.id, HubAgentState::Active);
+        }
+        let ws_record = hub.get_workspace_by_path(&canonical)?;
+        let provider = ws_record
+            .as_ref()
+            .and_then(|w| w.orchestrator_provider.clone());
+        let model = ws_record
+            .as_ref()
+            .and_then(|w| w.orchestrator_model.clone());
+        let effort = ws_record.as_ref().and_then(|w| w.default_effort.clone());
+        let temperature = ws_record.as_ref().and_then(|w| w.default_temperature);
+        let base_name = default_orchestrator_name(Path::new(&canonical));
+        let name = self.unique_agent_name(&base_name)?;
+        let agent = hub.create_agent(&NewHubAgent {
+            name,
+            workspace: canonical.clone(),
+            role: HubAgentRole::Orchestrator,
+            worker_type: None,
+            lifecycle: HubAgentLifecycle::Orchestrator,
+            state: HubAgentState::Active,
+            idle_ttl_secs: None,
+            managed_by: None,
+            agent_definition: None,
+            instructions: None,
+            provider,
+            model,
+            approval_mode: "auto".to_string(),
+            tool_profile: HubToolProfile::Full,
+            allowed_tools: None,
+            permissions_yaml: None,
+            capabilities: None,
+            workspace_isolation: HubWorkspaceIsolation::SharedLock,
+            notify_manager: HubNotifyMode::Always,
+            run_deadline_secs: DEFAULT_DEADLINE_SECS,
+            max_cost_usd: None,
+            cost_window: HubCostWindow::Lifetime,
+            max_concurrency: None,
+            effort,
+            temperature,
+        })?;
+        self.emit_sse(HubSseEvent::AgentUpdated {
+            agent: Box::new(agent.clone()),
+        });
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical,
+        });
+        Ok(agent)
+    }
+
+    pub fn save_worker_type_prompt(
+        &self,
+        req: crate::dto::SaveWorkerTypePromptRequest,
+    ) -> Result<Vec<crate::dto::WorkerTypeSummaryDto>, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let registered = hub.get_workspace_by_path(&canonical)?.is_some()
+            || hub.list_workspaces()?.iter().any(|w| w == &canonical);
+        if !registered {
+            return Err(HubError::NotFound(format!(
+                "workspace '{canonical}' is not registered"
+            )));
+        }
+        let ws_path = Path::new(&canonical);
+        let raw_type = req.worker_type.trim().to_ascii_lowercase();
+        let (target_rel, is_custom) = if raw_type == "orchestrator" {
+            (
+                PathBuf::from(crate::templates::ORCHESTRATOR_PROMPT_FILE),
+                false,
+            )
+        } else {
+            let id = crate::templates::normalize_worker_type(&raw_type).ok_or_else(|| {
+                HubError::BadRequest(format!("invalid worker_type '{}'", req.worker_type))
+            })?;
+            if crate::templates::find_worker_template(&id).is_some() {
+                (
+                    PathBuf::from(crate::templates::WORKER_PROMPTS_DIR).join(format!("{id}.md")),
+                    false,
+                )
+            } else {
+                (
+                    PathBuf::from(crate::templates::CUSTOM_AGENTS_DIR).join(format!("{id}.md")),
+                    true,
+                )
+            }
+        };
+        let target = ws_path.join(&target_rel);
+        for ancestor in target.ancestors() {
+            if ancestor == ws_path {
+                break;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor)
+                && meta.file_type().is_symlink()
+            {
+                return Err(HubError::BadRequest(
+                    "prompt path must not traverse symlinks".to_string(),
+                ));
+            }
+        }
+        if let Some(parent) = target.parent()
+            && parent.exists()
+        {
+            let canon_parent = parent
+                .canonicalize()
+                .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            if !canon_parent.starts_with(ws_path) {
+                return Err(HubError::BadRequest(
+                    "prompt path escapes workspace".to_string(),
+                ));
+            }
+        }
+        let trimmed = req
+            .instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match trimmed {
+            Some(content) => {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| HubError::Internal(err.into()))?;
+                    let canon_parent = parent
+                        .canonicalize()
+                        .map_err(|err| HubError::BadRequest(err.to_string()))?;
+                    if !canon_parent.starts_with(ws_path) {
+                        return Err(HubError::BadRequest(
+                            "prompt path escapes workspace".to_string(),
+                        ));
+                    }
+                }
+                std::fs::write(&target, format!("{content}\n"))
+                    .map_err(|err| HubError::Internal(err.into()))?;
+            }
+            None => {
+                if is_custom {
+                    return Err(HubError::BadRequest(
+                        "custom worker instructions must not be empty".to_string(),
+                    ));
+                }
+                if target.exists() {
+                    std::fs::remove_file(&target).map_err(|err| HubError::Internal(err.into()))?;
+                }
+            }
+        }
+        if raw_type == "orchestrator"
+            && let Ok(Some(orch)) = self
+                .store
+                .hub()
+                .active_orchestrator_for_workspace(&canonical)
+        {
+            self.sync_live_agent(&orch, true);
+        }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.list_worker_types(&canonical)
+    }
+
     pub fn create_trigger(
         &self,
         req: CreateTriggerRequest,
     ) -> Result<TriggerCreatedResponse, HubError> {
         let hub = self.store.hub();
-        let Some(agent) = hub.get_agent(&req.agent_id)? else {
-            return Err(HubError::NotFound(format!(
-                "agent {} not found",
-                req.agent_id
-            )));
+        let target_worker_type = req
+            .target_worker_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let (workspace, agent_opt) = if !req.agent_id.trim().is_empty() {
+            let Some(agent) = hub.get_agent(&req.agent_id)? else {
+                return Err(HubError::NotFound(format!(
+                    "agent {} not found",
+                    req.agent_id
+                )));
+            };
+            (agent.workspace.clone(), Some(agent))
+        } else {
+            let Some(ws_raw) = req
+                .workspace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(HubError::BadRequest(
+                    "trigger requires agent_id or workspace + target_worker_type".to_string(),
+                ));
+            };
+            let canonical = resolve_stored_workspace_path(Path::new(ws_raw))
+                .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            if target_worker_type.is_none() {
+                return Err(HubError::BadRequest(
+                    "trigger without agent_id requires target_worker_type".to_string(),
+                ));
+            }
+            (canonical, None)
         };
+        if let Some(wt) = target_worker_type.as_deref()
+            && !wt.eq_ignore_ascii_case("orchestrator")
+            && crate::templates::resolve_worker_type_spec(Path::new(&workspace), wt).is_none()
+        {
+            return Err(HubError::BadRequest(format!("unknown worker_type '{wt}'")));
+        }
         let spec_str = req.spec.trim().to_string();
         let prompt = req.prompt.trim().to_string();
         if req.kind == HubTriggerKind::Schedule && prompt.is_empty() {
@@ -3408,10 +3724,11 @@ impl HubRunner {
             let cron_id = meerai_store::new_hub_thread_key()?;
             let trigger = upsert_cron_trigger_in_config(
                 &self.store,
-                &agent.workspace,
+                &workspace,
                 WorkspaceCronConfig {
                     id: cron_id,
-                    agent: agent.name,
+                    agent: agent_opt.map(|a| a.name).unwrap_or_default(),
+                    worker_type: target_worker_type,
                     spec: spec_str,
                     timezone,
                     prompt,
@@ -3424,7 +3741,7 @@ impl HubRunner {
             });
             self.record_audit(
                 AuditEvent::operator(ACTION_TRIGGER_CREATE)
-                    .workspace(agent.workspace.clone())
+                    .workspace(workspace)
                     .target(TARGET_TRIGGER, trigger.id.clone())
                     .detail(format!("{} {}", trigger.kind.as_str(), trigger.spec)),
             );
@@ -3438,6 +3755,8 @@ impl HubRunner {
         let auth_mode = req.auth_mode.unwrap_or(HubWebhookAuthMode::Bearer);
         let trigger = hub.create_trigger(&NewHubTrigger {
             agent_id: req.agent_id,
+            workspace: Some(workspace),
+            target_worker_type,
             kind: HubTriggerKind::Webhook,
             spec: spec_str,
             auth_mode,
@@ -3668,22 +3987,59 @@ impl HubRunner {
     ) -> Result<HubTrigger, HubError> {
         let hub = self.store.hub();
         if let Some(existing) = hub.get_trigger(id)? {
-            let current_agent = hub.get_agent(&existing.agent_id)?.ok_or_else(|| {
-                HubError::NotFound(format!("agent {} not found", existing.agent_id))
+            let existing_ws = if !existing.agent_id.trim().is_empty() {
+                hub.get_agent(&existing.agent_id)?.map(|a| a.workspace)
+            } else {
+                None
+            }
+            .or_else(|| existing.workspace.clone())
+            .ok_or_else(|| {
+                HubError::NotFound(format!("trigger {id} has no owning workspace or agent"))
             })?;
-            let target_agent = if let Some(ref next_aid) = req.agent_id {
-                let candidate = hub
-                    .get_agent(next_aid)?
-                    .ok_or_else(|| HubError::NotFound(format!("agent {next_aid} not found")))?;
-                if candidate.workspace != current_agent.workspace {
+            let (next_agent_id, next_target_wt) = match &req.target_worker_type {
+                Some(Some(wt)) => {
+                    let trimmed = wt.trim();
+                    if trimmed.is_empty() {
+                        (existing.agent_id.clone(), None)
+                    } else {
+                        (String::new(), Some(trimmed.to_string()))
+                    }
+                }
+                Some(None) => {
+                    let aid = req
+                        .agent_id
+                        .clone()
+                        .unwrap_or_else(|| existing.agent_id.clone());
+                    (aid, None)
+                }
+                None => {
+                    let aid = if let Some(ref next_aid) = req.agent_id {
+                        let candidate = hub.get_agent(next_aid)?.ok_or_else(|| {
+                            HubError::NotFound(format!("agent {next_aid} not found"))
+                        })?;
+                        if candidate.workspace != existing_ws {
+                            return Err(HubError::Forbidden(
+                                "cannot re-target trigger to an agent in another workspace"
+                                    .to_string(),
+                            ));
+                        }
+                        candidate.id
+                    } else {
+                        existing.agent_id.clone()
+                    };
+                    (aid, existing.target_worker_type.clone())
+                }
+            };
+            if !next_agent_id.trim().is_empty() {
+                let candidate = hub.get_agent(&next_agent_id)?.ok_or_else(|| {
+                    HubError::NotFound(format!("agent {next_agent_id} not found"))
+                })?;
+                if candidate.workspace != existing_ws {
                     return Err(HubError::Forbidden(
                         "cannot re-target trigger to an agent in another workspace".to_string(),
                     ));
                 }
-                candidate
-            } else {
-                current_agent
-            };
+            }
 
             let next_prompt = req
                 .prompt
@@ -3733,7 +4089,8 @@ impl HubRunner {
                 .update_trigger(
                     id,
                     &HubTriggerPatch {
-                        agent_id: Some(target_agent.id),
+                        agent_id: Some(next_agent_id),
+                        target_worker_type: Some(next_target_wt),
                         spec: next_spec,
                         timezone: Some(next_tz),
                         prompt: Some(next_prompt),
@@ -3750,7 +4107,15 @@ impl HubRunner {
         let Some((ws, existing)) = find_cron_trigger(&self.store, id)? else {
             return Err(HubError::NotFound(format!("trigger {id} not found")));
         };
-        let target_agent = if let Some(ref next_aid) = req.agent_id {
+        let next_worker_type = match &req.target_worker_type {
+            Some(Some(wt)) => {
+                let trimmed = wt.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Some(None) => None,
+            None => existing.target_worker_type.clone(),
+        };
+        let target_agent_name = if let Some(ref next_aid) = req.agent_id {
             let candidate = hub
                 .get_agent(next_aid)?
                 .ok_or_else(|| HubError::NotFound(format!("agent {next_aid} not found")))?;
@@ -3759,11 +4124,13 @@ impl HubRunner {
                     "cannot re-target trigger to an agent in another workspace".to_string(),
                 ));
             }
-            candidate
+            candidate.name
+        } else if !existing.agent_id.trim().is_empty() {
+            hub.get_agent(&existing.agent_id)?
+                .map(|a| a.name)
+                .unwrap_or_else(|| existing.agent_id.clone())
         } else {
-            hub.get_agent(&existing.agent_id)?.ok_or_else(|| {
-                HubError::NotFound(format!("agent {} not found", existing.agent_id))
-            })?
+            next_worker_type.clone().unwrap_or_default()
         };
         let next_prompt = req
             .prompt
@@ -3805,7 +4172,8 @@ impl HubRunner {
             &ws,
             WorkspaceCronConfig {
                 id: existing.id,
-                agent: target_agent.name,
+                agent: target_agent_name,
+                worker_type: next_worker_type,
                 spec: spec_str,
                 timezone: next_tz,
                 prompt: next_prompt,
@@ -3831,21 +4199,6 @@ impl HubRunner {
             )));
         }
         Ok(resolved)
-    }
-
-    pub fn get_workspace_board(&self, workspace: &str) -> Result<WorkspaceBoardResponse, HubError> {
-        let resolved = self.resolve_registered_workspace_path(workspace)?;
-        read_workspace_board(Path::new(&resolved))
-    }
-
-    pub fn save_workspace_board(
-        &self,
-        workspace: &str,
-        board: WorkspaceBoard,
-        base_sha256: Option<&str>,
-    ) -> Result<BoardSaveOutcome, HubError> {
-        let resolved = self.resolve_registered_workspace_path(workspace)?;
-        save_workspace_board(Path::new(&resolved), board, base_sha256)
     }
 
     pub fn preview_workspace_blueprint(
@@ -3993,25 +4346,106 @@ impl HubRunner {
                     IngressOutcome::Accepted { .. } => {}
                 }
             }
-            let agent = hub.get_agent(&trigger.agent_id)?.ok_or_else(|| {
-                HubError::NotFound(format!("agent {} not found", trigger.agent_id))
-            })?;
-            if agent.state != HubAgentState::Active {
-                return Err(HubError::Conflict(format!(
-                    "agent '{}' is paused",
-                    agent.name
-                )));
+            let existing_agent = if !trigger.agent_id.trim().is_empty() {
+                hub.get_agent(&trigger.agent_id)?
+            } else {
+                None
+            };
+            let mut spawned_worker_id: Option<String> = None;
+            let agent = match existing_agent {
+                Some(agent) if agent.state != HubAgentState::Terminated => {
+                    if agent.state != HubAgentState::Active {
+                        return Err(HubError::Conflict(format!(
+                            "agent '{}' is {}",
+                            agent.name,
+                            agent.state.as_str()
+                        )));
+                    }
+                    agent
+                }
+                _ => {
+                    let Some(target_wt) = trigger
+                        .target_worker_type
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        return Err(HubError::NotFound(format!(
+                            "agent {} not found",
+                            trigger.agent_id
+                        )));
+                    };
+                    let Some(ws) = trigger
+                        .workspace
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        return Err(HubError::BadRequest(
+                            "webhook trigger missing workspace".to_string(),
+                        ));
+                    };
+                    if target_wt.eq_ignore_ascii_case("orchestrator") {
+                        hub.active_orchestrator_for_workspace(ws)?.ok_or_else(|| {
+                            HubError::NotFound(format!("no active orchestrator for workspace {ws}"))
+                        })?
+                    } else {
+                        let reusable = thread_key.as_deref().and_then(|tk| {
+                            hub.list_agents(Some(ws)).ok().and_then(|agents| {
+                                agents.into_iter().find(|a| {
+                                    a.state == HubAgentState::Active
+                                        && a.role == HubAgentRole::Worker
+                                        && a.worker_type.as_deref() == Some(target_wt)
+                                        && hub
+                                            .find_thread_by_key(&a.id, tk)
+                                            .ok()
+                                            .flatten()
+                                            .is_some()
+                                })
+                            })
+                        });
+                        if let Some(found) = reusable {
+                            found
+                        } else {
+                            let spawned = self.spawn_ephemeral_worker(
+                                ws, target_wt, None, None, None, None, None, None,
+                            )?;
+                            spawned_worker_id = Some(spawned.id.clone());
+                            spawned
+                        }
+                    }
+                }
+            };
+            if let Err(err) = check_agent_and_workspace_budget(&self.store, &agent, now_millis()) {
+                if let Some(wid) = spawned_worker_id.as_deref() {
+                    let _ = self
+                        .supervisor
+                        .terminate_worker(wid, "budget_exceeded")
+                        .await;
+                }
+                return Err(err);
             }
-            check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
 
-            let session_id = self
+            let session_id = match self
                 .ensure_session_for_agent(&agent, thread_key.as_deref())
-                .await?;
+                .await
+            {
+                Ok(sid) => sid,
+                Err(err) => {
+                    if let Some(wid) = spawned_worker_id.as_deref() {
+                        let _ = self
+                            .supervisor
+                            .terminate_worker(wid, "session_open_failed")
+                            .await;
+                    }
+                    return Err(err);
+                }
+            };
             let final_prompt =
                 compose_webhook_prompt(&trigger.prompt, prompt, &trigger.id, thread_key.as_deref());
             let run = match idempotency_key.as_deref() {
                 Some(key) => {
-                    let acceptance = hub.accept_ingress(&NewHubIngress {
+                    let acceptance = match hub.accept_ingress(&NewHubIngress {
                         kind: INGRESS_KIND_WEBHOOK.to_string(),
                         source_id: trigger.id.clone(),
                         event_key: key.to_string(),
@@ -4027,15 +4461,38 @@ impl HubRunner {
                             origin: HubRunOrigin::Webhook,
                             state: HubRunState::Queued,
                         },
-                    })?;
+                    }) {
+                        Ok(a) => a,
+                        Err(err) => {
+                            if let Some(wid) = spawned_worker_id.as_deref() {
+                                let _ = self
+                                    .supervisor
+                                    .terminate_worker(wid, "ingress_failed")
+                                    .await;
+                            }
+                            return Err(err.into());
+                        }
+                    };
                     match acceptance.outcome {
                         IngressOutcome::KeyReused { .. } => {
+                            if let Some(wid) = spawned_worker_id.as_deref() {
+                                let _ = self
+                                    .supervisor
+                                    .terminate_worker(wid, "webhook_key_reused")
+                                    .await;
+                            }
                             return Err(HubError::Conflict(
                                 "idempotency_key was already used with a different payload"
                                     .to_string(),
                             ));
                         }
                         IngressOutcome::Duplicate { .. } => {
+                            if let Some(wid) = spawned_worker_id.as_deref() {
+                                let _ = self
+                                    .supervisor
+                                    .terminate_worker(wid, "webhook_duplicate")
+                                    .await;
+                            }
                             let run = acceptance.run.ok_or_else(|| {
                                 HubError::NotFound(format!(
                                     "accepted webhook run for key {key} is missing"
@@ -4155,8 +4612,9 @@ impl HubRunner {
             .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
             )));
         }
         check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
@@ -4224,8 +4682,9 @@ impl HubRunner {
             .ok_or_else(|| HubError::NotFound(format!("agent {agent_id} not found")))?;
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
             )));
         }
         check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
@@ -4333,8 +4792,9 @@ impl HubRunner {
             .ok_or_else(|| HubError::NotFound(format!("agent {owner} not found")))?;
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is paused",
-                agent.name
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
             )));
         }
         check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
@@ -4905,11 +5365,8 @@ impl HubRunner {
         let session_runs: Vec<HubRun> = self
             .store
             .hub()
-            .list_runs(None, None, 200)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|run| run.session_id == session_id)
-            .collect();
+            .list_runs_for_session(session_id, 200)
+            .unwrap_or_default();
         let live_detail = self.registry.session_detail(&sid);
         if before.is_none()
             && let Some(mut detail) = live_detail.clone()
@@ -4924,6 +5381,9 @@ impl HubRunner {
                 status: detail.summary.status,
                 provider: Some(detail.summary.provider.clone()),
                 model: Some(detail.summary.model.clone()),
+                approval_mode: Some(detail.summary.approval_mode.label().to_string()),
+                effort: detail.summary.effort.map(|e| e.wire().to_string()),
+                temperature: detail.summary.temperature.map(Temperature::value),
                 entries: detail.entries,
                 streaming_text: detail.streaming_text,
                 streaming_reasoning: detail.streaming_reasoning,
@@ -4937,6 +5397,14 @@ impl HubRunner {
                 context: detail.context,
             });
         }
+        let stored_thread = self
+            .store
+            .hub()
+            .session_owner(session_id)
+            .ok()
+            .flatten()
+            .and_then(|owner| self.store.hub().list_agent_threads(&owner).ok())
+            .and_then(|threads| threads.into_iter().find(|t| t.session_id == session_id));
         let logged = self
             .opener
             .read_session_events(&sid)
@@ -4972,8 +5440,34 @@ impl HubRunner {
                 .as_ref()
                 .map(|d| d.summary.status)
                 .unwrap_or(SessionStatus::Idle),
-            provider: live_detail.as_ref().map(|d| d.summary.provider.clone()),
-            model: live_detail.as_ref().map(|d| d.summary.model.clone()),
+            provider: live_detail
+                .as_ref()
+                .map(|d| d.summary.provider.clone())
+                .or_else(|| stored_thread.as_ref().and_then(|t| t.provider.clone())),
+            model: live_detail
+                .as_ref()
+                .map(|d| d.summary.model.clone())
+                .or_else(|| stored_thread.as_ref().and_then(|t| t.model.clone())),
+            approval_mode: live_detail
+                .as_ref()
+                .map(|d| d.summary.approval_mode.label().to_string())
+                .or_else(|| stored_thread.as_ref().and_then(|t| t.approval_mode.clone())),
+            effort: live_detail
+                .as_ref()
+                .and_then(|d| d.summary.effort.map(|e| e.wire().to_string()))
+                .or_else(|| {
+                    stored_thread.as_ref().and_then(|t| {
+                        t.effort
+                            .as_deref()
+                            .and_then(EffortLevel::parse)
+                            .map(|e| e.wire().to_string())
+                            .or_else(|| t.effort.clone())
+                    })
+                }),
+            temperature: live_detail
+                .as_ref()
+                .and_then(|d| d.summary.temperature.map(Temperature::value))
+                .or_else(|| stored_thread.as_ref().and_then(|t| t.temperature)),
             entries,
             streaming_text: live_detail
                 .as_ref()
@@ -5212,7 +5706,18 @@ impl HubRunner {
         effort: Option<EffortLevel>,
         temperature: Option<Temperature>,
     ) -> Result<(), HubError> {
-        if effort.is_none() && temperature.is_none() {
+        self.set_session_sampling_with_clear(session_id, effort, temperature, false)
+            .await
+    }
+
+    pub async fn set_session_sampling_with_clear(
+        &self,
+        session_id: &str,
+        effort: Option<EffortLevel>,
+        temperature: Option<Temperature>,
+        clear_temperature: bool,
+    ) -> Result<(), HubError> {
+        if effort.is_none() && temperature.is_none() && !clear_temperature {
             return Err(HubError::BadRequest(
                 "effort or temperature is required".to_string(),
             ));
@@ -5220,8 +5725,29 @@ impl HubRunner {
         let (sid, owner) = self.open_live_thread(session_id)?;
         self.ensure_live_thread(&sid, &owner).await?;
         self.registry
-            .set_sampling(&sid, effort, temperature)
-            .map_err(|err| HubError::Conflict(err.to_string()))
+            .set_sampling_with_clear(&sid, effort, temperature, clear_temperature)
+            .map_err(|err| HubError::Conflict(err.to_string()))?;
+        let effort_patch = effort.map(|e| Some(e.keyword().to_string()));
+        let temp_patch = if clear_temperature {
+            Some(None)
+        } else {
+            temperature.map(|t| Some(t.value()))
+        };
+        if (effort_patch.is_some() || temp_patch.is_some())
+            && let Ok(Some(updated)) = self.store.hub().update_agent(
+                &owner,
+                &meerai_store::HubAgentPatch {
+                    effort: effort_patch,
+                    temperature: temp_patch,
+                    ..Default::default()
+                },
+            )
+        {
+            self.emit_sse(HubSseEvent::AgentUpdated {
+                agent: Box::new(updated),
+            });
+        }
+        Ok(())
     }
 
     pub async fn set_session_model(
@@ -5251,6 +5777,7 @@ impl HubRunner {
                 resolved.command_model,
                 resolved.context_window_tokens,
                 meerai_host::registry::ModelSampling {
+                    effort: sampling.effort,
                     effort_levels: sampling.effort_levels.or(resolved.effort_levels),
                     temperature: sampling.temperature,
                 },
@@ -5269,6 +5796,8 @@ impl HubRunner {
                 &meerai_store::HubAgentPatch {
                     provider: Some(agent.provider.clone()),
                     model: Some(agent.model.clone()),
+                    effort: sampling.effort.map(|e| Some(e.keyword().to_string())),
+                    temperature: sampling.temperature.map(|t| Some(t.value())),
                     ..Default::default()
                 },
             ) {
@@ -5295,11 +5824,6 @@ impl HubRunner {
                 "orchestrator approval mode is fixed to auto".to_string(),
             ));
         }
-        if agent.tool_profile == HubToolProfile::Readonly && requested != ApprovalMode::Plan {
-            return Err(HubError::BadRequest(
-                "readonly profile requires plan mode".to_string(),
-            ));
-        }
         if let Some(ceiling) = ApprovalMode::parse(&agent.approval_mode)
             && !mode_within(requested, ceiling)
         {
@@ -5309,26 +5833,6 @@ impl HubRunner {
                 ceiling.label()
             )));
         }
-        let promoted_caps = if agent.role == HubAgentRole::Worker
-            && requested == ApprovalMode::Auto
-            && !agent.approval_mode.eq_ignore_ascii_case("auto")
-        {
-            let orch = self
-                .store
-                .hub()
-                .active_orchestrator_for_workspace(&agent.workspace)?;
-            let workspace_dirs = self.workspace_dirs_for(&agent.workspace);
-            let ws_net = self.workspace_network_for(&agent.workspace);
-            promote_capabilities_for_auto(
-                &agent,
-                orch.as_ref(),
-                &workspace_dirs,
-                ws_net,
-                agent.tool_profile,
-            )
-        } else {
-            None
-        };
         self.registry
             .set_approval_mode(&sid, requested)
             .map_err(|err| HubError::Conflict(err.to_string()))?;
@@ -5336,23 +5840,10 @@ impl HubRunner {
             &owner,
             &HubAgentPatch {
                 approval_mode: Some(requested.label().to_string()),
-                capabilities: promoted_caps.clone().map(Some),
                 ..Default::default()
             },
         )?;
         if let Some(updated) = updated {
-            if promoted_caps.is_some() {
-                self.supervisor.mark_session_policy_dirty(&sid);
-                let update = build_live_policy_update(&self.store, &updated);
-                let _ = self.registry.update_policy(
-                    &sid,
-                    update.extra_workspace_roots,
-                    update.dir_rules,
-                    update.tool_rules,
-                    update.capability_allows,
-                    update.agent_rules,
-                );
-            }
             self.emit_sse(HubSseEvent::AgentUpdated {
                 agent: Box::new(updated),
             });
@@ -5396,6 +5887,14 @@ impl HubRunner {
         let agent = hub
             .get_agent(&run.agent_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
+            )));
+        }
+        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
         if let Some(cost) = req.max_cost_usd
             && (!cost.is_finite() || cost < 0.0)
         {
@@ -5442,17 +5941,13 @@ impl HubRunner {
                 }))
             })
             .transpose()?;
-        if let Some(mode) = mode {
-            if agent.role == HubAgentRole::Orchestrator && mode != ApprovalMode::Auto {
-                return Err(HubError::BadRequest(
-                    "orchestrator approval mode is fixed to auto".to_string(),
-                ));
-            }
-            if agent.tool_profile == HubToolProfile::Readonly && mode != ApprovalMode::Plan {
-                return Err(HubError::BadRequest(
-                    "readonly profile requires plan mode".to_string(),
-                ));
-            }
+        if let Some(mode) = mode
+            && agent.role == HubAgentRole::Orchestrator
+            && mode != ApprovalMode::Auto
+        {
+            return Err(HubError::BadRequest(
+                "orchestrator approval mode is fixed to auto".to_string(),
+            ));
         }
         let steer = req
             .steer
@@ -5521,6 +6016,14 @@ impl HubRunner {
         let agent = hub
             .get_agent(&run.agent_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
+            )));
+        }
+        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
 
         let sid = SessionId::from(run.session_id.as_str());
         let events = self
@@ -5655,7 +6158,13 @@ impl HubRunner {
                         .filter(|ev| ev.ts_ms >= target.started_at_ms && ev.ts_ms <= upper)
                         .collect()
                 } else {
-                    logged
+                    let last_turn_start = logged
+                        .iter()
+                        .rposition(|ev| matches!(ev.event, SessionEvent::TurnStarted { .. }));
+                    match last_turn_start {
+                        Some(idx) => logged.into_iter().skip(idx).collect(),
+                        None => logged,
+                    }
                 };
             let replayed = replay_from_events(&scoped_events);
             if let Some(last) = replayed.iter().rev().find_map(|entry| match entry {
@@ -5730,16 +6239,31 @@ impl HubRunner {
                 HubError::NotFound(format!("run {run_id} does not belong to agent {agent_id}"))
             })?;
 
+        let is_orch_actionable_park = |run: &HubRun| {
+            run.state == HubRunState::Parked
+                && matches!(
+                    run.parked_reason,
+                    Some(
+                        meerai_store::HubParkedReason::Question
+                            | meerai_store::HubParkedReason::Permission
+                            | meerai_store::HubParkedReason::Env
+                    )
+                )
+        };
         let clamped_timeout = timeout_secs.clamp(5, 1_800);
         let mut timed_out = false;
+        let mut parked_early: Option<String> = None;
 
-        if !is_terminal(initial.state) {
+        if is_orch_actionable_park(&initial) {
+            parked_early = initial.parked_reason.map(|r| r.as_str().to_string());
+        } else if !is_terminal(initial.state) {
             let mut rx = self.subscribe_sse();
             let park_sid = orchestrator_session_id
                 .map(SessionId::from)
                 .filter(|sid| self.supervisor.active_run_id(sid).is_some());
             let mut guard = park_sid.map(|sid| {
-                let wait_key = format!("worker:{run_id}");
+                let token = meerai_store::new_hub_thread_key().unwrap_or_default();
+                let wait_key = format!("worker:{run_id}:{token}");
                 self.supervisor.park_for_wait(
                     &sid,
                     meerai_store::HubParkedReason::Worker,
@@ -5754,50 +6278,61 @@ impl HubRunner {
                 }
             });
 
-            if !hub
-                .get_run(run_id)?
-                .is_some_and(|run| is_terminal(run.state))
-            {
-                let deadline =
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(clamped_timeout);
-                loop {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        timed_out = true;
-                        break;
-                    }
-                    match tokio::time::timeout(remaining, rx.recv()).await {
-                        Ok(Ok(HubSseEvent::RunUpdated { run }))
-                            if run.id == run_id && is_terminal(run.state) =>
-                        {
+            if let Ok(Some(cur)) = hub.get_run(run_id) {
+                if is_orch_actionable_park(&cur) {
+                    parked_early = cur.parked_reason.map(|r| r.as_str().to_string());
+                } else if !is_terminal(cur.state) {
+                    let deadline = tokio::time::Instant::now()
+                        + std::time::Duration::from_secs(clamped_timeout);
+                    loop {
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if remaining.is_zero() {
+                            timed_out = true;
                             break;
                         }
-                        Ok(Ok(_)) => continue,
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                            if hub
-                                .get_run(run_id)?
-                                .is_some_and(|run| is_terminal(run.state))
-                            {
+                        match tokio::time::timeout(remaining, rx.recv()).await {
+                            Ok(Ok(HubSseEvent::RunUpdated { run })) if run.id == run_id => {
+                                if is_terminal(run.state) {
+                                    break;
+                                }
+                                if is_orch_actionable_park(&run) {
+                                    parked_early =
+                                        run.parked_reason.map(|r| r.as_str().to_string());
+                                    break;
+                                }
+                            }
+                            Ok(Ok(_)) => continue,
+                            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                                if let Ok(Some(cur)) = hub.get_run(run_id) {
+                                    if is_terminal(cur.state) {
+                                        break;
+                                    }
+                                    if is_orch_actionable_park(&cur) {
+                                        parked_early =
+                                            cur.parked_reason.map(|r| r.as_str().to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                                if !hub
+                                    .get_run(run_id)?
+                                    .is_some_and(|run| is_terminal(run.state))
+                                {
+                                    timed_out = true;
+                                }
                                 break;
                             }
-                        }
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                            if !hub
-                                .get_run(run_id)?
-                                .is_some_and(|run| is_terminal(run.state))
-                            {
-                                timed_out = true;
+                            Err(_) => {
+                                if !hub
+                                    .get_run(run_id)?
+                                    .is_some_and(|run| is_terminal(run.state))
+                                {
+                                    timed_out = true;
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        Err(_) => {
-                            if !hub
-                                .get_run(run_id)?
-                                .is_some_and(|run| is_terminal(run.state))
-                            {
-                                timed_out = true;
-                            }
-                            break;
                         }
                     }
                 }
@@ -5817,6 +6352,10 @@ impl HubRunner {
         let mut report = self.follow_worker(agent_id, Some(run_id)).await?;
         if let Some(obj) = report.as_object_mut() {
             obj.insert("timed_out".to_string(), serde_json::json!(timed_out));
+            if let Some(reason) = parked_early {
+                obj.insert("parked".to_string(), serde_json::json!(true));
+                obj.insert("parked_reason".to_string(), serde_json::json!(reason));
+            }
         }
         Ok(report)
     }
@@ -5855,6 +6394,9 @@ impl HubRunner {
                     "id": a.id,
                     "name": a.name,
                     "role": a.role,
+                    "worker_type": a.worker_type,
+                    "lifecycle": a.lifecycle,
+                    "idle_ttl_secs": a.idle_ttl_secs,
                     "state": a.state,
                     "tool_profile": a.tool_profile,
                     "approval_mode": a.approval_mode,
@@ -5908,6 +6450,7 @@ impl HubRunner {
                 serde_json::json!({
                     "id": t.id,
                     "agent_id": t.agent_id,
+                    "target_worker_type": t.target_worker_type,
                     "kind": t.kind,
                     "enabled": t.enabled,
                     "spec": t.spec,
@@ -6123,6 +6666,7 @@ pub(crate) fn sync_thread_model(
         selection.command_model,
         selection.context_window_tokens,
         meerai_host::registry::ModelSampling {
+            effort: None,
             effort_levels: selection.effort_levels,
             temperature: None,
         },
@@ -6337,6 +6881,8 @@ pub(crate) fn list_workspace_cron_triggers(
         out.push(HubTrigger {
             id: cron.id,
             agent_id,
+            workspace: Some(workspace.to_string()),
+            target_worker_type: cron.worker_type,
             kind: HubTriggerKind::Schedule,
             spec: cron.spec,
             timezone: cron.timezone,
@@ -6369,6 +6915,10 @@ pub(crate) fn upsert_cron_trigger_in_config(
     next_fire_ms: Option<u64>,
 ) -> Result<HubTrigger, HubError> {
     let ws_path = Path::new(workspace);
+    let was_trusted = matches!(
+        crate::workspace_config::workspace_crons_trust_state(ws_path, Some(store)),
+        crate::discovery::TrustState::Trusted | crate::discovery::TrustState::Absent
+    );
     let mut cfg = load_workspace_config(ws_path)
         .map_err(|err| HubError::BadRequest(format!("invalid .meerai/config.jsonc: {err:#}")))?
         .unwrap_or_default();
@@ -6378,7 +6928,9 @@ pub(crate) fn upsert_cron_trigger_in_config(
         cfg.crons.push(cron.clone());
     }
     save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
-    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    if was_trusted {
+        trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    }
 
     let mut runtime_map = load_cron_runtime_map(store)?;
     runtime_map.insert(
@@ -6396,6 +6948,8 @@ pub(crate) fn upsert_cron_trigger_in_config(
     Ok(HubTrigger {
         id: cron.id,
         agent_id,
+        workspace: Some(workspace.to_string()),
+        target_worker_type: cron.worker_type,
         kind: HubTriggerKind::Schedule,
         spec: cron.spec,
         timezone: cron.timezone,
@@ -6416,6 +6970,10 @@ fn set_cron_enabled_in_config(
     next_fire_ms: Option<u64>,
 ) -> Result<Option<HubTrigger>, HubError> {
     let ws_path = Path::new(workspace);
+    let was_trusted = matches!(
+        crate::workspace_config::workspace_crons_trust_state(ws_path, Some(store)),
+        crate::discovery::TrustState::Trusted | crate::discovery::TrustState::Absent
+    );
     let Some(mut cfg) = load_workspace_config(ws_path)
         .map_err(|err| HubError::BadRequest(format!("invalid .meerai/config.jsonc: {err:#}")))?
     else {
@@ -6427,7 +6985,9 @@ fn set_cron_enabled_in_config(
     cron.enabled = enabled;
     let updated_cron = cron.clone();
     save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
-    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    if was_trusted {
+        trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    }
 
     let mut runtime_map = load_cron_runtime_map(store)?;
     let key = cron_runtime_key(workspace, cron_id);
@@ -6450,6 +7010,8 @@ fn set_cron_enabled_in_config(
     Ok(Some(HubTrigger {
         id: updated_cron.id,
         agent_id,
+        workspace: Some(workspace.to_string()),
+        target_worker_type: updated_cron.worker_type,
         kind: HubTriggerKind::Schedule,
         spec: updated_cron.spec,
         timezone: updated_cron.timezone,
@@ -6462,6 +7024,182 @@ fn set_cron_enabled_in_config(
     }))
 }
 
+pub(crate) struct SpawnWorkerRequest {
+    pub workspace: String,
+    pub worker_type: String,
+    pub lifecycle: HubAgentLifecycle,
+    pub idle_ttl_secs: Option<u64>,
+    pub instructions_extra: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub max_cost_usd: Option<f64>,
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+}
+
+pub(crate) fn spawn_worker_for_type(
+    store: &Store,
+    sse_tx: &broadcast::Sender<HubSseEvent>,
+    runtime: &HubRuntimeConfig,
+    req: SpawnWorkerRequest,
+) -> Result<HubAgent, HubError> {
+    let canonical = canonicalize_workspace(Path::new(&req.workspace))
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
+    let spec = crate::templates::resolve_worker_type_spec(Path::new(&canonical), &req.worker_type)
+        .ok_or_else(|| {
+            HubError::BadRequest(format!("unknown worker_type '{}'", req.worker_type))
+        })?;
+    let hub = store.hub();
+    let existing_workers = hub
+        .list_agents(Some(&canonical))?
+        .into_iter()
+        .filter(|a| a.role == HubAgentRole::Worker)
+        .count();
+    if existing_workers >= runtime.max_workers {
+        return Err(HubError::Conflict(format!(
+            "workspace worker limit reached ({existing_workers} / {})",
+            runtime.max_workers
+        )));
+    }
+    let workspace_orch = hub.active_orchestrator_for_workspace(&canonical)?;
+    let ws_record = hub.get_workspace_by_path(&canonical)?;
+    let workspace_dirs = ws_record
+        .as_ref()
+        .map(|ws| ws.dirs.clone())
+        .unwrap_or_default();
+    let ws_net = ws_record.and_then(|ws| ws.network_policy);
+    let (tool_profile, approval_mode) = if let Some(orch) = workspace_orch.as_ref() {
+        let profile = crate::tools::clamp_tool_profile(spec.tool_profile, orch.tool_profile);
+        let requested_mode = if profile == HubToolProfile::Readonly {
+            "ask"
+        } else {
+            spec.approval_mode.as_str()
+        };
+        let mode = clamp_approval_mode_str(requested_mode, &orch.approval_mode);
+        (profile, mode)
+    } else {
+        let mode = if spec.tool_profile == HubToolProfile::Readonly {
+            "ask".to_string()
+        } else {
+            spec.approval_mode.clone()
+        };
+        (spec.tool_profile, mode)
+    };
+    let cap_template_id = if spec.builtin {
+        spec.id.as_str()
+    } else {
+        "implementer"
+    };
+    let requested_caps = crate::permissions::default_capabilities_for_template_with_mode(
+        cap_template_id,
+        &canonical,
+        &approval_mode,
+    );
+    let capabilities = Some(match workspace_orch.as_ref() {
+        Some(orch) => clamp_worker_capabilities_with_workspace_network(
+            &requested_caps,
+            orch,
+            &workspace_dirs,
+            ws_net,
+            tool_profile,
+            &approval_mode,
+        ),
+        None => clamp_worker_capabilities_for_workspace_with_network(
+            &requested_caps,
+            &canonical,
+            &workspace_dirs,
+            ws_net,
+            tool_profile,
+            &approval_mode,
+        ),
+    });
+    let instructions = match req
+        .instructions_extra
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(extra) => format!("{}\n\n{extra}", spec.instructions),
+        None => spec.instructions.clone(),
+    };
+    let raw_key = meerai_store::new_hub_thread_key()?;
+    let short_id: String = raw_key
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .collect();
+    let name = format!("{}-{short_id}", spec.id);
+    let idle_ttl_secs = match req.lifecycle {
+        HubAgentLifecycle::Scheduled => Some(0),
+        HubAgentLifecycle::Ephemeral => req
+            .idle_ttl_secs
+            .or(Some(runtime.default_worker_idle_ttl_secs)),
+        HubAgentLifecycle::Orchestrator => None,
+    };
+    let requested_budget = req.max_cost_usd.filter(|v| v.is_finite() && *v >= 0.0);
+    let max_cost_usd = match (
+        requested_budget,
+        workspace_orch.as_ref().and_then(|o| o.max_cost_usd),
+    ) {
+        (Some(requested), Some(ceil)) => Some(requested.min(ceil)),
+        (Some(requested), None) => Some(requested),
+        (None, Some(ceil)) => Some(ceil),
+        (None, None) => None,
+    };
+    let clean_provider = req
+        .provider
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_model = req
+        .model
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let agent = hub.create_agent(&NewHubAgent {
+        name,
+        workspace: canonical.clone(),
+        role: HubAgentRole::Worker,
+        worker_type: Some(spec.id.clone()),
+        lifecycle: req.lifecycle,
+        state: HubAgentState::Active,
+        idle_ttl_secs,
+        managed_by: workspace_orch.as_ref().map(|o| o.id.clone()),
+        agent_definition: Some(spec.id.clone()),
+        instructions: Some(instructions),
+        provider: clean_provider,
+        model: clean_model,
+        approval_mode,
+        tool_profile,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities,
+        workspace_isolation: req.workspace_isolation.unwrap_or(spec.workspace_isolation),
+        notify_manager: spec.notify_manager,
+        run_deadline_secs: DEFAULT_DEADLINE_SECS,
+        max_cost_usd,
+        cost_window: workspace_orch
+            .as_ref()
+            .map(|o| o.cost_window)
+            .unwrap_or(HubCostWindow::Lifetime),
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    let _ = sse_tx.send(HubSseEvent::AgentUpdated {
+        agent: Box::new(agent.clone()),
+    });
+    let _ = store.hub_audit().append(meerai_store::NewHubAuditEntry {
+        workspace: Some(canonical),
+        actor_kind: meerai_store::HubAuditActorKind::System,
+        actor_id: workspace_orch.map(|o| o.id),
+        action: ACTION_WORKER_SPAWN.to_string(),
+        target_kind: Some(TARGET_AGENT.to_string()),
+        target_id: Some(agent.id.clone()),
+        outcome: meerai_store::HubAuditOutcome::Allowed,
+        detail: Some(format!("{} ({})", spec.id, agent.lifecycle.as_str())),
+        source_ip: None,
+    });
+    Ok(agent)
+}
+
 fn delete_cron_trigger_across_workspaces(store: &Store, cron_id: &str) -> Result<bool, HubError> {
     for ws in store.hub().list_workspaces()? {
         let ws_path = Path::new(&ws);
@@ -6471,8 +7209,14 @@ fn delete_cron_trigger_across_workspaces(store: &Store, cron_id: &str) -> Result
         let before = cfg.crons.len();
         cfg.crons.retain(|c| c.id != cron_id);
         if cfg.crons.len() != before {
+            let was_trusted = matches!(
+                crate::workspace_config::workspace_crons_trust_state(ws_path, Some(store)),
+                crate::discovery::TrustState::Trusted | crate::discovery::TrustState::Absent
+            );
             save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
-            trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+            if was_trusted {
+                trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+            }
             let mut runtime_map = load_cron_runtime_map(store)?;
             if runtime_map
                 .remove(&cron_runtime_key(&ws, cron_id))
@@ -6508,8 +7252,14 @@ fn delete_agent_crons_in_config(
     if removed_ids.is_empty() {
         return Ok(());
     }
+    let was_trusted = matches!(
+        crate::workspace_config::workspace_crons_trust_state(ws_path, Some(store)),
+        crate::discovery::TrustState::Trusted | crate::discovery::TrustState::Absent
+    );
     save_workspace_config(ws_path, &cfg).map_err(HubError::Internal)?;
-    trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    if was_trusted {
+        trust_workspace_crons_in_store(ws_path, store).map_err(HubError::Internal)?;
+    }
     let mut runtime_map = load_cron_runtime_map(store)?;
     let mut rt_changed = false;
     for cid in removed_ids {
@@ -6679,10 +7429,7 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
     } else {
         agent.tool_profile
     };
-    let effective_read_only = tool_profile == HubToolProfile::Readonly;
-    let mode = if effective_read_only {
-        ApprovalMode::Plan
-    } else if agent.role == HubAgentRole::Orchestrator {
+    let mode = if agent.role == HubAgentRole::Orchestrator {
         ApprovalMode::Auto
     } else {
         let parsed = ApprovalMode::parse(&agent.approval_mode).unwrap_or(ApprovalMode::Ask);
@@ -6729,6 +7476,8 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
         agent.capabilities.clone()
     };
 
+    let structurally_read_only =
+        tool_profile == HubToolProfile::Readonly || mode == ApprovalMode::Plan;
     let workspace_root = PathBuf::from(&agent.workspace);
     let mut extra_workspace_roots = Vec::new();
     let mut dir_rules = Vec::new();
@@ -6751,7 +7500,7 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
                     HubDirAccess::None => DirAccessLevel::None,
                     HubDirAccess::Read => DirAccessLevel::Read,
                     HubDirAccess::ReadWrite => {
-                        if effective_read_only {
+                        if structurally_read_only {
                             DirAccessLevel::Read
                         } else {
                             DirAccessLevel::ReadWrite
@@ -6921,7 +7670,11 @@ mod policy_tests {
             name: "worker".to_string(),
             workspace: dir.path().to_string_lossy().into_owned(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: Some(300),
+            terminated_at_ms: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,

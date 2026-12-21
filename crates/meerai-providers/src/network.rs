@@ -15,6 +15,129 @@ pub(crate) struct InferenceBuilder {
     pub(crate) _wireguard: Option<Arc<WireGuardTunnel>>,
 }
 
+pub(crate) struct ProbeHttpClient {
+    pub(crate) client: reqwest::Client,
+    pub(crate) _wireguard: Option<Arc<WireGuardTunnel>>,
+}
+
+fn is_loopback_base_url(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(meerai_common::llama_cpp::is_loopback_host)
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn probe_http_client(
+    runtime: &Arc<RwLock<RuntimeProviderState>>,
+    secrets: &Arc<dyn SecretStore>,
+    provider: &str,
+    base_url: &str,
+) -> Result<ProbeHttpClient> {
+    let loopback = is_loopback_base_url(base_url);
+    let network = if loopback {
+        LlmNetwork::Default
+    } else {
+        let state = runtime
+            .read()
+            .map_err(|_| anyhow!("provider runtime poisoned"))?;
+        effective_llm_network(&state, provider)
+    };
+    let build_base = || {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(4))
+            .gzip(false)
+            .http1_only()
+    };
+    match network {
+        LlmNetwork::Default => {
+            let client = build_base().build().map_err(|_| {
+                anyhow!("provider '{provider}' could not initialize the probe HTTP client")
+            })?;
+            Ok(ProbeHttpClient {
+                client,
+                _wireguard: None,
+            })
+        }
+        LlmNetwork::Blocked { profile, reason } => Err(InferenceBlocked {
+            profile,
+            provider: provider.to_string(),
+            reason,
+        }
+        .into()),
+        LlmNetwork::RequireProxy { profile, proxy } => {
+            let proxy = reqwest::Proxy::all(format!("http://{proxy}"))
+                .map_err(|_| anyhow!("{} provider '{provider}' invalid proxy", profile.label()))?;
+            let client = build_base()
+                .proxy(proxy)
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| {
+                    anyhow!(
+                        "{} provider '{provider}' could not initialize the required proxy",
+                        profile.label()
+                    )
+                })?;
+            Ok(ProbeHttpClient {
+                client,
+                _wireguard: None,
+            })
+        }
+        LlmNetwork::WireGuard { profile, source } => {
+            let tunnel =
+                tunnel_for(runtime, secrets.as_ref(), &source).map_err(|err| match err {
+                    WireGuardStartError::MissingConfig => anyhow::Error::new(InferenceBlocked {
+                        profile,
+                        provider: provider.to_string(),
+                        reason: match &source {
+                            WireGuardSource::Vault => {
+                                "no WireGuard configuration in this profile vault"
+                            }
+                            WireGuardSource::File(_) => {
+                                "cannot read WireGuard config file in config.yml"
+                            }
+                        },
+                    }),
+                    WireGuardStartError::InvalidConfig => anyhow::Error::new(InferenceBlocked {
+                        profile,
+                        provider: provider.to_string(),
+                        reason: match &source {
+                            WireGuardSource::Vault => {
+                                "invalid WireGuard configuration in this profile vault"
+                            }
+                            WireGuardSource::File(_) => {
+                                "invalid WireGuard config file in config.yml"
+                            }
+                        },
+                    }),
+                    WireGuardStartError::Runtime => anyhow!(
+                        "{} provider '{provider}' could not initialize WireGuard",
+                        profile.label()
+                    ),
+                })?;
+            let client = build_base()
+                .proxy(tunnel.reqwest_proxy()?)
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| {
+                    anyhow!(
+                        "{} provider '{provider}' could not initialize WireGuard",
+                        profile.label()
+                    )
+                })?;
+            Ok(ProbeHttpClient {
+                client,
+                _wireguard: Some(tunnel),
+            })
+        }
+    }
+}
+
 fn default_http_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))

@@ -251,6 +251,15 @@ impl Toolset for AllowlistToolset {
     fn grant_write_path_root(&self, root: &Path) {
         self.inner.grant_write_path_root(root);
     }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner.replace_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner
+            .replace_policy_path_roots(read_roots, write_roots);
+    }
 }
 
 pub struct CapabilityToolsToolset {
@@ -369,6 +378,15 @@ impl Toolset for CapabilityToolsToolset {
     fn grant_write_path_root(&self, root: &Path) {
         self.inner.grant_write_path_root(root);
     }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner.replace_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner
+            .replace_policy_path_roots(read_roots, write_roots);
+    }
 }
 
 pub struct DisabledToolsToolset {
@@ -465,6 +483,15 @@ impl Toolset for DisabledToolsToolset {
 
     fn grant_write_path_root(&self, root: &Path) {
         self.inner.grant_write_path_root(root);
+    }
+
+    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner.replace_extra_path_roots(read_roots, write_roots);
+    }
+
+    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+        self.inner
+            .replace_policy_path_roots(read_roots, write_roots);
     }
 }
 

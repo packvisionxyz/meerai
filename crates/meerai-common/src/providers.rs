@@ -11,7 +11,7 @@ use crate::settings::{
     user_providers_path,
 };
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::secrets::{Credential, SecretStore};
 
@@ -101,12 +101,20 @@ impl LocalServerKind {
                     .unwrap_or_default();
                 Some(format!("llama-server -hf {model} --port {port}{ctx}"))
             }
-            Self::Ollama => match context_window {
-                Some(tokens) => Some(format!(
-                    "OLLAMA_CONTEXT_LENGTH={tokens} ollama serve\nollama run {model}"
-                )),
-                None => Some(format!("ollama run {model}")),
-            },
+            Self::Ollama => {
+                if model.to_ascii_lowercase().ends_with(".gguf") {
+                    Some(format!(
+                        "ollama create my-model -f Modelfile  # FROM {model}"
+                    ))
+                } else {
+                    match context_window {
+                        Some(tokens) => Some(format!(
+                            "OLLAMA_CONTEXT_LENGTH={tokens} ollama serve\nollama run {model}"
+                        )),
+                        None => Some(format!("ollama run {model}")),
+                    }
+                }
+            }
         }
     }
 
@@ -173,11 +181,23 @@ pub struct ModelInfo {
     pub cache_write_cost_per_mtok: Option<f64>,
     #[serde(default)]
     pub effort_levels: Option<Vec<EffortLevel>>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
 }
 
 impl ModelInfo {
     pub fn supports_reasoning(&self) -> bool {
         !matches!(self.effort_levels.as_deref(), Some([]))
+    }
+
+    pub fn supports_vision(&self) -> bool {
+        self.supports_vision.unwrap_or(false)
+    }
+
+    pub fn supports_tools(&self) -> bool {
+        self.supports_tools.unwrap_or(true)
     }
 
     fn is_empty(&self) -> bool {
@@ -188,7 +208,62 @@ impl ModelInfo {
             && self.cache_read_cost_per_mtok.is_none()
             && self.cache_write_cost_per_mtok.is_none()
             && self.effort_levels.is_none()
+            && self.supports_vision.is_none()
+            && self.supports_tools.is_none()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLoadState {
+    #[default]
+    Unknown,
+    Loaded,
+    Loading,
+    Unloaded,
+}
+
+impl ModelLoadState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Loaded => "loaded",
+            Self::Loading => "loading",
+            Self::Unloaded => "unloaded",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "loaded" => Self::Loaded,
+            "loading" => Self::Loading,
+            "unloaded" => Self::Unloaded,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProbedModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub load_state: ModelLoadState,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub n_ctx_train: Option<u64>,
+    #[serde(default)]
+    pub effort_levels: Option<Vec<EffortLevel>>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default)]
+    pub default_temperature: Option<f32>,
+    #[serde(default)]
+    pub default_top_p: Option<f32>,
+    #[serde(default)]
+    pub default_top_k: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -515,6 +590,11 @@ pub fn is_bundled_provider(provider_id: &str) -> bool {
     ids.contains(&canonical_provider_id(provider_id))
 }
 
+pub fn tracks_model_history(provider_id: &str) -> bool {
+    let canonical = canonical_provider_id(provider_id);
+    canonical != "llama-cpp" && is_bundled_provider(&canonical)
+}
+
 fn bundled_context_window(provider_id: &str, model_id: &str) -> Option<u64> {
     static BUNDLED_MODELS: OnceLock<Vec<ModelInfo>> = OnceLock::new();
     let models = BUNDLED_MODELS.get_or_init(|| {
@@ -670,6 +750,8 @@ impl ProviderCatalog {
                 cache_read_cost_per_mtok: entry.cache_read_cost_per_mtok,
                 cache_write_cost_per_mtok: entry.cache_write_cost_per_mtok,
                 effort_levels: entry.effort_levels,
+                supports_vision: entry.supports_vision,
+                supports_tools: entry.supports_tools,
             };
             if let Some(existing) = self
                 .models
@@ -697,10 +779,82 @@ impl ProviderCatalog {
                 if info.effort_levels.is_some() {
                     existing.effort_levels = info.effort_levels;
                 }
+                if info.supports_vision.is_some() {
+                    existing.supports_vision = info.supports_vision;
+                }
+                if info.supports_tools.is_some() {
+                    existing.supports_tools = info.supports_tools;
+                }
             } else {
                 self.models.push(info);
             }
         }
+    }
+
+    pub fn apply_probed_models(
+        &mut self,
+        provider_id: &str,
+        models: &[ProbedModelInfo],
+        user_settings: &AppSettings,
+    ) {
+        let provider = canonical_provider_id(provider_id);
+        for probed in models {
+            let id = probed.id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let effective_ctx = user_settings
+                .model_context_window(&provider, id)
+                .or(probed.context_window)
+                .or(probed.n_ctx_train);
+            if let Some(existing) = self
+                .models
+                .iter_mut()
+                .find(|info| info.provider == provider && info.id == id)
+            {
+                if user_settings.model_context_window(&provider, id).is_none()
+                    && let Some(ctx) = probed.context_window.or(probed.n_ctx_train)
+                {
+                    existing.context_window = Some(ctx);
+                }
+                if let Some(ref levels) = probed.effort_levels {
+                    existing.effort_levels = Some(levels.clone());
+                }
+                if probed.supports_vision.is_some() {
+                    existing.supports_vision = probed.supports_vision;
+                }
+                if probed.supports_tools.is_some() {
+                    existing.supports_tools = probed.supports_tools;
+                }
+            } else {
+                self.models.push(ModelInfo {
+                    provider: provider.clone(),
+                    id: id.to_string(),
+                    context_window: effective_ctx,
+                    effort_levels: probed.effort_levels.clone(),
+                    supports_vision: probed.supports_vision,
+                    supports_tools: probed.supports_tools,
+                    ..ModelInfo::default()
+                });
+            }
+        }
+    }
+
+    pub fn sync_provider_models(
+        &mut self,
+        provider_id: &str,
+        models: &[ProbedModelInfo],
+        user_settings: &AppSettings,
+    ) {
+        let provider = canonical_provider_id(provider_id);
+        let keep: HashSet<&str> = models
+            .iter()
+            .map(|m| m.id.trim())
+            .filter(|id| !id.is_empty())
+            .collect();
+        self.models
+            .retain(|info| info.provider != provider || keep.contains(info.id.as_str()));
+        self.apply_probed_models(&provider, models, user_settings);
     }
 
     pub fn apply_settings(&mut self, settings: &AppSettings) {
@@ -733,10 +887,11 @@ impl ProviderCatalog {
                     };
                 }
                 if existing.default_model.is_none() {
-                    existing.default_model = saved
-                        .model
-                        .clone()
-                        .or_else(|| saved.recent_models.first().cloned());
+                    existing.default_model = saved.model.clone().or_else(|| {
+                        tracks_model_history(&id)
+                            .then(|| saved.recent_models.first().cloned())
+                            .flatten()
+                    });
                 }
             } else if resolved_key.is_some()
                 || saved.display_name.is_some()
@@ -763,10 +918,11 @@ impl ProviderCatalog {
                 if saved.requires_api_key == Some(false) {
                     synthesized.auth = ProviderAuthKind::None;
                 }
-                synthesized.default_model = saved
-                    .model
-                    .clone()
-                    .or_else(|| saved.recent_models.first().cloned());
+                synthesized.default_model = saved.model.clone().or_else(|| {
+                    tracks_model_history(&id)
+                        .then(|| saved.recent_models.first().cloned())
+                        .flatten()
+                });
                 synthesized.config_api_key = resolved_key;
                 self.providers.push(synthesized);
             }
@@ -1116,6 +1272,22 @@ impl RuntimeProviderState {
                 .unwrap_or_else(|| "opencode-go".to_string());
         }
         removed
+    }
+
+    pub fn can_probe_provider(&self, provider_id: &str) -> bool {
+        let canonical = canonical_provider_id(provider_id);
+        let Some(provider) = self.catalog.provider(&canonical) else {
+            return false;
+        };
+        if canonical == "ollama" {
+            return true;
+        }
+        if self.effective_base_url(provider).is_none() {
+            return false;
+        }
+        canonical == "llama-cpp"
+            || (!is_bundled_provider(&canonical)
+                && matches!(provider.adapter.as_str(), "openai" | "ollama"))
     }
 }
 
@@ -1881,6 +2053,8 @@ mod model_metadata_tests {
                 cache_read_cost_per_mtok: None,
                 cache_write_cost_per_mtok: None,
                 effort_levels: None,
+                supports_vision: None,
+                supports_tools: None,
             }],
         });
         let info = catalog
@@ -1997,10 +2171,8 @@ mod model_metadata_tests {
             provider.default_base_url.as_deref(),
             Some("https://api.example.com/v1/")
         );
-        assert_eq!(
-            settings.recent_models_for("acme"),
-            &["acme-pro".to_string(), "acme-coder".to_string()]
-        );
+        assert_eq!(settings.provider_model("acme"), Some("acme-pro"));
+        assert!(settings.recent_models_for("acme").is_empty());
 
         let bad_temp = validate_custom_provider_spec(
             CustomProviderSpec {
@@ -2049,5 +2221,96 @@ mod model_metadata_tests {
         assert!(!settings.providers.contains_key("acme"));
         assert!(settings.active_provider.is_none());
         assert!(settings.active_model.is_none());
+    }
+
+    #[test]
+    fn apply_probed_models_updates_capabilities_and_preserves_user_context_override() {
+        let mut settings = AppSettings::default();
+        settings.set_model_context_window("llama-cpp", "model-override", Some(65_536));
+
+        let mut catalog = ProviderCatalog::new();
+        catalog.apply_settings(&settings);
+
+        let probed = vec![
+            ProbedModelInfo {
+                id: "model-probed".to_string(),
+                load_state: ModelLoadState::Loaded,
+                context_window: Some(131_072),
+                n_ctx_train: Some(262_144),
+                effort_levels: Some(vec![EffortLevel::Low, EffortLevel::High]),
+                supports_vision: Some(true),
+                supports_tools: Some(true),
+                default_temperature: Some(0.7),
+                default_top_p: Some(0.95),
+                default_top_k: Some(64),
+            },
+            ProbedModelInfo {
+                id: "model-override".to_string(),
+                load_state: ModelLoadState::Loaded,
+                context_window: Some(131_072),
+                n_ctx_train: Some(262_144),
+                effort_levels: Some(Vec::new()),
+                supports_vision: Some(false),
+                supports_tools: Some(false),
+                ..ProbedModelInfo::default()
+            },
+        ];
+
+        catalog.apply_probed_models("llama-cpp", &probed, &settings);
+
+        let m1 = catalog.model_info("llama-cpp", "model-probed").unwrap();
+        assert_eq!(m1.context_window, Some(131_072));
+        assert_eq!(
+            m1.effort_levels.as_deref(),
+            Some(&[EffortLevel::Low, EffortLevel::High][..])
+        );
+        assert!(m1.supports_vision());
+        assert!(m1.supports_tools());
+
+        let m2 = catalog.model_info("llama-cpp", "model-override").unwrap();
+        assert_eq!(m2.context_window, Some(65_536));
+        assert!(!m2.supports_reasoning());
+        assert!(!m2.supports_vision());
+        assert!(!m2.supports_tools());
+    }
+
+    #[test]
+    fn tracks_model_history_excludes_llama_cpp_and_custom_providers() {
+        assert!(!tracks_model_history("llama-cpp"));
+        assert!(!tracks_model_history("llamacpp"));
+        assert!(!tracks_model_history("acme"));
+        assert!(tracks_model_history("openai"));
+        assert!(tracks_model_history("opencode"));
+    }
+
+    #[test]
+    fn sync_provider_models_adds_multiple_and_removes_deleted_presets() {
+        let settings = AppSettings::default();
+        let mut catalog = ProviderCatalog::new();
+
+        let initial = vec![
+            ProbedModelInfo {
+                id: "model-a".to_string(),
+                context_window: Some(32_768),
+                ..ProbedModelInfo::default()
+            },
+            ProbedModelInfo {
+                id: "model-b".to_string(),
+                context_window: Some(65_536),
+                ..ProbedModelInfo::default()
+            },
+        ];
+        catalog.sync_provider_models("llama-cpp", &initial, &settings);
+        assert_eq!(catalog.models_for_provider("llama-cpp").len(), 2);
+
+        let updated = vec![ProbedModelInfo {
+            id: "model-b".to_string(),
+            context_window: Some(131_072),
+            ..ProbedModelInfo::default()
+        }];
+        catalog.sync_provider_models("llama-cpp", &updated, &settings);
+        assert!(catalog.model_info("llama-cpp", "model-a").is_none());
+        let b = catalog.model_info("llama-cpp", "model-b").unwrap();
+        assert_eq!(b.context_window, Some(131_072));
     }
 }

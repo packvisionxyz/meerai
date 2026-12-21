@@ -45,7 +45,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             name: "support-custom-tool".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: Some("Answer support tickets.".to_string()),
@@ -126,6 +129,9 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: Mutex::new(std::collections::HashMap::new()),
     };
 
     // Untrusted `.meerai/tools` keeps custom tools hidden from `support`.
@@ -192,7 +198,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                         name: "support-plan".to_string(),
                         workspace: canon_ws.to_string_lossy().to_string(),
                         role: HubAgentRole::Worker,
+                        worker_type: None,
+                        lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
                         state: HubAgentState::Active,
+                        idle_ttl_secs: None,
                         managed_by: None,
                         agent_definition: None,
                         instructions: None,
@@ -276,7 +285,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
                 name: format!("content-check-{}", uuid_like()),
                 workspace: canon_ws.to_string_lossy().to_string(),
                 role: HubAgentRole::Worker,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
                 state: HubAgentState::Active,
+                idle_ttl_secs: None,
                 managed_by: None,
                 agent_definition: None,
                 instructions: None,
@@ -333,7 +345,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             name: "content-ask-ok".to_string(),
             workspace: trailing_ws,
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -391,7 +406,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             name: "ro-reviewer".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -455,7 +473,10 @@ async fn support_worker_loads_only_trusted_and_granted_custom_tools_without_shel
             name: "delegate-orch".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Orchestrator,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: Some("Route across departments.".to_string()),
@@ -554,7 +575,10 @@ async fn full_hub_worker_hides_untrusted_custom_tools_and_workspace_narrows_netw
             name: "full-untrusted-worker".to_string(),
             workspace: ws_str,
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -628,6 +652,9 @@ async fn full_hub_worker_hides_untrusted_custom_tools_and_workspace_narrows_netw
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: Mutex::new(std::collections::HashMap::new()),
     };
 
     let s1 = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -693,7 +720,10 @@ async fn support_worker_subagent_cannot_use_tools_the_worker_lacks() {
             name: "support-child-scope".to_string(),
             workspace: canon_ws.to_string_lossy().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -774,6 +804,9 @@ async fn support_worker_subagent_cannot_use_tools_the_worker_lacks() {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws.clone())
@@ -829,7 +862,10 @@ async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_
             name: "explorer-1".to_string(),
             workspace: canon_ws2.display().to_string(),
             role: HubAgentRole::Worker,
+            worker_type: None,
+            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
             state: HubAgentState::Active,
+            idle_ttl_secs: None,
             managed_by: None,
             agent_definition: None,
             instructions: None,
@@ -913,6 +949,9 @@ async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
+        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        probed_load_states: Mutex::new(std::collections::HashMap::new()),
     };
 
     let session = Session::open_or_create(&session_config, SessionId::new(), canon_ws2.clone())
@@ -947,6 +986,7 @@ async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_
         .memories()
         .insert(&meerai_store::NewProjectMemory {
             project_root: canon_ws2.display().to_string(),
+            scope: meerai_store::MemoryScope::Workspace,
             kind: meerai_store::ProjectMemoryKind::Progress,
             title: "Unpinned note".to_string(),
             body: "Unpinned body should stay lazy".to_string(),
@@ -958,6 +998,7 @@ async fn readonly_worker_gets_memory_search_and_compose_session_system_picks_up_
         .memories()
         .insert(&meerai_store::NewProjectMemory {
             project_root: canon_ws2.display().to_string(),
+            scope: meerai_store::MemoryScope::Workspace,
             kind: meerai_store::ProjectMemoryKind::Notice,
             title: "Fresh worker notice".to_string(),
             body: "Reload-free Brain injection works".to_string(),

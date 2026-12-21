@@ -1,0 +1,184 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../theme/app_theme.dart';
+
+class TapSurface extends StatefulWidget {
+  const TapSurface({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.tooltip,
+    this.borderRadius,
+    this.color,
+    this.selected = false,
+    this.selectedColor,
+    this.hoverColor,
+    this.bleedHorizontal = 0.0,
+    this.semanticLabel,
+    this.semanticHint,
+    this.focusRingRadius,
+    this.onHoverChanged,
+    this.onFocusChanged,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final String? tooltip;
+  final BorderRadius? borderRadius;
+  final Color? color;
+  final bool selected;
+  final Color? selectedColor;
+  final Color? hoverColor;
+  final double bleedHorizontal;
+  final String? semanticLabel;
+  final String? semanticHint;
+  final BorderRadius? focusRingRadius;
+  final ValueChanged<bool>? onHoverChanged;
+  final ValueChanged<bool>? onFocusChanged;
+
+  @override
+  State<TapSurface> createState() => _TapSurfaceState();
+}
+
+class _TapSurfaceState extends State<TapSurface> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final radius = widget.borderRadius ?? AppRadii.radiusMd;
+    final enabled = widget.onTap != null || widget.onLongPress != null;
+    final useBleed = widget.bleedHorizontal > 0;
+
+    Widget surface;
+    if (useBleed) {
+      final effectiveBg = widget.selected
+          ? (widget.selectedColor ?? colors.sidebarAccent)
+          : (_hovered && enabled
+                ? (widget.hoverColor ?? colors.hoverSurface)
+                : (widget.color ?? Colors.transparent));
+      surface = MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        onEnter: (_) {
+          if (!_hovered) setState(() => _hovered = true);
+          widget.onHoverChanged?.call(true);
+        },
+        onExit: (_) {
+          if (_hovered) setState(() => _hovered = false);
+          widget.onHoverChanged?.call(false);
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: -widget.bleedHorizontal,
+                right: -widget.bleedHorizontal,
+                top: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 100),
+                    decoration: BoxDecoration(
+                      color: effectiveBg,
+                      borderRadius: radius,
+                      border: _focused
+                          ? Border.all(color: colors.focusRing, width: 1.5)
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+              widget.child,
+            ],
+          ),
+        ),
+      );
+    } else {
+      final baseBg = widget.selected
+          ? (widget.selectedColor ?? colors.sidebarAccent)
+          : (widget.color ?? Colors.transparent);
+      final effectiveBg = (_hovered && enabled && !widget.selected)
+          ? Color.alphaBlend(widget.hoverColor ?? colors.hoverSurface, baseBg)
+          : baseBg;
+      surface = MouseRegion(
+        onEnter: (_) {
+          if (!_hovered) setState(() => _hovered = true);
+          widget.onHoverChanged?.call(true);
+        },
+        onExit: (_) {
+          if (_hovered) setState(() => _hovered = false);
+          widget.onHoverChanged?.call(false);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          decoration: BoxDecoration(color: effectiveBg, borderRadius: radius),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: radius,
+            child: InkWell(
+              borderRadius: radius,
+              canRequestFocus: false,
+              hoverColor: Colors.transparent,
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              child: widget.child,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (enabled) {
+      final detector = FocusableActionDetector(
+        onShowFocusHighlight: (focused) {
+          if (_focused != focused) setState(() => _focused = focused);
+          widget.onFocusChanged?.call(focused);
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap?.call();
+              return null;
+            },
+          ),
+        },
+        child: useBleed
+            ? surface
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: widget.focusRingRadius ?? radius,
+                  border: _focused
+                      ? Border.all(color: colors.focusRing, width: 1.5)
+                      : Border.all(color: Colors.transparent, width: 1.5),
+                ),
+                child: surface,
+              ),
+      );
+      surface = detector;
+    }
+
+    if (widget.semanticLabel != null) {
+      surface = Semantics(
+        button: enabled,
+        selected: widget.selected,
+        label: widget.semanticLabel,
+        hint: widget.semanticHint,
+        child: surface,
+      );
+    }
+
+    if (widget.tooltip != null) {
+      surface = Tooltip(message: widget.tooltip!, child: surface);
+    }
+
+    return surface;
+  }
+}

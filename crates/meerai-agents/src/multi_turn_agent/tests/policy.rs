@@ -1450,3 +1450,397 @@ async fn outside_read_session_grant_does_not_unlock_writes_and_oneshot_does_not_
         "only approved reads should execute"
     );
 }
+
+#[tokio::test]
+async fn outside_roots_sync_across_toolsets_and_revoke_on_oneshot_turn_reset_and_update_policy() {
+    struct RootTrackTool {
+        name: &'static str,
+        fn_read: &'static str,
+        fn_write: &'static str,
+        extra_read: std::sync::Mutex<Vec<PathBuf>>,
+        extra_write: std::sync::Mutex<Vec<PathBuf>>,
+        policy_read: std::sync::Mutex<Option<Vec<PathBuf>>>,
+        policy_write: std::sync::Mutex<Option<Vec<PathBuf>>>,
+        seen_during_call: std::sync::Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>)>>,
+    }
+
+    struct SharedTrack(Arc<RootTrackTool>);
+
+    #[async_trait]
+    impl Toolset for SharedTrack {
+        fn name(&self) -> String {
+            self.0.name.to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![
+                ToolDefinition {
+                    r#type: "function".to_string(),
+                    name: self.0.fn_read.to_string(),
+                    description: "read".to_string(),
+                    parameters: serde_json::json!({ "type": "object" }),
+                },
+                ToolDefinition {
+                    r#type: "function".to_string(),
+                    name: self.0.fn_write.to_string(),
+                    description: "write".to_string(),
+                    parameters: serde_json::json!({ "type": "object" }),
+                },
+            ]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == self.0.fn_read || fn_name == self.0.fn_write
+        }
+        fn effect_of(&self, fn_name: &str) -> EffectClass {
+            if fn_name == self.0.fn_read {
+                EffectClass::Read
+            } else {
+                EffectClass::Write
+            }
+        }
+        fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+            let action = if fn_name == self.0.fn_read {
+                PermissionAction::Read
+            } else {
+                PermissionAction::Edit
+            };
+            Some(ToolPermissionSpec {
+                action,
+                resource_arg: Some("path"),
+            })
+        }
+        fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+            *self.0.extra_read.lock().unwrap() = read_roots.to_vec();
+            *self.0.extra_write.lock().unwrap() = write_roots.to_vec();
+        }
+        fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+            *self.0.policy_read.lock().unwrap() = Some(read_roots.to_vec());
+            *self.0.policy_write.lock().unwrap() = Some(write_roots.to_vec());
+        }
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            self.0.seen_during_call.lock().unwrap().push((
+                self.0.extra_read.lock().unwrap().clone(),
+                self.0.extra_write.lock().unwrap().clone(),
+            ));
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    let ws = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let once_file = outside.path().join("once.txt");
+    let turn_file = outside.path().join("turn.txt");
+    let session_file = outside.path().join("session.txt");
+
+    let primary = Arc::new(RootTrackTool {
+        name: "primary",
+        fn_read: "p-read",
+        fn_write: "p-write",
+        extra_read: std::sync::Mutex::new(Vec::new()),
+        extra_write: std::sync::Mutex::new(Vec::new()),
+        policy_read: std::sync::Mutex::new(None),
+        policy_write: std::sync::Mutex::new(None),
+        seen_during_call: std::sync::Mutex::new(Vec::new()),
+    });
+    let sibling = Arc::new(RootTrackTool {
+        name: "sibling",
+        fn_read: "s-read",
+        fn_write: "s-write",
+        extra_read: std::sync::Mutex::new(Vec::new()),
+        extra_write: std::sync::Mutex::new(Vec::new()),
+        policy_read: std::sync::Mutex::new(None),
+        policy_write: std::sync::Mutex::new(None),
+        seen_during_call: std::sync::Mutex::new(Vec::new()),
+    });
+
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "p-write".to_string(),
+                fn_arguments: serde_json::json!({ "path": once_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c2".to_string(),
+                fn_name: "p-write".to_string(),
+                fn_arguments: serde_json::json!({ "path": turn_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(text_end("turn1"))],
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c3".to_string(),
+                fn_name: "p-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": session_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(text_end("turn2"))],
+    ]));
+
+    let session = Session::memory(SessionId::new(), ws.path().to_path_buf());
+    let policy = PolicyEngine::new(ApprovalMode::Auto).with_workspace_root(ws.path());
+    let mut agent = harness_agent(
+        streamer,
+        vec![
+            Box::new(SharedTrack(primary.clone())),
+            Box::new(SharedTrack(sibling.clone())),
+        ],
+        "",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let driver = tokio::spawn(async move {
+        let mut count = 0;
+        while let Some(ev) = ev_rx.recv().await {
+            if let AgentEvent::ApprovalRequested { request } = ev {
+                count += 1;
+                let (decision, scope) = match count {
+                    1 => (ApprovalDecision::Accept, None),
+                    2 => (ApprovalDecision::Accept, Some(GrantScope::Turn)),
+                    _ => (ApprovalDecision::AcceptForSession, Some(GrantScope::Session)),
+                };
+                let _ = cmd_tx.send(AgentCommand::Approve {
+                    request_id: request.request_id,
+                    decision,
+                    scope,
+                });
+            } else if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+        count
+    });
+
+    let out = agent
+        .prompt_streaming_with_commands("go", &ev_tx, CancellationToken::new(), &mut cmd_rx)
+        .await
+        .unwrap();
+    assert_eq!(out, "turn1");
+    assert!(primary.extra_write.lock().unwrap().is_empty());
+    assert!(sibling.extra_write.lock().unwrap().is_empty());
+    let calls = primary.seen_during_call.lock().unwrap();
+    assert_eq!(calls[0].1, vec![once_file.clone()]);
+    assert_eq!(calls[1].1, vec![turn_file.clone()]);
+    drop(calls);
+
+    let (cmd_tx2, mut cmd_rx2) = mpsc::unbounded_channel();
+    let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel();
+    let driver2 = tokio::spawn(async move {
+        while let Some(ev) = ev_rx2.recv().await {
+            if let AgentEvent::ApprovalRequested { request } = ev {
+                let _ = cmd_tx2.send(AgentCommand::Approve {
+                    request_id: request.request_id,
+                    decision: ApprovalDecision::AcceptForSession,
+                    scope: Some(GrantScope::Session),
+                });
+            } else if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+    });
+    let out2 = agent
+        .prompt_streaming_with_commands("next", &ev_tx2, CancellationToken::new(), &mut cmd_rx2)
+        .await
+        .unwrap();
+    assert_eq!(out2, "turn2");
+    assert_eq!(*primary.extra_read.lock().unwrap(), vec![session_file.clone()]);
+    assert_eq!(*sibling.extra_read.lock().unwrap(), vec![session_file.clone()]);
+
+    agent.reset();
+    assert!(primary.extra_read.lock().unwrap().is_empty());
+    assert!(sibling.extra_read.lock().unwrap().is_empty());
+
+    let extra_dir = outside.path().join("hub_dir");
+    agent
+        .handle_live_command(
+            AgentCommand::UpdatePolicy {
+                extra_workspace_roots: vec![extra_dir.clone()],
+                dir_rules: vec![
+                    meerai_policy::DirPermissionRule {
+                        path: ws.path().to_path_buf(),
+                        level: meerai_policy::DirAccessLevel::ReadWrite,
+                    },
+                    meerai_policy::DirPermissionRule {
+                        path: extra_dir.clone(),
+                        level: meerai_policy::DirAccessLevel::Read,
+                    },
+                ],
+                tool_rules: Vec::new(),
+                capability_allows: Vec::new(),
+                agent_rules: Vec::new(),
+            },
+            &ev_tx2,
+        )
+        .await;
+    assert_eq!(
+        primary.policy_read.lock().unwrap().clone().unwrap(),
+        vec![ws.path().to_path_buf(), extra_dir.clone()]
+    );
+    assert_eq!(
+        primary.policy_write.lock().unwrap().clone().unwrap(),
+        vec![ws.path().to_path_buf()]
+    );
+
+    agent
+        .handle_live_command(
+            AgentCommand::UpdatePolicy {
+                extra_workspace_roots: Vec::new(),
+                dir_rules: vec![meerai_policy::DirPermissionRule {
+                    path: ws.path().to_path_buf(),
+                    level: meerai_policy::DirAccessLevel::ReadWrite,
+                }],
+                tool_rules: Vec::new(),
+                capability_allows: Vec::new(),
+                agent_rules: Vec::new(),
+            },
+            &ev_tx2,
+        )
+        .await;
+    assert_eq!(
+        primary.policy_read.lock().unwrap().clone().unwrap(),
+        vec![ws.path().to_path_buf()]
+    );
+    let _ = driver.await;
+    let _ = driver2.await;
+}
+
+#[tokio::test]
+async fn external_directory_rules_allow_or_deny_and_wildcard_does_not_bypass() {
+    struct MockOutsideRead {
+        extra_read: std::sync::Mutex<Vec<PathBuf>>,
+    }
+    struct SharedMock(Arc<MockOutsideRead>);
+    #[async_trait]
+    impl Toolset for SharedMock {
+        fn name(&self) -> String {
+            "mock".to_string()
+        }
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "m-read".to_string(),
+                description: "read".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "m-read"
+        }
+        fn effect_of(&self, _fn_name: &str) -> EffectClass {
+            EffectClass::Read
+        }
+        fn permission_spec(&self, _fn_name: &str) -> Option<ToolPermissionSpec> {
+            Some(ToolPermissionSpec {
+                action: PermissionAction::Read,
+                resource_arg: Some("path"),
+            })
+        }
+        fn replace_extra_path_roots(&self, read_roots: &[PathBuf], _write_roots: &[PathBuf]) {
+            *self.0.extra_read.lock().unwrap() = read_roots.to_vec();
+        }
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+    }
+
+    let ws = tempfile::TempDir::new().unwrap();
+    let allowed_dir = tempfile::TempDir::new().unwrap();
+    let denied_dir = tempfile::TempDir::new().unwrap();
+    let other_dir = tempfile::TempDir::new().unwrap();
+    let allowed_file = allowed_dir.path().join("a.txt");
+    let denied_file = denied_dir.path().join("d.txt");
+    let other_file = other_dir.path().join("o.txt");
+
+    let mock = Arc::new(MockOutsideRead {
+        extra_read: std::sync::Mutex::new(Vec::new()),
+    });
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(vec![
+            genai::chat::ToolCall {
+                call_id: "c1".to_string(),
+                fn_name: "m-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": allowed_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+            genai::chat::ToolCall {
+                call_id: "c2".to_string(),
+                fn_name: "m-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": denied_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+            genai::chat::ToolCall {
+                call_id: "c3".to_string(),
+                fn_name: "m-read".to_string(),
+                fn_arguments: serde_json::json!({ "path": other_file.to_string_lossy() }),
+                thought_signatures: None,
+            },
+        ]))],
+        vec![ChatStreamEvent::End(text_end("done"))],
+    ]));
+
+    let session = Session::memory(SessionId::new(), ws.path().to_path_buf());
+    let policy = PolicyEngine::new(ApprovalMode::Auto)
+        .with_workspace_root(ws.path())
+        .with_rules(vec![
+            PermissionRule {
+                action: ActionSelector::Any,
+                resource: "*".to_string(),
+                effect: Effect::Allow,
+            },
+            PermissionRule {
+                action: ActionSelector::Action(PermissionAction::ExternalDirectory),
+                resource: format!("{}/**", allowed_dir.path().display()),
+                effect: Effect::Allow,
+            },
+            PermissionRule {
+                action: ActionSelector::Action(PermissionAction::ExternalDirectory),
+                resource: format!("{}/**", denied_dir.path().display()),
+                effect: Effect::Deny,
+            },
+        ]);
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(SharedMock(mock.clone()))],
+        "",
+        &session,
+        policy,
+        HarnessConfig::default(),
+    );
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let driver = tokio::spawn(async move {
+        let mut prompts = Vec::new();
+        while let Some(ev) = ev_rx.recv().await {
+            if let AgentEvent::ApprovalRequested { request } = ev {
+                prompts.push(request.preview.detail);
+                let _ = cmd_tx.send(AgentCommand::Approve {
+                    request_id: request.request_id,
+                    decision: ApprovalDecision::Decline,
+                    scope: None,
+                });
+            } else if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+        prompts
+    });
+
+    let out = agent
+        .prompt_streaming_with_commands("go", &ev_tx, CancellationToken::new(), &mut cmd_rx)
+        .await
+        .unwrap();
+    assert_eq!(out, "done");
+    let prompts = driver.await.unwrap();
+    assert_eq!(prompts.len(), 1, "only wildcard-covered other_file should prompt: {prompts:?}");
+    assert!(prompts[0].contains(&other_file.display().to_string()));
+    assert!(mock.extra_read.lock().unwrap().is_empty());
+}

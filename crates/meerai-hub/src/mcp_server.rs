@@ -3,9 +3,7 @@ use std::sync::Arc;
 use meerai_store::{HubAuditActorKind, HubAuditOutcome, HubRunQuery, HubRunState};
 use serde_json::{Value, json};
 
-use crate::audit::{
-    ACTION_MCP_DENIED, ACTION_MCP_TOOL_CALL, ACTION_RUN_START, AuditEvent, TARGET_AGENT, TARGET_RUN,
-};
+use crate::audit::{ACTION_MCP_DENIED, ACTION_MCP_TOOL_CALL, AuditEvent};
 use crate::error::HubError;
 use crate::runner::HubRunner;
 
@@ -130,8 +128,15 @@ impl McpServer {
     }
 
     fn list_agents(&self, args: &Value) -> Result<String, HubError> {
-        let workspace = args.get("workspace").and_then(Value::as_str);
-        let agents = self.runner.store().hub().list_agents(workspace)?;
+        let workspace = args.get("workspace").and_then(Value::as_str).map(|ws| {
+            crate::discovery::resolve_stored_workspace_path(std::path::Path::new(ws))
+                .unwrap_or_else(|_| ws.to_string())
+        });
+        let agents = self
+            .runner
+            .store()
+            .hub()
+            .list_agents(workspace.as_deref())?;
         let items: Vec<Value> = agents
             .iter()
             .map(|agent| {
@@ -177,10 +182,10 @@ impl McpServer {
 
     fn list_audit(&self, args: &Value) -> Result<String, HubError> {
         let mut query = meerai_store::HubAuditQuery {
-            workspace: args
-                .get("workspace")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            workspace: args.get("workspace").and_then(Value::as_str).map(|ws| {
+                crate::discovery::resolve_stored_workspace_path(std::path::Path::new(ws))
+                    .unwrap_or_else(|_| ws.to_string())
+            }),
             action: args
                 .get("action")
                 .and_then(Value::as_str)
@@ -227,13 +232,6 @@ impl McpServer {
             .runner
             .run_manual_with_attachments(&agent.id, prompt.to_string(), Vec::new())
             .await?;
-        self.runner.record_audit(
-            AuditEvent::system(ACTION_RUN_START)
-                .workspace(agent.workspace.clone())
-                .target(TARGET_AGENT, agent.id.clone())
-                .target(TARGET_RUN, run.id.clone())
-                .detail("via mcp"),
-        );
         Ok(truncate(&to_json(&json!({
             "run_id": run.id,
             "agent_id": run.agent_id,

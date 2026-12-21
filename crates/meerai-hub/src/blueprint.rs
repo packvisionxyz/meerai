@@ -101,7 +101,10 @@ struct BlueprintWorker {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintSchedule {
-    agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_type: Option<String>,
     spec: String,
     prompt: String,
     #[serde(default = "default_true")]
@@ -113,7 +116,10 @@ struct BlueprintSchedule {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlueprintWebhook {
-    agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_type: Option<String>,
     #[serde(default = "default_bearer")]
     auth_mode: HubWebhookAuthMode,
     #[serde(default)]
@@ -245,7 +251,10 @@ pub fn import_workspace_blueprint(
                 name: orch_spec.name,
                 workspace: canonical.clone(),
                 role: HubAgentRole::Orchestrator,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
                 state: HubAgentState::Active,
+                idle_ttl_secs: None,
                 managed_by: None,
                 agent_definition: orch_spec.agent_definition,
                 instructions: orch_spec.instructions,
@@ -336,7 +345,10 @@ pub fn import_workspace_blueprint(
                 name: worker.name,
                 workspace: canonical.clone(),
                 role: HubAgentRole::Worker,
+                worker_type: worker.agent_definition.clone(),
+                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
                 state: HubAgentState::Active,
+                idle_ttl_secs: Some(300),
                 managed_by: orchestrator_id.clone(),
                 agent_definition: worker.agent_definition,
                 instructions: worker.instructions,
@@ -366,14 +378,35 @@ pub fn import_workspace_blueprint(
     let mut schedules_created = 0usize;
     let now = meerai_core::env::now_millis();
     for sched in blueprint.schedules {
-        let Some(agent) = workspace_agents.iter().find(|a| a.name == sched.agent) else {
+        let target_wt = sched
+            .worker_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let agent = if let Some(agent_name) = sched
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            workspace_agents.iter().find(|a| a.name == agent_name)
+        } else {
+            None
+        };
+        if target_wt.is_none() && agent.is_none() {
             return Err(HubError::NotFound(format!(
                 "blueprint schedule references unknown agent '{}'",
-                sched.agent
+                sched.agent.as_deref().unwrap_or("")
             )));
-        };
+        }
         let exists = existing_crons.iter().any(|t| {
-            t.agent_id == agent.id
+            let target_matches = match (&target_wt, agent) {
+                (Some(wt), _) => t.target_worker_type.as_deref() == Some(wt.as_str()),
+                (None, Some(a)) => t.agent_id == a.id,
+                _ => false,
+            };
+            target_matches
                 && t.kind == HubTriggerKind::Schedule
                 && t.spec == sched.spec.trim()
                 && t.prompt == sched.prompt.trim()
@@ -393,7 +426,8 @@ pub fn import_workspace_blueprint(
                 &canonical,
                 crate::workspace_config::WorkspaceCronConfig {
                     id: cron_id,
-                    agent: agent.name.clone(),
+                    agent: agent.map(|a| a.name.clone()).unwrap_or_default(),
+                    worker_type: target_wt,
                     spec: sched.spec.trim().to_string(),
                     timezone: tz,
                     prompt: sched.prompt.trim().to_string(),
@@ -407,21 +441,41 @@ pub fn import_workspace_blueprint(
 
     let mut webhooks_created = 0usize;
     for wh in blueprint.webhooks {
-        let Some(agent) = workspace_agents.iter().find(|a| a.name == wh.agent) else {
+        let target_wt = wh
+            .worker_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let agent = if let Some(agent_name) =
+            wh.agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            workspace_agents.iter().find(|a| a.name == agent_name)
+        } else {
+            None
+        };
+        if target_wt.is_none() && agent.is_none() {
             return Err(HubError::NotFound(format!(
                 "blueprint webhook references unknown agent '{}'",
-                wh.agent
+                wh.agent.as_deref().unwrap_or("")
             )));
-        };
+        }
         let exists = existing_webhooks.iter().any(|t| {
-            t.agent_id == agent.id
+            let target_matches = match (&target_wt, agent) {
+                (Some(wt), _) => t.target_worker_type.as_deref() == Some(wt.as_str()),
+                (None, Some(a)) => t.agent_id == a.id,
+                _ => false,
+            };
+            target_matches
                 && t.kind == HubTriggerKind::Webhook
                 && t.auth_mode == wh.auth_mode
                 && t.prompt == wh.prompt.trim()
         });
         if !exists {
             hub.create_trigger(&NewHubTrigger {
-                agent_id: agent.id.clone(),
+                agent_id: agent.map(|a| a.id.clone()).unwrap_or_default(),
+                workspace: Some(canonical.clone()),
+                target_worker_type: target_wt,
                 kind: HubTriggerKind::Webhook,
                 spec: String::new(),
                 auth_mode: wh.auth_mode,
@@ -514,9 +568,24 @@ fn build_workspace_blueprint_yaml(store: &Store, canonical: &str) -> Result<Stri
             }
         });
 
+    let mut triggers = hub.list_triggers_for_workspace(canonical)?;
+    triggers.extend(crate::runner::list_workspace_cron_triggers(
+        store, canonical,
+    )?);
+    let triggered_agent_ids: std::collections::BTreeSet<&str> = triggers
+        .iter()
+        .map(|t| t.agent_id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+
     let workers = agents
         .iter()
-        .filter(|a| a.role == HubAgentRole::Worker)
+        .filter(|a| {
+            a.role == HubAgentRole::Worker
+                && ((a.lifecycle != meerai_store::HubAgentLifecycle::Ephemeral
+                    && a.lifecycle != meerai_store::HubAgentLifecycle::Scheduled)
+                    || triggered_agent_ids.contains(a.id.as_str()))
+        })
         .map(|w| BlueprintWorker {
             name: w.name.clone(),
             agent_definition: w.agent_definition.clone(),
@@ -540,27 +609,26 @@ fn build_workspace_blueprint_yaml(store: &Store, canonical: &str) -> Result<Stri
         })
         .collect();
 
-    let mut triggers = hub.list_triggers_for_workspace(canonical)?;
-    triggers.extend(crate::runner::list_workspace_cron_triggers(
-        store, canonical,
-    )?);
-
     let mut schedules = Vec::new();
     let mut webhooks = Vec::new();
     for trigger in triggers {
-        let Some(agent_name) = name_by_id.get(&trigger.agent_id) else {
+        let agent_name = name_by_id.get(&trigger.agent_id).cloned();
+        let worker_type = trigger.target_worker_type.clone();
+        if agent_name.is_none() && worker_type.is_none() {
             continue;
-        };
+        }
         match trigger.kind {
             HubTriggerKind::Schedule => schedules.push(BlueprintSchedule {
-                agent: agent_name.clone(),
+                agent: agent_name,
+                worker_type,
                 spec: trigger.spec,
                 prompt: trigger.prompt,
                 enabled: trigger.enabled,
                 timezone: trigger.timezone,
             }),
             HubTriggerKind::Webhook => webhooks.push(BlueprintWebhook {
-                agent: agent_name.clone(),
+                agent: agent_name,
+                worker_type,
                 auth_mode: trigger.auth_mode,
                 prompt: trigger.prompt,
                 enabled: trigger.enabled,
@@ -639,7 +707,10 @@ mod tests {
                 name: "lead".into(),
                 workspace: ws.clone(),
                 role: HubAgentRole::Orchestrator,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
                 state: HubAgentState::Active,
+                idle_ttl_secs: None,
                 managed_by: None,
                 agent_definition: None,
                 instructions: Some("Route tasks".into()),
@@ -665,7 +736,10 @@ mod tests {
                 name: "builder".into(),
                 workspace: ws.clone(),
                 role: HubAgentRole::Worker,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
                 state: HubAgentState::Active,
+                idle_ttl_secs: Some(300),
                 managed_by: Some(orch.id.clone()),
                 agent_definition: None,
                 instructions: Some("Build code".into()),
@@ -688,6 +762,8 @@ mod tests {
             .unwrap();
         hub.create_trigger(&NewHubTrigger {
             agent_id: worker.id.clone(),
+            workspace: Some(ws.clone()),
+            target_worker_type: None,
             kind: HubTriggerKind::Schedule,
             spec: "0 * * * *".into(),
             auth_mode: HubWebhookAuthMode::Bearer,

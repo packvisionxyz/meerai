@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$DistDir,
   [Parameter(Mandatory = $true)][string]$SidecarExe,
-  [Parameter(Mandatory = $true)][string]$Version
+  [Parameter(Mandatory = $true)][string]$Version,
+  [string]$BridgeDll = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,6 +12,12 @@ $FlutterRelease = Join-Path $RootDir "build\windows\x64\runner\Release"
 if (-not (Test-Path $FlutterRelease)) {
   throw "Built Flutter Windows release directory not found at $FlutterRelease"
 }
+if ([string]::IsNullOrWhiteSpace($BridgeDll)) {
+  $BridgeDll = Join-Path $RootDir "rust\target\release\meerai_desktop_bridge.dll"
+}
+if (-not (Test-Path $BridgeDll)) {
+  throw "Native bridge DLL not found at $BridgeDll"
+}
 
 $StageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("meerai-desktop-stage-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
@@ -18,6 +25,27 @@ New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 try {
   Copy-Item -Path (Join-Path $FlutterRelease "*") -Destination $StageDir -Recurse -Force
   Copy-Item -Path $SidecarExe -Destination (Join-Path $StageDir "meerai.exe") -Force
+  Copy-Item -Path $BridgeDll -Destination (Join-Path $StageDir "meerai_desktop_bridge.dll") -Force
+
+  $VcRuntimeDlls = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
+  $MissingRuntime = @($VcRuntimeDlls | Where-Object { -not (Test-Path (Join-Path $StageDir $_)) })
+  if ($MissingRuntime.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($env:VCToolsRedistDir)) {
+    $CrtDir = Get-ChildItem (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+      Sort-Object Name -Descending |
+      Select-Object -First 1 -ExpandProperty FullName
+    if ($CrtDir) {
+      foreach ($Dll in $MissingRuntime) {
+        $Candidate = Join-Path $CrtDir $Dll
+        if (Test-Path $Candidate) {
+          Copy-Item -Path $Candidate -Destination (Join-Path $StageDir $Dll) -Force
+        }
+      }
+    }
+  }
+  $StillMissing = @($VcRuntimeDlls | Where-Object { -not (Test-Path (Join-Path $StageDir $_)) })
+  if ($StillMissing.Count -gt 0) {
+    Write-Warning ("VC++ runtime DLLs not bundled (" + ($StillMissing -join ", ") + "). Target machines require the Microsoft Visual C++ Redistributable (x64).")
+  }
 
   New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
   $MsiName = "meerai-desktop-x86_64-pc-windows-msvc.msi"

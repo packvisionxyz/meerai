@@ -3,13 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../daemon/daemon_controller.dart';
 import '../plugins/desktop_plugin.dart';
 import '../plugins/plugin_manager.dart';
-import '../theme/meerai_theme.dart';
-import 'widgets/meerai_banner.dart';
-import 'widgets/meerai_card.dart';
-import 'widgets/meerai_page_body.dart';
-import 'widgets/meerai_section_header.dart';
-import 'widgets/meerai_status_badge.dart';
-import 'widgets/meerai_switch.dart';
+import '../theme/app_theme.dart';
+import 'widgets/app_banner.dart';
+import 'widgets/app_card.dart';
+import 'widgets/page_body.dart';
+import 'widgets/settings_group.dart';
+import 'widgets/status_badge.dart';
+import 'widgets/app_switch.dart';
 
 class PluginsTab extends StatelessWidget {
   const PluginsTab({
@@ -27,49 +27,49 @@ class PluginsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = MeeraiColors.of(context);
+    final colors = AppColors.of(context);
     final manager = pluginManager;
 
     if (manager == null) {
-      return const MeeraiPageBody(
+      return const PageBody(
+        maxWidth: 880,
         children: [
-          MeeraiSectionHeader(
+          SettingsPageHeader(
             title: 'Plugins',
-            description:
+            subtitle:
                 'Optional desktop integrations. Plugin manager is not initialized.',
-            icon: Icons.extension_outlined,
           ),
         ],
       );
     }
 
-    return MeeraiPageBody(
+    return PageBody(
+      maxWidth: 880,
       children: [
-        const MeeraiSectionHeader(
+        const SettingsPageHeader(
           title: 'Plugins',
-          description:
+          subtitle:
               'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
-          icon: Icons.extension_outlined,
         ),
         if (manager.lastError != null) ...[
-          const SizedBox(height: MeeraiSpacing.lg),
-          MeeraiBanner(
-            tone: MeeraiTone.destructive,
+          const SizedBox(height: AppSpacing.lg),
+          AppBanner(
+            tone: AppTone.destructive,
             message: manager.lastError!,
           ),
         ],
-        const SizedBox(height: MeeraiSpacing.lg),
+        const SizedBox(height: AppSpacing.lg),
         for (var i = 0; i < manager.plugins.length; i++) ...[
-          if (i > 0) const SizedBox(height: MeeraiSpacing.lg),
-          MeeraiCard(
+          if (i > 0) const SizedBox(height: AppSpacing.lg),
+          AppCard(
             title: manager.plugins[i].displayName,
             subtitle: manager.plugins[i].summary,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 _PluginStatusBadge(status: manager.plugins[i].runtimeStatus),
-                const SizedBox(width: MeeraiSpacing.md),
-                MeeraiSwitch(
+                const SizedBox(width: AppSpacing.md),
+                AppSwitch(
                   value: manager.plugins[i].isEnabled,
                   onChanged: (enabled) => manager.setPluginEnabled(
                     manager.plugins[i].id,
@@ -89,7 +89,7 @@ class PluginsTab extends StatelessWidget {
                 : Text(
                     'Enable this plugin to configure and supervise it with Meerai.',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -107,15 +107,15 @@ class _PluginStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (MeeraiTone tone, bool pulse) = switch (status) {
-      PluginRuntimeStatus.disabled => (MeeraiTone.neutral, false),
-      PluginRuntimeStatus.ready => (MeeraiTone.info, false),
-      PluginRuntimeStatus.starting => (MeeraiTone.warning, true),
-      PluginRuntimeStatus.running => (MeeraiTone.success, true),
-      PluginRuntimeStatus.error => (MeeraiTone.destructive, false),
+    final (AppTone tone, bool pulse) = switch (status) {
+      PluginRuntimeStatus.disabled => (AppTone.neutral, false),
+      PluginRuntimeStatus.ready => (AppTone.info, false),
+      PluginRuntimeStatus.starting => (AppTone.warning, true),
+      PluginRuntimeStatus.running => (AppTone.success, true),
+      PluginRuntimeStatus.error => (AppTone.destructive, false),
     };
 
-    return MeeraiStatusBadge(
+    return StatusBadge(
       label: status.label,
       tone: tone,
       pulse: pulse,

@@ -27,6 +27,7 @@ use crate::{ChatGptLoginOutcome, OpenedSession, SessionOpener, ui};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(80);
 const GIT_POLL_TICKS: usize = 40;
+const HF_POLL_TICKS: usize = 25;
 const CREDENTIAL_POLL_TICKS: usize = 750;
 
 enum SessionResolveOutcome {
@@ -109,6 +110,12 @@ enum LoopMsg {
     RoutesLoaded(Result<meerai_host::RoutingSettings>),
     PacksLoaded(Result<Vec<meerai_host::InstalledPack>>),
     DefinitionsLoaded(Result<meerai_host::HostDefinitionsDiagnostics>),
+    ProviderModelsProbed(Result<meerai_host::HostProviderProbe>),
+    LlamaServerStatusLoaded(Result<meerai_common::llama_cpp::LlamaServerStatus>),
+    LlamaServerConfigSaved(Result<meerai_host::HostLlamaServerConfig>),
+    LlamaServerCacheCleaned(Result<meerai_common::llama_cpp::LlamaCacheCleanupResult>),
+    HfDownloadStatusLoaded(Result<meerai_common::hf::HfDownloadStatus>),
+    HfLibraryLoaded(Result<meerai_common::hf::HfLibrarySnapshot>),
     ModalError(String),
 }
 
@@ -158,6 +165,8 @@ pub async fn run_event_loop(
     let (git_tx, mut git_rx) = mpsc::unbounded_channel::<Vec<FileChangeEntry>>();
     let mut git_in_flight = false;
     let mut ticks_since_git = 0usize;
+    let mut ticks_since_hf_poll = 0usize;
+    let mut hf_poll_in_flight = false;
     let mut ticks_since_credentials = 0usize;
 
     spawn_git_status_refresh(
@@ -193,8 +202,14 @@ pub async fn run_event_loop(
             maybe_msg = loop_rx.recv() => {
                 match maybe_msg {
                     Some(msg) => {
+                        if matches!(msg, LoopMsg::HfDownloadStatusLoaded(_)) {
+                            hf_poll_in_flight = false;
+                        }
                         let mut should_refresh_git = handle_loop_msg(app, msg, &loop_tx);
                         while let Ok(next_msg) = loop_rx.try_recv() {
+                            if matches!(next_msg, LoopMsg::HfDownloadStatusLoaded(_)) {
+                                hf_poll_in_flight = false;
+                            }
                             if handle_loop_msg(app, next_msg, &loop_tx) {
                                 should_refresh_git = true;
                             }
@@ -227,10 +242,26 @@ pub async fn run_event_loop(
                     .tabs
                     .iter()
                     .any(|tab| tab.is_running || tab.has_running_shell());
+                let hf_running = app
+                    .hf_download_status
+                    .as_ref()
+                    .is_some_and(|s| s.state.is_running());
                 let had_notice = app.status_notice.is_some();
                 app.on_tick();
-                if any_running || (had_notice && app.status_notice.is_none()) {
+                if any_running || hf_running || (had_notice && app.status_notice.is_none()) {
                     needs_redraw = true;
+                }
+                if hf_running {
+                    ticks_since_hf_poll += 1;
+                    if ticks_since_hf_poll >= HF_POLL_TICKS && !hf_poll_in_flight {
+                        ticks_since_hf_poll = 0;
+                        hf_poll_in_flight = true;
+                        app.pending_session_actions
+                            .push(PendingSessionAction::LoadHfDownloadStatus);
+                        let _ = dispatch_pending_actions(app, &loop_tx);
+                    }
+                } else {
+                    ticks_since_hf_poll = 0;
                 }
                 ticks_since_git += 1;
                 if ticks_since_git >= GIT_POLL_TICKS {
@@ -1001,6 +1032,193 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 );
                 changed = true;
             }
+            PendingSessionAction::ProbeProviderModels { provider_id } => {
+                let Some(opener) = opener.clone() else {
+                    app.model_probe = crate::app::ModelProbeState::Idle;
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::ProviderModelsProbed(
+                        opener.probe_provider_models(&provider_id).await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::LoadLlamaServerStatus => {
+                let Some(opener) = opener.clone() else {
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(
+                        opener.llama_server_status().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::StartLlamaServer => {
+                let Some(opener) = opener.clone() else {
+                    app.llama_server_busy = false;
+                    app.status_notice =
+                        Some("Start llama-server needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let res = opener.start_llama_server().await;
+                    let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(res));
+                    let _ = tx.send(LoopMsg::ProviderModelsProbed(
+                        opener.probe_provider_models("llama-cpp").await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::StopLlamaServer => {
+                let Some(opener) = opener.clone() else {
+                    app.llama_server_busy = false;
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(
+                        opener.stop_llama_server().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::UpsertLlamaServerModel { preset } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice = Some("Saving models.ini needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerConfigSaved(
+                        opener.upsert_llama_server_model(preset).await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::RemoveLlamaServerModel { model_id } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Removing a models.ini preset needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerConfigSaved(
+                        opener.remove_llama_server_model(&model_id).await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::SetLlamaServerCacheDir { cache_dir } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Setting LLAMA_CACHE override needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(
+                        opener.set_llama_server_cache_dir(cache_dir).await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::CleanLlamaServerCache => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Cleaning llama-server cache needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::LlamaServerCacheCleaned(
+                        opener.clean_llama_server_cache().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::LoadHfDownloadStatus => {
+                let Some(opener) = opener.clone() else {
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfDownloadStatusLoaded(
+                        opener.hf_download_status().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::StartHfDownload { request } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Hugging Face download needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfDownloadStatusLoaded(
+                        opener.start_hf_download(request).await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::CancelHfDownload => {
+                let Some(opener) = opener.clone() else {
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfDownloadStatusLoaded(
+                        opener.cancel_hf_download().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::LoadHfModels => {
+                let Some(opener) = opener.clone() else {
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfLibraryLoaded(opener.list_hf_models().await));
+                });
+                changed = true;
+            }
+            PendingSessionAction::SetHfDownloadDir { download_dir } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Saving HF download directory needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfDownloadStatusLoaded(
+                        opener.set_hf_download_dir(download_dir).await,
+                    ));
+                    let _ = tx.send(LoopMsg::HfLibraryLoaded(opener.list_hf_models().await));
+                });
+                changed = true;
+            }
+            PendingSessionAction::DeleteHfModel { repo_id } => {
+                let Some(opener) = opener.clone() else {
+                    app.status_notice =
+                        Some("Deleting local HF models needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::HfLibraryLoaded(
+                        opener.delete_hf_model(&repo_id).await,
+                    ));
+                });
+                changed = true;
+            }
         }
     }
     changed
@@ -1385,6 +1603,140 @@ fn handle_loop_msg(
                             error: Some(format!("{error:#}")),
                         });
                     }
+                }
+            }
+            true
+        }
+        LoopMsg::ProviderModelsProbed(result) => {
+            match result {
+                Ok(probe) => {
+                    let count = probe.models.len();
+                    let reachable = probe.reachable;
+                    let error = probe.error.clone();
+                    app.probed_models
+                        .insert(probe.provider_id.clone(), probe.models.clone());
+                    if let Ok(mut rt) = app.runtime.write() {
+                        if probe.provider_id == "llama-cpp" {
+                            rt.catalog.sync_provider_models(
+                                &probe.provider_id,
+                                &probe.models,
+                                &app.settings,
+                            );
+                        } else {
+                            rt.catalog.apply_probed_models(
+                                &probe.provider_id,
+                                &probe.models,
+                                &app.settings,
+                            );
+                        }
+                    }
+                    app.sync_completion_models();
+                    if app.tab().active_provider == probe.provider_id {
+                        app.model_probe = crate::app::ModelProbeState::Ready {
+                            reachable,
+                            probed_count: count,
+                            error,
+                        };
+                    }
+                }
+                Err(err) => {
+                    app.model_probe = crate::app::ModelProbeState::Ready {
+                        reachable: false,
+                        probed_count: 0,
+                        error: Some(format!("{err:#}")),
+                    };
+                }
+            }
+            true
+        }
+        LoopMsg::LlamaServerStatusLoaded(result) => {
+            app.llama_server_busy = false;
+            match result {
+                Ok(status) => {
+                    app.status_notice = Some(format!(
+                        "llama-server: {}",
+                        status.state.as_str().replace('_', " ")
+                    ));
+                    app.llama_server_status = Some(status);
+                }
+                Err(err) => {
+                    app.status_notice = Some(truncate_notice(&format!("llama-server: {err:#}")));
+                }
+            }
+            true
+        }
+        LoopMsg::LlamaServerConfigSaved(result) => {
+            match result {
+                Ok(cfg) => {
+                    app.status_notice = Some(format!("Saved preset to {}", cfg.path));
+                    app.pending_session_actions
+                        .push(PendingSessionAction::ProbeProviderModels {
+                            provider_id: "llama-cpp".to_string(),
+                        });
+                }
+                Err(err) => {
+                    app.status_notice =
+                        Some(truncate_notice(&format!("models.ini save failed: {err:#}")));
+                }
+            }
+            true
+        }
+        LoopMsg::LlamaServerCacheCleaned(result) => {
+            match result {
+                Ok(cleaned) => {
+                    app.status_notice = Some(if cleaned.removed_entries == 0 {
+                        format!("llama-server cache is already empty ({})", cleaned.path)
+                    } else {
+                        format!(
+                            "Cleaned {} item(s) ({} bytes) from {}",
+                            cleaned.removed_entries, cleaned.freed_bytes, cleaned.path
+                        )
+                    });
+                }
+                Err(err) => {
+                    app.status_notice =
+                        Some(truncate_notice(&format!("cache cleanup failed: {err:#}")));
+                }
+            }
+            true
+        }
+        LoopMsg::HfDownloadStatusLoaded(result) => {
+            match result {
+                Ok(status) => {
+                    let was_running = app
+                        .hf_download_status
+                        .as_ref()
+                        .is_some_and(|s| s.state.is_running());
+                    let finished = status.state == meerai_common::hf::HfDownloadState::Completed;
+                    let label = status
+                        .repo_id
+                        .clone()
+                        .unwrap_or_else(|| "model".to_string());
+                    if was_running && finished {
+                        let count = status.discovered_models.len();
+                        app.status_notice = Some(format!(
+                            "Downloaded {label} ({count} model(s) ready in /hf)"
+                        ));
+                        app.pending_session_actions
+                            .push(PendingSessionAction::LoadHfModels);
+                    }
+                    app.hf_download_status = Some(status);
+                }
+                Err(err) => {
+                    app.status_notice =
+                        Some(truncate_notice(&format!("hf download failed: {err:#}")));
+                }
+            }
+            true
+        }
+        LoopMsg::HfLibraryLoaded(result) => {
+            match result {
+                Ok(snapshot) => {
+                    app.hf_library = Some(snapshot);
+                }
+                Err(err) => {
+                    app.status_notice =
+                        Some(truncate_notice(&format!("hf library failed: {err:#}")));
                 }
             }
             true

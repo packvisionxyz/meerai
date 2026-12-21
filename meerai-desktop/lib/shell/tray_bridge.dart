@@ -5,56 +5,181 @@ import 'package:flutter/foundation.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../config/desktop_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../plugins/plugin_manager.dart';
+import 'notification_service.dart';
 
-class TrayBridge with TrayListener, WindowListener {
+class TrayBridge {
   TrayBridge({
     required this.controller,
     required this.requestedTabIndex,
+    this.activeMode,
+    this.openSettingsSignal,
     this.pluginManager,
+    this.attentionNotifier,
+    this.onBoundsChanged,
+    this.onRequestOpenHubInbox,
+    this.onRequestStopServer,
+    this.onRequestStopExternal,
+    this.onRequestQuit,
   });
 
   final DaemonController controller;
   final ValueNotifier<int> requestedTabIndex;
+  final ValueNotifier<DesktopAppMode>? activeMode;
+  final ValueNotifier<int>? openSettingsSignal;
   final DesktopPluginManager? pluginManager;
+  final AttentionNotifier? attentionNotifier;
+  final void Function(double width, double height, double x, double y)?
+  onBoundsChanged;
+  final bool Function()? onRequestOpenHubInbox;
+  final bool Function()? onRequestStopServer;
+  final bool Function()? onRequestStopExternal;
+  final bool Function(Future<void> Function() onConfirmed)? onRequestQuit;
 
+  TrayIcon? _trayIcon;
+  Window? _window;
+  ListenerId? _trayListenerId;
+  ListenerId? _windowListenerId;
   DaemonStatus? _lastIconStatus;
   String? _lastMenuSignature;
+  bool _preventClose = true;
+  bool _quitting = false;
+  Timer? _boundsSaveTimer;
+  double? _pendingWidth;
+  double? _pendingHeight;
+  double? _pendingX;
+  double? _pendingY;
+
+  Window? get window => _window ??= WindowManager.instance.getCurrent();
 
   Future<void> initialize() async {
-    trayManager.addListener(this);
-    windowManager.addListener(this);
-    await windowManager.setPreventClose(true);
+    final win = window;
+    if (win != null) {
+      _windowListenerId = win.addListener(_onWindowEvent);
+    }
+    _trayIcon = TrayIcon.create();
+    final tray = _trayIcon;
+    if (tray != null) {
+      tray.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
+      _trayListenerId = tray.addListener(_onTrayEvent);
+      tray.setVisible(true);
+    }
     controller.addListener(_onControllerChanged);
     pluginManager?.addListener(_onControllerChanged);
     await _syncTray(force: true);
+  }
+
+  void _onTrayEvent(TrayIconEvent event) {
+    switch (event) {
+      case TrayIconClickedEvent():
+        unawaited(showMainWindow());
+      case TrayIconRightClickedEvent():
+        _trayIcon?.openContextMenu();
+      case TrayIconDoubleClickedEvent():
+        unawaited(showMainWindow());
+    }
+  }
+
+  void _onWindowEvent(WindowEvent event) {
+    switch (event) {
+      case WindowFocusedEvent():
+        attentionNotifier?.setWindowFocused(true);
+      case WindowBlurredEvent():
+        attentionNotifier?.setWindowFocused(false);
+      case WindowResizedEvent(:final newSize):
+        final size = newSize.toSize();
+        _reportBounds(size.width, size.height, null, null);
+      case WindowMovedEvent(:final newPosition):
+        final pos = newPosition.toOffset();
+        _reportBounds(null, null, pos.dx, pos.dy);
+      case WindowCloseRequestedEvent(:final request):
+        attentionNotifier?.setWindowFocused(false);
+        if (_preventClose) {
+          request.cancel();
+          window?.hide();
+        }
+      default:
+        break;
+    }
+  }
+
+  void _reportBounds(double? width, double? height, double? x, double? y) {
+    if (onBoundsChanged == null) return;
+    final win = window;
+    if (win == null) return;
+    final size = win.size.toSize();
+    final pos = win.position.toOffset();
+    _pendingWidth = width ?? _pendingWidth ?? size.width;
+    _pendingHeight = height ?? _pendingHeight ?? size.height;
+    _pendingX = x ?? _pendingX ?? pos.dx;
+    _pendingY = y ?? _pendingY ?? pos.dy;
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = Timer(const Duration(milliseconds: 400), () {
+      _flushPendingBounds();
+    });
+  }
+
+  void _flushPendingBounds() {
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = null;
+    final cb = onBoundsChanged;
+    final w = _pendingWidth;
+    final h = _pendingHeight;
+    final x = _pendingX;
+    final y = _pendingY;
+    _pendingWidth = null;
+    _pendingHeight = null;
+    _pendingX = null;
+    _pendingY = null;
+    if (cb != null && w != null && h != null && x != null && y != null) {
+      cb(w, h, x, y);
+    }
   }
 
   void _onControllerChanged() {
     unawaited(_syncTray());
   }
 
+  Future<void> showMainWindow({DesktopAppMode? mode}) async {
+    if (mode != null && activeMode != null) {
+      activeMode!.value = mode;
+    }
+    final win = window;
+    if (win == null) return;
+    if (!win.isVisible) {
+      win.show();
+    }
+    win.focus();
+    attentionNotifier?.setWindowFocused(true);
+  }
+
+  Future<void> showHubInbox() async {
+    await showMainWindow(mode: DesktopAppMode.hub);
+    onRequestOpenHubInbox?.call();
+  }
+
   Future<void> showSettingsWindow({int? tabIndex}) async {
     if (tabIndex != null) {
       requestedTabIndex.value = tabIndex;
     }
-    final visible = await windowManager.isVisible();
-    if (!visible) {
-      await windowManager.show();
+    await showMainWindow();
+    if (openSettingsSignal != null) {
+      openSettingsSignal!.value = openSettingsSignal!.value + 1;
     }
-    await windowManager.focus();
   }
 
   Future<void> _syncTray({bool force = false}) async {
+    final tray = _trayIcon;
+    if (tray == null) return;
     final status = controller.status;
     if (force || _lastIconStatus != status) {
       _lastIconStatus = status;
-      await trayManager.setIcon(_iconAssetFor(status));
+      tray.icon = ImageAsset.fromAsset(_iconAssetFor(status));
     }
 
-    final pluginActions =
-        pluginManager?.buildEnabledTrayActions() ?? const [];
+    final pluginActions = pluginManager?.buildEnabledTrayActions() ?? const [];
     final signature = [
       status.name,
       controller.ownership.name,
@@ -71,15 +196,14 @@ class TrayBridge with TrayListener, WindowListener {
     }
     _lastMenuSignature = signature;
 
-    final tooltip = _tooltipFor();
-    await trayManager.setToolTip(tooltip);
+    tray.setTooltip(_tooltipFor());
     if (Platform.isMacOS) {
       final badge = controller.pendingHubCount > 0
           ? ' ${controller.pendingHubCount}'
           : '';
-      await trayManager.setTitle(badge);
+      tray.setTitle(badge);
     }
-    await trayManager.setContextMenu(_buildMenu());
+    tray.setContextMenu(_buildMenu());
   }
 
   String _iconAssetFor(DaemonStatus status) {
@@ -113,72 +237,80 @@ class TrayBridge with TrayListener, WindowListener {
     }
   }
 
-  void _appendEnabledPluginMenuItems(List<MenuItem> items) {
+  MenuItem? _menuItem(
+    String label, {
+    bool enabled = true,
+    VoidCallback? onClick,
+  }) {
+    final item = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
+    if (item == null) return null;
+    item.isEnabled = enabled;
+    if (onClick != null) {
+      item.addListener((event) {
+        if (event is MenuItemClickedEvent) onClick();
+      });
+    }
+    return item;
+  }
+
+  void _appendEnabledPluginMenuItems(Menu menu) {
     final actions = pluginManager?.buildEnabledTrayActions() ?? const [];
     if (actions.isEmpty) return;
-    items.add(MenuItem.separator());
+    menu.addSeparator();
     for (final action in actions) {
-      items.add(
-        MenuItem(
-          label: action.label,
-          disabled: !action.enabled,
-          onClick: action.onTriggered == null
-              ? null
-              : (_) => action.onTriggered!.call(),
-        ),
+      final item = _menuItem(
+        action.label,
+        enabled: action.enabled,
+        onClick: action.onTriggered == null
+            ? null
+            : () => action.onTriggered!.call(),
       );
+      if (item != null) menu.addItem(item);
     }
   }
 
-  Menu _buildMenu() {
-    final items = <MenuItem>[];
+  Menu? _buildMenu() {
+    final menu = Menu.create();
+    if (menu == null) return null;
+    void add(String label, {bool enabled = true, VoidCallback? onClick}) {
+      final item = _menuItem(label, enabled: enabled, onClick: onClick);
+      if (item != null) menu.addItem(item);
+    }
+
     switch (controller.status) {
       case DaemonStatus.stopped:
-        items.addAll([
-          MenuItem(label: 'Server stopped', disabled: true),
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Start Server',
-            onClick: (_) => unawaited(controller.startServer()),
-          ),
-        ]);
-        _appendEnabledPluginMenuItems(items);
-        items.addAll([
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Settings…',
-            onClick: (_) => unawaited(showSettingsWindow(tabIndex: 0)),
-          ),
-          MenuItem(
-            label: 'Open Logs Folder',
-            onClick: (_) => unawaited(controller.openLogsFolder()),
-          ),
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Quit',
-            onClick: (_) => unawaited(_quit()),
-          ),
-        ]);
+        add('Server stopped', enabled: false);
+        menu.addSeparator();
+        add('Start Server', onClick: () => unawaited(controller.startServer()));
+        _appendEnabledPluginMenuItems(menu);
+        menu.addSeparator();
+        add(
+          'Settings…',
+          onClick: () => unawaited(showSettingsWindow(tabIndex: 0)),
+        );
+        add(
+          'Open Logs Folder',
+          onClick: () => unawaited(controller.openLogsFolder()),
+        );
+        menu.addSeparator();
+        add('Quit', onClick: () => unawaited(_requestQuit()));
 
       case DaemonStatus.starting:
-        items.add(MenuItem(label: 'Starting…', disabled: true));
-        _appendEnabledPluginMenuItems(items);
-        items.addAll([
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Settings…',
-            onClick: (_) => unawaited(showSettingsWindow(tabIndex: 3)),
-          ),
-          MenuItem(
-            label: 'Open Logs Folder',
-            onClick: (_) => unawaited(controller.openLogsFolder()),
-          ),
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Quit',
-            onClick: (_) => unawaited(_quit()),
-          ),
-        ]);
+        add('Starting…', enabled: false);
+        menu.addSeparator();
+        add('Open Meerai', onClick: () => unawaited(showMainWindow()));
+        _appendEnabledPluginMenuItems(menu);
+        menu.addSeparator();
+        add(
+          'Settings…',
+          onClick: () => unawaited(showSettingsWindow(tabIndex: 3)),
+        );
+        add(
+          'Open Logs Folder',
+          onClick: () => unawaited(controller.openLogsFolder()),
+        );
+        menu.addSeparator();
+        add('Quit', onClick: () => unawaited(_requestQuit()));
 
       case DaemonStatus.running:
       case DaemonStatus.runningNeedsAttention:
@@ -187,103 +319,76 @@ class TrayBridge with TrayListener, WindowListener {
         final statusLabel = controller.ownership == DaemonOwnership.external
             ? 'Running on :$port (external PID ${pid ?? "?"})'
             : 'Running on :$port';
-        items.add(MenuItem(label: statusLabel, disabled: true));
-        items.add(MenuItem.separator());
+        add(statusLabel, enabled: false);
+        menu.addSeparator();
         if (controller.pendingHubCount > 0) {
-          items.add(
-            MenuItem(
-              label: 'Hub Inbox (${controller.pendingHubCount} pending)',
-              onClick: (_) => unawaited(controller.openHubInbox()),
-            ),
+          add(
+            'Hub Inbox (${controller.pendingHubCount} pending)',
+            onClick: () => unawaited(showHubInbox()),
           );
         }
-        items.addAll([
-          MenuItem(
-            label: 'Open Hub',
-            onClick: (_) => unawaited(controller.openHub()),
-          ),
-          MenuItem(
-            label: 'Open Agent',
-            onClick: (_) => unawaited(controller.openAgent()),
-          ),
-        ]);
+        add(
+          'Open Agent',
+          onClick: () => unawaited(showMainWindow(mode: DesktopAppMode.agent)),
+        );
+        add(
+          'Open Hub',
+          onClick: () => unawaited(showMainWindow(mode: DesktopAppMode.hub)),
+        );
         if (controller.config.publicOrigins.isNotEmpty) {
-          items.add(
-            MenuItem(
-              label: 'Open Public URL',
-              onClick: (_) => unawaited(controller.openPublicUrl()),
-            ),
+          add(
+            'Open Public URL',
+            onClick: () => unawaited(controller.openPublicUrl()),
           );
         }
-        items.add(MenuItem.separator());
+        menu.addSeparator();
         if (controller.ownership == DaemonOwnership.managed) {
-          items.addAll([
-            MenuItem(
-              label: 'Restart',
-              onClick: (_) => unawaited(controller.restartServer()),
-            ),
-            MenuItem(
-              label: 'Stop Server',
-              onClick: (_) => unawaited(controller.stopServer()),
-            ),
-          ]);
+          add('Restart', onClick: () => unawaited(controller.restartServer()));
+          add(
+            'Stop Server',
+            onClick: () => unawaited(_requestStopServer()),
+          );
         } else if (controller.ownership == DaemonOwnership.external) {
-          items.add(
-            MenuItem(
-              label: 'Stop External Server',
-              onClick: (_) => unawaited(controller.stopExternalServer()),
-            ),
+          add(
+            'Stop External Server',
+            onClick: () => unawaited(_requestStopExternal()),
           );
         }
-        _appendEnabledPluginMenuItems(items);
-        items.addAll([
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Settings…',
-            onClick: (_) => unawaited(showSettingsWindow(tabIndex: 0)),
-          ),
-          MenuItem(
-            label: 'Open Logs Folder',
-            onClick: (_) => unawaited(controller.openLogsFolder()),
-          ),
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Quit',
-            onClick: (_) => unawaited(_quit()),
-          ),
-        ]);
+        _appendEnabledPluginMenuItems(menu);
+        menu.addSeparator();
+        add(
+          'Settings…',
+          onClick: () => unawaited(showSettingsWindow(tabIndex: 0)),
+        );
+        add(
+          'Open Logs Folder',
+          onClick: () => unawaited(controller.openLogsFolder()),
+        );
+        menu.addSeparator();
+        add('Quit', onClick: () => unawaited(_requestQuit()));
 
       case DaemonStatus.error:
         final shortReason = _truncate(
           controller.lastError ?? 'Startup failed',
           60,
         );
-        items.addAll([
-          MenuItem(label: 'Error: $shortReason', disabled: true),
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Open Settings…',
-            onClick: (_) => unawaited(showSettingsWindow(tabIndex: 1)),
-          ),
-          MenuItem(
-            label: 'View Logs',
-            onClick: (_) => unawaited(showSettingsWindow(tabIndex: 3)),
-          ),
-          MenuItem(
-            label: 'Retry Start',
-            onClick: (_) => unawaited(controller.startServer()),
-          ),
-        ]);
-        _appendEnabledPluginMenuItems(items);
-        items.addAll([
-          MenuItem.separator(),
-          MenuItem(
-            label: 'Quit',
-            onClick: (_) => unawaited(_quit()),
-          ),
-        ]);
+        add('Error: $shortReason', enabled: false);
+        menu.addSeparator();
+        add('Open Meerai', onClick: () => unawaited(showMainWindow()));
+        add(
+          'Open Settings…',
+          onClick: () => unawaited(showSettingsWindow(tabIndex: 1)),
+        );
+        add(
+          'View Logs',
+          onClick: () => unawaited(showSettingsWindow(tabIndex: 3)),
+        );
+        add('Retry Start', onClick: () => unawaited(controller.startServer()));
+        _appendEnabledPluginMenuItems(menu);
+        menu.addSeparator();
+        add('Quit', onClick: () => unawaited(_requestQuit()));
     }
-    return Menu(items: items);
+    return menu;
   }
 
   String _truncate(String value, int maxChars) {
@@ -292,33 +397,79 @@ class TrayBridge with TrayListener, WindowListener {
     return '${singleLine.substring(0, maxChars)}…';
   }
 
-  Future<void> _quit() async {
-    await pluginManager?.handleAppQuit();
-    await controller.handleAppQuit();
-    await trayManager.destroy();
-    await windowManager.setPreventClose(false);
+  Future<void> _requestStopServer() async {
+    final handler = onRequestStopServer;
+    if (handler != null) {
+      await showMainWindow();
+      if (handler()) return;
+    }
+    await controller.stopServer();
+  }
+
+  Future<void> _requestStopExternal() async {
+    final handler = onRequestStopExternal;
+    if (handler != null) {
+      await showMainWindow();
+      if (handler()) return;
+    }
+    await controller.stopExternalServer();
+  }
+
+  Future<void> _requestQuit() async {
+    final handler = onRequestQuit;
+    if (controller.pendingHubCount > 0 && handler != null) {
+      await showMainWindow();
+      if (handler(quit)) return;
+    }
+    await quit();
+  }
+
+  void prepareForExit() {
+    _flushPendingBounds();
+    _preventClose = false;
+    try {
+      _trayIcon?.dispose();
+    } catch (_) {}
+    _trayIcon = null;
+  }
+
+  Future<void> quit() async {
+    if (_quitting) return;
+    _quitting = true;
+    _flushPendingBounds();
+    try {
+      await pluginManager?.handleAppQuit();
+    } catch (_) {}
+    try {
+      await controller.handleAppQuit();
+    } catch (_) {}
+    _preventClose = false;
+    try {
+      _trayIcon?.dispose();
+    } catch (_) {}
+    _trayIcon = null;
+    try {
+      window?.close();
+    } catch (_) {}
     exit(0);
   }
 
-  @override
-  void onTrayIconMouseDown() {
-    unawaited(trayManager.popUpContextMenu());
-  }
-
-  @override
-  void onTrayIconRightMouseDown() {
-    unawaited(trayManager.popUpContextMenu());
-  }
-
-  @override
-  void onWindowClose() {
-    unawaited(windowManager.hide());
-  }
-
   Future<void> dispose() async {
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = null;
     controller.removeListener(_onControllerChanged);
     pluginManager?.removeListener(_onControllerChanged);
-    trayManager.removeListener(this);
-    windowManager.removeListener(this);
+    final tray = _trayIcon;
+    final trayListener = _trayListenerId;
+    if (tray != null && trayListener != null) {
+      tray.removeListener(trayListener);
+    }
+    final win = _window;
+    final windowListener = _windowListenerId;
+    if (win != null && windowListener != null) {
+      win.removeListener(windowListener);
+    }
+    tray?.dispose();
+    _trayIcon = null;
   }
 }

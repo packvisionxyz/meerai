@@ -529,6 +529,7 @@ pub async fn execute_host_action(ctx: HostActionContext<'_>, action: HostAction)
                 .save_memory(
                     NewProjectMemory {
                         project_root: ctx.project_root.display().to_string(),
+                        scope: meerai_store::MemoryScope::Workspace,
                         kind: ProjectMemoryKind::Fact,
                         title: title.to_string(),
                         body: note.clone(),

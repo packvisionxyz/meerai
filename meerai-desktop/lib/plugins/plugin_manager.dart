@@ -30,6 +30,8 @@ class DesktopPluginManager extends ChangeNotifier {
 
   DesktopConfig get config => _config;
   DesktopThemeMode get themeMode => _config.themeMode;
+  Map<String, List<String>> get sessionOrder => _config.sessionOrder;
+  List<String> get hiddenWorkspaces => _config.hiddenWorkspaces;
   List<DesktopPlugin> get plugins => _plugins;
   String? get lastError => _lastError;
 
@@ -46,7 +48,7 @@ class DesktopPluginManager extends ChangeNotifier {
       if (loaded != null) {
         _config = loaded;
       }
-      _lastError = null;
+      _lastError = configRepository.lastLoadError;
     } catch (err) {
       _config = const DesktopConfig();
       _lastError = 'Failed to load desktop.yml: $err';
@@ -67,22 +69,117 @@ class DesktopPluginManager extends ChangeNotifier {
 
   Future<void> setThemeMode(DesktopThemeMode mode) {
     final previous = _config;
-    final next = _config.copyWith(themeMode: mode);
-    _config = next;
+    _config = _config.copyWith(themeMode: mode);
     _notify();
-    return updateConfig(next, fallback: previous);
+    return _updateMerged(
+      (latest) => latest.copyWith(themeMode: mode),
+      fallback: previous,
+    );
+  }
+
+  Future<void> setSessionOrder(String groupKey, List<String> orderedIds) {
+    final previous = _config;
+    final cleanIds = List<String>.unmodifiable(
+      orderedIds.where((id) => id.trim().isNotEmpty).toList(growable: false),
+    );
+    Map<String, List<String>> applyTo(Map<String, List<String>> current) {
+      final next = Map<String, List<String>>.from(current);
+      if (cleanIds.isEmpty) {
+        next.remove(groupKey);
+      } else {
+        next[groupKey] = cleanIds;
+      }
+      return Map<String, List<String>>.unmodifiable(next);
+    }
+
+    _config = _config.copyWith(sessionOrder: applyTo(_config.sessionOrder));
+    _notify();
+    return _updateMerged(
+      (latest) => latest.copyWith(sessionOrder: applyTo(latest.sessionOrder)),
+      fallback: previous,
+    );
+  }
+
+  Future<void> setWorkspaceHidden(String path, bool hidden) {
+    var normalized = path.trim();
+    while (normalized.length > 1 &&
+        (normalized.endsWith('/') || normalized.endsWith('\\'))) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    if (normalized.isEmpty) return Future<void>.value();
+    final previous = _config;
+    List<String> applyTo(List<String> current) {
+      final next = current.toList();
+      if (hidden) {
+        if (!next.contains(normalized)) next.add(normalized);
+      } else {
+        next.remove(normalized);
+      }
+      next.sort();
+      return List<String>.unmodifiable(next);
+    }
+
+    _config = _config.copyWith(
+      hiddenWorkspaces: applyTo(_config.hiddenWorkspaces),
+    );
+    _notify();
+    return _updateMerged(
+      (latest) => latest.copyWith(
+        hiddenWorkspaces: applyTo(latest.hiddenWorkspaces),
+      ),
+      fallback: previous,
+    );
   }
 
   Future<void> setPluginEnabled(DesktopPluginId id, bool enabled) {
-    return updateConfig(_config.setPluginEnabled(id, enabled));
+    return _updateMerged(
+      (latest) => latest.setPluginEnabled(id, enabled),
+    );
   }
 
   Future<void> updateConfig(
     DesktopConfig next, {
     DesktopConfig? fallback,
+  }) {
+    final previous = _config;
+    final themeChanged = next.themeMode != previous.themeMode;
+    final cloudflaredChanged = next.cloudflared != previous.cloudflared;
+    final activeModeChanged = next.activeMode != previous.activeMode;
+    final remoteChanged = next.remoteServerUrl != previous.remoteServerUrl;
+    final windowChanged = next.windowWidth != previous.windowWidth ||
+        next.windowHeight != previous.windowHeight ||
+        next.windowX != previous.windowX ||
+        next.windowY != previous.windowY;
+
+    return _updateMerged(
+      (latest) => latest.copyWith(
+        themeMode: themeChanged ? next.themeMode : latest.themeMode,
+        activeMode: activeModeChanged ? next.activeMode : latest.activeMode,
+        windowWidth: windowChanged ? next.windowWidth : latest.windowWidth,
+        windowHeight: windowChanged ? next.windowHeight : latest.windowHeight,
+        windowX: windowChanged ? next.windowX : latest.windowX,
+        windowY: windowChanged ? next.windowY : latest.windowY,
+        clearWindowBounds: windowChanged &&
+            next.windowWidth == null &&
+            next.windowHeight == null &&
+            next.windowX == null &&
+            next.windowY == null,
+        remoteServerUrl:
+            remoteChanged ? next.remoteServerUrl : latest.remoteServerUrl,
+        clearRemoteServerUrl: remoteChanged && next.remoteServerUrl == null,
+        cloudflared: cloudflaredChanged ? next.cloudflared : latest.cloudflared,
+      ),
+      fallback: fallback,
+    );
+  }
+
+  Future<void> _updateMerged(
+    DesktopConfig Function(DesktopConfig latest) mutate, {
+    DesktopConfig? fallback,
   }) async {
+    final DesktopConfig saved;
     try {
-      await configRepository.save(next);
+      saved = await configRepository.update(mutate);
       _lastError = null;
     } catch (err) {
       if (fallback != null) {
@@ -93,7 +190,7 @@ class DesktopPluginManager extends ChangeNotifier {
       return;
     }
 
-    _config = next;
+    _config = saved;
     for (final plugin in _plugins) {
       await plugin.applyConfig(_config, daemon);
     }

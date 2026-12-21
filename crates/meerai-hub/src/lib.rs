@@ -1,6 +1,5 @@
 pub mod audit;
 pub mod blueprint;
-pub mod board;
 pub mod brain;
 pub mod checkpoints;
 pub mod connector;
@@ -42,11 +41,6 @@ pub use blueprint::{
     ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
     import_workspace_blueprint, preview_workspace_blueprint,
 };
-pub use board::{
-    BoardColor, BoardGroup, BoardNodePosition, BoardNote, BoardSaveOutcome,
-    SaveWorkspaceBoardRequest, WorkspaceBoard, WorkspaceBoardResponse, read_workspace_board,
-    save_workspace_board,
-};
 pub use connector::{ConnectorPanelTone, ConnectorSelectOption};
 pub use connector_packs::{
     ConnectorPackFile, ConnectorPackSpec, find_connector_pack, install_connector_pack,
@@ -64,13 +58,13 @@ pub use discovery::{
 pub use dto::{
     AckAllNotificationsRequest, AgentActionResponse, AgentThreadsResponse, AmendRunRequest,
     AnswerQuestionRequest, ApiErrorBody, BlueprintImportResponse, ClearNotificationsRequest,
-    CompactSessionRequest, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
-    DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceLinkRequest,
-    EditQueuedRunRequest, HealthResponse, HubActivityKind, HubAgentActivityDto,
-    HubMessageDirection, HubNotificationDto, HubRuntimeConfig, HubSseEvent, ImportBlueprintRequest,
-    InboxActionResponse, InboxItemDto, InboxItemKind, PermissionDecisionAction,
-    RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest, RunStartedResponse,
-    SeedStarterWorkersRequest, SeedStarterWorkersResponse, SessionEventsResponse,
+    CompactSessionRequest, ContinueRunRequest, CreateAgentRequest, CreateThreadRequest,
+    CreateTriggerRequest, DecideApprovalRequest, DecidePermissionRequest,
+    DeleteWorkspaceLinkRequest, EditQueuedRunRequest, HealthResponse, HubActivityKind,
+    HubAgentActivityDto, HubMessageDirection, HubNotificationDto, HubRuntimeConfig, HubSseEvent,
+    ImportBlueprintRequest, InboxActionResponse, InboxItemDto, InboxItemKind,
+    PermissionDecisionAction, RegisterWorkspaceRequest, RewindSessionRequest, RunNowRequest,
+    RunStartedResponse, SaveWorkerTypePromptRequest, SessionEventsResponse, SpawnWorkerTypeRequest,
     SubmitPromptRequest, ToggleTriggerRequest, TriggerCreatedResponse, TrustTargetKind,
     TrustWorkspaceRequest, UpdateAgentRequest, UpdateTriggerRequest, UpsertTaskRequest,
     WebhookPayload, WebhookTokenResponse, WorkerTemplateDto, WorkspaceLinkRequest,

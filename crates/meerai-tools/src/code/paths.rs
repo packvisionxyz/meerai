@@ -148,8 +148,7 @@ impl CodeTools {
     }
 
     pub(crate) async fn resolve_for_read(&self, raw: &str) -> Result<PathBuf, PathIssue> {
-        let mut roots = self.readable_roots().to_vec();
-        roots.extend(self.extra_read_roots());
+        let roots = self.effective_readable_roots();
         resolve_read_path_with_policy(
             &self.workspace_root,
             &roots,
@@ -160,8 +159,7 @@ impl CodeTools {
     }
 
     pub(crate) async fn resolve_for_write(&self, raw: &str) -> Result<PathBuf, PathIssue> {
-        let mut roots = self.writable_roots().to_vec();
-        roots.extend(self.extra_write_roots());
+        let roots = self.effective_writable_roots();
         resolve_write_path_with_policy(
             &self.workspace_root,
             &roots,

@@ -6,7 +6,7 @@
 ## 1. Snapshot
 
 - Provider-agnostic terminal agent harness in Rust: modal TUI, headless CLI, browser companion
-  (`web` feature), Hub engine inside `meerai web`.
+  (`daemon` feature), Hub engine inside `meerai daemon`.
 - Workspace: `edition = "2024"`, toolchain `1.100.0`, `rust-version = "1.100"`, `max_width = 100`,
   Apache-2.0, `publish = false`.
 - 21 crates in `crates/`, `meerai-cli` at the root, 1 dev tool in `tools/`, `meerai-desktop`
@@ -35,17 +35,17 @@
 | `crates/meerai-host/` | `SessionOpener`, `WorkspaceQuery`, `SessionRegistry`, host actions, diff/search/syntax/theme |
 | `crates/meerai-hub/` | Hub engine: scheduler, budgets, locks, escalations, capabilities, vault, connectors |
 | `crates/meerai-engine/` | Host/runtime composition; `RuntimeProfile::{Agent, Hub}` |
-| `crates/meerai-web-protocol/` | Wasm-safe wire DTOs |
-| `crates/meerai-web/` | Loopback HTTP/SSE server + React app in `crates/meerai-web/app/` |
-| `crates/meerai-web-core/` | Wasm `cdylib` + `rlib`: markdown AST, highlighter, commands |
-| `crates/meerai-commands/` | Single slash-command table for TUI and browser |
+| `crates/meerai-protocol/` | Wasm-safe wire DTOs |
+| `crates/meerai-daemon/` | Loopback/remote-ready HTTP/SSE API server (no embedded SPA) |
+| `crates/meerai-client-core/` | Pure-Rust markdown AST, syntax highlighter, and slash-command helpers |
+| `crates/meerai-commands/` | Single slash-command table for TUI and clients |
 | `crates/meerai-tui/` | Modal TUI (`ui/`, `app/`), `input.rs` (`TextInput`), markdown |
 | `crates/meerai-syntax/` | Tree-sitter highlighting + lexical fallback |
 | `crates/meerai-acp/` | ACP client bridge, `AcpWorker` |
 | `crates/meerai-mcp/` | MCP client on `rmcp` 3: `config`, `merge`, `client`, `toolset`, `budget`, `registry`, `setup`, `stderr` |
-| `meerai-cli/` | `meerai` binary: flags, headless, `auth`/`config`/`sessions`/`tui`/`web` |
-| `tools/meerai-web-bindgen/` | Build helper for `scripts/build-web.py` |
-| `meerai-desktop/` | Flutter tray app over `meerai daemon`; no Rust FFI |
+| `meerai-cli/` | `meerai` binary: flags, headless, `auth`/`config`/`sessions`/`tui`/`web`/`daemon` |
+| `archive/` | Archived web SPA, `web-core`, `web-bindgen`, `build-web.py`, and Hub `board.rs` (excluded from workspace and CI) |
+| `meerai-desktop/` | Flutter desktop app over `meerai daemon`; Rust C-ABI FFI bridge (`rust/`) with local PTY |
 | `.meerai/agents/` | 7 workspace agents |
 | `.agents/skills/` | 5 workspace skills + `.agents/templates/` |
 | `.agents/repo/` | This profile, `patterns.md`, `infra.md` |
@@ -58,9 +58,8 @@
 | Task | Command |
 | :--- | :--- |
 | Build / check | `cargo build --workspace`, `cargo check --workspace --all-targets` |
-| Install | `make install` (Wasm bundle, `--features web`) |
+| Install | `make install` (`--features daemon`, headless API daemon) |
 | Run | `make run` / `make run-web` (`ARGS="..."`) |
-| Web bundle | `make build-web` (`python3 scripts/build-web.py`), `make build-web-core` |
 | Hot restart | `make dev` (`python3 scripts/dev.py`) |
 | Format / lint | `cargo fmt --all`, `cargo clippy --workspace --all-targets` |
 | Prompt lint | `make prompt-lint` (`cargo test -p meerai-core prompt::`) |
@@ -71,7 +70,7 @@
 | Reduced features | `cargo check -p meerai-cli --no-default-features`, `cargo check -p meerai-tui --no-default-features` |
 | Local gate | `make verify` (= `make ci` = `crate-boundaries fmt-check lint prompt-lint test`) |
 | Desktop | `make desktop-test`, `make run-desktop*`, `make package` |
-| CI | `ci.yml`: `verify` (fmt, clippy, reduced-feature checks, tests), `audit` (`cargo-deny`), Flutter job. Wasm + `pnpm test` only on dispatch with `inputs.browser`. Docs/site/`.agents`/`LICENSE`-only changes and release-bump pushes are skipped |
+| CI | `ci.yml`: `verify` (fmt, clippy, reduced-feature checks, tests), `audit` (`cargo-deny`), Flutter job. Docs/archive/site/`.agents`/`LICENSE`-only changes and release-bump pushes are skipped |
 | Release / site | `release.yml` (3 web-enabled targets + GitHub Release), `pages.yml` (`site/`) |
 
 Verify order is `fmt -> clippy -> test`. `meerai-core` sets `doctest = false`. Clippy is
@@ -194,8 +193,8 @@ crates you touched; `make verify` covers the whole gate.
 | :--- | :--- |
 | `meerai-core` | `cargo test -p meerai-core` (includes prompt lint) |
 | `meerai-macros` | `cargo test -p meerai-macros` |
-| `meerai-web-core` | `cargo check -p meerai-web-core --target wasm32-unknown-unknown`, `python3 scripts/build-web.py` |
-| `meerai-web` | `cargo test -p meerai-web`, `pnpm --dir crates/meerai-web/app typecheck test build` |
+| `meerai-client-core` | `cargo test -p meerai-client-core` |
+| `meerai-daemon` | `cargo test -p meerai-daemon` |
 | `meerai-cli` | `cargo test -p meerai-cli`, `cargo check -p meerai-cli --no-default-features` |
 | `meerai-acp` | `cargo test -p meerai-acp`; live tests are `--ignored` |
 | `meerai-desktop` | `make desktop-test` |
@@ -206,14 +205,14 @@ Caveats: CI runs on `ubuntu-24.04` only; `meerai-core` has `doctest = false`; TU
 
 ## 8. Docs
 
-18 files in `docs/`, all following `docs/_template.md`. Update the owning doc with the behavior.
+21 files in `docs/`, all following `docs/_template.md`. Update the owning doc with the behavior.
 `AGENTS.md` stays rules-only because it is injected into the system prompt.
 
 Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-efficiency.md`,
 `prompt-registry.md`, `threat-model.md`. Clients: `tui-design.md`, `browser-ui.md`,
 `desktop-and-remote-access.md`, `acp.md`. Hub: `hub.md`, `agent-vs-hub.md`,
 `hub-autonomy-skeleton.md`. Plans: `hub-delegation-hardening-plan.md`, `hub-ui-revamp-plan.md`,
-`llm-vpn-plan.md`, `sqlite-vault-control-plane-plan.md`. Template: `_template.md`.
+`hub-v2-flutter-desktop-plan.md`, `llm-vpn-plan.md`, `sqlite-vault-control-plane-plan.md`. Template: `_template.md`.
 
 ## 9. Infra
 
@@ -281,7 +280,7 @@ Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-effic
 - Activity digests fold each run of thoughts/tools/subagents before the following visible message.
 - Stale model ids are removable in both clients (`ctrl+d` in the TUI picker, `Forget` badge in the
   browser via `UpdateSettingsRequest.forget_model`).
-- Hub is an integrated mode of `meerai web` mounted at `/api/hub/`; no `meerai hub` or
+- Hub is an integrated mode of `meerai daemon` mounted at `/api/hub/`; no `meerai hub` or
   `meerai serve`. Agent and Hub profiles isolate config dirs, data dirs, vaults, and stores.
   `meerai-tui` keeps zero hub code.
 - Hub settings live in the Hub `Settings` tab (`Workspace`, `Orchestrator`, `Providers & models`,
@@ -315,6 +314,6 @@ Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-effic
 | ACP | `crates/meerai-acp/src/`, `crates/meerai-agents/src/acp_subagent.rs`, `docs/acp.md` |
 | TUI | `crates/meerai-tui/src/app/`, `ui/`, `input.rs` |
 | CLI | `meerai-cli/src/{cli.rs,main.rs,sessions_cmd.rs,headless.rs}` |
-| Web server and client | `crates/meerai-web/src/server.rs`, `crates/meerai-web/app/`, `docs/browser-ui.md` |
+| Web server and client | `crates/meerai-daemon/src/server.rs`, `archive/web-app/`, `docs/browser-ui.md` |
 | Hub | `crates/meerai-hub/src/`, `crates/meerai-engine/src/hub.rs`, `docs/hub.md` |
 | Spec and plan | `docs/harness-spec.md` §4.1, `docs/architecture.md` |
