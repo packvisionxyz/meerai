@@ -626,6 +626,419 @@ class StudioApiClient {
       body: const <String, dynamic>{},
     );
   }
+
+  Future<StudioIndexSummaryInfo> reindexProject(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reindex',
+        body: const <String, dynamic>{},
+      ),
+      'reindexProject',
+    );
+    return StudioIndexSummaryInfo.fromJson(json);
+  }
+
+  Future<List<StudioAssetInfo>> listAssets(
+    String projectId, {
+    String? kind,
+  }) async {
+    final suffix = kind == null || kind.isEmpty
+        ? ''
+        : '?kind=${Uri.encodeComponent(kind)}';
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets$suffix',
+      ),
+      'listAssets',
+    );
+    final list = json['assets'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map((item) => StudioAssetInfo.fromJson(Map<String, dynamic>.from(item)))
+        .toList(growable: false);
+  }
+
+  Future<StudioGraphData> getGraph(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/graph',
+      ),
+      'getGraph',
+    );
+    return StudioGraphData.fromJson(json);
+  }
+
+  Future<StudioDocumentData> getDocument(
+    String projectId,
+    String assetId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
+      ),
+      'getDocument',
+    );
+    return StudioDocumentData.fromJson(json);
+  }
+
+  Future<StudioDocumentData> updateDocument(
+    String projectId,
+    String assetId, {
+    required String content,
+    String? baseSha256,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
+        body: {
+          'content': content,
+          if (baseSha256 != null) 'baseSha256': baseSha256,
+        },
+      ),
+      'updateDocument',
+    );
+    return StudioDocumentData.fromJson(json);
+  }
+
+  Future<PackAtlasResult> packAtlas(
+    String projectId, {
+    required String atlasName,
+    required List<Map<String, dynamic>> sprites,
+    int maxSize = 2048,
+    bool powerOfTwo = true,
+    int padding = 2,
+    int extrude = 1,
+    int maxAtlasPages = 4,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/atlas/pack',
+        body: {
+          'atlasName': atlasName,
+          'sprites': sprites,
+          'maxSize': maxSize,
+          'powerOfTwo': powerOfTwo,
+          'padding': padding,
+          'extrude': extrude,
+          'maxAtlasPages': maxAtlasPages,
+        },
+      ),
+      'packAtlas',
+    );
+    return PackAtlasResult.fromJson(json);
+  }
+
+  Future<List<SpriteSliceRectInfo>> sliceSpritesheet(
+    String projectId, {
+    required int sheetWidth,
+    required int sheetHeight,
+    required int cellWidth,
+    required int cellHeight,
+    int margin = 0,
+    int spacing = 0,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/sprites/slice',
+        body: {
+          'sheetWidth': sheetWidth,
+          'sheetHeight': sheetHeight,
+          'cellWidth': cellWidth,
+          'cellHeight': cellHeight,
+          'margin': margin,
+          'spacing': spacing,
+        },
+      ),
+      'sliceSpritesheet',
+    );
+    final list = json['rects'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map(
+          (item) => SpriteSliceRectInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList(growable: false);
+  }
+}
+
+class StudioIndexSummaryInfo {
+  const StudioIndexSummaryInfo({
+    required this.projectId,
+    required this.indexedCount,
+    required this.removedCount,
+    required this.warningCount,
+    required this.errorCount,
+  });
+
+  final String projectId;
+  final int indexedCount;
+  final int removedCount;
+  final int warningCount;
+  final int errorCount;
+
+  factory StudioIndexSummaryInfo.fromJson(Map<String, dynamic> json) {
+    return StudioIndexSummaryInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      indexedCount: (json['indexedCount'] as num?)?.toInt() ?? 0,
+      removedCount: (json['removedCount'] as num?)?.toInt() ?? 0,
+      warningCount: (json['warningCount'] as num?)?.toInt() ?? 0,
+      errorCount: (json['errorCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioAssetInfo {
+  const StudioAssetInfo({
+    required this.id,
+    required this.projectId,
+    required this.relPath,
+    required this.kind,
+    required this.contentSha256,
+    required this.sizeBytes,
+    required this.metadataJson,
+    required this.diagnosticsJson,
+    this.thumbnailRelPath,
+    required this.parseState,
+    required this.updatedAtMs,
+  });
+
+  final String id;
+  final String projectId;
+  final String relPath;
+  final String kind;
+  final String contentSha256;
+  final int sizeBytes;
+  final String metadataJson;
+  final String diagnosticsJson;
+  final String? thumbnailRelPath;
+  final String parseState;
+  final int updatedAtMs;
+
+  String get fileName {
+    final idx = relPath.lastIndexOf('/');
+    return idx >= 0 ? relPath.substring(idx + 1) : relPath;
+  }
+
+  factory StudioAssetInfo.fromJson(Map<String, dynamic> json) {
+    return StudioAssetInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'texture',
+      contentSha256: json['contentSha256']?.toString() ?? '',
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      metadataJson: json['metadataJson']?.toString() ?? '{}',
+      diagnosticsJson: json['diagnosticsJson']?.toString() ?? '[]',
+      thumbnailRelPath: json['thumbnailRelPath']?.toString(),
+      parseState: json['parseState']?.toString() ?? 'ok',
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioAssetEdgeInfo {
+  const StudioAssetEdgeInfo({
+    required this.projectId,
+    required this.fromAssetId,
+    required this.toRelPath,
+    this.toAssetId,
+    required this.relation,
+  });
+
+  final String projectId;
+  final String fromAssetId;
+  final String toRelPath;
+  final String? toAssetId;
+  final String relation;
+
+  factory StudioAssetEdgeInfo.fromJson(Map<String, dynamic> json) {
+    return StudioAssetEdgeInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      fromAssetId: json['fromAssetId']?.toString() ?? '',
+      toRelPath: json['toRelPath']?.toString() ?? '',
+      toAssetId: json['toAssetId']?.toString(),
+      relation: json['relation']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioGraphData {
+  const StudioGraphData({
+    required this.projectId,
+    required this.assets,
+    required this.edges,
+  });
+
+  final String projectId;
+  final List<StudioAssetInfo> assets;
+  final List<StudioAssetEdgeInfo> edges;
+
+  factory StudioGraphData.fromJson(Map<String, dynamic> json) {
+    return StudioGraphData(
+      projectId: json['projectId']?.toString() ?? '',
+      assets: (json['assets'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioAssetInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      edges: (json['edges'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioAssetEdgeInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioDocumentData {
+  const StudioDocumentData({
+    required this.projectId,
+    required this.assetId,
+    required this.relPath,
+    required this.content,
+    required this.sha256,
+  });
+
+  final String projectId;
+  final String assetId;
+  final String relPath;
+  final String content;
+  final String sha256;
+
+  factory StudioDocumentData.fromJson(Map<String, dynamic> json) {
+    return StudioDocumentData(
+      projectId: json['projectId']?.toString() ?? '',
+      assetId: json['assetId']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      sha256: json['sha256']?.toString() ?? '',
+    );
+  }
+}
+
+class AtlasPlacementInfo {
+  const AtlasPlacementInfo({
+    required this.id,
+    required this.pageIndex,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.extrude,
+  });
+
+  final String id;
+  final int pageIndex;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+  final int extrude;
+
+  factory AtlasPlacementInfo.fromJson(Map<String, dynamic> json) {
+    return AtlasPlacementInfo(
+      id: json['id']?.toString() ?? '',
+      pageIndex: (json['pageIndex'] as num?)?.toInt() ?? 0,
+      x: (json['x'] as num?)?.toInt() ?? 0,
+      y: (json['y'] as num?)?.toInt() ?? 0,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      extrude: (json['extrude'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AtlasPageInfo {
+  const AtlasPageInfo({
+    required this.index,
+    required this.imageName,
+    required this.width,
+    required this.height,
+    required this.utilizationPct,
+    required this.placements,
+  });
+
+  final int index;
+  final String imageName;
+  final int width;
+  final int height;
+  final double utilizationPct;
+  final List<AtlasPlacementInfo> placements;
+
+  factory AtlasPageInfo.fromJson(Map<String, dynamic> json) {
+    return AtlasPageInfo(
+      index: (json['index'] as num?)?.toInt() ?? 0,
+      imageName: json['imageName']?.toString() ?? '',
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      utilizationPct: (json['utilizationPct'] as num?)?.toDouble() ?? 0.0,
+      placements: (json['placements'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => AtlasPlacementInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class PackAtlasResult {
+  const PackAtlasResult({
+    required this.atlasName,
+    required this.pages,
+    required this.texturePackerJson,
+    required this.libgdxAtlas,
+  });
+
+  final String atlasName;
+  final List<AtlasPageInfo> pages;
+  final String texturePackerJson;
+  final String libgdxAtlas;
+
+  factory PackAtlasResult.fromJson(Map<String, dynamic> json) {
+    return PackAtlasResult(
+      atlasName: json['atlasName']?.toString() ?? '',
+      pages: (json['pages'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => AtlasPageInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      texturePackerJson: json['texturePackerJson']?.toString() ?? '{}',
+      libgdxAtlas: json['libgdxAtlas']?.toString() ?? '',
+    );
+  }
+}
+
+class SpriteSliceRectInfo {
+  const SpriteSliceRectInfo({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+  });
+
+  final String id;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+
+  factory SpriteSliceRectInfo.fromJson(Map<String, dynamic> json) {
+    return SpriteSliceRectInfo(
+      id: json['id']?.toString() ?? '',
+      x: (json['x'] as num?)?.toInt() ?? 0,
+      y: (json['y'] as num?)?.toInt() ?? 0,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class StudioConstitutionDoc {

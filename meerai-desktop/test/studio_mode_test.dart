@@ -5,6 +5,8 @@ import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/studio_mcp_vault_panel.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
+import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 
@@ -183,5 +185,128 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Studio MCP Vault'), findsOneWidget);
     expect(find.text('Refresh'), findsOneWidget);
+  });
+
+  test('StudioController manages transient italic tabs and pins on double-click', () {
+    final ctrl = StudioController();
+    const a1 = StudioAssetInfo(
+      id: 'a1',
+      projectId: 'p1',
+      relPath: 'assets/concepts/hero.png',
+      kind: 'concept',
+      contentSha256: 'abc123def456',
+      sizeBytes: 120,
+      metadataJson: '{"width":64}',
+      diagnosticsJson: '[]',
+      parseState: 'ok',
+      updatedAtMs: 1,
+    );
+    const a2 = StudioAssetInfo(
+      id: 'a2',
+      projectId: 'p1',
+      relPath: 'assets/concepts/boss.png',
+      kind: 'concept',
+      contentSha256: 'def456abc123',
+      sizeBytes: 240,
+      metadataJson: '{"width":128}',
+      diagnosticsJson: '[]',
+      parseState: 'ok',
+      updatedAtMs: 2,
+    );
+
+    ctrl.openAsset(a1, pin: false);
+    expect(ctrl.openTabs.length, 1);
+    expect(ctrl.openTabs.first.pinned, isFalse);
+    expect(ctrl.openTabs.first.asset.id, 'a1');
+
+    ctrl.openAsset(a2, pin: false);
+    expect(ctrl.openTabs.length, 1);
+    expect(ctrl.openTabs.first.asset.id, 'a2');
+    expect(ctrl.openTabs.first.pinned, isFalse);
+
+    ctrl.pinTab('a2');
+    expect(ctrl.openTabs.first.pinned, isTrue);
+
+    ctrl.openAsset(a1, pin: false);
+    expect(ctrl.openTabs.length, 2);
+    expect(ctrl.openTabs.first.asset.id, 'a2');
+    expect(ctrl.openTabs.last.asset.id, 'a1');
+    expect(ctrl.openTabs.last.pinned, isFalse);
+    ctrl.dispose();
+  });
+
+  testWidgets('AssetPreviewTabs renders transient italic tab, pins on double-tap, and toggles split preview', (
+    tester,
+  ) async {
+    const asset = StudioAssetInfo(
+      id: 'a1',
+      projectId: 'p1',
+      relPath: 'assets/video/main.timeline.json',
+      kind: 'timeline',
+      contentSha256: 'abc123def4567890',
+      sizeBytes: 120,
+      metadataJson: '{"fps":30}',
+      diagnosticsJson: '[]',
+      parseState: 'ok',
+      updatedAtMs: 1,
+    );
+    final tabs = [StudioAssetTab(asset: asset, pinned: false)];
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setState) => MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: AssetPreviewTabs(
+              client: null,
+              projectId: 'p1',
+              tabs: tabs,
+              activeAssetId: 'a1',
+              onSelect: (_) {},
+              onPin: (id) {
+                setState(() {
+                  tabs.firstWhere((t) => t.asset.id == id).pinned = true;
+                });
+              },
+              onClose: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final labelBefore = tester.widget<Text>(find.text('main.timeline.json'));
+    expect(labelBefore.style?.fontStyle, FontStyle.italic);
+
+    await tester.tap(find.byKey(const Key('studio-asset-tab-a1')));
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(find.byKey(const Key('studio-asset-tab-a1')));
+    await tester.pumpAndSettle();
+
+    final labelAfter = tester.widget<Text>(find.text('main.timeline.json'));
+    expect(labelAfter.style?.fontStyle, FontStyle.normal);
+
+    expect(find.byKey(const Key('studio-split-source-pane')), findsNothing);
+    await tester.tap(find.byKey(const Key('studio-split-preview-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('studio-split-source-pane')), findsOneWidget);
+    expect(find.byKey(const Key('studio-split-preview-pane')), findsOneWidget);
+  });
+
+  testWidgets('SpriteWorkshopView renders integer zoom and controls', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: SpriteWorkshopView(client: null, projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sprite-zoom-dropdown')), findsOneWidget);
+    expect(find.byKey(const Key('sprite-slice-btn')), findsOneWidget);
+    expect(find.byKey(const Key('sprite-pack-btn')), findsOneWidget);
   });
 }

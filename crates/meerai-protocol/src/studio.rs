@@ -305,6 +305,178 @@ pub struct StudioMcpOAuthStartDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioIndexSummaryDto {
+    pub project_id: String,
+    pub indexed_count: usize,
+    pub removed_count: usize,
+    pub warning_count: usize,
+    pub error_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioAssetDto {
+    pub id: String,
+    pub project_id: String,
+    pub rel_path: String,
+    pub kind: String,
+    pub content_sha256: String,
+    pub size_bytes: i64,
+    pub metadata_json: String,
+    pub diagnostics_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_rel_path: Option<String>,
+    pub parse_state: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioAssetsResponse {
+    pub assets: Vec<StudioAssetDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioAssetEdgeDto {
+    pub project_id: String,
+    pub from_asset_id: String,
+    pub to_rel_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_asset_id: Option<String>,
+    pub relation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioGraphResponse {
+    pub project_id: String,
+    pub assets: Vec<StudioAssetDto>,
+    pub edges: Vec<StudioAssetEdgeDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioDocumentResponse {
+    pub project_id: String,
+    pub asset_id: String,
+    pub rel_path: String,
+    pub content: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudioDocumentRequest {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackAtlasSpriteDto {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackAtlasRequest {
+    pub atlas_name: String,
+    pub sprites: Vec<PackAtlasSpriteDto>,
+    #[serde(default = "default_atlas_max_size")]
+    pub max_size: u32,
+    #[serde(default = "default_true")]
+    pub power_of_two: bool,
+    #[serde(default = "default_atlas_padding")]
+    pub padding: u32,
+    #[serde(default = "default_atlas_extrude")]
+    pub extrude: u32,
+    #[serde(default = "default_max_atlas_pages")]
+    pub max_atlas_pages: u32,
+}
+
+fn default_atlas_max_size() -> u32 {
+    2048
+}
+
+fn default_atlas_padding() -> u32 {
+    2
+}
+
+fn default_atlas_extrude() -> u32 {
+    1
+}
+
+fn default_max_atlas_pages() -> u32 {
+    4
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtlasPlacementDto {
+    pub id: String,
+    pub page_index: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub extrude: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtlasPageDto {
+    pub index: u32,
+    pub image_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub utilization_pct: f64,
+    pub placements: Vec<AtlasPlacementDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackAtlasResponse {
+    pub atlas_name: String,
+    pub pages: Vec<AtlasPageDto>,
+    pub texture_packer_json: String,
+    pub libgdx_atlas: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SliceSpritesheetRequest {
+    pub sheet_width: u32,
+    pub sheet_height: u32,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    #[serde(default)]
+    pub margin: u32,
+    #[serde(default)]
+    pub spacing: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpriteSliceRectDto {
+    pub id: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SliceSpritesheetResponse {
+    pub rects: Vec<SpriteSliceRectDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
     ProjectUpdated {
@@ -312,6 +484,14 @@ pub enum StudioSseEvent {
     },
     ProjectRemoved {
         project_id: String,
+    },
+    AssetIndexed {
+        project_id: String,
+        asset_id: String,
+    },
+    AssetRemoved {
+        project_id: String,
+        asset_id: String,
     },
     WorkerConfigUpdated {
         project_id: String,

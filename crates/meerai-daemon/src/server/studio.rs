@@ -1,20 +1,24 @@
 use meerai_protocol::studio::{
-    CopyStudioProvidersResponse, CreateStudioProjectRequest, DispatchStudioWorkerRequest,
-    StoreStudioMcpCredentialsRequest, StudioConstitutionResponse, StudioJobDto, StudioJobsResponse,
+    AtlasPageDto, AtlasPlacementDto, CopyStudioProvidersResponse, CreateStudioProjectRequest,
+    DispatchStudioWorkerRequest, PackAtlasRequest, PackAtlasResponse, SliceSpritesheetRequest,
+    SliceSpritesheetResponse, SpriteSliceRectDto, StoreStudioMcpCredentialsRequest, StudioAssetDto,
+    StudioAssetEdgeDto, StudioAssetsResponse, StudioConstitutionResponse, StudioDocumentResponse,
+    StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse,
     StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
     StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
     StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
     StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
-    UpdateStudioConstitutionRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
-    UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
+    UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
+    UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
 };
 use meerai_store::{
-    StudioApprovalMode, StudioGenerationJob, StudioJobKind, StudioKind, StudioModule,
-    StudioProject, StudioToolProfile,
+    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioGenerationJob,
+    StudioJobKind, StudioKind, StudioModule, StudioProject, StudioToolProfile,
 };
 use meerai_studio::{
-    CreateStudioProjectInput, DispatchWorkerInput, StudioError, StudioEvent,
-    StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
+    AtlasPackRequest, AtlasSpriteInput, CreateStudioProjectInput, DispatchWorkerInput, StudioError,
+    StudioEvent, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
+    UpdateStudioWorkerInput,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -126,6 +130,69 @@ async fn dispatch_get(
         }
         "/api/studio/events" => handle_events(state, mount),
         _ => {
+            if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/file") {
+                return handle_get_asset_file(state, mount, project_id, asset_id);
+            }
+            if let Some((project_id, asset_id)) =
+                extract_project_pair(path, "/assets/", "/document")
+            {
+                return match mount.engine.read_asset_document(project_id, asset_id) {
+                    Ok(doc) => json_response(
+                        StatusCode::OK,
+                        &StudioDocumentResponse {
+                            project_id: doc.project_id,
+                            asset_id: doc.asset_id,
+                            rel_path: doc.rel_path,
+                            content: doc.content,
+                            sha256: doc.sha256,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "") {
+                return match mount.engine.get_asset(project_id, asset_id) {
+                    Ok(asset) => json_response(StatusCode::OK, &map_asset(asset)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/assets") {
+                let kind_filter = match query.get("kind").map(String::as_str) {
+                    Some(raw) => match StudioAssetKind::parse(raw) {
+                        Ok(kind) => Some(kind),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    None => None,
+                };
+                return match mount.engine.list_assets(id, kind_filter) {
+                    Ok(assets) => json_response(
+                        StatusCode::OK,
+                        &StudioAssetsResponse {
+                            assets: assets.into_iter().map(map_asset).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/graph") {
+                return match mount.engine.get_graph(id) {
+                    Ok(graph) => json_response(
+                        StatusCode::OK,
+                        &StudioGraphResponse {
+                            project_id: graph.project_id,
+                            assets: graph.assets.into_iter().map(map_asset).collect(),
+                            edges: graph.edges.into_iter().map(map_edge).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/constitution") {
                 return match mount.engine.read_constitution(id) {
                     Ok(doc) => json_response(
@@ -298,6 +365,115 @@ async fn dispatch_post(
                 super::drain_body(req.into_body()).await;
                 return providers::handle_chatgpt_cancel(state, provider_id, attempt_id);
             }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/reindex") {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.reindex_project(project_id) {
+                    Ok(summary) => json_response(
+                        StatusCode::OK,
+                        &StudioIndexSummaryDto {
+                            project_id: summary.project_id,
+                            indexed_count: summary.indexed_count,
+                            removed_count: summary.removed_count,
+                            warning_count: summary.warning_count,
+                            error_count: summary.error_count,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/atlas/pack")
+            {
+                let body: PackAtlasRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let core_req = AtlasPackRequest {
+                    atlas_name: body.atlas_name,
+                    sprites: body
+                        .sprites
+                        .into_iter()
+                        .map(|s| AtlasSpriteInput {
+                            id: s.id,
+                            width: s.width,
+                            height: s.height,
+                        })
+                        .collect(),
+                    max_size: body.max_size,
+                    power_of_two: body.power_of_two,
+                    padding: body.padding,
+                    extrude: body.extrude,
+                    max_atlas_pages: body.max_atlas_pages,
+                };
+                return match mount.engine.pack_project_atlas(project_id, &core_req) {
+                    Ok(out) => json_response(
+                        StatusCode::OK,
+                        &PackAtlasResponse {
+                            atlas_name: out.atlas_name,
+                            pages: out
+                                .pages
+                                .into_iter()
+                                .map(|p| AtlasPageDto {
+                                    index: p.index,
+                                    image_name: p.image_name,
+                                    width: p.width,
+                                    height: p.height,
+                                    utilization_pct: p.utilization_pct,
+                                    placements: p
+                                        .placements
+                                        .into_iter()
+                                        .map(|pl| AtlasPlacementDto {
+                                            id: pl.id,
+                                            page_index: pl.page_index,
+                                            x: pl.x,
+                                            y: pl.y,
+                                            width: pl.width,
+                                            height: pl.height,
+                                            extrude: pl.extrude,
+                                        })
+                                        .collect(),
+                                })
+                                .collect(),
+                            texture_packer_json: out.texture_packer_json,
+                            libgdx_atlas: out.libgdx_atlas,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/sprites/slice")
+            {
+                let body: SliceSpritesheetRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.slice_project_spritesheet(
+                    project_id,
+                    body.sheet_width,
+                    body.sheet_height,
+                    body.cell_width,
+                    body.cell_height,
+                    body.margin,
+                    body.spacing,
+                ) {
+                    Ok(rects) => json_response(
+                        StatusCode::OK,
+                        &SliceSpritesheetResponse {
+                            rects: rects
+                                .into_iter()
+                                .map(|r| SpriteSliceRectDto {
+                                    id: r.id,
+                                    x: r.x,
+                                    y: r.y,
+                                    width: r.width,
+                                    height: r.height,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some((project_id, role_id)) =
                 extract_project_pair(path, "/workers/", "/dispatch")
             {
@@ -454,6 +630,30 @@ async fn dispatch_put(
     req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/document") {
+        let body: UpdateStudioDocumentRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.update_asset_document(
+            project_id,
+            asset_id,
+            &body.content,
+            body.base_sha256.as_deref(),
+        ) {
+            Ok(doc) => json_response(
+                StatusCode::OK,
+                &StudioDocumentResponse {
+                    project_id: doc.project_id,
+                    asset_id: doc.asset_id,
+                    rel_path: doc.rel_path,
+                    content: doc.content,
+                    sha256: doc.sha256,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(id) = extract_segment(path, "/api/studio/projects/", "/constitution") {
         let body: UpdateStudioConstitutionRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -702,6 +902,20 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                 StudioEvent::ProjectRemoved { project_id } => {
                                     StudioSseEvent::ProjectRemoved { project_id }
                                 }
+                                StudioEvent::AssetIndexed {
+                                    project_id,
+                                    asset_id,
+                                } => StudioSseEvent::AssetIndexed {
+                                    project_id,
+                                    asset_id,
+                                },
+                                StudioEvent::AssetRemoved {
+                                    project_id,
+                                    asset_id,
+                                } => StudioSseEvent::AssetRemoved {
+                                    project_id,
+                                    asset_id,
+                                },
                                 StudioEvent::WorkerConfigUpdated {
                                     project_id,
                                     role_id,
@@ -816,10 +1030,87 @@ fn map_job(job: StudioGenerationJob) -> StudioJobDto {
     }
 }
 
+fn handle_get_asset_file(
+    state: &Arc<AppState>,
+    mount: &Arc<StudioMount>,
+    project_id: &str,
+    asset_id: &str,
+) -> Response<RespBody> {
+    if !state.has_operator_auth() {
+        let mut resp = json_error(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::Forbidden,
+            "studio asset file streaming requires operator authentication",
+        );
+        resp.headers_mut().insert(
+            http::header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'"),
+        );
+        return resp;
+    }
+    let safe = match mount.engine.resolve_safe_asset_file(project_id, asset_id) {
+        Ok(safe) => safe,
+        Err(err) => {
+            let mut resp = studio_err_response(err);
+            resp.headers_mut().insert(
+                http::header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'"),
+            );
+            return resp;
+        }
+    };
+    let bytes = match std::fs::read(&safe.path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let mut resp = internal_error("failed to read asset file");
+            resp.headers_mut().insert(
+                http::header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'"),
+            );
+            return resp;
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(http::header::CONTENT_TYPE, safe.content_type)
+        .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(http::header::CACHE_CONTROL, "private, no-store")
+        .header(http::header::CONTENT_SECURITY_POLICY, "default-src 'none'")
+        .body(Full::new(Bytes::from(bytes)).boxed())
+        .unwrap_or_else(|_| internal_error("failed to build asset file response"))
+}
+
+fn map_asset(asset: StudioAssetRecord) -> StudioAssetDto {
+    StudioAssetDto {
+        id: asset.id,
+        project_id: asset.project_id,
+        rel_path: asset.rel_path,
+        kind: asset.kind.as_str().to_string(),
+        content_sha256: asset.content_sha256,
+        size_bytes: asset.size_bytes,
+        metadata_json: asset.metadata_json,
+        diagnostics_json: asset.diagnostics_json,
+        thumbnail_rel_path: asset.thumbnail_rel_path,
+        parse_state: asset.parse_state.as_str().to_string(),
+        updated_at_ms: asset.updated_at_ms,
+    }
+}
+
+fn map_edge(edge: StudioAssetEdge) -> StudioAssetEdgeDto {
+    StudioAssetEdgeDto {
+        project_id: edge.project_id,
+        from_asset_id: edge.from_asset_id,
+        to_rel_path: edge.to_rel_path,
+        to_asset_id: edge.to_asset_id,
+        relation: edge.relation.as_str().to_string(),
+    }
+}
+
 fn studio_err_response(err: StudioError) -> Response<RespBody> {
     let (status, code) = match &err {
         StudioError::NotFound(_) => (StatusCode::NOT_FOUND, ApiErrorCode::NotFound),
         StudioError::InvalidInput(_) => (StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest),
+        StudioError::Forbidden(_) => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
         StudioError::AlreadyExists(_)
         | StudioError::Conflict(_)
         | StudioError::ApprovalRequired(_) => (StatusCode::CONFLICT, ApiErrorCode::ConflictStale),
@@ -1150,5 +1441,188 @@ mod tests {
         assert!(tmp.path().join("demo/.meerai/studio.jsonc").is_file());
 
         server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn asset_file_streaming_fails_closed_without_auth_and_blocks_escapes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("game_sec");
+        std::fs::create_dir_all(proj_dir.join("assets/sprites")).unwrap();
+        let outside = tmp.path().join("outside.png");
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.push(8);
+        png.push(6);
+        std::fs::write(&outside, &png).unwrap();
+        std::fs::write(proj_dir.join("assets/sprites/hero.png"), &png).unwrap();
+        std::fs::write(proj_dir.join(".env"), "TOKEN=secret").unwrap();
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Sec".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let _ = engine.reindex_project(&project.id).unwrap();
+        let assets = engine.list_assets(&project.id, None).unwrap();
+        let hero = assets
+            .iter()
+            .find(|a| a.rel_path == "assets/sprites/hero.png")
+            .unwrap()
+            .clone();
+
+        let mut cfg_none =
+            ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg_none.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: Arc::clone(&studio_opener),
+            registry: Arc::clone(&studio_registry),
+        });
+        let server_none = start_server(cfg_none, Arc::clone(&agent_opener), SessionRegistry::new())
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+        let unauth_file = client
+            .get(format!(
+                "http://{}/api/studio/projects/{}/assets/{}/file",
+                server_none.addr, project.id, hero.id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_file.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            unauth_file
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; frame-ancestors 'none'")
+        );
+        server_none.shutdown().await.unwrap();
+
+        let token = "test-studio-token-123456";
+        let auth = ServeAuth::from_parts(
+            Some("operator".to_string()),
+            Some(crate::ServeSecret::validate(token).unwrap()),
+        );
+        let mut cfg_auth = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), auth);
+        cfg_auth.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: Arc::clone(&studio_opener),
+            registry: Arc::clone(&studio_registry),
+        });
+        let server_auth = start_server(cfg_auth, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let ok_file = client
+            .get(format!(
+                "http://{}/api/studio/projects/{}/assets/{}/file",
+                server_auth.addr, project.id, hero.id
+            ))
+            .basic_auth("operator", Some(token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_file.status(), StatusCode::OK);
+        assert_eq!(
+            ok_file
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            ok_file
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            ok_file
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            ok_file
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; frame-ancestors 'none'")
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(proj_dir.join("assets/sprites/hero.png")).unwrap();
+            std::os::unix::fs::symlink(&outside, proj_dir.join("assets/sprites/hero.png")).unwrap();
+            let sym_resp = client
+                .get(format!(
+                    "http://{}/api/studio/projects/{}/assets/{}/file",
+                    server_auth.addr, project.id, hero.id
+                ))
+                .basic_auth("operator", Some(token))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sym_resp.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                sym_resp
+                    .headers()
+                    .get("content-security-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("default-src 'none'; frame-ancestors 'none'")
+            );
+        }
+
+        let atlas_resp = client
+            .post(format!(
+                "http://{}/api/studio/projects/{}/atlas/pack",
+                server_auth.addr, project.id
+            ))
+            .header("Origin", format!("http://{}", server_auth.addr))
+            .basic_auth("operator", Some(token))
+            .json(&PackAtlasRequest {
+                atlas_name: "chars".to_string(),
+                sprites: vec![meerai_protocol::studio::PackAtlasSpriteDto {
+                    id: "hero".to_string(),
+                    width: 16,
+                    height: 16,
+                }],
+                max_size: 128,
+                power_of_two: true,
+                padding: 2,
+                extrude: 1,
+                max_atlas_pages: 2,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(atlas_resp.status(), StatusCode::OK);
+        let packed: PackAtlasResponse = atlas_resp.json().await.unwrap();
+        assert_eq!(packed.pages.len(), 1);
+
+        server_auth.shutdown().await.unwrap();
     }
 }

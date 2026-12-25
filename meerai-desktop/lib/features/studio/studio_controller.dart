@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../api/studio_api_client.dart';
+import 'viewports/asset_preview_tabs.dart';
 
 class StudioNavCategory {
   const StudioNavCategory({
@@ -290,8 +291,25 @@ class StudioController extends ChangeNotifier {
   String? activeProjectId;
   String activeTab = 'overview';
   StudioManifestDoc? activeManifest;
+  List<StudioAssetInfo> assets = const [];
+  String assetFilter = '';
+  final List<StudioAssetTab> openTabs = [];
+  String? activeAssetId;
+  bool reindexing = false;
 
   StudioApiClient? get client => _client;
+
+  List<StudioAssetInfo> get filteredAssets {
+    final q = assetFilter.trim().toLowerCase();
+    if (q.isEmpty) return assets;
+    return assets
+        .where(
+          (a) =>
+              a.relPath.toLowerCase().contains(q) ||
+              a.kind.toLowerCase().contains(q),
+        )
+        .toList(growable: false);
+  }
 
   StudioProjectInfo? get activeProject {
     final id = activeProjectId;
@@ -318,6 +336,9 @@ class StudioController extends ChangeNotifier {
       projects = const [];
       activeProjectId = null;
       activeManifest = null;
+      assets = const [];
+      openTabs.clear();
+      activeAssetId = null;
       error = null;
       notifyListeners();
     }
@@ -339,6 +360,7 @@ class StudioController extends ChangeNotifier {
         activeProjectId = projects.isEmpty ? null : projects.first.id;
       }
       await _loadActiveManifest();
+      await _loadAssets();
     } catch (err) {
       error = err.toString();
     } finally {
@@ -349,6 +371,8 @@ class StudioController extends ChangeNotifier {
 
   Future<void> selectProject(String projectId, {String? tab}) async {
     activeProjectId = projectId;
+    openTabs.clear();
+    activeAssetId = null;
     final cats = activeCategories;
     if (tab != null && cats.any((c) => c.id == tab)) {
       activeTab = tab;
@@ -357,6 +381,7 @@ class StudioController extends ChangeNotifier {
     }
     notifyListeners();
     await _loadActiveManifest();
+    await _loadAssets();
     notifyListeners();
   }
 
@@ -364,6 +389,72 @@ class StudioController extends ChangeNotifier {
     if (activeTab == tabId) return;
     activeTab = tabId;
     notifyListeners();
+  }
+
+  void setAssetFilter(String query) {
+    if (assetFilter == query) return;
+    assetFilter = query;
+    notifyListeners();
+  }
+
+  void openAsset(StudioAssetInfo asset, {bool pin = false}) {
+    final existingIdx = openTabs.indexWhere((t) => t.asset.id == asset.id);
+    if (existingIdx >= 0) {
+      if (pin) openTabs[existingIdx].pinned = true;
+      activeAssetId = asset.id;
+      activeTab = 'asset_preview';
+      notifyListeners();
+      return;
+    }
+    if (pin) {
+      openTabs.add(StudioAssetTab(asset: asset, pinned: true));
+    } else {
+      final transientIdx = openTabs.indexWhere((t) => !t.pinned);
+      if (transientIdx >= 0) {
+        openTabs[transientIdx] = StudioAssetTab(asset: asset, pinned: false);
+      } else {
+        openTabs.add(StudioAssetTab(asset: asset, pinned: false));
+      }
+    }
+    activeAssetId = asset.id;
+    activeTab = 'asset_preview';
+    notifyListeners();
+  }
+
+  void pinTab(String assetId) {
+    final idx = openTabs.indexWhere((t) => t.asset.id == assetId);
+    if (idx < 0 || openTabs[idx].pinned) return;
+    openTabs[idx].pinned = true;
+    notifyListeners();
+  }
+
+  void closeTab(String assetId) {
+    openTabs.removeWhere((t) => t.asset.id == assetId);
+    if (activeAssetId == assetId) {
+      activeAssetId = openTabs.isEmpty ? null : openTabs.last.asset.id;
+      if (openTabs.isEmpty && activeTab == 'asset_preview') {
+        activeTab = 'overview';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> reindexActiveProject() async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null || reindexing) return;
+    reindexing = true;
+    notifyListeners();
+    try {
+      await client.reindexProject(project.id);
+      await _loadAssets();
+      error = null;
+    } catch (err) {
+      error = err.toString();
+    } finally {
+      reindexing = false;
+      notifyListeners();
+    }
   }
 
   Future<StudioProjectInfo> createProject({
@@ -445,6 +536,20 @@ class StudioController extends ChangeNotifier {
       activeManifest = await client.getManifest(project.id);
     } catch (_) {
       activeManifest = null;
+    }
+  }
+
+  Future<void> _loadAssets() async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) {
+      assets = const [];
+      return;
+    }
+    try {
+      assets = await client.listAssets(project.id);
+    } catch (_) {
+      assets = const [];
     }
   }
 }

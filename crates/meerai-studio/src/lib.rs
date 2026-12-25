@@ -1,5 +1,6 @@
 pub mod engine;
 pub mod error;
+pub mod indexer;
 pub mod mcp;
 pub mod scaffold;
 pub mod workers;
@@ -8,6 +9,10 @@ pub use engine::{
     CreateStudioProjectInput, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
 };
 pub use error::StudioError;
+pub use indexer::{
+    SafeAssetFile, StudioDocumentData, StudioGraphData, StudioIndexSummary, is_sensitive_rel_path,
+    resolve_safe_path,
+};
 pub use mcp::{StudioMcpCatalogEntry, UpdateStudioMcpConfigInput};
 pub use meerai_studio_core::kernel::{
     STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, StudioKindId, StudioManifest,
@@ -15,6 +20,9 @@ pub use meerai_studio_core::kernel::{
     StudioModuleId, StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec,
     built_in_mcp_presets, built_in_templates, built_in_worker_roles, find_mcp_preset,
     find_template, find_worker_role, is_editor_mcp, roles_for_modules,
+};
+pub use meerai_studio_core::sprite::{
+    AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput, SpriteSliceRect,
 };
 pub use workers::{
     DispatchWorkerInput, StudioConstitutionDocument, StudioWorkerView, UpdateStudioWorkerInput,

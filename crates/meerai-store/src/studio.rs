@@ -924,6 +924,78 @@ impl StudioRepo<'_> {
                 .context("list studio_asset_edges by asset")
         })
     }
+
+    pub fn list_assets(
+        &self,
+        project_id: &str,
+        kind_filter: Option<StudioAssetKind>,
+    ) -> Result<Vec<StudioAssetRecord>> {
+        self.store.read(|conn| match kind_filter {
+            Some(kind) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, rel_path, kind, content_sha256, size_bytes,
+                            metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                     FROM studio_assets
+                     WHERE project_id = ?1 AND kind = ?2
+                     ORDER BY rel_path ASC",
+                )?;
+                let rows = stmt.query_map(params![project_id, kind.as_str()], row_to_asset)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .context("list studio_assets by kind")
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, rel_path, kind, content_sha256, size_bytes,
+                            metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                     FROM studio_assets
+                     WHERE project_id = ?1
+                     ORDER BY rel_path ASC",
+                )?;
+                let rows = stmt.query_map(params![project_id], row_to_asset)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .context("list studio_assets")
+            }
+        })
+    }
+
+    pub fn delete_missing_assets(
+        &self,
+        project_id: &str,
+        present_rel_paths: &[String],
+    ) -> Result<Vec<String>> {
+        self.store.immediate(|tx| {
+            let existing: Vec<(String, String)> = {
+                let mut stmt =
+                    tx.prepare("SELECT id, rel_path FROM studio_assets WHERE project_id = ?1")?;
+                let rows =
+                    stmt.query_map(params![project_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let present: std::collections::HashSet<&str> =
+                present_rel_paths.iter().map(String::as_str).collect();
+            let mut removed = Vec::new();
+            for (id, rel_path) in existing {
+                if !present.contains(rel_path.as_str()) {
+                    tx.execute("DELETE FROM studio_assets WHERE id = ?1", params![id])
+                        .context("delete missing studio_assets row")?;
+                    removed.push(id);
+                }
+            }
+            Ok(removed)
+        })
+    }
+
+    pub fn delete_edges_for_asset(&self, from_asset_id: &str) -> Result<usize> {
+        self.store.immediate(|tx| {
+            let count = tx
+                .execute(
+                    "DELETE FROM studio_asset_edges WHERE from_asset_id = ?1",
+                    params![from_asset_id],
+                )
+                .context("delete studio_asset_edges for asset")?;
+            Ok(count)
+        })
+    }
 }
 
 fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {

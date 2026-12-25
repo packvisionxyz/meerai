@@ -12,7 +12,9 @@ import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'studio_controller.dart';
 import 'template_gallery_dialog.dart';
+import 'viewports/asset_preview_tabs.dart';
 import 'viewports/constitution_view.dart';
+import 'viewports/sprite_workshop_view.dart';
 import 'viewports/worker_jobs_view.dart';
 
 typedef StudioClientFactory = StudioApiClient Function(ServerTarget target);
@@ -231,10 +233,22 @@ class _StudioModeViewState extends State<StudioModeView> {
                     if (project != null) ...[
                       Divider(height: 1, color: colors.hairline),
                       Expanded(
-                        child: _ModuleCategoryRail(
-                          categories: _controller.activeCategories,
-                          activeTab: _controller.activeTab,
-                          onSelect: _controller.selectTab,
+                        child: Column(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: _ModuleCategoryRail(
+                                categories: _controller.activeCategories,
+                                activeTab: _controller.activeTab,
+                                onSelect: _controller.selectTab,
+                              ),
+                            ),
+                            Divider(height: 1, color: colors.hairline),
+                            Expanded(
+                              flex: 2,
+                              child: _AssetTreeSection(controller: _controller),
+                            ),
+                          ],
                         ),
                       ),
                       Divider(height: 1, color: colors.hairline),
@@ -510,10 +524,16 @@ class _StudioStage extends StatelessWidget {
     }
 
     final current = project!;
-    final activeCategory = controller.activeCategories.firstWhere(
-      (c) => c.id == controller.activeTab,
-      orElse: () => controller.activeCategories.first,
-    );
+    final activeCategory = controller.activeTab == 'asset_preview'
+        ? const StudioNavCategory(
+            id: 'asset_preview',
+            label: 'Asset Preview',
+            section: 'Assets',
+          )
+        : controller.activeCategories.firstWhere(
+            (c) => c.id == controller.activeTab,
+            orElse: () => controller.activeCategories.first,
+          );
 
     return Padding(
       padding: const EdgeInsets.all(20),
@@ -563,6 +583,26 @@ class _StudioStage extends StatelessWidget {
                 client: controller.client,
                 projectId: current.id,
                 manifest: controller.activeManifest,
+              ),
+              'asset_preview' => AssetPreviewTabs(
+                client: controller.client,
+                projectId: current.id,
+                tabs: controller.openTabs,
+                activeAssetId: controller.activeAssetId,
+                onSelect: (assetId) {
+                  for (final t in controller.openTabs) {
+                    if (t.asset.id == assetId) {
+                      controller.openAsset(t.asset);
+                      break;
+                    }
+                  }
+                },
+                onPin: controller.pinTab,
+                onClose: controller.closeTab,
+              ),
+              'game_2d' => SpriteWorkshopView(
+                client: controller.client,
+                projectId: current.id,
               ),
               _ => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -656,6 +696,130 @@ class _StudioInspectorPane extends StatelessWidget {
                 onSelected: (_) => onToggleModule(moduleId),
               ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AssetTreeSection extends StatelessWidget {
+  const _AssetTreeSection({required this.controller});
+
+  final StudioController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final items = controller.filteredAssets;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 6, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'ASSETS (${items.length})',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.7,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const Key('studio-reindex-assets-btn'),
+                tooltip: 'Reindex project assets',
+                iconSize: 14,
+                visualDensity: VisualDensity.compact,
+                onPressed: controller.reindexing
+                    ? null
+                    : () => unawaited(controller.reindexActiveProject()),
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+          child: SizedBox(
+            height: 28,
+            child: TextField(
+              key: const Key('studio-asset-search'),
+              onChanged: controller.setAssetFilter,
+              style: const TextStyle(fontSize: 11.5),
+              decoration: const InputDecoration(
+                hintText: 'Filter assets...',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 6,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: items.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Text(
+                    'No indexed assets yet.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  itemCount: items.length,
+                  itemBuilder: (context, idx) {
+                    final asset = items[idx];
+                    final active =
+                        controller.activeTab == 'asset_preview' &&
+                        controller.activeAssetId == asset.id;
+                    return GestureDetector(
+                      key: Key('studio-asset-row-${asset.id}'),
+                      onTap: () => controller.openAsset(asset, pin: false),
+                      onDoubleTap: () => controller.openAsset(asset, pin: true),
+                      child: Container(
+                        height: 26,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        decoration: BoxDecoration(
+                          color: active ? colors.accent : Colors.transparent,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                asset.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: active
+                                      ? colors.foregroundStrong
+                                      : colors.foreground,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              asset.kind,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );

@@ -14,6 +14,8 @@ pub enum StudioError {
     BudgetExceeded(String),
     #[error("approval required: {0}")]
     ApprovalRequired(String),
+    #[error("forbidden: {0}")]
+    Forbidden(String),
     #[error("io error: {0}")]
     Io(String),
     #[error("internal error: {0}")]

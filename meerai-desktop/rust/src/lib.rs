@@ -241,6 +241,59 @@ pub extern "C" fn meerai_pty_close(id: u64) -> BridgeBuf {
     guard_bridge(|| pty::close(id))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_timeline_eval(
+    doc_ptr: *const u8,
+    doc_len: usize,
+    time_ms: u64,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(doc_ptr, doc_len)?;
+        let doc = meerai_studio_core::timeline::parse_timeline(&raw).map_err(|e| e.to_string())?;
+        let eval = meerai_studio_core::timeline::evaluate_timeline(&doc, time_ms);
+        serde_json::to_string(&eval).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_graph_validate(doc_ptr: *const u8, doc_len: usize) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(doc_ptr, doc_len)?;
+        let graph = meerai_studio_core::graph::parse_graph(&raw).map_err(|e| e.to_string())?;
+        let report = meerai_studio_core::graph::validate_graph(&graph);
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_atlas_pack(req_ptr: *const u8, req_len: usize) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(req_ptr, req_len)?;
+        let req: meerai_studio_core::sprite::AtlasPackRequest =
+            serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let out = meerai_studio_core::sprite::pack_atlas(&req).map_err(|e| e.to_string())?;
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_sprite_slice(
+    sheet_w: u32,
+    sheet_h: u32,
+    cell_w: u32,
+    cell_h: u32,
+    margin: u32,
+    spacing: u32,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let rects = meerai_studio_core::sprite::slice_uniform_grid(
+            sheet_w, sheet_h, cell_w, cell_h, margin, spacing,
+        )
+        .map_err(|e| e.to_string())?;
+        serde_json::to_string(&rects).map_err(|e| e.to_string())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +364,45 @@ mod tests {
             collected.contains("meerai-pty-ok"),
             "expected PTY output to contain marker, got: {collected:?}"
         );
+    }
+
+    #[test]
+    fn studio_bridge_functions_evaluate_validate_pack_and_slice() {
+        let tl = r#"{"id":"t1","fps":30,"duration_ms":2000,"tracks":[]}"#;
+        let eval_buf = meerai_studio_timeline_eval(tl.as_ptr(), tl.len(), 500);
+        assert!(!eval_buf.is_err);
+        let eval_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(eval_buf.ptr, eval_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(eval_buf) };
+        assert!(eval_str.contains("\"frame\":15"));
+
+        let g = r#"{"id":"g1","kind":"anim_sm","entry_node_id":"a","nodes":[{"id":"a","kind":"state","label":"A","terminal":true}],"edges":[]}"#;
+        let g_buf = meerai_studio_graph_validate(g.as_ptr(), g.len());
+        assert!(!g_buf.is_err);
+        let g_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(g_buf.ptr, g_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(g_buf) };
+        assert!(g_str.contains("\"valid\":true"));
+
+        let req = r#"{"atlas_name":"ui","sprites":[{"id":"btn","width":32,"height":16}]}"#;
+        let p_buf = meerai_studio_atlas_pack(req.as_ptr(), req.len());
+        assert!(!p_buf.is_err);
+        unsafe { meerai_bridge_free_buf(p_buf) };
+
+        let s_buf = meerai_studio_sprite_slice(64, 32, 32, 32, 0, 0);
+        assert!(!s_buf.is_err);
+        let s_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(s_buf.ptr, s_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(s_buf) };
+        assert!(s_str.contains("r0_c1"));
     }
 }

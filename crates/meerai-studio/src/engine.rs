@@ -49,6 +49,14 @@ pub enum StudioEvent {
         job_id: String,
         status: String,
     },
+    AssetIndexed {
+        project_id: String,
+        asset_id: String,
+    },
+    AssetRemoved {
+        project_id: String,
+        asset_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
