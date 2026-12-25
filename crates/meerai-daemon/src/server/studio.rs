@@ -1,13 +1,15 @@
 use meerai_protocol::studio::{
     AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
     AtlasPlacementDto, AudioBounceRequest, AudioBounceResponse, AudioWaveformResponse,
-    AuditDesignRequest, AuditDesignResponse, ComputedRectDto, CopyStudioProvidersResponse,
-    CreateStudioProjectRequest, DesignAuditIssueDto, DispatchStudioWorkerRequest,
+    AuditDesignRequest, AuditDesignResponse, ComputedRectDto, ConvertSubtitlesRequest,
+    ConvertSubtitlesResponse, CopyStudioProvidersResponse, CreateStudioProjectRequest,
+    DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
     ExportDesignCodeRequest, ExportDesignCodeResponse, ExportDesignTokensRequest,
     ExportDesignTokensResponse, InspectOtelTraceResponse, LayoutScreenRequest,
     LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse, McpLabToolBudgetDto,
-    OtelSpanDto, PackAtlasRequest, PackAtlasResponse, RunEvalSuiteRequest, RunPromptArenaRequest,
-    RunPromptArenaResponse, SliceSpritesheetRequest, SliceSpritesheetResponse, SpriteSliceRectDto,
+    MotionReframeRequest, MotionReframeResponse, OtelSpanDto, PackAtlasRequest, PackAtlasResponse,
+    ReframedElementDto, RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse,
+    SliceSpritesheetRequest, SliceSpritesheetResponse, SpriteSliceRectDto,
     StoreStudioMcpCredentialsRequest, StudioAssetDto, StudioAssetEdgeDto, StudioAssetsResponse,
     StudioConstitutionResponse, StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse,
     StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse,
@@ -15,10 +17,11 @@ use meerai_protocol::studio::{
     StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
     StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
     StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
-    TranscriptCutRequest, TranscriptCutResponse, UpdateStudioConstitutionRequest,
-    UpdateStudioDocumentRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
-    UpdateStudioModulesRequest, UpdateStudioWorkerRequest, ValidateA2aCardRequest,
-    ValidateA2aCardResponse,
+    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
+    TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
+    UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
+    UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
+    ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
@@ -883,6 +886,125 @@ async fn dispatch_post(
                 ) {
                     Ok(updated_daw_json) => {
                         json_response(StatusCode::OK, &TranscriptCutResponse { updated_daw_json })
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/timeline/otio")
+            {
+                let body: TimelineOtioRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.export_timeline_otio(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_timeline.as_deref(),
+                ) {
+                    Ok(otio_json) => {
+                        json_response(StatusCode::OK, &TimelineOtioResponse { otio_json })
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/timeline/render")
+            {
+                let body: TimelineRenderPlanRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.check_ffmpeg_render_plan(
+                    project_id,
+                    &body.raw_timeline,
+                    &body.output_format,
+                ) {
+                    Ok(plan) => json_response(
+                        StatusCode::OK,
+                        &TimelineRenderPlanResponse {
+                            ffmpeg_available: plan.ffmpeg_available,
+                            output_format: plan.output_format,
+                            notice: plan.notice,
+                            command_args: plan.command_args,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/subtitles/convert")
+            {
+                let body: ConvertSubtitlesRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .convert_subtitles(project_id, &body.raw_srt, &body.format)
+                {
+                    Ok(content) => json_response(
+                        StatusCode::OK,
+                        &ConvertSubtitlesResponse {
+                            format: body.format,
+                            content,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/motion/reframe")
+            {
+                let body: MotionReframeRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.reframe_motion_project(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_motion.as_deref(),
+                    &body.aspect,
+                ) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &MotionReframeResponse {
+                            comp_id: report.comp_id,
+                            target_width: report.target_width,
+                            target_height: report.target_height,
+                            elements: report
+                                .elements
+                                .into_iter()
+                                .map(|e| ReframedElementDto {
+                                    id: e.id,
+                                    x: e.x,
+                                    y: e.y,
+                                    width: e.width,
+                                    height: e.height,
+                                    clipped: e.clipped,
+                                })
+                                .collect(),
+                            clipped_ids: report.clipped_ids,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/motion/dotlottie-step")
+            {
+                let body: DotLottieStepRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.step_dotlottie_state(
+                    project_id,
+                    &body.raw_sm,
+                    &body.current_state,
+                    &body.event,
+                ) {
+                    Ok(next_state) => {
+                        json_response(StatusCode::OK, &DotLottieStepResponse { next_state })
                     }
                     Err(err) => studio_err_response(err),
                 };
@@ -2602,6 +2724,136 @@ mod tests {
             .await
             .unwrap();
         assert!(cut.updated_daw_json.contains("ripple_cuts"));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn video_and_motion_routes_serve_otio_ffmpeg_plan_captions_reframe_and_dotlottie() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Video HTTP".to_string(),
+                root_path: tmp.path().join("video_http"),
+                template_id: "video".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Video, StudioModule::Motion]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine,
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let tl = r#"{"id":"t1","fps":30,"duration_ms":2000,"tracks":[]}"#;
+        let otio: TimelineOtioResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/timeline/otio",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&TimelineOtioRequest {
+                asset_id: None,
+                raw_timeline: Some(tl.to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(otio.otio_json.contains("Timeline.1"));
+
+        let plan: TimelineRenderPlanResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/timeline/render",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&TimelineRenderPlanRequest {
+                raw_timeline: tl.to_string(),
+                output_format: "mp4".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!plan.notice.is_empty());
+
+        let vtt: ConvertSubtitlesResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/subtitles/convert",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&ConvertSubtitlesRequest {
+                raw_srt: "1\n00:00:01,000 --> 00:00:02,000\nHi\n".to_string(),
+                format: "vtt".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(vtt.content.starts_with("WEBVTT"));
+
+        let reframe: MotionReframeResponse = client
+            .post(format!("{base}/api/studio/projects/{}/motion/reframe", project.id))
+            .header("Origin", &origin)
+            .json(&MotionReframeRequest {
+                asset_id: None,
+                raw_motion: Some(r#"{"id":"m1","width":1920,"height":1080,"layers":[{"id":"l1","label":"Title","x":1400,"y":100,"width":600,"height":100}]}"#.to_string()),
+                aspect: "9:16".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reframe.clipped_ids, vec!["l1"]);
+
+        let step: DotLottieStepResponse = client
+            .post(format!("{base}/api/studio/projects/{}/motion/dotlottie-step", project.id))
+            .header("Origin", &origin)
+            .json(&DotLottieStepRequest {
+                raw_sm: r#"{"id":"sm","initial_state":"idle","transitions":[{"from":"idle","to":"play","event":"tap"}]}"#.to_string(),
+                current_state: "idle".to_string(),
+                event: "tap".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(step.next_state, "play");
 
         server.shutdown().await.unwrap();
     }

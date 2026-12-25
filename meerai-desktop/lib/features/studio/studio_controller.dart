@@ -153,14 +153,12 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Timeline NLE',
         section: 'Video',
         moduleId: 'video',
-        phaseLabel: 'Phase 7',
       ),
       StudioNavCategory(
         id: 'video_captions',
         label: 'Captions',
         section: 'Video',
         moduleId: 'video',
-        phaseLabel: 'Phase 7',
       ),
     ]);
   }
@@ -171,7 +169,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Motion Graphics',
         section: 'Motion',
         moduleId: 'motion',
-        phaseLabel: 'Phase 7',
       ),
     );
   }

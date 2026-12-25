@@ -6,6 +6,7 @@ pub mod error;
 pub mod indexer;
 pub mod mcp;
 pub mod scaffold;
+pub mod video;
 pub mod workers;
 
 pub use ai_dev::{

@@ -1077,6 +1077,145 @@ class StudioApiClient {
     );
     return json['updatedDawJson']?.toString() ?? '';
   }
+
+  Future<String> exportTimelineOtio(
+    String projectId, {
+    String? assetId,
+    String? rawTimeline,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/otio',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawTimeline != null) 'rawTimeline': rawTimeline,
+        },
+      ),
+      'exportTimelineOtio',
+    );
+    return json['otioJson']?.toString() ?? '';
+  }
+
+  Future<TimelineRenderPlanInfo> planTimelineRender(
+    String projectId, {
+    required String rawTimeline,
+    String outputFormat = 'mp4',
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/render',
+        body: {'rawTimeline': rawTimeline, 'outputFormat': outputFormat},
+      ),
+      'planTimelineRender',
+    );
+    return TimelineRenderPlanInfo.fromJson(json);
+  }
+
+  Future<String> convertSubtitles(
+    String projectId, {
+    required String rawSrt,
+    required String format,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/subtitles/convert',
+        body: {'rawSrt': rawSrt, 'format': format},
+      ),
+      'convertSubtitles',
+    );
+    return json['content']?.toString() ?? '';
+  }
+
+  Future<MotionReframeInfo> reframeMotion(
+    String projectId, {
+    String? assetId,
+    String? rawMotion,
+    required String aspect,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/reframe',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawMotion != null) 'rawMotion': rawMotion,
+          'aspect': aspect,
+        },
+      ),
+      'reframeMotion',
+    );
+    return MotionReframeInfo.fromJson(json);
+  }
+
+  Future<String> stepDotLottie(
+    String projectId, {
+    required String rawSm,
+    required String currentState,
+    required String event,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/dotlottie-step',
+        body: {'rawSm': rawSm, 'currentState': currentState, 'event': event},
+      ),
+      'stepDotLottie',
+    );
+    return json['nextState']?.toString() ?? currentState;
+  }
+}
+
+class TimelineRenderPlanInfo {
+  const TimelineRenderPlanInfo({
+    required this.ffmpegAvailable,
+    required this.outputFormat,
+    required this.notice,
+    required this.commandArgs,
+  });
+
+  final bool ffmpegAvailable;
+  final String outputFormat;
+  final String notice;
+  final List<String> commandArgs;
+
+  factory TimelineRenderPlanInfo.fromJson(Map<String, dynamic> json) {
+    return TimelineRenderPlanInfo(
+      ffmpegAvailable: json['ffmpegAvailable'] as bool? ?? false,
+      outputFormat: json['outputFormat']?.toString() ?? 'mp4',
+      notice: json['notice']?.toString() ?? '',
+      commandArgs: (json['commandArgs'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
+}
+
+class MotionReframeInfo {
+  const MotionReframeInfo({
+    required this.compId,
+    required this.targetWidth,
+    required this.targetHeight,
+    required this.clippedIds,
+  });
+
+  final String compId;
+  final double targetWidth;
+  final double targetHeight;
+  final List<String> clippedIds;
+
+  factory MotionReframeInfo.fromJson(Map<String, dynamic> json) {
+    return MotionReframeInfo(
+      compId: json['compId']?.toString() ?? '',
+      targetWidth: (json['targetWidth'] as num?)?.toDouble() ?? 1920.0,
+      targetHeight: (json['targetHeight'] as num?)?.toDouble() ?? 1080.0,
+      clippedIds: (json['clippedIds'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
 }
 
 class AudioWaveformInfo {

@@ -6,3 +6,4 @@ pub mod kernel;
 pub mod screen;
 pub mod sprite;
 pub mod timeline;
+pub mod video;

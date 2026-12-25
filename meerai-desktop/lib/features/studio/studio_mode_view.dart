@@ -22,9 +22,11 @@ import 'viewports/design_canvas_view.dart';
 import 'viewports/design_tokens_view.dart';
 import 'viewports/eval_matrix_view.dart';
 import 'viewports/mcp_lab_view.dart';
+import 'viewports/motion_editor_view.dart';
 import 'viewports/prompt_arena_view.dart';
 import 'viewports/screen_designer_view.dart';
 import 'viewports/sprite_workshop_view.dart';
+import 'viewports/video_nle_view.dart';
 import 'viewports/worker_jobs_view.dart';
 
 typedef StudioClientFactory = StudioApiClient Function(ServerTarget target);
@@ -655,6 +657,14 @@ class _StudioStage extends StatelessWidget {
                 client: controller.client,
                 projectId: current.id,
                 assets: controller.assets,
+              ),
+              'video_timeline' || 'video_captions' => VideoNleView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'motion_graphics' => MotionEditorView(
+                client: controller.client,
+                projectId: current.id,
               ),
               _ => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

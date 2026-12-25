@@ -14,9 +14,11 @@ import 'package:meerai_desktop/features/studio/viewports/design_canvas_view.dart
 import 'package:meerai_desktop/features/studio/viewports/design_tokens_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/eval_matrix_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/mcp_lab_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/motion_editor_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/video_nle_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 
@@ -588,5 +590,50 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('OGG/MP3 transcoding: opt-in ffmpeg'), findsOneWidget);
+  });
+
+  testWidgets('Video NLE and Motion viewports render opt-in ffmpeg notice and clipping warning', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: VideoNleView(
+            client: null,
+            projectId: 'p1',
+            initialPlan: TimelineRenderPlanInfo(
+              ffmpegAvailable: false,
+              outputFormat: 'mp4',
+              notice: 'ffmpeg not installed',
+              commandArgs: [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Zero GPL Linking (.otio / opt-in ffmpeg)'), findsOneWidget);
+    expect(find.text('ffmpeg not installed'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: MotionEditorView(
+            client: null,
+            projectId: 'p1',
+            initialReframe: MotionReframeInfo(
+              compId: 'promo',
+              targetWidth: 1080,
+              targetHeight: 1920,
+              clippedIds: ['headline'],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Clipped safe-area elements: headline'), findsOneWidget);
   });
 }
