@@ -1,0 +1,16 @@
+pub mod analysis;
+pub mod daw;
+pub mod sfx;
+pub mod transcript;
+pub mod wav;
+
+pub use analysis::{
+    AudioAnalysisReport, analyze_audio, compute_spectrogram_bins, compute_waveform_peaks,
+};
+pub use daw::{
+    DawBounceResult, DawClip, DawDspNode, DawProject, DawRippleCut, DawTrack, bounce_daw_to_wav,
+    parse_daw_project,
+};
+pub use sfx::{SfxBank, SfxCue, SfxValidationReport, parse_sfx_bank, validate_sfx_bank};
+pub use transcript::{TranscriptDocument, TranscriptWord, apply_transcript_ripple_cut};
+pub use wav::{WavBuffer, decode_wav, encode_wav_pcm16, inspect_wav_header};

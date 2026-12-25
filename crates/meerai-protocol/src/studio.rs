@@ -807,6 +807,69 @@ pub struct LayoutScreenResponse {
     pub threejs_canvas_ui_code: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioWaveformResponse {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_ms: u64,
+    pub integrated_lufs: f64,
+    pub true_peak_dbtp: f64,
+    pub waveform_peaks: Vec<f32>,
+    pub spectrogram_bins: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioBounceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_daw: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_rel_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioBounceResponse {
+    pub wav_size_bytes: usize,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_rel_path: Option<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_ms: u64,
+    pub integrated_lufs: f64,
+    pub true_peak_dbtp: f64,
+    pub waveform_peaks: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptCutRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_daw: Option<String>,
+    pub track_id: String,
+    pub clip_id: String,
+    pub cut_start_ms: u64,
+    pub cut_end_ms: u64,
+    #[serde(default = "default_crossfade_ms")]
+    pub crossfade_ms: u64,
+}
+
+fn default_crossfade_ms() -> u64 {
+    15
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptCutResponse {
+    pub updated_daw_json: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {

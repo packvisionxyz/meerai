@@ -1,22 +1,24 @@
 use meerai_protocol::studio::{
     AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
-    AtlasPlacementDto, AuditDesignRequest, AuditDesignResponse, ComputedRectDto,
-    CopyStudioProvidersResponse, CreateStudioProjectRequest, DesignAuditIssueDto,
-    DispatchStudioWorkerRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
-    ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
-    LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
-    McpLabToolBudgetDto, OtelSpanDto, PackAtlasRequest, PackAtlasResponse, RunEvalSuiteRequest,
-    RunPromptArenaRequest, RunPromptArenaResponse, SliceSpritesheetRequest,
-    SliceSpritesheetResponse, SpriteSliceRectDto, StoreStudioMcpCredentialsRequest, StudioAssetDto,
-    StudioAssetEdgeDto, StudioAssetsResponse, StudioConstitutionResponse, StudioDocumentResponse,
-    StudioEvalRunDto, StudioEvalRunsResponse, StudioGraphResponse, StudioIndexSummaryDto,
-    StudioJobDto, StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto,
-    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
-    StudioMcpPresetDto, StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse,
-    StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto,
-    StudioWorkersResponse, UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest,
-    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest,
-    UpdateStudioWorkerRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
+    AtlasPlacementDto, AudioBounceRequest, AudioBounceResponse, AudioWaveformResponse,
+    AuditDesignRequest, AuditDesignResponse, ComputedRectDto, CopyStudioProvidersResponse,
+    CreateStudioProjectRequest, DesignAuditIssueDto, DispatchStudioWorkerRequest,
+    ExportDesignCodeRequest, ExportDesignCodeResponse, ExportDesignTokensRequest,
+    ExportDesignTokensResponse, InspectOtelTraceResponse, LayoutScreenRequest,
+    LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse, McpLabToolBudgetDto,
+    OtelSpanDto, PackAtlasRequest, PackAtlasResponse, RunEvalSuiteRequest, RunPromptArenaRequest,
+    RunPromptArenaResponse, SliceSpritesheetRequest, SliceSpritesheetResponse, SpriteSliceRectDto,
+    StoreStudioMcpCredentialsRequest, StudioAssetDto, StudioAssetEdgeDto, StudioAssetsResponse,
+    StudioConstitutionResponse, StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse,
+    StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse,
+    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
+    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
+    StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
+    StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
+    TranscriptCutRequest, TranscriptCutResponse, UpdateStudioConstitutionRequest,
+    UpdateStudioDocumentRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
+    UpdateStudioModulesRequest, UpdateStudioWorkerRequest, ValidateA2aCardRequest,
+    ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
@@ -188,6 +190,24 @@ async fn dispatch_get(
                                 })
                                 .collect(),
                             exported_json: insp.exported_json,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, asset_id)) = extract_project_pair(path, "/audio/", "/waveform")
+            {
+                return match mount.engine.analyze_audio_asset(project_id, asset_id) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &AudioWaveformResponse {
+                            sample_rate: report.sample_rate,
+                            channels: report.channels,
+                            duration_ms: report.duration_ms,
+                            integrated_lufs: report.integrated_lufs,
+                            true_peak_dbtp: report.true_peak_dbtp,
+                            waveform_peaks: report.waveform_peaks,
+                            spectrogram_bins: report.spectrogram_bins,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -811,6 +831,59 @@ async fn dispatch_post(
                             threejs_canvas_ui_code: out.threejs_canvas_ui_code,
                         },
                     ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/audio/bounce")
+            {
+                let body: AudioBounceRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.bounce_daw_project(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_daw.as_deref(),
+                    body.output_rel_path.as_deref(),
+                ) {
+                    Ok(out) => json_response(
+                        StatusCode::OK,
+                        &AudioBounceResponse {
+                            wav_size_bytes: out.wav_size_bytes,
+                            sha256: out.sha256,
+                            written_rel_path: out.written_rel_path,
+                            sample_rate: out.analysis.sample_rate,
+                            channels: out.analysis.channels,
+                            duration_ms: out.analysis.duration_ms,
+                            integrated_lufs: out.analysis.integrated_lufs,
+                            true_peak_dbtp: out.analysis.true_peak_dbtp,
+                            waveform_peaks: out.analysis.waveform_peaks,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/audio/transcript-cut")
+            {
+                let body: TranscriptCutRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.apply_daw_transcript_cut(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_daw.as_deref(),
+                    &body.track_id,
+                    &body.clip_id,
+                    body.cut_start_ms,
+                    body.cut_end_ms,
+                    body.crossfade_ms,
+                ) {
+                    Ok(updated_daw_json) => {
+                        json_response(StatusCode::OK, &TranscriptCutResponse { updated_daw_json })
+                    }
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -2413,6 +2486,122 @@ mod tests {
             .unwrap();
         assert_eq!(screen.widgets[0].label, "HP 75");
         assert!(!screen.threejs_canvas_ui_code.contains("<div"));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn audio_routes_analyze_wav_bounce_daw_and_apply_transcript_cut() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("audio_http");
+        std::fs::create_dir_all(proj_dir.join("assets/audio")).unwrap();
+        let wav = meerai_studio::encode_wav_pcm16(&meerai_studio::WavBuffer {
+            sample_rate: 16000,
+            channels: 1,
+            samples: vec![0.25f32; 1600],
+        });
+        std::fs::write(proj_dir.join("assets/audio/vo.wav"), &wav).unwrap();
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Audio HTTP".to_string(),
+                root_path: proj_dir,
+                template_id: "audio".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let _ = engine.reindex_project(&project.id).unwrap();
+        let vo = engine
+            .list_assets(&project.id, None)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.rel_path.ends_with("vo.wav"))
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine,
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let wave: AudioWaveformResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/audio/{}/waveform",
+                project.id, vo.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wave.sample_rate, 16000);
+        assert!(!wave.waveform_peaks.is_empty());
+
+        let daw_raw = r#"{"id":"d1","sample_rate":16000,"duration_ms":100,"tracks":[{"id":"t1","name":"T1","dsp_nodes":[{"type":"sine_synth","freq_hz":440.0,"amplitude":0.4}],"clips":[{"id":"c1","asset_rel_path":"assets/audio/vo.wav","start_ms":0,"duration_ms":100}]}]}"#;
+        let bounce: AudioBounceResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/audio/bounce",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&AudioBounceRequest {
+                asset_id: None,
+                raw_daw: Some(daw_raw.to_string()),
+                output_rel_path: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(bounce.wav_size_bytes > 44);
+
+        let cut: TranscriptCutResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/audio/transcript-cut",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&TranscriptCutRequest {
+                asset_id: None,
+                raw_daw: Some(daw_raw.to_string()),
+                track_id: "t1".to_string(),
+                clip_id: "c1".to_string(),
+                cut_start_ms: 10,
+                cut_end_ms: 30,
+                crossfade_ms: 5,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(cut.updated_daw_json.contains("ripple_cuts"));
 
         server.shutdown().await.unwrap();
     }

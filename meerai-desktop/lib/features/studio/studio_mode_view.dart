@@ -15,6 +15,8 @@ import 'template_gallery_dialog.dart';
 import 'viewports/agent_flow_view.dart';
 import 'viewports/agent_trace_view.dart';
 import 'viewports/asset_preview_tabs.dart';
+import 'viewports/audio_daw_view.dart';
+import 'viewports/audio_preview_view.dart';
 import 'viewports/constitution_view.dart';
 import 'viewports/design_canvas_view.dart';
 import 'viewports/design_tokens_view.dart';
@@ -644,6 +646,15 @@ class _StudioStage extends StatelessWidget {
               'game_screens' => ScreenDesignerView(
                 client: controller.client,
                 projectId: current.id,
+              ),
+              'audio_daw' => AudioDawView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'audio_sfx' => AudioPreviewView(
+                client: controller.client,
+                projectId: current.id,
+                assets: controller.assets,
               ),
               _ => Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

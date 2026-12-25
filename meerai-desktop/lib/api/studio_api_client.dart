@@ -1013,6 +1013,146 @@ class StudioApiClient {
     );
     return ScreenLayoutInfo.fromJson(json);
   }
+
+  Future<AudioWaveformInfo> getAudioWaveform(
+    String projectId,
+    String assetId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/${Uri.encodeComponent(assetId)}/waveform',
+      ),
+      'getAudioWaveform',
+    );
+    return AudioWaveformInfo.fromJson(json);
+  }
+
+  Future<AudioBounceInfo> bounceAudioDaw(
+    String projectId, {
+    String? assetId,
+    String? rawDaw,
+    String? outputRelPath,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/bounce',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawDaw != null) 'rawDaw': rawDaw,
+          if (outputRelPath != null) 'outputRelPath': outputRelPath,
+        },
+      ),
+      'bounceAudioDaw',
+    );
+    return AudioBounceInfo.fromJson(json);
+  }
+
+  Future<String> applyTranscriptCut(
+    String projectId, {
+    String? assetId,
+    String? rawDaw,
+    required String trackId,
+    required String clipId,
+    required int cutStartMs,
+    required int cutEndMs,
+    int crossfadeMs = 15,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/transcript-cut',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawDaw != null) 'rawDaw': rawDaw,
+          'trackId': trackId,
+          'clipId': clipId,
+          'cutStartMs': cutStartMs,
+          'cutEndMs': cutEndMs,
+          'crossfadeMs': crossfadeMs,
+        },
+      ),
+      'applyTranscriptCut',
+    );
+    return json['updatedDawJson']?.toString() ?? '';
+  }
+}
+
+class AudioWaveformInfo {
+  const AudioWaveformInfo({
+    required this.sampleRate,
+    required this.channels,
+    required this.durationMs,
+    required this.integratedLufs,
+    required this.truePeakDbtp,
+    required this.waveformPeaks,
+    required this.spectrogramBins,
+  });
+
+  final int sampleRate;
+  final int channels;
+  final int durationMs;
+  final double integratedLufs;
+  final double truePeakDbtp;
+  final List<double> waveformPeaks;
+  final List<double> spectrogramBins;
+
+  factory AudioWaveformInfo.fromJson(Map<String, dynamic> json) {
+    return AudioWaveformInfo(
+      sampleRate: (json['sampleRate'] as num?)?.toInt() ?? 48000,
+      channels: (json['channels'] as num?)?.toInt() ?? 2,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      integratedLufs: (json['integratedLufs'] as num?)?.toDouble() ?? -70.0,
+      truePeakDbtp: (json['truePeakDbtp'] as num?)?.toDouble() ?? -96.0,
+      waveformPeaks: (json['waveformPeaks'] as List<dynamic>? ?? const [])
+          .map((e) => (e as num).toDouble())
+          .toList(growable: false),
+      spectrogramBins: (json['spectrogramBins'] as List<dynamic>? ?? const [])
+          .map((e) => (e as num).toDouble())
+          .toList(growable: false),
+    );
+  }
+}
+
+class AudioBounceInfo {
+  const AudioBounceInfo({
+    required this.wavSizeBytes,
+    required this.sha256,
+    this.writtenRelPath,
+    required this.sampleRate,
+    required this.channels,
+    required this.durationMs,
+    required this.integratedLufs,
+    required this.truePeakDbtp,
+    required this.waveformPeaks,
+  });
+
+  final int wavSizeBytes;
+  final String sha256;
+  final String? writtenRelPath;
+  final int sampleRate;
+  final int channels;
+  final int durationMs;
+  final double integratedLufs;
+  final double truePeakDbtp;
+  final List<double> waveformPeaks;
+
+  factory AudioBounceInfo.fromJson(Map<String, dynamic> json) {
+    return AudioBounceInfo(
+      wavSizeBytes: (json['wavSizeBytes'] as num?)?.toInt() ?? 0,
+      sha256: json['sha256']?.toString() ?? '',
+      writtenRelPath: json['writtenRelPath']?.toString(),
+      sampleRate: (json['sampleRate'] as num?)?.toInt() ?? 48000,
+      channels: (json['channels'] as num?)?.toInt() ?? 2,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      integratedLufs: (json['integratedLufs'] as num?)?.toDouble() ?? -70.0,
+      truePeakDbtp: (json['truePeakDbtp'] as num?)?.toDouble() ?? -96.0,
+      waveformPeaks: (json['waveformPeaks'] as List<dynamic>? ?? const [])
+          .map((e) => (e as num).toDouble())
+          .toList(growable: false),
+    );
+  }
 }
 
 class DesignAuditIssueInfo {

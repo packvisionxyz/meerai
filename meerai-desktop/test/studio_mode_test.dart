@@ -8,6 +8,8 @@ import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_trace_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
+import 'package:meerai_desktop/features/studio/viewports/audio_daw_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/audio_preview_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/design_canvas_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/design_tokens_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/eval_matrix_view.dart';
@@ -546,5 +548,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Zero HTML/CSS (MSDF Canvas UI)'), findsOneWidget);
     expect(find.text('export const hud_MSDF_FONT_ATLAS = "x";'), findsOneWidget);
+  });
+
+  testWidgets('Audio DAW and SFX viewports render LUFS meter and ffmpeg opt-in notice', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: AudioDawView(
+            client: null,
+            projectId: 'p1',
+            initialBounce: AudioBounceInfo(
+              wavSizeBytes: 64044,
+              sha256: 'abc',
+              sampleRate: 48000,
+              channels: 2,
+              durationMs: 500,
+              integratedLufs: -14.2,
+              truePeakDbtp: -1.1,
+              waveformPeaks: [0.2, 0.5, 0.8, 0.3],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Offline WAV Bounce (Zero ffmpeg)'), findsOneWidget);
+    expect(find.textContaining('LUFS: -14.20'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: AudioPreviewView(client: null, projectId: 'p1', assets: []),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OGG/MP3 transcoding: opt-in ffmpeg'), findsOneWidget);
   });
 }

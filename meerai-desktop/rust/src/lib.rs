@@ -353,6 +353,34 @@ pub extern "C" fn meerai_studio_screen_layout(
     }))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_audio_waveform(wav_ptr: *const u8, wav_len: usize) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let bytes = read_bytes(wav_ptr, wav_len)?;
+        let wav = meerai_studio_core::audio::decode_wav(bytes).map_err(|e| e.to_string())?;
+        let analysis = meerai_studio_core::audio::analyze_audio(&wav);
+        serde_json::to_string(&analysis).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_audio_mix_bounce(daw_ptr: *const u8, daw_len: usize) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(daw_ptr, daw_len)?;
+        let daw = meerai_studio_core::audio::parse_daw_project(&raw).map_err(|e| e.to_string())?;
+        let res = meerai_studio_core::audio::bounce_daw_to_wav(
+            &daw,
+            &std::collections::BTreeMap::new(),
+        )
+        .map_err(|e| e.to_string())?;
+        serde_json::to_string(&serde_json::json!({
+            "wavSizeBytes": res.wav_bytes.len(),
+            "analysis": res.analysis,
+        }))
+        .map_err(|e| e.to_string())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +511,16 @@ mod tests {
         let sc_buf = meerai_studio_screen_layout(sc.as_ptr(), sc.len(), 1280.0, 800.0);
         assert!(!sc_buf.is_err);
         unsafe { meerai_bridge_free_buf(sc_buf) };
+
+        let daw = r#"{"id":"d","sample_rate":16000,"duration_ms":100,"tracks":[{"id":"t","name":"T","dsp_nodes":[{"type":"sine_synth","freq_hz":440.0,"amplitude":0.4}],"clips":[]}]}"#;
+        let ab_buf = meerai_studio_audio_mix_bounce(daw.as_ptr(), daw.len());
+        assert!(!ab_buf.is_err);
+        let ab_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(ab_buf.ptr, ab_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(ab_buf) };
+        assert!(ab_str.contains("wavSizeBytes"));
     }
 }

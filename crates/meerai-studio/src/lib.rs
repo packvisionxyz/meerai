@@ -1,4 +1,5 @@
 pub mod ai_dev;
+pub mod audio;
 pub mod design;
 pub mod engine;
 pub mod error;
@@ -11,11 +12,13 @@ pub use ai_dev::{
     AiSdkPreview, ArenaModelOutput, ArenaModelTarget, ArenaRunInput, ArenaRunResult, EvalRunInput,
     McpLabProbeInput, McpLabProbeResult, OtelTraceInspection,
 };
+pub use audio::StudioAudioBounceOutput;
 pub use design::ScreenLayoutOutput;
 pub use meerai_studio_core::ai_dev::{
     A2aValidationReport, AiSdkTarget, DiffLine, DiffLineKind, McpAppSanitizedPayload,
     McpBudgetAudit, McpToolBudgetEntry, McpToolSpec, OtelGenAiSpan, TraceFlamegraphSummary,
 };
+pub use meerai_studio_core::audio::{WavBuffer, encode_wav_pcm16};
 pub use meerai_studio_core::design::{
     DesignAuditIssue, DesignAuditReport, DesignCodegenTarget, WcagTarget,
 };

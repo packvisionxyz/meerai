@@ -137,14 +137,12 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'DAW & Mix',
         section: 'Audio',
         moduleId: 'audio',
-        phaseLabel: 'Phase 6',
       ),
       StudioNavCategory(
         id: 'audio_sfx',
         label: 'SFX Bank',
         section: 'Audio',
         moduleId: 'audio',
-        phaseLabel: 'Phase 6',
       ),
     ]);
   }

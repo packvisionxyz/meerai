@@ -12,6 +12,9 @@ use meerai_studio_core::ai_dev::{
     audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
     parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
 };
+use meerai_studio_core::audio::{
+    inspect_wav_header, parse_daw_project, parse_sfx_bank, validate_sfx_bank,
+};
 use meerai_studio_core::design::{parse_design_doc, parse_design_tokens};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
 use meerai_studio_core::kernel::{MAX_ASSET_BYTES, parse_manifest, sha256_hex};
@@ -852,6 +855,74 @@ fn inspect_asset(
                 edges,
             ),
         },
+        StudioAssetKind::DawProject => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_daw_project(s).map_err(|e| e.to_string()))
+        {
+            Ok(daw) => (
+                serde_json::json!({
+                    "id": daw.id,
+                    "sampleRate": daw.sample_rate,
+                    "durationMs": daw.duration_ms,
+                    "trackCount": daw.tracks.len(),
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::Sfx => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_sfx_bank(s).map_err(|e| e.to_string()))
+        {
+            Ok(bank) => {
+                let report = validate_sfx_bank(&bank);
+                let state = if report.valid {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                };
+                (
+                    serde_json::json!({
+                        "id": bank.id,
+                        "cueCount": bank.cues.len(),
+                    })
+                    .to_string(),
+                    serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
+                    state,
+                    edges,
+                )
+            }
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::Audio if rel_path.to_ascii_lowercase().ends_with(".wav") => {
+            match inspect_wav_header(bytes) {
+                Ok(info) => (
+                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                ),
+                Err(err) => (
+                    "{}".to_string(),
+                    serde_json::json!([err.to_string()]).to_string(),
+                    StudioParseState::Error,
+                    edges,
+                ),
+            }
+        }
         _ => (
             "{}".to_string(),
             "[]".to_string(),
