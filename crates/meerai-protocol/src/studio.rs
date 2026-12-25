@@ -476,6 +476,220 @@ pub struct SliceSpritesheetResponse {
     pub rects: Vec<SpriteSliceRectDto>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaModelTargetDto {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub estimated_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock_output: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPromptArenaRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_prompt_yaml: Option<String>,
+    #[serde(default)]
+    pub variables: std::collections::BTreeMap<String, String>,
+    pub models: Vec<ArenaModelTargetDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_eval_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaDiffLineDto {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaModelOutputDto {
+    pub provider: String,
+    pub model: String,
+    pub output_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_valid: Option<bool>,
+    pub schema_errors: Vec<String>,
+    pub diff_from_baseline: Vec<ArenaDiffLineDto>,
+    pub ttft_ms: u64,
+    pub latency_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cost_usd: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPromptArenaResponse {
+    pub prompt_id: String,
+    pub rendered_system: String,
+    pub rendered_user: String,
+    pub total_cost_usd: f64,
+    pub budget_stopped: bool,
+    pub outputs: Vec<ArenaModelOutputDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEvalSuiteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_suite: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    pub models: Vec<ArenaModelTargetDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_eval_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub mock_outputs: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEvalRunDto {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    pub models: Vec<String>,
+    pub status: String,
+    pub summary_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEvalRunsResponse {
+    pub runs: Vec<StudioEvalRunDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtelSpanDto {
+    pub trace_id: String,
+    pub span_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
+    pub name: String,
+    pub start_time_ms: u64,
+    pub end_time_ms: u64,
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectOtelTraceResponse {
+    pub trace_id: String,
+    pub span_count: usize,
+    pub total_duration_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub models_used: Vec<String>,
+    pub spans: Vec<OtelSpanDto>,
+    pub exported_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidateA2aCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_card: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidateA2aCardResponse {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpLabToolInputDto {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub schema_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpLabProbeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<usize>,
+    #[serde(default)]
+    pub tools: Vec<McpLabToolInputDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_payload: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpLabToolBudgetDto {
+    pub name: String,
+    pub description_bytes: usize,
+    pub estimated_tokens: usize,
+    pub description_too_long: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpLabProbeResponse {
+    pub server: String,
+    pub total_estimated_tokens: usize,
+    pub token_budget: usize,
+    pub within_budget: bool,
+    pub flagged_tools: Vec<String>,
+    pub tools: Vec<McpLabToolBudgetDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sanitized_app_payload: Option<String>,
+    pub stripped_items: usize,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSdkCodegenRequest {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_prompt_yaml: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSdkCodegenResponse {
+    pub target: String,
+    pub prompt_id: String,
+    pub code: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
@@ -492,6 +706,11 @@ pub enum StudioSseEvent {
     AssetRemoved {
         project_id: String,
         asset_id: String,
+    },
+    EvalRunUpdated {
+        project_id: String,
+        run_id: String,
+        status: String,
     },
     WorkerConfigUpdated {
         project_id: String,

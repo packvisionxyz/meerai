@@ -12,8 +12,13 @@ import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'studio_controller.dart';
 import 'template_gallery_dialog.dart';
+import 'viewports/agent_flow_view.dart';
+import 'viewports/agent_trace_view.dart';
 import 'viewports/asset_preview_tabs.dart';
 import 'viewports/constitution_view.dart';
+import 'viewports/eval_matrix_view.dart';
+import 'viewports/mcp_lab_view.dart';
+import 'viewports/prompt_arena_view.dart';
 import 'viewports/sprite_workshop_view.dart';
 import 'viewports/worker_jobs_view.dart';
 
@@ -601,6 +606,27 @@ class _StudioStage extends StatelessWidget {
                 onClose: controller.closeTab,
               ),
               'game_2d' => SpriteWorkshopView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'ai_prompt_arena' => PromptArenaView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'ai_eval_matrix' => EvalMatrixView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'ai_agent_flows' => AgentFlowView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'ai_traces' => AgentTraceView(
+                client: controller.client,
+                projectId: current.id,
+                assets: controller.assets,
+              ),
+              'ai_mcp_lab' => McpLabView(
                 client: controller.client,
                 projectId: current.id,
               ),

@@ -996,6 +996,99 @@ impl StudioRepo<'_> {
             Ok(count)
         })
     }
+
+    pub fn create_eval_run(&self, input: CreateStudioEvalRun) -> Result<StudioEvalRun> {
+        let now = now_millis() as i64;
+        let models_json = serde_json::to_string(&input.models)?;
+        let id = input.id.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_eval_runs (
+                    id, project_id, suite_asset_id, git_ref, models_json,
+                    status, summary_json, total_cost_usd, started_at_ms, completed_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    input.id,
+                    input.project_id,
+                    input.suite_asset_id,
+                    input.git_ref,
+                    models_json,
+                    input.status.as_str(),
+                    input.summary_json,
+                    input.total_cost_usd,
+                    now,
+                    input.completed_at_ms,
+                ],
+            )
+            .context("insert studio_eval_runs row")?;
+            Ok(())
+        })?;
+        self.get_eval_run(&id)?
+            .context("studio eval run missing after insert")
+    }
+
+    pub fn get_eval_run(&self, id: &str) -> Result<Option<StudioEvalRun>> {
+        self.store.read(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, project_id, suite_asset_id, git_ref, models_json,
+                            status, summary_json, total_cost_usd, started_at_ms, completed_at_ms
+                     FROM studio_eval_runs WHERE id = ?1",
+                    params![id],
+                    row_to_eval_run,
+                )
+                .optional()?;
+            Ok(row)
+        })
+    }
+
+    pub fn list_eval_runs(&self, project_id: &str, limit: usize) -> Result<Vec<StudioEvalRun>> {
+        let cap = limit.clamp(1, 500) as i64;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, project_id, suite_asset_id, git_ref, models_json,
+                        status, summary_json, total_cost_usd, started_at_ms, completed_at_ms
+                 FROM studio_eval_runs
+                 WHERE project_id = ?1
+                 ORDER BY started_at_ms DESC, rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![project_id, cap], row_to_eval_run)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn update_eval_run(
+        &self,
+        id: &str,
+        patch: UpdateStudioEvalRun,
+    ) -> Result<Option<StudioEvalRun>> {
+        let Some(current) = self.get_eval_run(id)? else {
+            return Ok(None);
+        };
+        let status = patch.status.unwrap_or(current.status);
+        let summary_json = patch.summary_json.unwrap_or(current.summary_json);
+        let total_cost_usd = patch.total_cost_usd.unwrap_or(current.total_cost_usd);
+        let completed_at_ms = patch.completed_at_ms.unwrap_or(current.completed_at_ms);
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE studio_eval_runs
+                 SET status = ?2, summary_json = ?3, total_cost_usd = ?4, completed_at_ms = ?5
+                 WHERE id = ?1",
+                params![
+                    id,
+                    status.as_str(),
+                    summary_json,
+                    total_cost_usd,
+                    completed_at_ms
+                ],
+            )
+            .context("update studio_eval_runs row")?;
+            Ok(())
+        })?;
+        self.get_eval_run(id)
+    }
 }
 
 fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
@@ -1109,6 +1202,60 @@ fn row_to_edge(row: &Row<'_>) -> rusqlite::Result<StudioAssetEdge> {
         to_asset_id: row.get(3)?,
         relation,
     })
+}
+
+fn row_to_eval_run(row: &Row<'_>) -> rusqlite::Result<StudioEvalRun> {
+    let models_json: String = row.get(4)?;
+    let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
+    let status_raw: String = row.get(5)?;
+    let status = StudioEvalStatus::parse(&status_raw).map_err(|err| sql_conv_error(5, err))?;
+    Ok(StudioEvalRun {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        suite_asset_id: row.get(2)?,
+        git_ref: row.get(3)?,
+        models,
+        status,
+        summary_json: row.get(6)?,
+        total_cost_usd: row.get(7)?,
+        started_at_ms: row.get(8)?,
+        completed_at_ms: row.get(9)?,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioEvalRun {
+    pub id: String,
+    pub project_id: String,
+    pub suite_asset_id: Option<String>,
+    pub git_ref: Option<String>,
+    pub models: Vec<String>,
+    pub status: StudioEvalStatus,
+    pub summary_json: String,
+    pub total_cost_usd: Option<f64>,
+    pub started_at_ms: i64,
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreateStudioEvalRun {
+    pub id: String,
+    pub project_id: String,
+    pub suite_asset_id: Option<String>,
+    pub git_ref: Option<String>,
+    pub models: Vec<String>,
+    pub status: StudioEvalStatus,
+    pub summary_json: String,
+    pub total_cost_usd: Option<f64>,
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateStudioEvalRun {
+    pub status: Option<StudioEvalStatus>,
+    pub summary_json: Option<String>,
+    pub total_cost_usd: Option<Option<f64>>,
+    pub completed_at_ms: Option<Option<i64>>,
 }
 
 #[cfg(test)]
@@ -1378,5 +1525,34 @@ mod tests {
         .unwrap();
         assert_eq!(repo.list_edges_for_project("proj-w").unwrap().len(), 1);
         assert_eq!(repo.list_edges_from_asset(&src.id).unwrap().len(), 1);
+
+        let eval = repo
+            .create_eval_run(CreateStudioEvalRun {
+                id: "eval-1".to_string(),
+                project_id: "proj-w".to_string(),
+                suite_asset_id: None,
+                git_ref: Some("HEAD".to_string()),
+                models: vec!["openai/gpt-5".to_string()],
+                status: StudioEvalStatus::Running,
+                summary_json: "{}".to_string(),
+                total_cost_usd: Some(0.02),
+                completed_at_ms: None,
+            })
+            .unwrap();
+        assert_eq!(eval.status, StudioEvalStatus::Running);
+        let done = repo
+            .update_eval_run(
+                "eval-1",
+                UpdateStudioEvalRun {
+                    status: Some(StudioEvalStatus::Completed),
+                    summary_json: Some(r#"{"pass_rate":1.0}"#.to_string()),
+                    total_cost_usd: Some(Some(0.03)),
+                    completed_at_ms: Some(Some(2000)),
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.status, StudioEvalStatus::Completed);
+        assert_eq!(repo.list_eval_runs("proj-w", 10).unwrap().len(), 1);
     }
 }

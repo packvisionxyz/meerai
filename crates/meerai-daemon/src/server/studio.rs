@@ -1,24 +1,29 @@
 use meerai_protocol::studio::{
-    AtlasPageDto, AtlasPlacementDto, CopyStudioProvidersResponse, CreateStudioProjectRequest,
-    DispatchStudioWorkerRequest, PackAtlasRequest, PackAtlasResponse, SliceSpritesheetRequest,
+    AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
+    AtlasPlacementDto, CopyStudioProvidersResponse, CreateStudioProjectRequest,
+    DispatchStudioWorkerRequest, InspectOtelTraceResponse, McpLabProbeRequest, McpLabProbeResponse,
+    McpLabToolBudgetDto, OtelSpanDto, PackAtlasRequest, PackAtlasResponse, RunEvalSuiteRequest,
+    RunPromptArenaRequest, RunPromptArenaResponse, SliceSpritesheetRequest,
     SliceSpritesheetResponse, SpriteSliceRectDto, StoreStudioMcpCredentialsRequest, StudioAssetDto,
     StudioAssetEdgeDto, StudioAssetsResponse, StudioConstitutionResponse, StudioDocumentResponse,
-    StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse,
-    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
-    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
-    StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
-    StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
-    UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
-    UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
+    StudioEvalRunDto, StudioEvalRunsResponse, StudioGraphResponse, StudioIndexSummaryDto,
+    StudioJobDto, StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto,
+    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
+    StudioMcpPresetDto, StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse,
+    StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto,
+    StudioWorkersResponse, UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest,
+    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest,
+    UpdateStudioWorkerRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
-    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioGenerationJob,
-    StudioJobKind, StudioKind, StudioModule, StudioProject, StudioToolProfile,
+    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
+    StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioProject, StudioToolProfile,
 };
 use meerai_studio::{
-    AtlasPackRequest, AtlasSpriteInput, CreateStudioProjectInput, DispatchWorkerInput, StudioError,
-    StudioEvent, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
-    UpdateStudioWorkerInput,
+    AiSdkTarget, ArenaModelTarget, ArenaRunInput, AtlasPackRequest, AtlasSpriteInput,
+    CreateStudioProjectInput, DiffLineKind, DispatchWorkerInput, EvalRunInput, McpLabProbeInput,
+    McpToolSpec, StudioError, StudioEvent, StudioTemplateCategory, StudioWorkerView,
+    UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -130,6 +135,61 @@ async fn dispatch_get(
         }
         "/api/studio/events" => handle_events(state, mount),
         _ => {
+            if let Some((project_id, run_id)) = extract_project_pair(path, "/ai-dev/evals/", "") {
+                return match mount.engine.get_eval_run(project_id, run_id) {
+                    Ok(run) => json_response(StatusCode::OK, &map_eval_run(run)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/ai-dev/evals") {
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(50);
+                return match mount.engine.list_eval_runs(id, limit) {
+                    Ok(runs) => json_response(
+                        StatusCode::OK,
+                        &StudioEvalRunsResponse {
+                            runs: runs.into_iter().map(map_eval_run).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, asset_id)) = extract_project_pair(path, "/ai-dev/traces/", "")
+            {
+                return match mount.engine.inspect_otel_trace(project_id, asset_id) {
+                    Ok(insp) => json_response(
+                        StatusCode::OK,
+                        &InspectOtelTraceResponse {
+                            trace_id: insp.summary.trace_id,
+                            span_count: insp.summary.span_count,
+                            total_duration_ms: insp.summary.total_duration_ms,
+                            input_tokens: insp.summary.input_tokens,
+                            output_tokens: insp.summary.output_tokens,
+                            cache_read_tokens: insp.summary.cache_read_tokens,
+                            cache_hit_pct: insp.summary.cache_hit_pct,
+                            models_used: insp.summary.models_used,
+                            spans: insp
+                                .trace
+                                .spans
+                                .into_iter()
+                                .map(|s| OtelSpanDto {
+                                    trace_id: s.trace_id,
+                                    span_id: s.span_id,
+                                    parent_span_id: s.parent_span_id,
+                                    name: s.name,
+                                    start_time_ms: s.start_time_ms,
+                                    end_time_ms: s.end_time_ms,
+                                    attributes: s.attributes,
+                                })
+                                .collect(),
+                            exported_json: insp.exported_json,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/file") {
                 return handle_get_asset_file(state, mount, project_id, asset_id);
             }
@@ -364,6 +424,226 @@ async fn dispatch_post(
             if let Some((provider_id, attempt_id)) = extract_oauth_attempt(path, "/cancel") {
                 super::drain_body(req.into_body()).await;
                 return providers::handle_chatgpt_cancel(state, provider_id, attempt_id);
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/ai-dev/arena/run")
+            {
+                let body: RunPromptArenaRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.run_prompt_arena(
+                    project_id,
+                    ArenaRunInput {
+                        asset_id: body.asset_id,
+                        raw_prompt_yaml: body.raw_prompt_yaml,
+                        variables: body.variables,
+                        models: body
+                            .models
+                            .into_iter()
+                            .map(|m| ArenaModelTarget {
+                                provider: m.provider,
+                                model: m.model,
+                                estimated_cost_usd: m.estimated_cost_usd,
+                                mock_output: m.mock_output,
+                            })
+                            .collect(),
+                        max_eval_cost_usd: body.max_eval_cost_usd,
+                    },
+                ) {
+                    Ok(res) => json_response(
+                        StatusCode::OK,
+                        &RunPromptArenaResponse {
+                            prompt_id: res.prompt_id,
+                            rendered_system: res.rendered_system,
+                            rendered_user: res.rendered_user,
+                            total_cost_usd: res.total_cost_usd,
+                            budget_stopped: res.budget_stopped,
+                            outputs: res
+                                .outputs
+                                .into_iter()
+                                .map(|o| ArenaModelOutputDto {
+                                    provider: o.provider,
+                                    model: o.model,
+                                    output_text: o.output_text,
+                                    schema_valid: o.schema_valid,
+                                    schema_errors: o.schema_errors,
+                                    diff_from_baseline: o
+                                        .diff_from_baseline
+                                        .into_iter()
+                                        .map(|d| ArenaDiffLineDto {
+                                            kind: match d.kind {
+                                                DiffLineKind::Same => "same",
+                                                DiffLineKind::Added => "added",
+                                                DiffLineKind::Removed => "removed",
+                                            }
+                                            .to_string(),
+                                            text: d.text,
+                                        })
+                                        .collect(),
+                                    ttft_ms: o.ttft_ms,
+                                    latency_ms: o.latency_ms,
+                                    input_tokens: o.input_tokens,
+                                    output_tokens: o.output_tokens,
+                                    cache_read_tokens: o.cache_read_tokens,
+                                    cost_usd: o.cost_usd,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/ai-dev/evals/run")
+            {
+                let body: RunEvalSuiteRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.run_eval_suite(
+                    project_id,
+                    EvalRunInput {
+                        suite_asset_id: body.suite_asset_id,
+                        raw_suite: body.raw_suite,
+                        git_ref: body.git_ref,
+                        models: body
+                            .models
+                            .into_iter()
+                            .map(|m| ArenaModelTarget {
+                                provider: m.provider,
+                                model: m.model,
+                                estimated_cost_usd: m.estimated_cost_usd,
+                                mock_output: m.mock_output,
+                            })
+                            .collect(),
+                        max_eval_cost_usd: body.max_eval_cost_usd,
+                        mock_outputs: body.mock_outputs,
+                    },
+                ) {
+                    Ok(run) => json_response(StatusCode::CREATED, &map_eval_run(run)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/ai-dev/a2a/validate")
+            {
+                let body: ValidateA2aCardRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.validate_a2a_card(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_card.as_deref(),
+                ) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &ValidateA2aCardResponse {
+                            valid: report.valid,
+                            errors: report.errors,
+                            warnings: report.warnings,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/ai-dev/mcp-lab/probe")
+            {
+                let body: McpLabProbeRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.probe_mcp_lab(
+                    project_id,
+                    McpLabProbeInput {
+                        asset_id: body.asset_id,
+                        server: body.server,
+                        token_budget: body.token_budget,
+                        tools: body
+                            .tools
+                            .into_iter()
+                            .map(|t| McpToolSpec {
+                                name: t.name,
+                                description: t.description,
+                                schema_json: t.schema_json,
+                            })
+                            .collect(),
+                        app_payload: body.app_payload,
+                    },
+                ) {
+                    Ok(res) => json_response(
+                        StatusCode::OK,
+                        &McpLabProbeResponse {
+                            server: res.budget_audit.server,
+                            total_estimated_tokens: res.budget_audit.total_estimated_tokens,
+                            token_budget: res.budget_audit.token_budget,
+                            within_budget: res.budget_audit.within_budget,
+                            flagged_tools: res.budget_audit.flagged_tools,
+                            tools: res
+                                .budget_audit
+                                .tools
+                                .into_iter()
+                                .map(|t| McpLabToolBudgetDto {
+                                    name: t.name,
+                                    description_bytes: t.description_bytes,
+                                    estimated_tokens: t.estimated_tokens,
+                                    description_too_long: t.description_too_long,
+                                })
+                                .collect(),
+                            sanitized_app_payload: res
+                                .sanitized_app
+                                .as_ref()
+                                .map(|p| p.sanitized.clone()),
+                            stripped_items: res
+                                .sanitized_app
+                                .as_ref()
+                                .map(|p| p.stripped_items)
+                                .unwrap_or(0),
+                            truncated: res
+                                .sanitized_app
+                                .as_ref()
+                                .map(|p| p.truncated)
+                                .unwrap_or(false),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/ai-dev/codegen/preview")
+            {
+                let body: AiSdkCodegenRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let target = match AiSdkTarget::parse(&body.target) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.generate_ai_sdk_preview(
+                    project_id,
+                    target,
+                    body.asset_id.as_deref(),
+                    body.raw_prompt_yaml.as_deref(),
+                ) {
+                    Ok(preview) => json_response(
+                        StatusCode::OK,
+                        &AiSdkCodegenResponse {
+                            target: preview.target.as_str().to_string(),
+                            prompt_id: preview.prompt_id,
+                            code: preview.code,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/reindex") {
                 super::drain_body(req.into_body()).await;
@@ -916,6 +1196,15 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     project_id,
                                     asset_id,
                                 },
+                                StudioEvent::EvalRunUpdated {
+                                    project_id,
+                                    run_id,
+                                    status,
+                                } => StudioSseEvent::EvalRunUpdated {
+                                    project_id,
+                                    run_id,
+                                    status,
+                                },
                                 StudioEvent::WorkerConfigUpdated {
                                     project_id,
                                     role_id,
@@ -1078,6 +1367,21 @@ fn handle_get_asset_file(
         .header(http::header::CONTENT_SECURITY_POLICY, "default-src 'none'")
         .body(Full::new(Bytes::from(bytes)).boxed())
         .unwrap_or_else(|_| internal_error("failed to build asset file response"))
+}
+
+fn map_eval_run(run: StudioEvalRun) -> StudioEvalRunDto {
+    StudioEvalRunDto {
+        id: run.id,
+        project_id: run.project_id,
+        suite_asset_id: run.suite_asset_id,
+        git_ref: run.git_ref,
+        models: run.models,
+        status: run.status.as_str().to_string(),
+        summary_json: run.summary_json,
+        total_cost_usd: run.total_cost_usd,
+        started_at_ms: run.started_at_ms,
+        completed_at_ms: run.completed_at_ms,
+    }
 }
 
 fn map_asset(asset: StudioAssetRecord) -> StudioAssetDto {
@@ -1624,5 +1928,215 @@ mod tests {
         assert_eq!(packed.pages.len(), 1);
 
         server_auth.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ai_dev_routes_serve_arena_evals_traces_a2a_mcp_lab_and_codegen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("ai_http");
+        std::fs::create_dir_all(proj_dir.join("assets/ai")).unwrap();
+        std::fs::write(
+            proj_dir.join("assets/ai/trace.otel.json"),
+            r#"{"trace_id":"t1","spans":[{"trace_id":"t1","span_id":"s1","name":"chat","start_time_ms":10,"end_time_ms":160,"attributes":{"gen_ai.request.model":"gpt-5","gen_ai.usage.input_tokens":"50","gen_ai.usage.output_tokens":"20"}}]}"#,
+        )
+        .unwrap();
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "AI HTTP".to_string(),
+                root_path: proj_dir,
+                template_id: "ai_dev".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let _ = engine.reindex_project(&project.id).unwrap();
+        let trace_asset = engine
+            .list_assets(&project.id, None)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.rel_path.ends_with("trace.otel.json"))
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine,
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let arena: RunPromptArenaResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/ai-dev/arena/run",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&RunPromptArenaRequest {
+                asset_id: None,
+                raw_prompt_yaml: Some(
+                    "id: p1\nuser: 'Hi {{name}}'\nvariables: [{ name: name, required: true }]\n"
+                        .to_string(),
+                ),
+                variables: [("name".to_string(), "Ada".to_string())]
+                    .into_iter()
+                    .collect(),
+                models: vec![
+                    meerai_protocol::studio::ArenaModelTargetDto {
+                        provider: "openai".to_string(),
+                        model: "gpt-5".to_string(),
+                        estimated_cost_usd: 0.05,
+                        mock_output: Some("hello".to_string()),
+                    },
+                    meerai_protocol::studio::ArenaModelTargetDto {
+                        provider: "anthropic".to_string(),
+                        model: "claude".to_string(),
+                        estimated_cost_usd: 0.05,
+                        mock_output: Some("hi".to_string()),
+                    },
+                    meerai_protocol::studio::ArenaModelTargetDto {
+                        provider: "google".to_string(),
+                        model: "gemini".to_string(),
+                        estimated_cost_usd: 0.05,
+                        mock_output: Some("hey".to_string()),
+                    },
+                ],
+                max_eval_cost_usd: Some(0.11),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(arena.budget_stopped);
+        assert_eq!(arena.outputs.len(), 2);
+
+        let eval_run: StudioEvalRunDto = client
+            .post(format!("{base}/api/studio/projects/{}/ai-dev/evals/run", project.id))
+            .header("Origin", &origin)
+            .json(&RunEvalSuiteRequest {
+                suite_asset_id: None,
+                raw_suite: Some(r#"{"id":"suite","tests":[{"id":"t1","prompt":"ok","assertions":[{"type":"contains","value":"ok"}]}]}"#.to_string()),
+                git_ref: Some("HEAD".to_string()),
+                models: vec![meerai_protocol::studio::ArenaModelTargetDto {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    estimated_cost_usd: 0.01,
+                    mock_output: Some("ok".to_string()),
+                }],
+                max_eval_cost_usd: Some(1.0),
+                mock_outputs: std::collections::BTreeMap::new(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(eval_run.status, "completed");
+
+        let trace: InspectOtelTraceResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/ai-dev/traces/{}",
+                project.id, trace_asset.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trace.total_duration_ms, 150);
+
+        let a2a: ValidateA2aCardResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/ai-dev/a2a/validate",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&ValidateA2aCardRequest {
+                asset_id: None,
+                raw_card: Some(
+                    r#"{"name":"A","url":"https://example.com","version":"1","skills":[]}"#
+                        .to_string(),
+                ),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(a2a.valid);
+
+        let mcp: McpLabProbeResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/ai-dev/mcp-lab/probe",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&McpLabProbeRequest {
+                asset_id: None,
+                server: Some("s".to_string()),
+                token_budget: Some(100),
+                tools: vec![meerai_protocol::studio::McpLabToolInputDto {
+                    name: "t".to_string(),
+                    description: "short".to_string(),
+                    schema_json: "{}".to_string(),
+                }],
+                app_payload: Some("<script>alert(1)</script><b>hi</b>".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(mcp.within_budget);
+        assert_eq!(mcp.sanitized_app_payload.as_deref(), Some("<b>hi</b>"));
+
+        let sdk: AiSdkCodegenResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/ai-dev/codegen/preview",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&AiSdkCodegenRequest {
+                target: "python".to_string(),
+                asset_id: None,
+                raw_prompt_yaml: Some(
+                    "id: greet\nuser: 'Hi {{n}}'\nvariables: [{ name: n, required: true }]\n"
+                        .to_string(),
+                ),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(sdk.code.contains("GENERATED BY MEERAI STUDIO"));
+
+        server.shutdown().await.unwrap();
     }
 }

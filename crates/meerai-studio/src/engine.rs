@@ -57,6 +57,11 @@ pub enum StudioEvent {
         project_id: String,
         asset_id: String,
     },
+    EvalRunUpdated {
+        project_id: String,
+        run_id: String,
+        status: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

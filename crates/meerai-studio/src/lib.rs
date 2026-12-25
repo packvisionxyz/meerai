@@ -1,9 +1,19 @@
+pub mod ai_dev;
 pub mod engine;
 pub mod error;
 pub mod indexer;
 pub mod mcp;
 pub mod scaffold;
 pub mod workers;
+
+pub use ai_dev::{
+    AiSdkPreview, ArenaModelOutput, ArenaModelTarget, ArenaRunInput, ArenaRunResult, EvalRunInput,
+    McpLabProbeInput, McpLabProbeResult, OtelTraceInspection,
+};
+pub use meerai_studio_core::ai_dev::{
+    A2aValidationReport, AiSdkTarget, DiffLine, DiffLineKind, McpAppSanitizedPayload,
+    McpBudgetAudit, McpToolBudgetEntry, McpToolSpec, OtelGenAiSpan, TraceFlamegraphSummary,
+};
 
 pub use engine::{
     CreateStudioProjectInput, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,

@@ -87,35 +87,30 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Prompt Arena',
         section: 'AI Dev',
         moduleId: 'ai_dev',
-        phaseLabel: 'Phase 4',
       ),
       StudioNavCategory(
         id: 'ai_eval_matrix',
         label: 'Eval Matrix',
         section: 'AI Dev',
         moduleId: 'ai_dev',
-        phaseLabel: 'Phase 4',
       ),
       StudioNavCategory(
         id: 'ai_agent_flows',
         label: 'Agent Flows & A2A',
         section: 'AI Dev',
         moduleId: 'ai_dev',
-        phaseLabel: 'Phase 4',
       ),
       StudioNavCategory(
         id: 'ai_traces',
         label: 'Traces',
         section: 'AI Dev',
         moduleId: 'ai_dev',
-        phaseLabel: 'Phase 4',
       ),
       StudioNavCategory(
         id: 'ai_mcp_lab',
         label: 'MCP Lab',
         section: 'AI Dev',
         moduleId: 'ai_dev',
-        phaseLabel: 'Phase 4',
       ),
     ]);
   }
@@ -198,7 +193,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: '2D & Sprites',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 3',
       ),
       StudioNavCategory(
         id: 'game_spine',

@@ -766,6 +766,436 @@ class StudioApiClient {
         )
         .toList(growable: false);
   }
+
+  Future<ArenaRunResult> runPromptArena(
+    String projectId, {
+    String? assetId,
+    String? rawPromptYaml,
+    Map<String, String> variables = const {},
+    required List<Map<String, dynamic>> models,
+    double? maxEvalCostUsd,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/arena/run',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawPromptYaml != null) 'rawPromptYaml': rawPromptYaml,
+          'variables': variables,
+          'models': models,
+          if (maxEvalCostUsd != null) 'maxEvalCostUsd': maxEvalCostUsd,
+        },
+      ),
+      'runPromptArena',
+    );
+    return ArenaRunResult.fromJson(json);
+  }
+
+  Future<StudioEvalRunInfo> runEvalSuite(
+    String projectId, {
+    String? suiteAssetId,
+    String? rawSuite,
+    String? gitRef,
+    required List<Map<String, dynamic>> models,
+    double? maxEvalCostUsd,
+    Map<String, String> mockOutputs = const {},
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/evals/run',
+        body: {
+          if (suiteAssetId != null) 'suiteAssetId': suiteAssetId,
+          if (rawSuite != null) 'rawSuite': rawSuite,
+          if (gitRef != null) 'gitRef': gitRef,
+          'models': models,
+          if (maxEvalCostUsd != null) 'maxEvalCostUsd': maxEvalCostUsd,
+          'mockOutputs': mockOutputs,
+        },
+      ),
+      'runEvalSuite',
+    );
+    return StudioEvalRunInfo.fromJson(json);
+  }
+
+  Future<List<StudioEvalRunInfo>> listEvalRuns(
+    String projectId, {
+    int limit = 50,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/evals?limit=$limit',
+      ),
+      'listEvalRuns',
+    );
+    final list = json['runs'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map(
+          (item) => StudioEvalRunInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<OtelTraceInfo> inspectOtelTrace(
+    String projectId,
+    String assetId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/traces/${Uri.encodeComponent(assetId)}',
+      ),
+      'inspectOtelTrace',
+    );
+    return OtelTraceInfo.fromJson(json);
+  }
+
+  Future<A2aValidationInfo> validateA2aCard(
+    String projectId, {
+    String? assetId,
+    String? rawCard,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/a2a/validate',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawCard != null) 'rawCard': rawCard,
+        },
+      ),
+      'validateA2aCard',
+    );
+    return A2aValidationInfo.fromJson(json);
+  }
+
+  Future<McpLabProbeInfo> probeMcpLab(
+    String projectId, {
+    String? assetId,
+    String? server,
+    int? tokenBudget,
+    List<Map<String, dynamic>> tools = const [],
+    String? appPayload,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/mcp-lab/probe',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (server != null) 'server': server,
+          if (tokenBudget != null) 'tokenBudget': tokenBudget,
+          'tools': tools,
+          if (appPayload != null) 'appPayload': appPayload,
+        },
+      ),
+      'probeMcpLab',
+    );
+    return McpLabProbeInfo.fromJson(json);
+  }
+
+  Future<AiSdkCodegenInfo> previewAiSdkCodegen(
+    String projectId, {
+    required String target,
+    String? assetId,
+    String? rawPromptYaml,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/codegen/preview',
+        body: {
+          'target': target,
+          if (assetId != null) 'assetId': assetId,
+          if (rawPromptYaml != null) 'rawPromptYaml': rawPromptYaml,
+        },
+      ),
+      'previewAiSdkCodegen',
+    );
+    return AiSdkCodegenInfo.fromJson(json);
+  }
+}
+
+class ArenaModelOutputInfo {
+  const ArenaModelOutputInfo({
+    required this.provider,
+    required this.model,
+    required this.outputText,
+    this.schemaValid,
+    required this.ttftMs,
+    required this.latencyMs,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.cacheReadTokens,
+    required this.costUsd,
+  });
+
+  final String provider;
+  final String model;
+  final String outputText;
+  final bool? schemaValid;
+  final int ttftMs;
+  final int latencyMs;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final double costUsd;
+
+  factory ArenaModelOutputInfo.fromJson(Map<String, dynamic> json) {
+    return ArenaModelOutputInfo(
+      provider: json['provider']?.toString() ?? '',
+      model: json['model']?.toString() ?? '',
+      outputText: json['outputText']?.toString() ?? '',
+      schemaValid: json['schemaValid'] as bool?,
+      ttftMs: (json['ttftMs'] as num?)?.toInt() ?? 0,
+      latencyMs: (json['latencyMs'] as num?)?.toInt() ?? 0,
+      inputTokens: (json['inputTokens'] as num?)?.toInt() ?? 0,
+      outputTokens: (json['outputTokens'] as num?)?.toInt() ?? 0,
+      cacheReadTokens: (json['cacheReadTokens'] as num?)?.toInt() ?? 0,
+      costUsd: (json['costUsd'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class ArenaRunResult {
+  const ArenaRunResult({
+    required this.promptId,
+    required this.renderedSystem,
+    required this.renderedUser,
+    required this.totalCostUsd,
+    required this.budgetStopped,
+    required this.outputs,
+  });
+
+  final String promptId;
+  final String renderedSystem;
+  final String renderedUser;
+  final double totalCostUsd;
+  final bool budgetStopped;
+  final List<ArenaModelOutputInfo> outputs;
+
+  factory ArenaRunResult.fromJson(Map<String, dynamic> json) {
+    return ArenaRunResult(
+      promptId: json['promptId']?.toString() ?? '',
+      renderedSystem: json['renderedSystem']?.toString() ?? '',
+      renderedUser: json['renderedUser']?.toString() ?? '',
+      totalCostUsd: (json['totalCostUsd'] as num?)?.toDouble() ?? 0.0,
+      budgetStopped: json['budgetStopped'] as bool? ?? false,
+      outputs: (json['outputs'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) =>
+                ArenaModelOutputInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioEvalRunInfo {
+  const StudioEvalRunInfo({
+    required this.id,
+    required this.projectId,
+    this.suiteAssetId,
+    this.gitRef,
+    required this.models,
+    required this.status,
+    required this.summaryJson,
+    this.totalCostUsd,
+    required this.startedAtMs,
+    this.completedAtMs,
+  });
+
+  final String id;
+  final String projectId;
+  final String? suiteAssetId;
+  final String? gitRef;
+  final List<String> models;
+  final String status;
+  final String summaryJson;
+  final double? totalCostUsd;
+  final int startedAtMs;
+  final int? completedAtMs;
+
+  factory StudioEvalRunInfo.fromJson(Map<String, dynamic> json) {
+    return StudioEvalRunInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      suiteAssetId: json['suiteAssetId']?.toString(),
+      gitRef: json['gitRef']?.toString(),
+      models: (json['models'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      status: json['status']?.toString() ?? 'queued',
+      summaryJson: json['summaryJson']?.toString() ?? '{}',
+      totalCostUsd: (json['totalCostUsd'] as num?)?.toDouble(),
+      startedAtMs: (json['startedAtMs'] as num?)?.toInt() ?? 0,
+      completedAtMs: (json['completedAtMs'] as num?)?.toInt(),
+    );
+  }
+}
+
+class OtelSpanInfo {
+  const OtelSpanInfo({
+    required this.traceId,
+    required this.spanId,
+    this.parentSpanId,
+    required this.name,
+    required this.startTimeMs,
+    required this.endTimeMs,
+    required this.attributes,
+  });
+
+  final String traceId;
+  final String spanId;
+  final String? parentSpanId;
+  final String name;
+  final int startTimeMs;
+  final int endTimeMs;
+  final Map<String, String> attributes;
+
+  factory OtelSpanInfo.fromJson(Map<String, dynamic> json) {
+    return OtelSpanInfo(
+      traceId: json['traceId']?.toString() ?? '',
+      spanId: json['spanId']?.toString() ?? '',
+      parentSpanId: json['parentSpanId']?.toString(),
+      name: json['name']?.toString() ?? '',
+      startTimeMs: (json['startTimeMs'] as num?)?.toInt() ?? 0,
+      endTimeMs: (json['endTimeMs'] as num?)?.toInt() ?? 0,
+      attributes: (json['attributes'] as Map<dynamic, dynamic>? ?? const {})
+          .map((k, v) => MapEntry(k.toString(), v.toString())),
+    );
+  }
+}
+
+class OtelTraceInfo {
+  const OtelTraceInfo({
+    required this.traceId,
+    required this.spanCount,
+    required this.totalDurationMs,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.cacheReadTokens,
+    required this.cacheHitPct,
+    required this.modelsUsed,
+    required this.spans,
+    required this.exportedJson,
+  });
+
+  final String traceId;
+  final int spanCount;
+  final int totalDurationMs;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final double cacheHitPct;
+  final List<String> modelsUsed;
+  final List<OtelSpanInfo> spans;
+  final String exportedJson;
+
+  factory OtelTraceInfo.fromJson(Map<String, dynamic> json) {
+    return OtelTraceInfo(
+      traceId: json['traceId']?.toString() ?? '',
+      spanCount: (json['spanCount'] as num?)?.toInt() ?? 0,
+      totalDurationMs: (json['totalDurationMs'] as num?)?.toInt() ?? 0,
+      inputTokens: (json['inputTokens'] as num?)?.toInt() ?? 0,
+      outputTokens: (json['outputTokens'] as num?)?.toInt() ?? 0,
+      cacheReadTokens: (json['cacheReadTokens'] as num?)?.toInt() ?? 0,
+      cacheHitPct: (json['cacheHitPct'] as num?)?.toDouble() ?? 0.0,
+      modelsUsed: (json['modelsUsed'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      spans: (json['spans'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => OtelSpanInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      exportedJson: json['exportedJson']?.toString() ?? '{}',
+    );
+  }
+}
+
+class A2aValidationInfo {
+  const A2aValidationInfo({
+    required this.valid,
+    required this.errors,
+    required this.warnings,
+  });
+
+  final bool valid;
+  final List<String> errors;
+  final List<String> warnings;
+
+  factory A2aValidationInfo.fromJson(Map<String, dynamic> json) {
+    return A2aValidationInfo(
+      valid: json['valid'] as bool? ?? false,
+      errors: (json['errors'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      warnings: (json['warnings'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
+}
+
+class McpLabProbeInfo {
+  const McpLabProbeInfo({
+    required this.server,
+    required this.totalEstimatedTokens,
+    required this.tokenBudget,
+    required this.withinBudget,
+    required this.flaggedTools,
+    this.sanitizedAppPayload,
+    required this.strippedItems,
+    required this.truncated,
+  });
+
+  final String server;
+  final int totalEstimatedTokens;
+  final int tokenBudget;
+  final bool withinBudget;
+  final List<String> flaggedTools;
+  final String? sanitizedAppPayload;
+  final int strippedItems;
+  final bool truncated;
+
+  factory McpLabProbeInfo.fromJson(Map<String, dynamic> json) {
+    return McpLabProbeInfo(
+      server: json['server']?.toString() ?? '',
+      totalEstimatedTokens: (json['totalEstimatedTokens'] as num?)?.toInt() ?? 0,
+      tokenBudget: (json['tokenBudget'] as num?)?.toInt() ?? 0,
+      withinBudget: json['withinBudget'] as bool? ?? false,
+      flaggedTools: (json['flaggedTools'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      sanitizedAppPayload: json['sanitizedAppPayload']?.toString(),
+      strippedItems: (json['strippedItems'] as num?)?.toInt() ?? 0,
+      truncated: json['truncated'] as bool? ?? false,
+    );
+  }
+}
+
+class AiSdkCodegenInfo {
+  const AiSdkCodegenInfo({
+    required this.target,
+    required this.promptId,
+    required this.code,
+  });
+
+  final String target;
+  final String promptId;
+  final String code;
+
+  factory AiSdkCodegenInfo.fromJson(Map<String, dynamic> json) {
+    return AiSdkCodegenInfo(
+      target: json['target']?.toString() ?? '',
+      promptId: json['promptId']?.toString() ?? '',
+      code: json['code']?.toString() ?? '',
+    );
+  }
 }
 
 class StudioIndexSummaryInfo {

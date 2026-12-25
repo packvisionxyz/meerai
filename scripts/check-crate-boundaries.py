@@ -12,7 +12,7 @@ ONLY = {
     "meerai-commands": frozenset(),
     "meerai-protocol": frozenset({"serde"}),
     "meerai-client-core": frozenset({"comrak", "meerai-commands", "serde", "serde_json"}),
-    "meerai-studio-core": frozenset({"serde", "serde_json", "thiserror", "sha2"}),
+    "meerai-studio-core": frozenset({"serde", "serde_json", "serde_yaml", "regex", "thiserror", "sha2"}),
 }
 FORBID = {
     "meerai-tui": frozenset({

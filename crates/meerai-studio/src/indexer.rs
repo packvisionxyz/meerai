@@ -8,6 +8,10 @@ use meerai_store::{
     StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEdgeRelation, StudioParseState,
     StudioProjectPatch, UpsertStudioAsset,
 };
+use meerai_studio_core::ai_dev::{
+    audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
+    parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
+};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
 use meerai_studio_core::kernel::{MAX_ASSET_BYTES, parse_manifest, sha256_hex};
 use meerai_studio_core::sprite::{
@@ -661,6 +665,127 @@ fn inspect_asset(
                 edges,
             )
         }
+        StudioAssetKind::PromptSpec => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_prompt_yaml(s).map_err(|e| e.to_string()))
+        {
+            Ok(spec) => (
+                serde_json::json!({
+                    "id": spec.id,
+                    "name": spec.name,
+                    "variableCount": spec.variables.len(),
+                    "hasSchema": spec.output_schema.is_some(),
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::EvalSuite => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_eval_suite(s).map_err(|e| e.to_string()))
+        {
+            Ok(suite) => (
+                serde_json::json!({
+                    "id": suite.id,
+                    "testCount": suite.tests.len(),
+                    "maxEvalCostUsd": suite.max_eval_cost_usd,
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::OtelTrace => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_otel_trace(s).map_err(|e| e.to_string()))
+        {
+            Ok(trace) => {
+                let summary = summarize_otel_trace(&trace);
+                (
+                    serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_string()),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                )
+            }
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::A2aCard => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_a2a_card(s).map_err(|e| e.to_string()))
+        {
+            Ok(card) => {
+                let report = validate_a2a_card(&card);
+                let state = if report.valid {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                };
+                (
+                    serde_json::json!({
+                        "name": card.name,
+                        "version": card.version,
+                        "skillCount": card.skills.len(),
+                    })
+                    .to_string(),
+                    serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
+                    state,
+                    edges,
+                )
+            }
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::McpSpec => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_mcp_spec(s).map_err(|e| e.to_string()))
+        {
+            Ok(spec) => {
+                let audit = audit_mcp_tool_budgets(&spec);
+                let state = if audit.within_budget {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                };
+                (
+                    serde_json::to_string(&audit).unwrap_or_else(|_| "{}".to_string()),
+                    serde_json::to_string(&audit.flagged_tools)
+                        .unwrap_or_else(|_| "[]".to_string()),
+                    state,
+                    edges,
+                )
+            }
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
         _ => (
             "{}".to_string(),
             "[]".to_string(),

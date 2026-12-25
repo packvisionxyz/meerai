@@ -5,7 +5,12 @@ import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/studio_mcp_vault_panel.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/agent_trace_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
+import 'package:meerai_desktop/features/studio/viewports/eval_matrix_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/mcp_lab_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
@@ -308,5 +313,150 @@ void main() {
     expect(find.byKey(const Key('sprite-zoom-dropdown')), findsOneWidget);
     expect(find.byKey(const Key('sprite-slice-btn')), findsOneWidget);
     expect(find.byKey(const Key('sprite-pack-btn')), findsOneWidget);
+  });
+
+  testWidgets('AI Dev viewports render arena, eval matrix, a2a, trace flamegraph, and mcp lab', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: PromptArenaView(
+            client: null,
+            projectId: 'p1',
+            initialResult: ArenaRunResult(
+              promptId: 'triage',
+              renderedSystem: 'sys',
+              renderedUser: 'user',
+              totalCostUsd: 0.06,
+              budgetStopped: true,
+              outputs: [
+                ArenaModelOutputInfo(
+                  provider: 'openai',
+                  model: 'gpt-5',
+                  outputText: 'ok',
+                  ttftMs: 80,
+                  latencyMs: 220,
+                  inputTokens: 12,
+                  outputTokens: 4,
+                  cacheReadTokens: 0,
+                  costUsd: 0.03,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Budget cap reached — partial results'), findsOneWidget);
+    expect(find.text('openai/gpt-5'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: EvalMatrixView(
+            client: null,
+            projectId: 'p1',
+            initialRuns: [
+              StudioEvalRunInfo(
+                id: 'seval_1',
+                projectId: 'p1',
+                gitRef: 'HEAD',
+                models: ['openai/gpt-5'],
+                status: 'completed',
+                summaryJson: '{}',
+                totalCostUsd: 0.01,
+                startedAtMs: 1,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-eval-run-seval_1')), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: AgentFlowView(
+            client: null,
+            projectId: 'p1',
+            initialValidation: A2aValidationInfo(
+              valid: true,
+              errors: [],
+              warnings: [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Valid A2A Card'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: AgentTraceView(
+            client: null,
+            projectId: 'p1',
+            assets: [],
+            initialTrace: OtelTraceInfo(
+              traceId: 't1',
+              spanCount: 1,
+              totalDurationMs: 200,
+              inputTokens: 100,
+              outputTokens: 20,
+              cacheReadTokens: 25,
+              cacheHitPct: 20.0,
+              modelsUsed: ['gpt-5'],
+              spans: [
+                OtelSpanInfo(
+                  traceId: 't1',
+                  spanId: 's1',
+                  name: 'gen_ai.chat',
+                  startTimeMs: 0,
+                  endTimeMs: 200,
+                  attributes: {},
+                ),
+              ],
+              exportedJson: '{}',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-trace-span-s1')), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: McpLabView(
+            client: null,
+            projectId: 'p1',
+            initialProbe: McpLabProbeInfo(
+              server: 'lab',
+              totalEstimatedTokens: 120,
+              tokenBudget: 1000,
+              withinBudget: true,
+              flaggedTools: [],
+              sanitizedAppPayload: '<div>safe</div>',
+              strippedItems: 1,
+              truncated: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Within Budget'), findsOneWidget);
+    expect(find.text('<div>safe</div>'), findsOneWidget);
   });
 }
