@@ -526,40 +526,53 @@ class _CustomSubagentsSection extends StatelessWidget {
           ),
         ),
         for (final item in raw)
-          SettingsRow(
-            title: item['id']?.toString() ?? 'subagent',
-            subtitle: item['description']?.toString(),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AppSwitch(
-                  value: item['enabled'] != false,
-                  onChanged: (v) => controller.toggleWorkspaceSubagent(
-                    item['id']?.toString() ?? '',
-                    v,
-                  ),
+          Builder(
+            builder: (context) {
+              final isBuiltin =
+                  item['builtin'] == true || item['editable'] == false;
+              return SettingsRow(
+                title: item['id']?.toString() ?? 'subagent',
+                subtitle: item['description']?.toString(),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isBuiltin) ...[
+                      const StatusBadge(label: 'Built-in'),
+                      const SizedBox(width: 8),
+                    ],
+                    AppSwitch(
+                      value: item['enabled'] != false,
+                      onChanged: (v) => controller.toggleWorkspaceSubagent(
+                        item['id']?.toString() ?? '',
+                        v,
+                      ),
+                    ),
+                    if (!isBuiltin) ...[
+                      IconButton(
+                        tooltip: 'Edit subagent',
+                        onPressed: () => _showDialog(context, item),
+                        icon: const Icon(Icons.edit_outlined, size: 15),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete subagent',
+                        onPressed: () async {
+                          final id = item['id']?.toString() ?? '';
+                          final ok = await showConfirmDialog(
+                            context,
+                            title: 'Delete subagent?',
+                            message: 'Delete subagent "$id"?',
+                            confirmLabel: 'Delete',
+                            destructive: true,
+                          );
+                          if (ok) await controller.deleteWorkspaceSubagent(id);
+                        },
+                        icon: const Icon(Icons.delete_outline, size: 15),
+                      ),
+                    ],
+                  ],
                 ),
-                IconButton(
-                  tooltip: 'Edit subagent',
-                  onPressed: () => _showDialog(context, item),
-                  icon: const Icon(Icons.edit_outlined, size: 15),
-                ),
-                IconButton(
-                  tooltip: 'Delete subagent',
-                  onPressed: () async {
-                    final id = item['id']?.toString() ?? '';
-                    final ok = await showConfirmDialog(
-                      context,
-                      title: 'Delete subagent?',
-                      message: 'Delete subagent "$id"?',
-                      confirmLabel: 'Delete',
-                    );
-                    if (ok) await controller.deleteWorkspaceSubagent(id);
-                  },
-                  icon: const Icon(Icons.delete_outline, size: 15),
-                ),
-              ],
-            ),
+              );
+            },
           ),
       ],
     );

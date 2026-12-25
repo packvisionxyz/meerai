@@ -133,6 +133,7 @@ pub enum TrustTargetKind {
     Tools,
     Crons,
     Connectors,
+    HubYml,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

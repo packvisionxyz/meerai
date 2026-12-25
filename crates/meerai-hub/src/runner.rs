@@ -36,8 +36,9 @@ use crate::audit::{
     ACTION_RUN_CONTINUE, ACTION_RUN_DELETE, ACTION_RUN_DISMISS, ACTION_RUN_START, ACTION_RUN_STOP,
     ACTION_TRIGGER_CREATE, ACTION_TRIGGER_DELETE, ACTION_TRIGGER_TOKEN, ACTION_TRIGGER_UPDATE,
     ACTION_WEBHOOK_INGEST, ACTION_WORKER_SPAWN, ACTION_WORKSPACE_HOLD, ACTION_WORKSPACE_LINK,
-    ACTION_WORKSPACE_REGISTER, ACTION_WORKSPACE_REMOVE, ACTION_WORKSPACE_TRUST, AuditEvent,
-    TARGET_AGENT, TARGET_RUN, TARGET_SESSION, TARGET_TRIGGER, TARGET_WORKSPACE,
+    ACTION_WORKSPACE_REGISTER, ACTION_WORKSPACE_REMOVE, ACTION_WORKSPACE_TRUST,
+    ACTION_WORKSPACE_UNTRUST, AuditEvent, TARGET_AGENT, TARGET_RUN, TARGET_SESSION, TARGET_TRIGGER,
+    TARGET_WORKSPACE,
 };
 use crate::blueprint::{
     ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
@@ -45,8 +46,10 @@ use crate::blueprint::{
 };
 use crate::discovery::{
     canonicalize_workspace, default_orchestrator_name, inspect_workspace,
-    resolve_stored_workspace_path, trust_workspace_hooks_in_store, trust_workspace_mcp_in_store,
-    trust_workspace_tools_in_store,
+    resolve_stored_workspace_path, trust_workspace_hooks_in_store,
+    trust_workspace_hub_yml_in_store, trust_workspace_mcp_in_store, trust_workspace_tools_in_store,
+    untrust_workspace_hooks_in_store, untrust_workspace_hub_yml_in_store,
+    untrust_workspace_mcp_in_store, untrust_workspace_tools_in_store,
 };
 use crate::dto::{
     AmendRunRequest, AnswerQuestionRequest, BlueprintImportResponse, ConnectorActionRequest,
@@ -88,7 +91,8 @@ use crate::workspace_config::{
     CronRuntimeState, WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow,
     WorkspaceCronConfig, cron_runtime_key, load_cron_runtime_map, load_workspace_config,
     save_cron_runtime_map, save_workspace_config, trust_workspace_config_settings_in_store,
-    trust_workspace_crons_in_store, workspace_config_path, workspace_config_settings_is_trusted,
+    trust_workspace_crons_in_store, untrust_workspace_crons_in_store, workspace_config_path,
+    workspace_config_settings_is_trusted,
 };
 use crate::worktree::remove_agent_worktree;
 
@@ -1071,12 +1075,66 @@ impl HubRunner {
                     .map_err(|err| HubError::BadRequest(err.to_string()))?;
                 self.reload_connector_workspace(&canonical);
             }
+            TrustTargetKind::HubYml => {
+                trust_workspace_hub_yml_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
         }
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
         self.record_audit(
             AuditEvent::operator(ACTION_WORKSPACE_TRUST)
+                .workspace(canonical.clone())
+                .target(TARGET_WORKSPACE, canonical.clone())
+                .detail(kind.as_str()),
+        );
+        self.list_workspaces()?
+            .into_iter()
+            .find(|item| item.workspace == canonical)
+            .ok_or_else(|| HubError::NotFound(format!("workspace {canonical} not found")))
+    }
+
+    pub fn untrust_workspace(
+        &self,
+        workspace: &str,
+        kind: TrustTargetKind,
+    ) -> Result<WorkspaceOverviewDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let path = Path::new(&canonical);
+        match kind {
+            TrustTargetKind::Mcp => {
+                untrust_workspace_mcp_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Hooks => {
+                untrust_workspace_hooks_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Tools => {
+                untrust_workspace_tools_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Crons => {
+                untrust_workspace_crons_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+            TrustTargetKind::Connectors => {
+                crate::connector::untrust_workspace_connectors_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+                self.reload_connector_workspace(&canonical);
+            }
+            TrustTargetKind::HubYml => {
+                untrust_workspace_hub_yml_in_store(path, &self.store)
+                    .map_err(|err| HubError::BadRequest(err.to_string()))?;
+            }
+        }
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.record_audit(
+            AuditEvent::operator(ACTION_WORKSPACE_UNTRUST)
                 .workspace(canonical.clone())
                 .target(TARGET_WORKSPACE, canonical.clone())
                 .detail(kind.as_str()),

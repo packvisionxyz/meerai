@@ -37,13 +37,13 @@ use crate::discovery::{
 use crate::dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, HubDirPermissionDto, HubSseEvent,
-    HubWorkspaceDirDto, SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
-    StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
-    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
-    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
-    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
-    WorkspaceMcpTransportKind, WorkspaceSubagentItemDto, WorkspaceToolCategory,
-    WorkspaceToolEffect, WorkspaceToolItemDto,
+    HubWorkspaceDirDto, ReconnectWorkspaceMcpRequest, SaveWorkspaceMcpCredentialsRequest,
+    StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest,
+    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest,
+    UpdateWorkspaceModelsRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
+    UpsertWorkspaceToolRequest, WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
+    WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceSubagentItemDto,
+    WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 use crate::error::HubError;
 use crate::runner::HubRunner;
@@ -1026,12 +1026,47 @@ impl HubRunner {
         self.secrets
             .delete_credential(&vault_key)
             .map_err(HubError::Internal)?;
+        let _ = self
+            .store
+            .mcp_cache()
+            .delete_server_tools(&canonical, &name);
         self.opener.invalidate_mcp(Path::new(&canonical)).await;
         self.emit_sse(HubSseEvent::McpOauthResolved {
             workspace: canonical.clone(),
             server: name,
             status: "cleared".to_string(),
         });
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
+    pub async fn reconnect_workspace_mcp(
+        &self,
+        req: ReconnectWorkspaceMcpRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let ws_path = Path::new(&canonical);
+        let (config, mcp_hash, _, _) = load_workspace_only_config(ws_path);
+        if !self.workspace_mcp_is_trusted(ws_path, mcp_hash.as_deref()) {
+            return Err(HubError::Forbidden(
+                "workspace MCP configuration is not trusted yet; approve MCP trust before reconnecting"
+                    .to_string(),
+            ));
+        }
+        let target = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(name) = target {
+            if !config.servers.iter().any(|s| s.name == name) {
+                return Err(HubError::NotFound(format!("MCP server '{name}' not found")));
+            }
+            let _ = self.store.mcp_cache().delete_server_tools(&canonical, name);
+        } else {
+            let _ = self.store.mcp_cache().delete_workspace_tools(&canonical);
+        }
+        self.opener.invalidate_mcp(ws_path).await;
+        let _ = self.opener.mcp_reload(ws_path).await;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });

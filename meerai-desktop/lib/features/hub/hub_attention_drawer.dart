@@ -38,7 +38,7 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
     if (_ackingAll) return;
     setState(() => _ackingAll = true);
     try {
-      await widget.controller.ackAllNotifications();
+      await widget.controller.ackAllNotifications(allWorkspaces: true);
     } finally {
       if (mounted) setState(() => _ackingAll = false);
     }
@@ -48,11 +48,11 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Clear notifications?',
-      message: 'Remove all notifications for this workspace?',
+      message: 'Remove all notifications across all workspaces?',
       confirmLabel: 'Clear',
     );
     if (!confirmed || !mounted) return;
-    await widget.controller.clearNotifications();
+    await widget.controller.clearNotifications(allWorkspaces: true);
   }
 
   String _workspaceName(String path) {

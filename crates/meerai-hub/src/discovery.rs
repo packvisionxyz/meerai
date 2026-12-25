@@ -400,6 +400,93 @@ pub fn trust_workspace_hooks_in_store(
     Ok(changed)
 }
 
+pub fn trust_workspace_hub_yml_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let hub_yml_path = workspace.join(".meerai").join("hub.yml");
+    let Some(hash) = file_sha256(&hub_yml_path) else {
+        return Ok(false);
+    };
+    let key = canonical_trust_key(workspace);
+    let mut map: std::collections::BTreeMap<String, String> =
+        store.config().get(HUB_BLUEPRINTS_KEY)?.unwrap_or_default();
+    let changed = map.get(&key).map(String::as_str) != Some(hash.as_str());
+    if changed {
+        map.insert(key, hash);
+        store.config().set(HUB_BLUEPRINTS_KEY, &map)?;
+    }
+    Ok(changed)
+}
+
+pub fn untrust_workspace_mcp_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let mut settings = meerai_common::settings::load_user_settings(store).unwrap_or_default();
+    let Some(mcp) = settings.mcp.as_mut() else {
+        return Ok(false);
+    };
+    let changed = mcp.revoke_project(workspace);
+    if changed {
+        meerai_common::settings::save_user_settings(store, &settings)?;
+    }
+    Ok(changed)
+}
+
+pub fn untrust_workspace_hooks_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let mut settings = meerai_common::settings::load_user_settings(store).unwrap_or_default();
+    let Some(hooks) = settings.hooks.as_mut() else {
+        return Ok(false);
+    };
+    let changed =
+        meerai_common::hooks::remove_trusted_project(&mut hooks.trusted_projects, workspace);
+    if changed {
+        meerai_common::settings::save_user_settings(store, &settings)?;
+    }
+    Ok(changed)
+}
+
+pub fn untrust_workspace_tools_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let ws_key = canonical_trust_key(workspace);
+    let mut map: std::collections::BTreeMap<String, String> = store
+        .config()
+        .get(HUB_TRUSTED_TOOLS_KEY)?
+        .unwrap_or_default();
+    let changed = map.remove(&ws_key).is_some();
+    if changed {
+        store.config().set(HUB_TRUSTED_TOOLS_KEY, &map)?;
+    }
+    Ok(changed)
+}
+
+pub fn untrust_workspace_hub_yml_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let ws_key = canonical_trust_key(workspace);
+    let raw_key = workspace
+        .to_string_lossy()
+        .trim_end_matches(['/', '\\'])
+        .to_string();
+    let mut map: std::collections::BTreeMap<String, String> =
+        store.config().get(HUB_BLUEPRINTS_KEY)?.unwrap_or_default();
+    let mut changed = map.remove(&ws_key).is_some();
+    if raw_key != ws_key {
+        changed |= map.remove(&raw_key).is_some();
+    }
+    if changed {
+        store.config().set(HUB_BLUEPRINTS_KEY, &map)?;
+    }
+    Ok(changed)
+}
+
 pub fn trust_workspace_mcp(workspace: &Path, config_dir: Option<&Path>) -> Result<bool> {
     let mcp_path = workspace.join(MCP_CONFIG_FILE);
     if mcp_path.is_file() {

@@ -1398,11 +1398,11 @@ void main() {
       await tester.tap(find.text('Reply'));
       await tester.pumpAndSettle();
       expect(api.answers.length, 1);
-      expect(api.answers.first.length, 2);
+      expect(api.answers.first?.length, 2);
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      expect(api.answers.last, isEmpty);
+      expect(api.answers.last, isNull);
     },
   );
 }
@@ -1425,13 +1425,13 @@ class _EnvRecordingHubClient extends FakeHubApiClient {
 class _QuestionRecordingHubClient extends FakeHubApiClient {
   _QuestionRecordingHubClient({required super.target});
 
-  final List<List<Map<String, dynamic>>> answers = [];
+  final List<List<Map<String, dynamic>>?> answers = [];
 
   @override
   Future<void> answerQuestion(
     String sessionId,
     String requestId,
-    List<Map<String, dynamic>> nextAnswers, {
+    List<Map<String, dynamic>>? nextAnswers, {
     bool rerun = false,
     String? prompt,
   }) async {

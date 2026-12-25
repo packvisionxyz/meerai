@@ -218,6 +218,7 @@ pub enum TrustTargetKind {
     Tools,
     Crons,
     Connectors,
+    HubYml,
 }
 
 impl TrustTargetKind {
@@ -228,6 +229,7 @@ impl TrustTargetKind {
             Self::Tools => "tools",
             Self::Crons => "crons",
             Self::Connectors => "connectors",
+            Self::HubYml => "hub_yml",
         }
     }
 }
@@ -1276,6 +1278,13 @@ pub struct SaveWorkspaceMcpCredentialsRequest {
 pub struct ClearWorkspaceMcpAuthRequest {
     pub workspace: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectWorkspaceMcpRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

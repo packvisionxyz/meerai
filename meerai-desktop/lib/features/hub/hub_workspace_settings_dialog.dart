@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_errors.dart';
 import '../../theme/app_theme.dart';
@@ -642,107 +644,6 @@ class _IntegrationsTrustTab extends StatelessWidget {
 
   final HubController controller;
 
-  Future<void> _openMcpDialog(
-    BuildContext context, [
-    Map<String, dynamic>? existing,
-  ]) async {
-    final nameCtrl = TextEditingController(
-      text: existing?['name']?.toString() ?? '',
-    );
-    final urlCtrl = TextEditingController(
-      text: existing?['url']?.toString() ?? '',
-    );
-    final cmdCtrl = TextEditingController(
-      text: existing?['command']?.toString() ?? '',
-    );
-    final argsCtrl = TextEditingController(
-      text: (existing?['args'] is List)
-          ? (existing!['args'] as List).join(' ')
-          : '',
-    );
-    String transport = existing?['transport']?.toString() ??
-        (existing?['url'] != null ? 'http' : 'stdio');
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(existing == null ? 'Add MCP server' : 'Edit MCP server'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                readOnly: existing != null,
-                decoration: const InputDecoration(labelText: 'Name'),
-              ),
-              const SizedBox(height: 8),
-              Select<String>(
-                value: transport,
-                options: const [
-                  SelectOption(value: 'http', label: 'HTTP / SSE'),
-                  SelectOption(value: 'stdio', label: 'Stdio command'),
-                ],
-                onChanged: (v) {
-                  if (v != null) setLocal(() => transport = v);
-                },
-              ),
-              const SizedBox(height: 8),
-              if (transport == 'http')
-                TextField(
-                  controller: urlCtrl,
-                  decoration: const InputDecoration(labelText: 'Server URL'),
-                )
-              else ...[
-                TextField(
-                  controller: cmdCtrl,
-                  decoration: const InputDecoration(labelText: 'Command'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: argsCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Arguments (space-separated)',
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(true),
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
-    final name = nameCtrl.text.trim();
-    final url = urlCtrl.text.trim();
-    final cmd = cmdCtrl.text.trim();
-    final args = argsCtrl.text
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
-    nameCtrl.dispose();
-    urlCtrl.dispose();
-    cmdCtrl.dispose();
-    argsCtrl.dispose();
-    if (saved != true || name.isEmpty) return;
-    await controller.upsertMcp({
-      'name': name,
-      'transport': transport,
-      if (transport == 'http') 'url': url,
-      if (transport == 'stdio') 'command': cmd,
-      if (transport == 'stdio' && args.isNotEmpty) 'args': args,
-      'enabled': existing?['enabled'] != false,
-    });
-  }
-
   Future<void> _openToolDialog(
     BuildContext context, [
     Map<String, dynamic>? existing,
@@ -805,35 +706,6 @@ class _IntegrationsTrustTab extends StatelessWidget {
       'command': cmd,
       'enabled': existing?['enabled'] != false,
     });
-  }
-
-  Future<void> _openMcpCredsDialog(BuildContext context, String name) async {
-    final bearerCtrl = TextEditingController();
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text('Credentials for $name'),
-        content: TextField(
-          controller: bearerCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Bearer token'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    final token = bearerCtrl.text.trim();
-    bearerCtrl.dispose();
-    if (saved != true || token.isEmpty) return;
-    await controller.saveMcpCredentials(name, bearerToken: token);
   }
 
   Future<void> _openConnectorEditDialog(
@@ -942,6 +814,18 @@ class _IntegrationsTrustTab extends StatelessWidget {
     final catalog = controller.catalog;
     final rawMcps = catalog?.rawMcpServers ?? const [];
     final rawTools = catalog?.rawTools ?? const [];
+    final customTools = rawTools
+        .where(
+          (t) =>
+              t['category']?.toString() == 'custom' || t['editable'] == true,
+        )
+        .toList(growable: false);
+    final builtinTools = rawTools
+        .where(
+          (t) =>
+              t['category']?.toString() != 'custom' && t['editable'] != true,
+        )
+        .toList(growable: false);
     final rawConnectors = catalog?.rawConnectors ?? const [];
     final rawPacks = catalog?.rawConnectorPacks ?? const [];
     final links = controller.workspaceLinks;
@@ -1003,90 +887,12 @@ class _IntegrationsTrustTab extends StatelessWidget {
         SettingsGroup(
           title: 'Connected Tools / MCP (${rawMcps.length})',
           children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => _openMcpDialog(context),
-                  icon: const Icon(Icons.add, size: 14),
-                  label: const Text('Add MCP server'),
-                ),
-              ),
-            ),
-            if (rawMcps.isEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Text(
-                  'No external tool servers configured.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              )
-            else
-              for (final srv in rawMcps)
-                Builder(
-                  builder: (context) {
-                    final name = srv['name']?.toString() ?? 'mcp';
-                    final enabled = srv['enabled'] != false;
-                    return SettingsRow(
-                      title: name,
-                      subtitle: srv['url']?.toString() ??
-                          srv['command']?.toString(),
-                      trailing: Wrap(
-                        spacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          IconButton(
-                            tooltip: 'Set bearer token',
-                            onPressed: () => _openMcpCredsDialog(context, name),
-                            icon: const Icon(Icons.key_outlined, size: 15),
-                          ),
-                          IconButton(
-                            tooltip: 'Clear auth',
-                            onPressed: () async {
-                              final ok = await showConfirmDialog(
-                                context,
-                                title: 'Clear MCP auth?',
-                                message: 'Clear saved auth for "$name"?',
-                                confirmLabel: 'Clear',
-                              );
-                              if (ok) await controller.clearMcpAuth(name);
-                            },
-                            icon: const Icon(Icons.link_off_outlined, size: 15),
-                          ),
-                          IconButton(
-                            tooltip: 'Edit MCP server',
-                            onPressed: () => _openMcpDialog(context, srv),
-                            icon: const Icon(Icons.edit_outlined, size: 15),
-                          ),
-                          AppSwitch(
-                            value: enabled,
-                            onChanged: (v) => controller.toggleMcp(name, v),
-                          ),
-                          IconButton(
-                            tooltip: 'Delete MCP server',
-                            onPressed: () async {
-                              final ok = await showConfirmDialog(
-                                context,
-                                title: 'Delete MCP server?',
-                                message: 'Delete "$name"?',
-                                confirmLabel: 'Delete',
-                              );
-                              if (ok) await controller.deleteMcp(name);
-                            },
-                            icon: const Icon(Icons.delete_outline, size: 15),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+            HubMcpSection(controller: controller),
           ],
         ),
         const SizedBox(height: 20),
         SettingsGroup(
-          title: 'Custom Tools (${rawTools.length})',
+          title: 'Custom Tools (${customTools.length})',
           children: [
             Padding(
               padding: const EdgeInsets.all(12),
@@ -1100,7 +906,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
                 ),
               ),
             ),
-            if (rawTools.isEmpty)
+            if (customTools.isEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: Text(
@@ -1109,10 +915,11 @@ class _IntegrationsTrustTab extends StatelessWidget {
                 ),
               )
             else
-              for (final tool in rawTools)
+              for (final tool in customTools)
                 Builder(
                   builder: (context) {
                     final id = tool['id']?.toString() ?? 'tool';
+                    final toggleName = tool['name']?.toString() ?? 'custom-$id';
                     return SettingsRow(
                       title: id,
                       subtitle: tool['description']?.toString() ??
@@ -1128,7 +935,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
                           AppSwitch(
                             value: tool['enabled'] != false,
                             onChanged: (v) =>
-                                controller.toggleWorkspaceTool(id, v),
+                                controller.toggleWorkspaceTool(toggleName, v),
                           ),
                           IconButton(
                             tooltip: 'Delete tool',
@@ -1152,6 +959,30 @@ class _IntegrationsTrustTab extends StatelessWidget {
                 ),
           ],
         ),
+        if (builtinTools.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          SettingsGroup(
+            title: 'Built-in Tools (${builtinTools.length})',
+            children: [
+              for (final tool in builtinTools)
+                Builder(
+                  builder: (context) {
+                    final id = tool['id']?.toString() ?? 'tool';
+                    final toggleName = tool['name']?.toString() ?? id;
+                    return SettingsRow(
+                      title: id,
+                      subtitle: tool['description']?.toString(),
+                      trailing: AppSwitch(
+                        value: tool['enabled'] != false,
+                        onChanged: (v) =>
+                            controller.toggleWorkspaceTool(toggleName, v),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 20),
         SettingsGroup(
           title: 'Connectors (${rawConnectors.length})',
@@ -1310,6 +1141,958 @@ class _IntegrationsTrustTab extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+class HubMcpSection extends StatefulWidget {
+  const HubMcpSection({super.key, required this.controller});
+
+  final HubController controller;
+
+  @override
+  State<HubMcpSection> createState() => _HubMcpSectionState();
+}
+
+class _PendingMcpOAuth {
+  const _PendingMcpOAuth({
+    required this.data,
+    required this.initialResolvedSeq,
+    required this.wasAuthenticated,
+  });
+
+  final Map<String, dynamic> data;
+  final int initialResolvedSeq;
+  final bool wasAuthenticated;
+}
+
+class _HubMcpSectionState extends State<HubMcpSection> {
+  final Set<String> _expandedServers = {};
+  final Map<String, String> _toolFilters = {};
+  final Map<String, _PendingMcpOAuth> _pendingOAuth = {};
+  final Map<String, TextEditingController> _oauthCallbackCtrls = {};
+  final Set<String> _reconnectingServers = {};
+  final Set<String> _busyOAuth = {};
+  Timer? _oauthPollTimer;
+  bool _pollingCatalog = false;
+  bool _reconnectingAll = false;
+  bool _approvingTrust = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncPendingOAuth);
+  }
+
+  @override
+  void didUpdateWidget(covariant HubMcpSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncPendingOAuth);
+      widget.controller.addListener(_syncPendingOAuth);
+      _syncPendingOAuth();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncPendingOAuth);
+    _oauthPollTimer?.cancel();
+    for (final ctrl in _oauthCallbackCtrls.values) {
+      ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  void _ensureOAuthPollTimer() {
+    if (_pendingOAuth.isEmpty || _oauthPollTimer != null) return;
+    _oauthPollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      _pollCatalogForOAuth,
+    );
+  }
+
+  void _stopOAuthPollTimerIfIdle() {
+    if (_pendingOAuth.isEmpty) {
+      _oauthPollTimer?.cancel();
+      _oauthPollTimer = null;
+    }
+  }
+
+  Future<void> _pollCatalogForOAuth(Timer timer) async {
+    if (!mounted || _pendingOAuth.isEmpty) {
+      timer.cancel();
+      _oauthPollTimer = null;
+      return;
+    }
+    if (_pollingCatalog) return;
+    _pollingCatalog = true;
+    try {
+      await widget.controller.refreshCatalog();
+    } finally {
+      _pollingCatalog = false;
+    }
+  }
+
+  String? _serverAuthStatus(String name) {
+    final rawMcps = widget.controller.catalog?.rawMcpServers ?? const [];
+    for (final srv in rawMcps) {
+      if (srv['name']?.toString() == name) {
+        return srv['auth_status']?.toString();
+      }
+    }
+    return null;
+  }
+
+  void _syncPendingOAuth() {
+    if (_pendingOAuth.isEmpty) {
+      _stopOAuthPollTimerIfIdle();
+      return;
+    }
+    final resolved = <String>[];
+    for (final entry in _pendingOAuth.entries) {
+      final name = entry.key;
+      final pending = entry.value;
+      final seq = widget.controller.mcpOAuthResolutionSeq(name);
+      final status = widget.controller.mcpOAuthResolutionStatus(name);
+      final authStatus = _serverAuthStatus(name);
+      final resolvedViaEvent =
+          seq > pending.initialResolvedSeq && status != 'failed';
+      final resolvedViaStatus =
+          !pending.wasAuthenticated &&
+          (authStatus == 'authenticated' || authStatus == 'ready');
+      if (resolvedViaEvent || resolvedViaStatus) {
+        resolved.add(name);
+      }
+    }
+    if (resolved.isEmpty) return;
+    for (final name in resolved) {
+      _pendingOAuth.remove(name);
+      _oauthCallbackCtrls[name]?.clear();
+    }
+    _stopOAuthPollTimerIfIdle();
+    if (mounted) setState(() {});
+  }
+
+  void _dismissPendingOAuth(String name) {
+    _pendingOAuth.remove(name);
+    _oauthCallbackCtrls[name]?.clear();
+    _stopOAuthPollTimerIfIdle();
+    if (mounted) setState(() {});
+  }
+
+  TextEditingController _callbackCtrlFor(String name) {
+    return _oauthCallbackCtrls.putIfAbsent(name, TextEditingController.new);
+  }
+
+  Future<void> _approveMcpTrust() async {
+    if (_approvingTrust) return;
+    setState(() => _approvingTrust = true);
+    try {
+      await widget.controller.trustWorkspace('mcp');
+    } finally {
+      if (mounted) setState(() => _approvingTrust = false);
+    }
+  }
+
+  Future<void> _reconnectAll() async {
+    if (_reconnectingAll) return;
+    setState(() => _reconnectingAll = true);
+    try {
+      await widget.controller.reconnectMcp();
+    } finally {
+      if (mounted) setState(() => _reconnectingAll = false);
+    }
+  }
+
+  Future<void> _reconnectOne(String name) async {
+    if (_reconnectingServers.contains(name)) return;
+    setState(() => _reconnectingServers.add(name));
+    try {
+      await widget.controller.reconnectMcp(name: name);
+    } finally {
+      if (mounted) setState(() => _reconnectingServers.remove(name));
+    }
+  }
+
+  Future<void> _startOAuth(String name) async {
+    if (_busyOAuth.contains(name)) return;
+    setState(() => _busyOAuth.add(name));
+    try {
+      final result = await widget.controller.startMcpOAuth(name);
+      if (!mounted || result == null) return;
+      final currentAuthStatus = _serverAuthStatus(name);
+      setState(() {
+        _expandedServers.add(name);
+        _pendingOAuth[name] = _PendingMcpOAuth(
+          data: result,
+          initialResolvedSeq: widget.controller.mcpOAuthResolutionSeq(name),
+          wasAuthenticated: currentAuthStatus == 'authenticated',
+        );
+      });
+      _ensureOAuthPollTimer();
+      final authUrl = result['authorize_url']?.toString();
+      if (authUrl != null && authUrl.isNotEmpty) {
+        final uri = Uri.tryParse(authUrl);
+        if (uri != null) {
+          unawaited(
+            launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _busyOAuth.remove(name));
+    }
+  }
+
+  Future<void> _completeOAuth(String name) async {
+    final input = _callbackCtrlFor(name).text.trim();
+    if (input.isEmpty || _busyOAuth.contains(name)) return;
+    setState(() => _busyOAuth.add(name));
+    try {
+      final ok = await widget.controller.completeMcpOAuth(name, input);
+      if (!mounted) return;
+      if (ok) {
+        _dismissPendingOAuth(name);
+      }
+    } finally {
+      if (mounted) setState(() => _busyOAuth.remove(name));
+    }
+  }
+
+  Future<void> _openMcpDialog(
+    BuildContext context, [
+    Map<String, dynamic>? existing,
+  ]) async {
+    final nameCtrl = TextEditingController(
+      text: existing?['name']?.toString() ?? '',
+    );
+    final urlCtrl = TextEditingController(
+      text: existing?['url']?.toString() ?? '',
+    );
+    final cmdCtrl = TextEditingController(
+      text: existing?['command']?.toString() ?? '',
+    );
+    final argsCtrl = TextEditingController(
+      text: (existing?['args'] is List)
+          ? (existing!['args'] as List).join(' ')
+          : '',
+    );
+    final authHeaderCtrl = TextEditingController(
+      text: existing?['auth_header']?.toString() ?? '',
+    );
+    final authEnvKeysCtrl = TextEditingController(
+      text: (existing?['auth_env_keys'] is List)
+          ? (existing!['auth_env_keys'] as List).join(', ')
+          : '',
+    );
+    final timeoutCtrl = TextEditingController(
+      text: (existing?['timeout_ms'] ?? 30000).toString(),
+    );
+    String transport =
+        existing?['transport']?.toString() ??
+        (existing?['url'] != null ? 'http' : 'stdio');
+    String authKind = existing?['auth_kind']?.toString() ?? 'none';
+    bool readOnly = existing?['read_only'] == true;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(existing == null ? 'Add MCP server' : 'Edit MCP server'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    readOnly: existing != null,
+                    decoration: const InputDecoration(labelText: 'Name'),
+                  ),
+                  const SizedBox(height: 8),
+                  Select<String>(
+                    value: transport,
+                    options: const [
+                      SelectOption(value: 'http', label: 'HTTP / SSE'),
+                      SelectOption(value: 'stdio', label: 'Stdio command'),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => transport = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  if (transport == 'http')
+                    TextField(
+                      controller: urlCtrl,
+                      decoration: const InputDecoration(labelText: 'Server URL'),
+                    )
+                  else ...[
+                    TextField(
+                      controller: cmdCtrl,
+                      decoration: const InputDecoration(labelText: 'Command'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: argsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Arguments (space-separated)',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Select<String>(
+                    value: authKind,
+                    options: const [
+                      SelectOption(value: 'none', label: 'Auth: None'),
+                      SelectOption(value: 'bearer', label: 'Auth: Bearer token'),
+                      SelectOption(value: 'env', label: 'Auth: Environment vars'),
+                      SelectOption(value: 'oauth', label: 'Auth: OAuth'),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => authKind = v);
+                    },
+                  ),
+                  if (authKind == 'bearer') ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: authHeaderCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Auth header (optional)',
+                        hintText: 'Authorization',
+                      ),
+                    ),
+                  ],
+                  if (authKind == 'env') ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: authEnvKeysCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Auth env keys (comma-separated)',
+                        hintText: 'API_KEY, API_SECRET',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: timeoutCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Timeout (ms)',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchRow(
+                    title: 'Read-only server',
+                    value: readOnly,
+                    onChanged: (v) => setLocal(() => readOnly = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final name = nameCtrl.text.trim();
+    final url = urlCtrl.text.trim();
+    final cmd = cmdCtrl.text.trim();
+    final args = argsCtrl.text
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    final authHeader = authHeaderCtrl.text.trim();
+    final authEnvKeys = authEnvKeysCtrl.text
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    final timeoutMs = int.tryParse(timeoutCtrl.text.trim()) ?? 30000;
+    nameCtrl.dispose();
+    urlCtrl.dispose();
+    cmdCtrl.dispose();
+    argsCtrl.dispose();
+    authHeaderCtrl.dispose();
+    authEnvKeysCtrl.dispose();
+    timeoutCtrl.dispose();
+    if (saved != true || name.isEmpty) return;
+
+    final payload = <String, dynamic>{
+      'name': name,
+      'transport': transport,
+      if (transport == 'http') 'url': url,
+      if (transport == 'stdio') 'command': cmd,
+      if (transport == 'stdio' && args.isNotEmpty) 'args': args,
+      if (existing?['cwd'] != null) 'cwd': existing!['cwd'],
+      if (existing?['headers'] is Map) 'headers': existing!['headers'],
+      if (existing?['env'] is Map) 'env': existing!['env'],
+      'enabled': existing?['enabled'] != false,
+      'read_only': readOnly,
+      'timeout_ms': timeoutMs,
+      'auth_kind': authKind,
+      if (authKind == 'bearer' && authHeader.isNotEmpty)
+        'auth_header': authHeader,
+      if (authKind == 'env' && authEnvKeys.isNotEmpty)
+        'auth_env_keys': authEnvKeys,
+      if (existing?['oauth_client_id'] != null)
+        'oauth_client_id': existing!['oauth_client_id'],
+      if (existing?['oauth_redirect_uri'] != null)
+        'oauth_redirect_uri': existing!['oauth_redirect_uri'],
+      if (existing?['oauth_scopes'] is List)
+        'oauth_scopes': existing!['oauth_scopes'],
+      if (existing?['oauth_authorization_url'] != null)
+        'oauth_authorization_url': existing!['oauth_authorization_url'],
+      if (existing?['oauth_token_url'] != null)
+        'oauth_token_url': existing!['oauth_token_url'],
+    };
+    await widget.controller.upsertMcp(payload);
+  }
+
+  Future<void> _openMcpCredsDialog(
+    BuildContext context,
+    Map<String, dynamic> srv,
+  ) async {
+    final name = srv['name']?.toString() ?? 'mcp';
+    final rawKeys = srv['auth_env_keys'] is List
+        ? (srv['auth_env_keys'] as List)
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
+    final bearerCtrl = TextEditingController();
+    final envLinesCtrl = TextEditingController(
+      text: rawKeys.map((k) => '$k=').join('\n'),
+    );
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text('Credentials for $name'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: bearerCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Bearer token (optional)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: envLinesCtrl,
+                minLines: 3,
+                maxLines: 6,
+                style: AppTypography.monoStyle(12),
+                decoration: const InputDecoration(
+                  labelText: 'Environment variables (KEY=VALUE per line)',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    final token = bearerCtrl.text.trim();
+    final envValues = <String, String>{};
+    for (final line in envLinesCtrl.text.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      final idx = trimmed.indexOf('=');
+      if (idx <= 0) continue;
+      final key = trimmed.substring(0, idx).trim();
+      final val = trimmed.substring(idx + 1).trim();
+      if (key.isNotEmpty && val.isNotEmpty) {
+        envValues[key] = val;
+      }
+    }
+    bearerCtrl.dispose();
+    envLinesCtrl.dispose();
+    if (saved != true || (token.isEmpty && envValues.isEmpty)) return;
+    await widget.controller.saveMcpCredentials(
+      name,
+      bearerToken: token.isEmpty ? null : token,
+      envValues: envValues,
+    );
+  }
+
+  AppTone _statusTone(String status) {
+    return switch (status) {
+      'authenticated' || 'ready' => AppTone.success,
+      'needs_auth' => AppTone.warning,
+      'failed' => AppTone.destructive,
+      _ => AppTone.neutral,
+    };
+  }
+
+  String _statusLabel(String status) {
+    return switch (status) {
+      'authenticated' => 'Authenticated',
+      'ready' => 'Ready',
+      'needs_auth' => 'Needs auth',
+      'failed' => 'Failed',
+      'disabled' => 'Disabled',
+      _ => status,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final colors = AppColors.of(context);
+        final rawMcps = widget.controller.catalog?.rawMcpServers ?? const [];
+        final mcpTrust =
+            widget.controller.currentWorkspace?.discovery?.mcpTrust;
+        final untrusted = mcpTrust == 'needs_trust';
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+        if (untrusted)
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: colors.tintFill(colors.warning),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: colors.warning.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 16, color: colors.warning),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'MCP configuration needs approval before servers can be probed, authenticated, or reconnected.',
+                    style: TextStyle(fontSize: 12, color: colors.foreground),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('hub-mcp-approve-trust'),
+                  style: AppButtonStyles.compactFilled(context),
+                  onPressed: _approvingTrust ? null : _approveMcpTrust,
+                  child: const Text('Approve MCP trust'),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('hub-mcp-reconnect-all'),
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: untrusted || _reconnectingAll || rawMcps.isEmpty
+                    ? null
+                    : _reconnectAll,
+                icon: _reconnectingAll
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 14),
+                label: const Text('Reconnect all'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: () => _openMcpDialog(context),
+                icon: const Icon(Icons.add, size: 14),
+                label: const Text('Add MCP server'),
+              ),
+            ],
+          ),
+        ),
+        if (rawMcps.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Text(
+              'No external tool servers configured.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          )
+        else
+          for (final srv in rawMcps) _buildServerCard(context, srv, untrusted),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildServerCard(
+    BuildContext context,
+    Map<String, dynamic> srv,
+    bool untrusted,
+  ) {
+    final colors = AppColors.of(context);
+    final name = srv['name']?.toString() ?? 'mcp';
+    final enabled = srv['enabled'] != false;
+    final transport = srv['transport']?.toString() ?? 'stdio';
+    final args = srv['args'] is List
+        ? (srv['args'] as List).join(' ')
+        : '';
+    final target = transport == 'http'
+        ? (srv['url']?.toString() ?? '')
+        : [srv['command']?.toString() ?? '', args]
+              .where((s) => s.isNotEmpty)
+              .join(' ');
+    final authStatus =
+        srv['auth_status']?.toString() ?? (enabled ? 'ready' : 'disabled');
+    final authKind = srv['auth_kind']?.toString() ?? 'none';
+    final authDetail = srv['auth_detail']?.toString().trim() ?? '';
+    final tools = srv['tools'] is List
+        ? (srv['tools'] as List).map((e) => e.toString()).toList(growable: false)
+        : const <String>[];
+    final expanded = _expandedServers.contains(name);
+    final pendingOAuth = _pendingOAuth[name];
+    final reconnecting = _reconnectingServers.contains(name);
+    final oauthBusy = _busyOAuth.contains(name);
+    final showOAuthButton = transport == 'http' || authKind == 'oauth';
+    final canClearAuth =
+        authKind != 'none' ||
+        authStatus == 'authenticated' ||
+        authStatus == 'failed' ||
+        authStatus == 'needs_auth';
+    final filter = (_toolFilters[name] ?? '').trim().toLowerCase();
+    final filteredTools = filter.isEmpty
+        ? tools
+        : tools
+              .where((t) => t.toLowerCase().contains(filter))
+              .toList(growable: false);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          name,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        StatusBadge(
+                          label: _statusLabel(authStatus),
+                          tone: _statusTone(authStatus),
+                        ),
+                        StatusBadge(label: authKind),
+                        StatusBadge(label: '${tools.length} tools'),
+                      ],
+                    ),
+                    if (target.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        target,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              AppSwitch(
+                value: enabled,
+                onChanged: (v) => widget.controller.toggleMcp(name, v),
+              ),
+              IconButton(
+                tooltip: expanded ? 'Collapse' : 'Show tools',
+                onPressed: () {
+                  setState(() {
+                    if (expanded) {
+                      _expandedServers.remove(name);
+                    } else {
+                      _expandedServers.add(name);
+                    }
+                  });
+                },
+                icon: Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                ),
+              ),
+            ],
+          ),
+          if (authDetail.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SelectableText(
+              authDetail,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: authStatus == 'failed'
+                    ? colors.destructive
+                    : colors.warning,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                key: Key('hub-mcp-reconnect-$name'),
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: untrusted || reconnecting
+                    ? null
+                    : () => _reconnectOne(name),
+                icon: reconnecting
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 13),
+                label: const Text('Reconnect'),
+              ),
+              if (showOAuthButton)
+                OutlinedButton.icon(
+                  key: Key('hub-mcp-oauth-$name'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: untrusted || oauthBusy
+                      ? null
+                      : () => _startOAuth(name),
+                  icon: oauthBusy
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.login, size: 13),
+                  label: Text(
+                    authStatus == 'authenticated'
+                        ? 'Re-authorize'
+                        : 'Sign in (OAuth)',
+                  ),
+                ),
+              OutlinedButton.icon(
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: () => _openMcpCredsDialog(context, srv),
+                icon: const Icon(Icons.key_outlined, size: 13),
+                label: const Text('Credentials'),
+              ),
+              OutlinedButton.icon(
+                key: Key('hub-mcp-clear-auth-$name'),
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: !canClearAuth
+                    ? null
+                    : () async {
+                        final ok = await showConfirmDialog(
+                          context,
+                          title: 'Clear MCP auth?',
+                          message: 'Clear saved auth and cached tools for "$name"?',
+                          confirmLabel: 'Clear',
+                          destructive: true,
+                        );
+                        if (ok) await widget.controller.clearMcpAuth(name);
+                      },
+                icon: const Icon(Icons.link_off_outlined, size: 13),
+                label: const Text('Clear auth'),
+              ),
+              IconButton(
+                tooltip: 'Edit MCP server',
+                onPressed: () => _openMcpDialog(context, srv),
+                icon: const Icon(Icons.edit_outlined, size: 15),
+              ),
+              IconButton(
+                tooltip: 'Delete MCP server',
+                onPressed: () async {
+                  final ok = await showConfirmDialog(
+                    context,
+                    title: 'Delete MCP server?',
+                    message: 'Delete "$name"?',
+                    confirmLabel: 'Delete',
+                    destructive: true,
+                  );
+                  if (ok) await widget.controller.deleteMcp(name);
+                },
+                icon: const Icon(Icons.delete_outline, size: 15),
+              ),
+            ],
+          ),
+          if (pendingOAuth != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.muted.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: colors.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Complete OAuth sign-in',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () {
+                          final url =
+                              pendingOAuth.data['authorize_url']?.toString() ??
+                              '';
+                          if (url.isNotEmpty) {
+                            Clipboard.setData(ClipboardData(text: url));
+                          }
+                        },
+                        icon: const Icon(Icons.copy, size: 13),
+                        label: const Text('Copy URL'),
+                      ),
+                      TextButton(
+                        key: Key('hub-mcp-oauth-cancel-$name'),
+                        onPressed: () => _dismissPendingOAuth(name),
+                        child: const Text('Cancel'),
+                      ),
+                    ],
+                  ),
+                  SelectableText(
+                    pendingOAuth.data['authorize_url']?.toString() ?? '',
+                    style: AppTypography.monoStyle(11),
+                  ),
+                  if ((pendingOAuth.data['callback_url']?.toString() ?? '')
+                      .isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Callback URL: ${pendingOAuth.data['callback_url']}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: Key('hub-mcp-oauth-input-$name'),
+                          controller: _callbackCtrlFor(name),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            hintText: 'Paste callback URL or authorization code',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        key: Key('hub-mcp-oauth-complete-$name'),
+                        style: AppButtonStyles.compactFilled(context),
+                        onPressed: oauthBusy ? null : () => _completeOAuth(name),
+                        child: const Text('Complete sign-in'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (expanded) ...[
+            const SizedBox(height: 10),
+            const AppDivider(),
+            const SizedBox(height: 8),
+            if (tools.length > 8) ...[
+              TextField(
+                key: Key('hub-mcp-tools-filter-$name'),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  prefixIcon: Icon(Icons.search, size: 14),
+                  hintText: 'Filter tools…',
+                ),
+                onChanged: (v) => setState(() => _toolFilters[name] = v),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (tools.isEmpty)
+              Text(
+                'No tools discovered — reconnect or authenticate',
+                style: Theme.of(context).textTheme.bodySmall,
+              )
+            else if (filteredTools.isEmpty)
+              Text(
+                'No tools match "$filter".',
+                style: Theme.of(context).textTheme.bodySmall,
+              )
+            else
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final tool in filteredTools)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.muted.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: colors.hairline),
+                      ),
+                      child: SelectableText(
+                        tool,
+                        style: AppTypography.monoStyle(11),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ],
+      ),
     );
   }
 }

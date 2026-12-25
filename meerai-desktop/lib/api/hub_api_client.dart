@@ -336,6 +336,15 @@ class HubApiClient {
     return HubWorkspace.fromJson(json);
   }
 
+  Future<HubWorkspace> untrustWorkspace(String workspace, String kind) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/untrust',
+      body: {'workspace': workspace, 'kind': kind},
+    ) as Map<String, dynamic>;
+    return HubWorkspace.fromJson(json);
+  }
+
   Future<List<HubAgent>> listAgents({
     String? workspace,
     bool includeTerminated = false,
@@ -801,9 +810,16 @@ class HubApiClient {
     bool rerun = false,
     String? prompt,
   }) async {
+    final trimmedReason = reason?.trim();
+    final hasReason = trimmedReason != null && trimmedReason.isNotEmpty;
+    final effectiveType =
+        decisionType == 'decline' && hasReason
+        ? 'decline_with_reason'
+        : decisionType;
     final decision = <String, dynamic>{
-      'type': decisionType,
-      if (reason != null) 'data': {'reason': reason},
+      'type': effectiveType,
+      if (effectiveType == 'decline_with_reason')
+        'data': {'reason': trimmedReason ?? ''},
     };
     await _request(
       'POST',
@@ -820,7 +836,7 @@ class HubApiClient {
   Future<void> answerQuestion(
     String sessionId,
     String requestId,
-    List<Map<String, dynamic>> answers, {
+    List<Map<String, dynamic>>? answers, {
     bool rerun = false,
     String? prompt,
   }) async {
@@ -828,7 +844,7 @@ class HubApiClient {
       'POST',
       '/api/hub/inbox/$sessionId/questions/$requestId',
       body: {
-        'answers': answers,
+        'answers': ?answers,
         'rerun': rerun,
         'prompt': ?prompt,
       },
@@ -1454,6 +1470,22 @@ class HubApiClient {
       body: {'workspace': workspace, 'name': name},
     );
     return HubWorkspaceCatalog.fromJson(_expectMap(json, 'clearMcpAuth'));
+  }
+
+  Future<HubWorkspaceCatalog> reconnectMcp({
+    required String workspace,
+    String? name,
+  }) async {
+    final trimmed = name?.trim();
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/mcp/reconnect',
+      body: {
+        'workspace': workspace,
+        if (trimmed != null && trimmed.isNotEmpty) 'name': trimmed,
+      },
+    );
+    return HubWorkspaceCatalog.fromJson(_expectMap(json, 'reconnectMcp'));
   }
 
   Future<HubWorkspaceCatalog> upsertWorkspaceTool({

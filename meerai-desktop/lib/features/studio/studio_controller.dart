@@ -318,15 +318,29 @@ class StudioController extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> refresh() async {
     final client = _client;
     if (client == null) return;
     loading = true;
     error = null;
-    notifyListeners();
+    _safeNotify();
     try {
       final fetchedTemplates = await client.fetchTemplates();
+      if (_disposed) return;
       final fetchedProjects = await client.listProjects();
+      if (_disposed) return;
       templates = fetchedTemplates;
       projects = fetchedProjects;
       if (activeProjectId == null ||
@@ -334,12 +348,13 @@ class StudioController extends ChangeNotifier {
         activeProjectId = projects.isEmpty ? null : projects.first.id;
       }
       await _loadActiveManifest();
+      if (_disposed) return;
       await _loadAssets();
     } catch (err) {
       error = err.toString();
     } finally {
       loading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 

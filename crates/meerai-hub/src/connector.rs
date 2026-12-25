@@ -1660,6 +1660,24 @@ pub fn trust_workspace_connectors_in_store(
     Ok(any_changed)
 }
 
+pub fn untrust_workspace_connectors_in_store(
+    workspace: &Path,
+    store: &meerai_store::Store,
+) -> Result<bool> {
+    let prefix = format!("{}\0", canonical_trust_key(workspace));
+    let mut map: BTreeMap<String, String> = store
+        .config()
+        .get(HUB_TRUSTED_CONNECTORS_V2_KEY)?
+        .unwrap_or_default();
+    let before = map.len();
+    map.retain(|key, _| !key.starts_with(&prefix));
+    let changed = map.len() != before;
+    if changed {
+        store.config().set(HUB_TRUSTED_CONNECTORS_V2_KEY, &map)?;
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

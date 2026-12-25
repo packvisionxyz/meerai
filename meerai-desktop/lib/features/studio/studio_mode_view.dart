@@ -68,6 +68,7 @@ class _StudioModeViewState extends State<StudioModeView> {
   final StudioController _controller = StudioController();
   StudioApiClient? _ownedClient;
   String? _lastTargetKey;
+  bool _backendInitialized = false;
 
   @override
   void initState() {
@@ -102,23 +103,30 @@ class _StudioModeViewState extends State<StudioModeView> {
   }
 
   void _syncDaemonClient() {
+    final running = widget.daemonController.isRunning;
     final target = widget.daemonController.validServerTarget;
-    final key = target == null
-        ? null
-        : '${target.baseUri}|${target.authorizationHeader}';
-    if (key == _lastTargetKey) return;
-    _lastTargetKey = key;
-    if (target == null) {
-      _controller.setClient(null);
-      _ownedClient?.dispose();
-      _ownedClient = null;
+    if (!running || target == null) {
+      if (_backendInitialized || _lastTargetKey != null || _ownedClient != null) {
+        _lastTargetKey = null;
+        _backendInitialized = false;
+        _controller.setClient(null);
+        _ownedClient?.dispose();
+        _ownedClient = null;
+      }
+      if (mounted) setState(() {});
       return;
     }
-    final client =
-        widget.clientFactory?.call(target) ?? StudioApiClient(target: target);
-    _ownedClient?.dispose();
-    _ownedClient = client;
-    _controller.setClient(client);
+    final key = '${target.baseUri}|${target.authorizationHeader}';
+    if (!_backendInitialized || key != _lastTargetKey) {
+      _lastTargetKey = key;
+      _backendInitialized = true;
+      final client =
+          widget.clientFactory?.call(target) ?? StudioApiClient(target: target);
+      _ownedClient?.dispose();
+      _ownedClient = client;
+      _controller.setClient(client);
+    }
+    if (mounted) setState(() {});
   }
 
   void _onStudioChanged() {
@@ -304,6 +312,13 @@ class _StudioModeViewState extends State<StudioModeView> {
               child: _StudioStage(
                 controller: _controller,
                 project: project,
+                daemonStatus: widget.daemonController.status,
+                daemonRunning: widget.daemonController.isRunning,
+                daemonError: widget.daemonController.lastError,
+                studioEnabled:
+                    widget.daemonController.statusInfo?.studioEnabled,
+                onStartDaemon: () =>
+                    unawaited(widget.daemonController.startServer()),
                 onNewProject: _openTemplateGallery,
                 onOpenHub: widget.onOpenHub,
               ),
@@ -466,18 +481,32 @@ class _StudioStage extends StatelessWidget {
   const _StudioStage({
     required this.controller,
     required this.project,
+    required this.daemonStatus,
+    required this.daemonRunning,
+    required this.daemonError,
+    required this.studioEnabled,
+    required this.onStartDaemon,
     required this.onNewProject,
     this.onOpenHub,
   });
 
   final StudioController controller;
   final StudioProjectInfo? project;
+  final DaemonStatus daemonStatus;
+  final bool daemonRunning;
+  final String? daemonError;
+  final bool? studioEnabled;
+  final VoidCallback onStartDaemon;
   final VoidCallback onNewProject;
   final VoidCallback? onOpenHub;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final studioDisabled = daemonRunning && studioEnabled == false;
+    final daemonStarting = daemonStatus == DaemonStatus.starting;
+    final daemonStoppedOrError =
+        !daemonRunning && daemonStatus != DaemonStatus.starting;
     if (project == null) {
       return Center(
         child: ConstrainedBox(
@@ -508,18 +537,81 @@ class _StudioStage extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
                 ),
-                if (controller.error != null) ...[
+                if (daemonStarting) ...[
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Starting local daemon…',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (daemonStoppedOrError) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    daemonError ?? 'Local daemon is not running.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: daemonStatus == DaemonStatus.error
+                          ? colors.destructive
+                          : colors.mutedForeground,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const Key('studio-start-daemon-btn'),
+                    onPressed: onStartDaemon,
+                    icon: const Icon(Icons.play_arrow, size: 15),
+                    label: const Text('Start Daemon'),
+                  ),
+                ] else if (studioDisabled) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Studio mode is disabled on this daemon.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.warning,
+                    ),
+                  ),
+                ] else if (controller.error != null) ...[
                   const SizedBox(height: 10),
                   Text(
                     controller.error!,
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: colors.destructive),
                   ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    key: const Key('studio-retry-btn'),
+                    onPressed: controller.client == null
+                        ? null
+                        : () => unawaited(controller.refresh()),
+                    icon: const Icon(Icons.refresh, size: 14),
+                    label: const Text('Retry'),
+                  ),
                 ],
                 const SizedBox(height: 16),
                 FilledButton.icon(
                   key: const Key('studio-empty-new-project'),
-                  onPressed: controller.client == null ? null : onNewProject,
+                  onPressed:
+                      controller.client == null ||
+                          !daemonRunning ||
+                          studioDisabled
+                      ? null
+                      : onNewProject,
                   icon: const Icon(Icons.add, size: 15),
                   label: const Text('New Studio Project'),
                 ),

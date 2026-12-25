@@ -1003,3 +1003,220 @@ async fn invalid_workspace_mcp_config_reports_warning_and_fails_trust() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn clear_workspace_mcp_credentials_clears_vault_and_tool_cache() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("clear-mcp-ws");
+    fs::create_dir_all(ws.join(".meerai")).unwrap();
+    fs::write(
+        ws.join(".meerai/mcp.json"),
+        r#"{"mcpServers":{"svc":{"type":"http","url":"https://127.0.0.1:9/mcp","auth":{"type":"bearer","data":{}}}}}"#,
+    )
+    .unwrap();
+
+    let (engine, store, secrets) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+    let overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: None,
+            create_orchestrator: false,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+
+    let vault_key = meerai_mcp::mcp_vault_key(&overview.workspace, "svc");
+    secrets
+        .write_credential(
+            &vault_key,
+            &meerai_common::secrets::Credential::Mcp(
+                meerai_common::secrets::McpCredential::Bearer {
+                    token: "secret-token".to_string(),
+                },
+            ),
+        )
+        .unwrap();
+    store
+        .mcp_cache()
+        .upsert_server_tools(
+            &overview.workspace,
+            "svc",
+            &[meerai_store::CachedMcpTool {
+                server: "svc".to_string(),
+                name: "ping".to_string(),
+                description: "ping".to_string(),
+                schema: serde_json::json!({"type": "object"}),
+                read_only: true,
+            }],
+        )
+        .unwrap();
+
+    let _ = runner
+        .clear_workspace_mcp_credentials(meerai_hub::ClearWorkspaceMcpAuthRequest {
+            workspace: overview.workspace.clone(),
+            name: "svc".to_string(),
+        })
+        .await
+        .unwrap();
+
+    assert!(secrets.read_credential(&vault_key).unwrap().is_none());
+    assert!(
+        store
+            .mcp_cache()
+            .get_server_tools(&overview.workspace, "svc")
+            .unwrap()
+            .is_none()
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn reconnect_workspace_mcp_enforces_trust_and_server_existence() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("reconnect-mcp-ws");
+    fs::create_dir_all(ws.join(".meerai")).unwrap();
+    fs::write(
+        ws.join(".meerai/mcp.json"),
+        r#"{"mcpServers":{"svc":{"type":"http","url":"http://127.0.0.1:9/mcp"}}}"#,
+    )
+    .unwrap();
+
+    let (engine, store, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+    let overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: None,
+            create_orchestrator: false,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+
+    let untrusted = runner
+        .reconnect_workspace_mcp(meerai_hub::ReconnectWorkspaceMcpRequest {
+            workspace: overview.workspace.clone(),
+            name: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(untrusted, HubError::Forbidden(_)));
+
+    runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+
+    let missing = runner
+        .reconnect_workspace_mcp(meerai_hub::ReconnectWorkspaceMcpRequest {
+            workspace: overview.workspace.clone(),
+            name: Some("does-not-exist".to_string()),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, HubError::NotFound(_)));
+
+    store
+        .mcp_cache()
+        .upsert_server_tools(
+            &overview.workspace,
+            "svc",
+            &[meerai_store::CachedMcpTool {
+                server: "svc".to_string(),
+                name: "stale".to_string(),
+                description: "stale".to_string(),
+                schema: serde_json::json!({"type": "object"}),
+                read_only: true,
+            }],
+        )
+        .unwrap();
+
+    let catalog = runner
+        .reconnect_workspace_mcp(meerai_hub::ReconnectWorkspaceMcpRequest {
+            workspace: overview.workspace.clone(),
+            name: Some("svc".to_string()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(catalog.mcp_servers.len(), 1);
+    assert_eq!(catalog.mcp_servers[0].name, "svc");
+    assert!(
+        store
+            .mcp_cache()
+            .get_server_tools(&overview.workspace, "svc")
+            .unwrap()
+            .is_none()
+    );
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn trust_and_untrust_workspace_round_trips_hub_yml_and_mcp() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("trust-roundtrip-ws");
+    fs::create_dir_all(ws.join(".meerai")).unwrap();
+    fs::write(ws.join(".meerai/hub.yml"), "version: 1\n").unwrap();
+    fs::write(
+        ws.join(".meerai/mcp.json"),
+        r#"{"mcpServers":{"svc":{"type":"http","url":"https://127.0.0.1:9/mcp"}}}"#,
+    )
+    .unwrap();
+
+    let (engine, _, _) = boot_test_engine(dir.path());
+    let runner = engine.runner();
+    let overview = runner
+        .register_workspace(RegisterWorkspaceRequest {
+            path: ws.to_string_lossy().to_string(),
+            orchestrator_name: None,
+            create_orchestrator: false,
+            model: None,
+            provider: None,
+        })
+        .unwrap();
+    assert_eq!(
+        overview.discovery.hub_yml_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+    assert_eq!(
+        overview.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+
+    let trusted_hub = runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::HubYml)
+        .unwrap();
+    assert_eq!(
+        trusted_hub.discovery.hub_yml_trust,
+        meerai_hub::TrustState::Trusted
+    );
+    let untrusted_hub = runner
+        .untrust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::HubYml)
+        .unwrap();
+    assert_eq!(
+        untrusted_hub.discovery.hub_yml_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+
+    let trusted_mcp = runner
+        .trust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+    assert_eq!(
+        trusted_mcp.discovery.mcp_trust,
+        meerai_hub::TrustState::Trusted
+    );
+    let untrusted_mcp = runner
+        .untrust_workspace(&overview.workspace, meerai_hub::TrustTargetKind::Mcp)
+        .unwrap();
+    assert_eq!(
+        untrusted_mcp.discovery.mcp_trust,
+        meerai_hub::TrustState::NeedsTrust
+    );
+
+    engine.shutdown();
+}

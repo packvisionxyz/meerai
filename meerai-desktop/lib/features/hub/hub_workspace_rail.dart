@@ -67,7 +67,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       RailFilter.working => widget.controller.isSessionRunning(
         thread.sessionId,
       ),
-      RailFilter.attention => false,
+      RailFilter.attention => widget.controller.allInboxItems.any(
+        (item) => item.sessionId == thread.sessionId,
+      ),
     };
   }
 

@@ -445,21 +445,93 @@ class McpServersDialog extends StatefulWidget {
 class _McpServersDialogState extends State<McpServersDialog> {
   final Map<String, String> _authorizeUrls = {};
   final Map<String, TextEditingController> _pasteCtrls = {};
+  Timer? _oauthPollTimer;
+  bool _pollingMcp = false;
   bool _busy = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(_syncAuthorizedServers);
     unawaited(widget.controller.refreshMcpAuth());
   }
 
   @override
+  void didUpdateWidget(covariant McpServersDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncAuthorizedServers);
+      widget.controller.addListener(_syncAuthorizedServers);
+      _syncAuthorizedServers();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeListener(_syncAuthorizedServers);
+    _oauthPollTimer?.cancel();
     for (final c in _pasteCtrls.values) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _ensureOAuthPollTimer() {
+    if (_authorizeUrls.isEmpty || _oauthPollTimer != null) return;
+    _oauthPollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      _pollMcpAuth,
+    );
+  }
+
+  void _stopOAuthPollTimerIfIdle() {
+    if (_authorizeUrls.isEmpty) {
+      _oauthPollTimer?.cancel();
+      _oauthPollTimer = null;
+    }
+  }
+
+  Future<void> _pollMcpAuth(Timer timer) async {
+    if (!mounted || _authorizeUrls.isEmpty) {
+      timer.cancel();
+      _oauthPollTimer = null;
+      return;
+    }
+    if (_pollingMcp || _busy) return;
+    _pollingMcp = true;
+    try {
+      await widget.controller.refreshMcpAuth();
+    } finally {
+      _pollingMcp = false;
+    }
+  }
+
+  void _syncAuthorizedServers() {
+    if (_authorizeUrls.isEmpty) {
+      _stopOAuthPollTimerIfIdle();
+      return;
+    }
+    final servers = widget.controller.hostInfo?.mcpServers ?? const [];
+    final connected = {
+      for (final srv in servers)
+        if (srv.status.toLowerCase() == 'connected') srv.name,
+    };
+    final done = _authorizeUrls.keys.where(connected.contains).toList();
+    if (done.isEmpty) return;
+    for (final name in done) {
+      _authorizeUrls.remove(name);
+      _pasteCtrls[name]?.clear();
+    }
+    _stopOAuthPollTimerIfIdle();
+    if (mounted) setState(() {});
+  }
+
+  void _dismissAuthorize(String server) {
+    _authorizeUrls.remove(server);
+    _pasteCtrls[server]?.clear();
+    _stopOAuthPollTimerIfIdle();
+    if (mounted) setState(() {});
   }
 
   Future<void> _authorize(String server) async {
@@ -471,6 +543,7 @@ class _McpServersDialogState extends State<McpServersDialog> {
       final url = await widget.controller.startMcpOAuth(server);
       if (!mounted) return;
       setState(() => _authorizeUrls[server] = url);
+      _ensureOAuthPollTimer();
       final uri = Uri.tryParse(url);
       if (uri != null) {
         unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
@@ -505,10 +578,7 @@ class _McpServersDialogState extends State<McpServersDialog> {
     try {
       await widget.controller.completeMcpOAuth(server, input);
       if (!mounted) return;
-      setState(() {
-        _authorizeUrls.remove(server);
-        ctrl.clear();
-      });
+      _dismissAuthorize(server);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     } finally {
@@ -706,6 +776,21 @@ class _McpServersDialogState extends State<McpServersDialog> {
                                           },
                                           icon: const Icon(
                                             Icons.open_in_new,
+                                            size: 14,
+                                          ),
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                            width: 26,
+                                            height: 26,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Dismiss',
+                                          onPressed: () =>
+                                              _dismissAuthorize(srv.name),
+                                          icon: const Icon(
+                                            Icons.close,
                                             size: 14,
                                           ),
                                           constraints:

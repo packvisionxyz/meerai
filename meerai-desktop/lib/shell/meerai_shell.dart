@@ -1981,6 +1981,18 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
 
   void _onControllerUpdated() {
     if (!mounted) return;
+    final nextTarget = widget.controller.validServerTarget;
+    if (nextTarget != null) {
+      if (nextTarget != _agentClient.target) {
+        _agentClient.updateTarget(nextTarget);
+      }
+      if (nextTarget != _hubClient.target) {
+        _hubClient.updateTarget(nextTarget);
+      }
+      if (nextTarget != _studioClient.target) {
+        _studioClient.updateTarget(nextTarget);
+      }
+    }
     setState(() {
       if (!_dirty) {
         _draft = widget.controller.config;

@@ -304,6 +304,9 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
   String? _error;
   String? _notice;
   ChatGptLoginAttempt? _oauthAttempt;
+  Timer? _oauthPollTimer;
+  bool _oauthPolling = false;
+  bool _oauthStartedConfigured = false;
 
   final TextEditingController _apiKeyCtrl = TextEditingController();
   final TextEditingController _baseUrlCtrl = TextEditingController();
@@ -343,6 +346,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
 
   @override
   void dispose() {
+    _oauthPollTimer?.cancel();
     _apiKeyCtrl.dispose();
     _baseUrlCtrl.dispose();
     _oauthPasteCtrl.dispose();
@@ -732,6 +736,40 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     }
   }
 
+  void _stopOAuthPollTimer() {
+    _oauthPollTimer?.cancel();
+    _oauthPollTimer = null;
+  }
+
+  Future<void> _pollOAuthCompletion(Timer timer) async {
+    final attempt = _oauthAttempt;
+    if (!mounted || attempt == null) {
+      timer.cancel();
+      _oauthPollTimer = null;
+      return;
+    }
+    if (_oauthPolling || _busy) return;
+    _oauthPolling = true;
+    try {
+      final polled = await widget.adapter.loadCatalog();
+      if (!mounted || _oauthAttempt?.attemptId != attempt.attemptId) return;
+      final configured = polled.providers.any(
+        (p) => p.id == attempt.providerId && p.configured,
+      );
+      if (!_oauthStartedConfigured && configured) {
+        _stopOAuthPollTimer();
+        _oauthPasteCtrl.clear();
+        setState(() {
+          _oauthAttempt = null;
+          _applyCatalog(polled, notice: 'OAuth sign-in completed.');
+        });
+      }
+    } catch (_) {
+    } finally {
+      _oauthPolling = false;
+    }
+  }
+
   Future<void> _startOAuth() async {
     final provider = _selected;
     if (provider == null || _busy) return;
@@ -743,7 +781,13 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     try {
       final attempt = await widget.adapter.startChatGptLogin(provider.id);
       if (!mounted) return;
+      _stopOAuthPollTimer();
+      _oauthStartedConfigured = provider.configured;
       setState(() => _oauthAttempt = attempt);
+      _oauthPollTimer = Timer.periodic(
+        const Duration(milliseconds: 1500),
+        _pollOAuthCompletion,
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -756,21 +800,44 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     final attempt = _oauthAttempt;
     final pasted = _oauthPasteCtrl.text.trim();
     if (attempt == null || pasted.isEmpty || _busy) return;
+    _stopOAuthPollTimer();
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final next = await widget.adapter.pasteChatGptLogin(
+      var next = await widget.adapter.pasteChatGptLogin(
         attempt.providerId,
         attempt.attemptId,
         pasted,
       );
       if (!mounted) return;
       _oauthPasteCtrl.clear();
+      var configured = next.providers.any(
+        (p) => p.id == attempt.providerId && p.configured,
+      );
+      for (var i = 0; !configured && i < 10 && mounted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (!mounted) return;
+        try {
+          final polled = await widget.adapter.loadCatalog();
+          next = polled;
+          configured = polled.providers.any(
+            (p) => p.id == attempt.providerId && p.configured,
+          );
+        } catch (_) {
+          break;
+        }
+      }
+      if (!mounted) return;
       setState(() {
         _oauthAttempt = null;
-        _applyCatalog(next, notice: 'OAuth sign-in completed.');
+        _applyCatalog(
+          next,
+          notice: configured
+              ? 'OAuth sign-in completed.'
+              : 'OAuth callback submitted. Refreshing provider status…',
+        );
       });
     } catch (err) {
       if (!mounted) return;
@@ -1571,6 +1638,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                       TextButton(
                         onPressed: () {
                           final attempt = _oauthAttempt!;
+                          _stopOAuthPollTimer();
                           unawaited(
                             widget.adapter.cancelChatGptLogin(
                               attempt.providerId,

@@ -82,13 +82,14 @@ pub use dto::{
 };
 pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,
-    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, SaveWorkspaceMcpCredentialsRequest,
-    StartWorkspaceMcpAuthRequest, StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest,
-    ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest,
-    UpdateWorkspaceModelsRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus,
-    WorkspaceMcpItemDto, WorkspaceMcpTransportKind, WorkspaceSubagentItemDto,
-    WorkspaceToolCategory, WorkspaceToolEffect, WorkspaceToolItemDto,
+    DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, ReconnectWorkspaceMcpRequest,
+    SaveWorkspaceMcpCredentialsRequest, StartWorkspaceMcpAuthRequest,
+    StartWorkspaceMcpAuthResponse, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, UpdateWorkspaceDirsRequest, UpdateWorkspaceModelsRequest,
+    UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest,
+    WorkspaceCatalogDto, WorkspaceMcpAuthKind, WorkspaceMcpAuthStatus, WorkspaceMcpItemDto,
+    WorkspaceMcpTransportKind, WorkspaceSubagentItemDto, WorkspaceToolCategory,
+    WorkspaceToolEffect, WorkspaceToolItemDto,
 };
 pub use dto::{
     ConnectorActionRequest, ConnectorActionResponse, ConnectorDynamicStatDto,

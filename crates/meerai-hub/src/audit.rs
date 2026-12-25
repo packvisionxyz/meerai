@@ -28,6 +28,7 @@ pub const ACTION_WEBHOOK_INGEST: &str = "webhook.ingest";
 pub const ACTION_WORKSPACE_REGISTER: &str = "workspace.register";
 pub const ACTION_WORKSPACE_REMOVE: &str = "workspace.remove";
 pub const ACTION_WORKSPACE_TRUST: &str = "workspace.trust";
+pub const ACTION_WORKSPACE_UNTRUST: &str = "workspace.untrust";
 pub const ACTION_WORKSPACE_LINK: &str = "workspace.link";
 pub const ACTION_WORKSPACE_HOLD: &str = "workspace.hold";
 pub const ACTION_MCP_TOOL_CALL: &str = "mcp.tool_call";

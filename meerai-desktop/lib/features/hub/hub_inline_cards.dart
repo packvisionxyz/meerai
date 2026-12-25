@@ -438,34 +438,16 @@ class _InlineApprovalCardState extends State<InlineApprovalCard> {
 
   Future<void> _declineWithReason() async {
     if (_submitting) return;
-    final ctrl = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Decline approval'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Optional reason for declining…',
-          ),
-          onSubmitted: (v) => Navigator.of(dialogCtx).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(ctrl.text.trim()),
-            child: const Text('Decline'),
-          ),
-        ],
-      ),
+      builder: (_) => const _DeclineReasonDialog(),
     );
-    ctrl.dispose();
     if (reason == null || !mounted) return;
-    await _decide('decline', reason: reason.isEmpty ? null : reason);
+    if (reason.isEmpty) {
+      await _decide('decline');
+    } else {
+      await _decide('decline_with_reason', reason: reason);
+    }
   }
 
   Future<void> _submitQuestion() async {
@@ -502,7 +484,7 @@ class _InlineApprovalCardState extends State<InlineApprovalCard> {
     if (_submitting) return;
     setState(() => _submitting = true);
     try {
-      await widget.controller.answerQuestion(widget.item, const []);
+      await widget.controller.answerQuestion(widget.item, null);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -1102,6 +1084,48 @@ class _InlineEnvCardState extends State<InlineEnvCard> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _DeclineReasonDialog extends StatefulWidget {
+  const _DeclineReasonDialog();
+
+  @override
+  State<_DeclineReasonDialog> createState() => _DeclineReasonDialogState();
+}
+
+class _DeclineReasonDialogState extends State<_DeclineReasonDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Decline approval'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'Optional reason for declining…',
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: const Text('Decline'),
+        ),
+      ],
     );
   }
 }

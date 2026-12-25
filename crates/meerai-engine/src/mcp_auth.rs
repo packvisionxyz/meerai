@@ -233,6 +233,32 @@ impl McpAuthRuntime {
         guard.remove(&key);
     }
 
+    pub fn clear_project_state(&self, project_root: &Path) {
+        let key = canonical_path_buf(project_root);
+        {
+            let mut guard = self
+                .live_toolsets
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(project_root);
+            guard.remove(&key);
+        }
+        {
+            let mut guard = self
+                .tool_cache
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.retain(|(root, _), _| root != project_root && root != &key);
+        }
+        {
+            let mut guard = self
+                .probe_statuses
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.retain(|(root, _), _| root != project_root && root != &key);
+        }
+    }
+
     pub fn clear_live_toolsets(&self) {
         let mut guard = self
             .live_toolsets
@@ -743,7 +769,7 @@ impl McpAuthService {
             reg.retire();
         }
         drop(guard);
-        self.runtime.remove_live_toolsets(project_root);
+        self.runtime.clear_project_state(project_root);
     }
 
     pub async fn reload_registry_and_live(&self, project_root: &Path) -> McpRegistry {

@@ -275,6 +275,19 @@ pub fn trust_workspace_crons_in_store(workspace: &Path, store: &Store) -> Result
     Ok(changed)
 }
 
+pub fn untrust_workspace_crons_in_store(workspace: &Path, store: &Store) -> Result<bool> {
+    let ws_key = canonical_trust_key(workspace);
+    let mut map: BTreeMap<String, String> = store
+        .config()
+        .get(HUB_TRUSTED_CRONS_KEY)?
+        .unwrap_or_default();
+    let changed = map.remove(&ws_key).is_some();
+    if changed {
+        store.config().set(HUB_TRUSTED_CRONS_KEY, &map)?;
+    }
+    Ok(changed)
+}
+
 #[derive(Serialize)]
 struct CanonicalWorkspaceConfigSettings<'a> {
     default_provider: &'a Option<String>,

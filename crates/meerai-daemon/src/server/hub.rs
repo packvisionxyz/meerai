@@ -8,16 +8,17 @@ use meerai_hub::{
     DeleteWorkspaceSubagentRequest, DeleteWorkspaceToolRequest, EditQueuedRunRequest,
     ExportBlueprintOutcome, HubError, HubRunner, HubSseEvent, ImportBlueprintRequest,
     InstallWorkspaceConnectorPackRequest, PinHubMemoryRequest, ProvideHubEnvRequest,
-    RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse, SaveHubMemoryRequest,
-    SaveWorkerTypePromptRequest, SaveWorkspaceConnectorRequest, SaveWorkspaceMcpCredentialsRequest,
-    SetWorkspaceEnvRequest, SpawnWorkerTypeRequest, StartWorkspaceMcpAuthRequest,
-    SubmitPromptRequest, TestWorkspaceConnectorRequest, ToggleTriggerRequest,
-    ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest, ToggleWorkspaceToolRequest,
-    TrustWorkspaceConnectorRequest, TrustWorkspaceRequest, UpdateAgentRequest,
-    UpdateTriggerRequest, UpdateWorkspaceBudgetRequest, UpdateWorkspaceDirsRequest,
-    UpdateWorkspaceHoldRequest, UpdateWorkspaceModelsRequest, UpdateWorkspaceNetworkRequest,
-    UpsertTaskRequest, UpsertWorkspaceMcpRequest, UpsertWorkspaceSubagentRequest,
-    UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX, WorkspaceLinkRequest,
+    ReconnectWorkspaceMcpRequest, RegisterWorkspaceRequest, RunNowRequest, RunStartedResponse,
+    SaveHubMemoryRequest, SaveWorkerTypePromptRequest, SaveWorkspaceConnectorRequest,
+    SaveWorkspaceMcpCredentialsRequest, SetWorkspaceEnvRequest, SpawnWorkerTypeRequest,
+    StartWorkspaceMcpAuthRequest, SubmitPromptRequest, TestWorkspaceConnectorRequest,
+    ToggleTriggerRequest, ToggleWorkspaceMcpRequest, ToggleWorkspaceSubagentRequest,
+    ToggleWorkspaceToolRequest, TrustWorkspaceConnectorRequest, TrustWorkspaceRequest,
+    UpdateAgentRequest, UpdateTriggerRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceDirsRequest, UpdateWorkspaceHoldRequest, UpdateWorkspaceModelsRequest,
+    UpdateWorkspaceNetworkRequest, UpsertTaskRequest, UpsertWorkspaceMcpRequest,
+    UpsertWorkspaceSubagentRequest, UpsertWorkspaceToolRequest, WEBHOOK_INGEST_PREFIX,
+    WorkspaceLinkRequest,
 };
 use meerai_protocol::hub as proto;
 use meerai_session::{ApprovalDecision, GrantScope, QuestionAnswer};
@@ -672,6 +673,25 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/untrust" => {
+            let body: TrustWorkspaceRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let is_mcp = matches!(body.kind, meerai_hub::TrustTargetKind::Mcp);
+            return match runner.untrust_workspace(&body.workspace, body.kind) {
+                Ok(overview) => {
+                    if is_mcp {
+                        mount
+                            .opener
+                            .invalidate_mcp(std::path::Path::new(&overview.workspace))
+                            .await;
+                    }
+                    json_response(StatusCode::OK, &overview)
+                }
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/workspaces/import-blueprint" => {
             let body: ImportBlueprintRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -774,6 +794,16 @@ async fn dispatch_hub_post(
                 Err(resp) => return resp,
             };
             return match runner.clear_workspace_mcp_credentials(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/mcp/reconnect" => {
+            let body: ReconnectWorkspaceMcpRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.reconnect_workspace_mcp(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };

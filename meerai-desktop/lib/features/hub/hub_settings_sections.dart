@@ -616,6 +616,25 @@ class _HubTrustSectionState extends State<HubTrustSection> {
     }
   }
 
+  Future<void> _revoke(String label, String kind) async {
+    if (_busyKinds.contains(kind)) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Revoke $label?',
+      message:
+          'Revoke approval for "$label" in this workspace? It will stop running until you approve it again.',
+      confirmLabel: 'Revoke',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _busyKinds.add(kind));
+    try {
+      await widget.controller.untrustWorkspace(kind);
+    } finally {
+      if (mounted) setState(() => _busyKinds.remove(kind));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
@@ -660,7 +679,9 @@ class _HubTrustSectionState extends State<HubTrustSection> {
           ),
         ];
 
-    final hasPendingApproval = entries.any((e) => e.$4 == 'needs_trust');
+    final hasActions = entries.any(
+      (e) => e.$4 == 'needs_trust' || e.$4 == 'trusted',
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -697,7 +718,7 @@ class _HubTrustSectionState extends State<HubTrustSection> {
                 SizedBox(
                   width: 110,
                   child: Align(
-                    alignment: hasPendingApproval
+                    alignment: hasActions
                         ? Alignment.centerLeft
                         : Alignment.centerRight,
                     child: StatusBadge(
@@ -714,25 +735,41 @@ class _HubTrustSectionState extends State<HubTrustSection> {
                     ),
                   ),
                 ),
-                if (hasPendingApproval) ...[
+                if (hasActions) ...[
                   const SizedBox(width: 8),
                   SizedBox(
-                    width: 78,
-                    child: entries[i].$4 == 'needs_trust'
-                        ? Align(
-                            alignment: Alignment.centerRight,
-                            child: FilledButton(
-                              style: AppButtonStyles.compactFilled(context),
-                              onPressed: _busyKinds.contains(entries[i].$3)
-                                  ? null
-                                  : () => _approve(
-                                      entries[i].$1,
-                                      entries[i].$3,
-                                    ),
-                              child: const Text('Approve'),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                    width: 86,
+                    child: switch (entries[i].$4) {
+                      'needs_trust' => Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton(
+                          key: Key('hub-trust-approve-${entries[i].$3}'),
+                          style: AppButtonStyles.compactFilled(context),
+                          onPressed: _busyKinds.contains(entries[i].$3)
+                              ? null
+                              : () => _approve(
+                                  entries[i].$1,
+                                  entries[i].$3,
+                                ),
+                          child: const Text('Approve'),
+                        ),
+                      ),
+                      'trusted' => Align(
+                        alignment: Alignment.centerRight,
+                        child: OutlinedButton(
+                          key: Key('hub-trust-revoke-${entries[i].$3}'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _busyKinds.contains(entries[i].$3)
+                              ? null
+                              : () => _revoke(
+                                  entries[i].$1,
+                                  entries[i].$3,
+                                ),
+                          child: const Text('Revoke'),
+                        ),
+                      ),
+                      _ => const SizedBox.shrink(),
+                    },
                   ),
                 ],
               ],

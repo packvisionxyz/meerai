@@ -1,10 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
+import 'package:meerai_desktop/config/meerai_paths.dart';
+import 'package:meerai_desktop/daemon/daemon_client.dart';
+import 'package:meerai_desktop/daemon/daemon_controller.dart';
+import 'package:meerai_desktop/daemon/daemon_lock.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/studio_mcp_vault_panel.dart';
+import 'package:meerai_desktop/features/studio/studio_mode_view.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/shell/shell_chrome_state.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_trace_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
@@ -26,6 +34,27 @@ import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.da
 import 'package:meerai_desktop/features/studio/viewports/video_nle_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
+
+import 'daemon_controller_test.dart';
+
+class _CountingStudioApiClient extends StudioApiClient {
+  _CountingStudioApiClient({required super.target});
+
+  int templateFetches = 0;
+  int projectLists = 0;
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async {
+    templateFetches++;
+    return const [];
+  }
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async {
+    projectLists++;
+    return const [];
+  }
+}
 
 void main() {
   test('studioCategoriesForModules adapts rail dynamically per studio', () {
@@ -744,4 +773,96 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Lessons & Quiz Builder'), findsOneWidget);
   });
+
+  testWidgets(
+    'StudioModeView avoids HTTP calls while daemon stopped and connects when running',
+    (tester) async {
+      final tmp = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('meerai-studio-test-'),
+      );
+      addTearDown(() async {
+        await tester.runAsync(() => tmp!.delete(recursive: true));
+      });
+      final paths = MeeraiPaths(
+        configDir: '${tmp!.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient();
+      final lockReader = FakeDaemonLockReader();
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      final chrome = ShellChromeState();
+      var factoryCalls = 0;
+      _CountingStudioApiClient? createdClient;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (target) {
+                factoryCalls++;
+                createdClient = _CountingStudioApiClient(target: target);
+                return createdClient!;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(factoryCalls, 0);
+      expect(find.text('Local daemon is not running.'), findsOneWidget);
+      expect(find.byKey(const Key('studio-start-daemon-btn')), findsOneWidget);
+      expect(find.textContaining('SocketException'), findsNothing);
+      expect(find.byKey(const Key('studio-empty-new-project')), findsOneWidget);
+
+      api.health = const HealthInfo(
+        status: 'ok',
+        port: 28860,
+        exposure: 'local_only',
+        hubEnabled: true,
+        studioEnabled: true,
+      );
+      api.statusResult = const DaemonStatusFetchResult.ok(
+        DaemonStatusInfo(
+          version: '0.4.1',
+          pid: 4242,
+          port: 28860,
+          exposure: 'local_only',
+          bindAddr: '127.0.0.1:28860',
+          publicOrigins: [],
+          authMode: 'none',
+          cloudflareAccessEnabled: false,
+          hubEnabled: true,
+          studioEnabled: true,
+          startedAtMs: 1000,
+        ),
+      );
+      lockReader.nextLock = const DaemonLockInfo(
+        pid: 4242,
+        port: 28860,
+        startedAtMs: 1000,
+      );
+      await tester.runAsync(() => daemon.initialize());
+      await tester.pumpAndSettle();
+
+      expect(factoryCalls, 1);
+      expect(createdClient!.templateFetches, 1);
+      expect(createdClient!.projectLists, 1);
+      expect(find.text('Local daemon is not running.'), findsNothing);
+
+      daemon.dispose();
+      chrome.dispose();
+    },
+  );
 }

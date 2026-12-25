@@ -71,7 +71,16 @@ class HubController extends ChangeNotifier {
   final Map<String, List<HubThreadSummary>> _agentThreads = {};
   final Map<String, List<HubMemory>> _memoriesByScope = {};
   final Map<String, HubSessionEvents> _workerTranscripts = {};
+  final Map<String, int> _mcpOAuthResolvedSeq = {};
+  final Map<String, String> _mcpOAuthResolvedStatus = {};
   final Set<String> _loadingWorkerSessions = {};
+
+  int mcpOAuthResolutionSeq(String server) => _mcpOAuthResolvedSeq[server] ?? 0;
+
+  String? mcpOAuthResolutionStatus(String server) =>
+      _mcpOAuthResolvedStatus[server];
+
+  Future<void> refreshCatalog() => _refreshCatalogAndEnv();
   final Set<String> _sessionSeenWorkerIds = {};
   bool _userStartedDraft = false;
   int _composerFocusTick = 0;
@@ -378,6 +387,7 @@ class HubController extends ChangeNotifier {
 
   Future<void> initialize() async {
     _subscribeSse();
+    unawaited(loadProviders());
     await refreshWorkspaces();
   }
 
@@ -452,14 +462,33 @@ class HubController extends ChangeNotifier {
         _pendingRefreshes.add(_HubRefreshTopic.links);
       case 'mcp_oauth_pending':
         _pendingRefreshes.add(_HubRefreshTopic.catalog);
-        final serverName = data?['name']?.toString() ?? 'MCP server';
+        final serverName =
+            data?['server']?.toString() ??
+            data?['name']?.toString() ??
+            'MCP server';
         _notice = 'Complete OAuth sign-in for $serverName in Workspace Settings.';
         _notify();
       case 'mcp_oauth_resolved':
         _pendingRefreshes.add(_HubRefreshTopic.catalog);
-        final serverName = data?['name']?.toString() ?? 'MCP server';
-        _notice = 'MCP OAuth updated for $serverName.';
+        final serverName =
+            data?['server']?.toString() ??
+            data?['name']?.toString() ??
+            '';
+        final status = data?['status']?.toString() ?? 'completed';
+        if (serverName.isNotEmpty) {
+          _mcpOAuthResolvedSeq[serverName] =
+              (_mcpOAuthResolvedSeq[serverName] ?? 0) + 1;
+          _mcpOAuthResolvedStatus[serverName] = status;
+        }
+        final displayName = serverName.isNotEmpty ? serverName : 'MCP server';
+        _notice = switch (status) {
+          'completed' => 'Connected MCP server "$displayName".',
+          'failed' => 'OAuth sign-in failed for "$displayName".',
+          'cleared' => 'Cleared auth for "$displayName".',
+          _ => 'MCP OAuth updated for $displayName.',
+        };
         _notify();
+        unawaited(_refreshCatalogAndEnv());
       default:
         return;
     }
@@ -491,7 +520,7 @@ class HubController extends ChangeNotifier {
     if (pending.contains(_HubRefreshTopic.activity)) {
       unawaited(loadActivity());
     }
-    if (pending.contains(_HubRefreshTopic.catalog) && !refreshWs) {
+    if (pending.contains(_HubRefreshTopic.catalog)) {
       unawaited(_refreshCatalogAndEnv());
     }
     if (refreshWs) {
@@ -2042,9 +2071,11 @@ class HubController extends ChangeNotifier {
     }
   }
 
-  Future<void> ackAllNotifications() async {
+  Future<void> ackAllNotifications({bool allWorkspaces = false}) async {
     try {
-      await client.ackAllNotifications(workspace: _selectedWorkspace);
+      await client.ackAllNotifications(
+        workspace: allWorkspaces ? null : _selectedWorkspace,
+      );
       _notifications = await client.listNotifications();
       _notify();
     } catch (err) {
@@ -2053,10 +2084,13 @@ class HubController extends ChangeNotifier {
     }
   }
 
-  Future<void> clearNotifications({bool acknowledgedOnly = false}) async {
+  Future<void> clearNotifications({
+    bool acknowledgedOnly = false,
+    bool allWorkspaces = false,
+  }) async {
     try {
       await client.clearNotifications(
-        workspace: _selectedWorkspace,
+        workspace: allWorkspaces ? null : _selectedWorkspace,
         acknowledgedOnly: acknowledgedOnly,
       );
       _notifications = await client.listNotifications();
@@ -2205,7 +2239,7 @@ class HubController extends ChangeNotifier {
 
   Future<void> answerQuestion(
     HubInboxItem item,
-    List<Map<String, dynamic>> answers, {
+    List<Map<String, dynamic>>? answers, {
     bool rerun = false,
     String? prompt,
   }) async {
@@ -2388,6 +2422,10 @@ class HubController extends ChangeNotifier {
           () => client.fetchProvidersCatalog(),
           null,
         ),
+        _safeFetch<List<HubWorkspace>?>(
+          () => client.listWorkspaces(),
+          null,
+        ),
       ]);
       if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
         return;
@@ -2399,6 +2437,8 @@ class HubController extends ChangeNotifier {
       _workspaceEnv = results[3] as List<WorkspaceEnvEntry>;
       final fetchedProviders = results[4] as ProvidersCatalog?;
       if (fetchedProviders != null) _providersCatalog = fetchedProviders;
+      final fetchedWorkspaces = results[5] as List<HubWorkspace>?;
+      if (fetchedWorkspaces != null) _workspaces = fetchedWorkspaces;
       _notify();
     } catch (err) {
       if (_disposed || wsEpoch != _workspaceEpoch) rethrow;
@@ -2666,6 +2706,20 @@ class HubController extends ChangeNotifier {
     try {
       await client.trustWorkspace(ws, kind);
       _notice = 'Approved $kind for this workspace.';
+      await refreshWorkspaces();
+      await loadWorkspaceSettings();
+    } catch (err) {
+      _error = formatApiError(err);
+      _notify();
+    }
+  }
+
+  Future<void> untrustWorkspace(String kind) async {
+    final ws = _selectedWorkspace;
+    if (ws == null) return;
+    try {
+      await client.untrustWorkspace(ws, kind);
+      _notice = 'Revoked trust for $kind.';
       await refreshWorkspaces();
       await loadWorkspaceSettings();
     } catch (err) {
@@ -3274,6 +3328,29 @@ class HubController extends ChangeNotifier {
       if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Cleared auth for "$name".';
+        _notify();
+      }
+      return true;
+    } catch (err) {
+      if (!_disposed) {
+        _error = formatApiError(err);
+        _notify();
+      }
+      return false;
+    }
+  }
+
+  Future<bool> reconnectMcp({String? name}) async {
+    final ws = _selectedWorkspace;
+    if (ws == null) return false;
+    final wsEpoch = _workspaceEpoch;
+    try {
+      final updated = await client.reconnectMcp(workspace: ws, name: name);
+      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+        _catalog = updated;
+        _notice = name != null && name.trim().isNotEmpty
+            ? 'Reconnected MCP server "$name".'
+            : 'Reconnected MCP servers.';
         _notify();
       }
       return true;
